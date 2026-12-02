@@ -1,0 +1,7 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+@BLFX_CONFIG_FIND_DEPENDENCIES@
+
+include("${CMAKE_CURRENT_LIST_DIR}/blfxTargets.cmake")
+check_required_components(blfx)

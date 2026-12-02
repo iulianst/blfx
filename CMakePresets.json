@@ -1,0 +1,125 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": { "major": 3, "minor": 21, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceParentDir}/blfx-build/${presetName}",
+      "toolchainFile": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
+      "cacheVariables": {
+        "BUILD_TESTING": "ON",
+        "BLFX_WARNINGS_AS_ERRORS": "ON"
+      }
+    },
+    {
+      "name": "win-base",
+      "hidden": true,
+      "inherits": "base",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" },
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "cl",
+        "CMAKE_CXX_COMPILER": "cl",
+        "VCPKG_TARGET_TRIPLET": "x64-windows"
+      }
+    },
+    {
+      "name": "win-msvc-debug",
+      "inherits": "win-base",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
+    },
+    {
+      "name": "win-msvc-release",
+      "inherits": "win-base",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+    },
+    {
+      "name": "win-msvc-asan",
+      "inherits": "win-base",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo", "BLFX_SANITIZE": "address" }
+    },
+    {
+      "name": "win-clang-cl-debug",
+      "inherits": "win-base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_C_COMPILER": "clang-cl",
+        "CMAKE_CXX_COMPILER": "clang-cl"
+      }
+    },
+    {
+      "name": "win-msvc-vendored",
+      "inherits": "win-base",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "BLFX_USE_VENDORED_ZLIB": "ON" }
+    },
+    {
+      "name": "win-msvc-shared",
+      "inherits": "win-base",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "BLFX_BUILD_SHARED": "ON" }
+    },
+    {
+      "name": "linux-base",
+      "hidden": true,
+      "inherits": "base",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" },
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "gcc",
+        "CMAKE_CXX_COMPILER": "g++",
+        "VCPKG_TARGET_TRIPLET": "x64-linux"
+      }
+    },
+    {
+      "name": "linux-clang-base",
+      "hidden": true,
+      "inherits": "linux-base",
+      "cacheVariables": { "CMAKE_C_COMPILER": "clang", "CMAKE_CXX_COMPILER": "clang++" }
+    },
+    {
+      "name": "linux-gcc-debug",
+      "inherits": "linux-base",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
+    },
+    {
+      "name": "linux-gcc-asan",
+      "inherits": "linux-base",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "BLFX_SANITIZE": "address;undefined" }
+    },
+    {
+      "name": "linux-gcc-release",
+      "inherits": "linux-base",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+    },
+    {
+      "name": "linux-gcc-vendored",
+      "inherits": "linux-base",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "BLFX_USE_VENDORED_ZLIB": "ON" }
+    },
+    {
+      "name": "linux-gcc-cxx23",
+      "inherits": "linux-base",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "BLFX_CXX_STANDARD": "23" }
+    },
+    {
+      "name": "linux-clang-asan",
+      "inherits": "linux-clang-base",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "BLFX_SANITIZE": "address;undefined" }
+    }
+  ],
+  "buildPresets": [
+    { "name": "win-msvc-debug", "configurePreset": "win-msvc-debug" },
+    { "name": "win-msvc-release", "configurePreset": "win-msvc-release" },
+    { "name": "win-msvc-asan", "configurePreset": "win-msvc-asan" },
+    { "name": "win-clang-cl-debug", "configurePreset": "win-clang-cl-debug" },
+    { "name": "win-msvc-vendored", "configurePreset": "win-msvc-vendored" },
+    { "name": "win-msvc-shared", "configurePreset": "win-msvc-shared" }
+  ],
+  "testPresets": [
+    { "name": "win-msvc-debug", "configurePreset": "win-msvc-debug", "output": { "outputOnFailure": true } },
+    { "name": "win-msvc-release", "configurePreset": "win-msvc-release", "output": { "outputOnFailure": true } },
+    { "name": "win-msvc-asan", "configurePreset": "win-msvc-asan", "output": { "outputOnFailure": true } },
+    { "name": "win-clang-cl-debug", "configurePreset": "win-clang-cl-debug", "output": { "outputOnFailure": true } },
+    { "name": "win-msvc-vendored", "configurePreset": "win-msvc-vendored", "output": { "outputOnFailure": true } },
+    { "name": "win-msvc-shared", "configurePreset": "win-msvc-shared", "output": { "outputOnFailure": true } }
+  ]
+}

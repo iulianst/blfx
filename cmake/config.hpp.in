@@ -1,0 +1,21 @@
+// blfx build configuration, written at configure time. These values belong to
+// the library build; a consumer never sets them, so the library and the
+// consumer always agree on the types they describe.
+#ifndef BLFX_CONFIG_HPP
+#define BLFX_CONFIG_HPP
+
+// 1: blfx::result<T> is an alias of std::expected<T, blfx::error> (blfx was
+// configured with BLFX_CXX_STANDARD=23). 0: blfx's own result type.
+#cmakedefine01 BLFX_RESULT_IS_STD_EXPECTED
+
+// 1: object views are checked for use after invalidation.
+#cmakedefine01 BLFX_DEBUG_VIEWS
+
+#if BLFX_RESULT_IS_STD_EXPECTED
+#include <version>
+#if !defined(__cpp_lib_expected) || __cpp_lib_expected < 202202L
+#error "blfx was configured for C++23 (blfx::result is std::expected): compile this program as C++23 with a standard library that provides std::expected"
+#endif
+#endif
+
+#endif
