@@ -21,7 +21,11 @@ function(blfx_add_skipped_test name reason)
   set_tests_properties(${name} PROPERTIES SKIP_REGULAR_EXPRESSION "blfx-skip:")
 endfunction()
 
-blfx_add_test_executable(blfx_unit_tests unit/skeleton_test.cpp)
+blfx_add_test_executable(blfx_unit_tests
+  unit/skeleton_test.cpp
+  unit/bytes_test.cpp
+  unit/result_test.cpp
+  unit/io_test.cpp)
 target_compile_definitions(blfx_unit_tests PRIVATE
   BLFX_TEST_PROJECT_VERSION="${PROJECT_VERSION}"
   BLFX_TEST_PROJECT_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
@@ -30,6 +34,37 @@ target_compile_definitions(blfx_unit_tests PRIVATE
 
 if("undefined" IN_LIST BLFX_SANITIZE)
   target_sources(blfx_unit_tests PRIVATE unit/sanitizer_selftest.cpp)
+endif()
+
+# Tests of blfx's internal functions include headers from src/. A shared blfx
+# hides its internal symbols, so they are built against a static blfx only.
+if(NOT BLFX_BUILD_SHARED)
+  target_sources(blfx_unit_tests PRIVATE unit/checked_test.cpp unit/append_bytes_test.cpp)
+  if(WIN32)
+    target_sources(blfx_unit_tests PRIVATE unit/file_kind_win32_test.cpp)
+  endif()
+  target_include_directories(blfx_unit_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+endif()
+
+blfx_add_test_executable(blfx_hostile_tests hostile/io_hostile_test.cpp)
+
+# Replaces the global operator new to fail chosen allocations. blfx's own
+# allocations reach the replacement only when blfx is linked statically, and a
+# sanitizer runtime brings its own operator new, so it is built only then.
+if(NOT BLFX_BUILD_SHARED AND "${BLFX_SANITIZE}" STREQUAL "")
+  blfx_add_test_executable(blfx_alloc_tests hostile/io_alloc_test.cpp)
+else()
+  blfx_add_skipped_test(blfx_alloc_tests
+    "the allocation-failure tests need a static blfx without sanitizers")
+endif()
+
+# Defines fsync to inject EINTR; it reaches blfx's call only when blfx is
+# linked statically, and a sanitizer runtime may intercept fsync itself.
+if(NOT WIN32 AND NOT BLFX_BUILD_SHARED AND "${BLFX_SANITIZE}" STREQUAL "")
+  blfx_add_test_executable(blfx_eintr_tests hostile/io_eintr_test.cpp)
+elseif(NOT WIN32)
+  blfx_add_skipped_test(blfx_eintr_tests
+    "the EINTR tests need a static blfx without sanitizers")
 endif()
 
 if(WIN32)

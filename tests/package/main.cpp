@@ -1,7 +1,11 @@
 #include <blfx/blfx.hpp>
 
+#include <array>
+#include <cstddef>
 #include <cstdio>
 #include <string_view>
+#include <system_error>
+#include <vector>
 
 #if BLFX_CONSUMER_SYSTEM_ZLIB
 // This program links blfx (with its vendored zlib inside) and the system zlib
@@ -61,9 +65,9 @@ int check_zlib_binding() {
     std::puts("blfx and the program call the same zlib");
     return 13;
   }
-  // The program's zlib is the one its header describes. blfx's own copy is
-  // checked the same way by blfx_detail_export_probe(), so where the two
-  // versions differ their strings differ too.
+  // The program's zlib is the one its header describes. blfx's own copy was
+  // checked the same way in main (16), so where the two versions differ their
+  // strings differ too.
   if (std::strcmp(mine, ZLIB_VERSION) != 0) {
     std::puts("the program's zlib is not the one its zlib.h describes");
     return 14;
@@ -90,14 +94,34 @@ int check_zlib_binding() {
 }  // namespace
 #endif
 
+#if defined(BLFX_STATIC_DEFINE)
+// Defined in blfx (skeleton only, not exported from a shared blfx): 0 when
+// the zlib blfx calls is the one whose zlib.h blfx was compiled against.
+int blfx_detail_zlib_matches_header() noexcept;
+#endif
+
 int main() {
   if (std::string_view{BLFX_VERSION_STRING}.empty()) {
     return 1;
   }
-  if (blfx_detail_export_probe() != 0) {
-    std::puts("blfx_detail_export_probe failed");
+  // Calls functions blfx exports, so a shared blfx proves its exports and a
+  // static one proves BLFX_API expands to nothing.
+  const std::error_code code = blfx::make_error_code(blfx::errc::truncated);
+  auto source = blfx::make_memory_source(std::vector<std::byte>{std::byte{0x2A}});
+  std::array<std::byte, 1> got{};
+  if (code.category() != blfx::error_category() || std::string_view{code.category().name()} != "blfx" ||
+      !source->read_at(0, got).has_value() || got[0] != std::byte{0x2A}) {
+    std::puts("blfx's exported functions misbehave");
     return 2;
   }
+#if defined(BLFX_STATIC_DEFINE)
+  // Every static package build: blfx runs the zlib (system, vcpkg or
+  // vendored) whose header it was compiled against.
+  if (blfx_detail_zlib_matches_header() != 0) {
+    std::puts("blfx's zlib is not the one its zlib.h describes");
+    return 16;
+  }
+#endif
 #if BLFX_CONSUMER_SYSTEM_ZLIB
   return check_zlib_binding();
 #else

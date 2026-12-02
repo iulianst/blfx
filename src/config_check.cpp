@@ -10,13 +10,13 @@
 static_assert(CHAR_BIT == 8, "blfx needs 8-bit bytes");
 static_assert(sizeof(std::uint64_t) == 8, "blfx needs a 64-bit integer type");
 
-// Also proves that blfx links the zlib whose header it compiled against.
-BLFX_API int blfx_detail_export_probe() noexcept {
-  return std::strcmp(zlibVersion(), ZLIB_VERSION) == 0 ? 0 : 1;
-}
-
 // Skeleton-only, not declared in any public header; the package test uses
 // them to tell which zlib blfx calls.
+// 0 when the zlib blfx is bound to is the one whose header blfx compiled
+// against (their version strings agree), else 1.
+int blfx_detail_zlib_matches_header() noexcept {
+  return std::strcmp(zlibVersion(), ZLIB_VERSION) == 0 ? 0 : 1;
+}
 // The version string of the zlib blfx is bound to. It lives in that zlib's
 // module (DLL, shared object or executable), but it is no identity: a linker
 // may merge equal string literals of two zlib copies into one.

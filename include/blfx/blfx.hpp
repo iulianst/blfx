@@ -4,6 +4,8 @@
 
 #include <blfx/config.hpp>
 #include <blfx/endian.hpp>
+#include <blfx/error.hpp>
+#include <blfx/io.hpp>
 #include <blfx/version.hpp>
 
 #endif
