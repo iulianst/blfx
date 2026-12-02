@@ -71,6 +71,9 @@ Vector's software:
   code written for binlog compiles against blfx's compatibility header
   unchanged. The callback interface taken by the binlog "Ex2" file-creation
   functions was measured the same way (method order and argument kinds).
+  The library's helper macros were characterised the same way: their
+  results on a set of test inputs were measured, and blfx's own macros
+  are written to give the same results.
   Only identifiers and measured numbers crossed over; no declaration text,
   comments or macro bodies were copied.
 - The binlog library itself was never disassembled, decompiled or
