@@ -66,7 +66,8 @@ Vector's software:
 - For the binlog-compatible C interface, the observer also recorded the
   sizes, field offsets and alignment of the library's in-memory structures,
   as plain facts, so that blfx's C structures match them in binary form,
-  and the names of the constants and functions its API defines, so that
+  and the names of the constants, functions, structures and structure
+  members its API defines, so that
   code written for binlog compiles against blfx's compatibility header
   unchanged. The callback interface taken by the binlog "Ex2" file-creation
   functions was measured the same way (method order and argument kinds).
