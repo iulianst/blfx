@@ -57,6 +57,16 @@ Vector's software:
   how the library behaves on bad input.
 - The structure, but not the contents, of real measurement logs was used to
   confirm the findings.
+- Object-type codes are the numbers the binlog library writes into files.
+  For types whose layout the library rearranges, or that appear in real
+  logs, the code was confirmed independently. For plain fixed-size types the
+  library writes back whatever code it is given, so their codes are the
+  values its API supplies for each named type, taken as bare numbers needed
+  for interoperability.
+- For the binlog-compatible C interface, the observer also recorded the
+  sizes, field offsets and alignment of the library's in-memory structures,
+  as plain facts, so that blfx's C structures match them in binary form.
+  No declaration text was copied.
 - The binlog library itself was never disassembled, decompiled or
   inspected, and no part of it, its headers or their text is used,
   distributed or linked by blfx.
