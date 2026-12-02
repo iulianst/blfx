@@ -100,7 +100,16 @@ else()
 endif()
 add_library(blfx::blfx ALIAS blfx)
 
-target_sources(blfx PRIVATE src/config_check.cpp)
+target_sources(blfx PRIVATE
+  src/config_check.cpp
+  src/error.cpp
+  src/io/memory_sink.cpp
+  src/io/memory_source.cpp)
+if(WIN32)
+  target_sources(blfx PRIVATE src/io/file_source_win32.cpp)
+else()
+  target_sources(blfx PRIVATE src/io/file_source_posix.cpp)
+endif()
 target_include_directories(blfx
   PUBLIC
     $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>

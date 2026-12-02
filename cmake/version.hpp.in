@@ -2,15 +2,9 @@
 #ifndef BLFX_VERSION_HPP
 #define BLFX_VERSION_HPP
 
-#include <blfx/export.hpp>
-
 #define BLFX_VERSION_MAJOR @PROJECT_VERSION_MAJOR@
 #define BLFX_VERSION_MINOR @PROJECT_VERSION_MINOR@
 #define BLFX_VERSION_PATCH @PROJECT_VERSION_PATCH@
 #define BLFX_VERSION_STRING "@PROJECT_VERSION_MAJOR@.@PROJECT_VERSION_MINOR@.@PROJECT_VERSION_PATCH@"
-
-// Skeleton-only export check: proves that BLFX_API exports from a shared blfx
-// and expands to nothing in a static one. Removed once real symbols exist.
-BLFX_API int blfx_detail_export_probe() noexcept;
 
 #endif
