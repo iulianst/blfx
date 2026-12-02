@@ -70,7 +70,9 @@ Vector's software:
   members its API defines, so that
   code written for binlog compiles against blfx's compatibility header
   unchanged. The callback interface taken by the binlog "Ex2" file-creation
-  functions was measured the same way (method order and argument kinds).
+  functions was measured the same way (method order and argument kinds),
+  and its method names and override signatures were established by yes/no
+  compile probes.
   The library's helper macros were characterised the same way: their
   results on a set of test inputs were measured, and blfx's own macros
   are written to give the same results.
