@@ -1,0 +1,144 @@
+find_package(GTest CONFIG REQUIRED)
+include(GoogleTest)
+
+# blfx_add_test_executable(<name> <sources...>): a GoogleTest executable with
+# the project's warnings and sanitizers, its tests discovered into CTest.
+function(blfx_add_test_executable name)
+  add_executable(${name} ${ARGN})
+  target_link_libraries(${name} PRIVATE blfx::blfx GTest::gtest GTest::gtest_main)
+  blfx_set_warnings(${name})
+  blfx_enable_sanitizers(${name})
+  # A fresh executable's first start can be slow (on-access scanning).
+  gtest_discover_tests(${name} DISCOVERY_TIMEOUT 60)
+endfunction()
+
+# blfx_add_skipped_test(<name> <reason>): registers <name> as a test CTest
+# reports as skipped, so a test that cannot run here shows up in the results
+# instead of vanishing.
+function(blfx_add_skipped_test name reason)
+  message(STATUS "${name} skipped: ${reason}")
+  add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} -E echo "blfx-skip: ${reason}")
+  set_tests_properties(${name} PROPERTIES SKIP_REGULAR_EXPRESSION "blfx-skip:")
+endfunction()
+
+blfx_add_test_executable(blfx_unit_tests unit/skeleton_test.cpp)
+target_compile_definitions(blfx_unit_tests PRIVATE
+  BLFX_TEST_PROJECT_VERSION="${PROJECT_VERSION}"
+  BLFX_TEST_PROJECT_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
+  BLFX_TEST_PROJECT_VERSION_MINOR=${PROJECT_VERSION_MINOR}
+  BLFX_TEST_PROJECT_VERSION_PATCH=${PROJECT_VERSION_PATCH})
+
+if("undefined" IN_LIST BLFX_SANITIZE)
+  target_sources(blfx_unit_tests PRIVATE unit/sanitizer_selftest.cpp)
+endif()
+
+if(WIN32)
+  add_subdirectory(compile)
+
+  # Configure-time guard: clang-cl with AddressSanitizer refuses Debug, for a
+  # single-config build type and for a multi-config list holding Debug.
+  # clang-cl is on PATH only in a developer shell, so Visual Studio's own copy
+  # is looked up too; without one the tests are registered as skipped.
+  set(_blfx_clang_cl_hints "")
+  set(_blfx_vswhere "$ENV{ProgramFiles\(x86\)}/Microsoft Visual Studio/Installer/vswhere.exe")
+  if(EXISTS "${_blfx_vswhere}")
+    execute_process(COMMAND "${_blfx_vswhere}" -latest -products * -property installationPath
+      OUTPUT_VARIABLE _blfx_vs_paths OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE _blfx_vswhere_rc)
+    if(_blfx_vswhere_rc EQUAL 0)
+      string(REPLACE "\n" ";" _blfx_vs_paths "${_blfx_vs_paths}")
+      foreach(_vs IN LISTS _blfx_vs_paths)
+        string(STRIP "${_vs}" _vs)
+        list(APPEND _blfx_clang_cl_hints "${_vs}/VC/Tools/Llvm/x64/bin")
+      endforeach()
+    endif()
+  endif()
+  find_program(BLFX_CLANG_CL clang-cl HINTS ${_blfx_clang_cl_hints})
+  foreach(_kind single multi)
+    set(_name blfx_configure_refuses_clang_cl_asan_debug)
+    if(_kind STREQUAL "multi")
+      string(APPEND _name _multi_config)
+    endif()
+    if(BLFX_CLANG_CL)
+      add_test(NAME ${_name}
+        COMMAND ${CMAKE_COMMAND}
+                "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}"
+                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/clang_cl_asan_debug_${_kind}"
+                "-DCLANG_CL=${BLFX_CLANG_CL}"
+                "-DKIND=${_kind}"
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/configure_clang_cl_asan_debug.cmake)
+      set_tests_properties(${_name} PROPERTIES LABELS heavy)
+    else()
+      blfx_add_skipped_test(${_name} "clang-cl not found (not on PATH, not in Visual Studio)")
+    endif()
+  endforeach()
+endif()
+
+# Installs blfx to a scratch prefix under the build tree and builds a small
+# consumer against it with find_package(blfx CONFIG).
+string(REPLACE ";" "," _blfx_sanitize_csv "${BLFX_SANITIZE}")
+set(_blfx_consumer_args
+  "-DBLFX_BUILD_DIR=${PROJECT_BINARY_DIR}"
+  "-DCONSUMER_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/package"
+  "-DGENERATOR=${CMAKE_GENERATOR}"
+  "-DC_COMPILER=${CMAKE_C_COMPILER}"
+  "-DCXX_COMPILER=${CMAKE_CXX_COMPILER}"
+  "-DBUILD_TYPE=${CMAKE_BUILD_TYPE}"
+  "-DCONFIG=$<CONFIG>"
+  "-DTOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}"
+  "-DTRIPLET=${VCPKG_TARGET_TRIPLET}"
+  "-DSANITIZE=${_blfx_sanitize_csv}"
+  "-DCOMPILER_IS_MSVC=${MSVC}")
+add_test(NAME blfx_package_consumer
+  COMMAND ${CMAKE_COMMAND} ${_blfx_consumer_args}
+          "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/package_consumer"
+          -DMODE=build
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/package/run_consumer.cmake)
+set_tests_properties(blfx_package_consumer PROPERTIES LABELS heavy)
+
+if(BLFX_CXX_STANDARD STREQUAL "23")
+  # A consumer compiled as C++20 against a C++23-configured blfx must stop at
+  # config.hpp's #error. The regex alone decides (no WILL_FAIL, which would
+  # invert it).
+  add_test(NAME blfx_package_consumer_cxx20_refused
+    COMMAND ${CMAKE_COMMAND} ${_blfx_consumer_args}
+            "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/package_consumer_cxx20"
+            -DMODE=force_cxx20
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/package/run_consumer.cmake)
+  set_tests_properties(blfx_package_consumer_cxx20_refused PROPERTIES
+    LABELS heavy
+    PASS_REGULAR_EXPRESSION "blfx was configured for C[+][+]23")
+endif()
+
+if(BLFX_USE_VENDORED_ZLIB AND NOT BLFX_BUILD_SHARED)
+  # A program that links a static blfx with its vendored zlib AND the system
+  # zlib must link, and each side must call its own zlib.
+  add_test(NAME blfx_package_consumer_system_zlib
+    COMMAND ${CMAKE_COMMAND} ${_blfx_consumer_args}
+            "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/package_consumer_system_zlib"
+            -DMODE=system_zlib
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/package/run_consumer.cmake)
+  set_tests_properties(blfx_package_consumer_system_zlib PROPERTIES LABELS heavy)
+  if(NOT WIN32 AND CMAKE_VERSION VERSION_LESS 3.24)
+    # FindZLIB's ZLIB_USE_STATIC_LIBS arrived in CMake 3.24.
+    blfx_add_skipped_test(blfx_package_consumer_static_system_zlib
+      "CMake ${CMAKE_VERSION} cannot ask FindZLIB for a static zlib (needs 3.24)")
+  elseif(NOT WIN32)
+    # The same with the system zlib's static library: both zlib copies then
+    # end up in one executable.
+    add_test(NAME blfx_package_consumer_static_system_zlib
+      COMMAND ${CMAKE_COMMAND} ${_blfx_consumer_args}
+              "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/package_consumer_static_system_zlib"
+              -DMODE=system_zlib_static
+              -P ${CMAKE_CURRENT_SOURCE_DIR}/package/run_consumer.cmake)
+    set_tests_properties(blfx_package_consumer_static_system_zlib PROPERTIES LABELS heavy)
+  endif()
+endif()
+
+if(BLFX_USE_VENDORED_ZLIB)
+  find_package(Git REQUIRED)
+  add_test(NAME blfx_vendored_zlib_clean
+    COMMAND ${CMAKE_COMMAND}
+            "-DGIT_EXECUTABLE=${GIT_EXECUTABLE}"
+            "-DSUBMODULE_DIR=${PROJECT_SOURCE_DIR}/vendors/zlib"
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/check_submodule_clean.cmake)
+endif()

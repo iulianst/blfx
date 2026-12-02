@@ -1,0 +1,106 @@
+#include <blfx/blfx.hpp>
+
+#include <cstdio>
+#include <string_view>
+
+#if BLFX_CONSUMER_SYSTEM_ZLIB
+// This program links blfx (with its vendored zlib inside) and the system zlib
+// side by side, as a real application may. Each must keep its own zlib.
+#include <zlib.h>
+
+#include <cstring>
+#if defined(_WIN32)
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
+
+// Defined in blfx (skeleton only): zlibVersion() and get_crc_table() of the
+// zlib blfx calls.
+const char* blfx_detail_zlib_version_string() noexcept;
+const void* blfx_detail_zlib_crc_table() noexcept;
+
+namespace {
+// True when the address lies in this executable rather than in a shared
+// library (a shared system zlib is a DLL on Windows and libz.so on Linux).
+bool in_executable(const void* address) {
+#if defined(_WIN32)
+  HMODULE module = nullptr;
+  if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                             GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                         static_cast<LPCWSTR>(address), &module) == 0) {
+    return false;
+  }
+  return module == GetModuleHandleW(nullptr);
+#else
+  Dl_info info{};
+  Dl_info self{};
+  if (dladdr(address, &info) == 0 || info.dli_fname == nullptr ||
+      dladdr(reinterpret_cast<const void*>(&in_executable), &self) == 0 || self.dli_fname == nullptr) {
+    return false;
+  }
+  return std::strcmp(info.dli_fname, self.dli_fname) == 0;
+#endif
+}
+
+int check_zlib_binding() {
+  if (crc32(0L, nullptr, 0) != 0) {
+    std::puts("crc32 of nothing is not 0");
+    return 10;
+  }
+  const char* const mine = zlibVersion();
+  const char* const blfx_own = blfx_detail_zlib_version_string();
+  // Two distinct copies: if one symbol name were shared, both sides would be
+  // bound to the same zlib and get the same CRC table. The version strings
+  // cannot tell: with optimisation, GCC/ld and MSVC (/GF, COMDAT literals)
+  // merge equal string literals of two static zlib copies into one, and
+  // MSVC's /OPT:ICF folds identical function bodies such as zlibVersion's.
+  // A non-literal const array is kept per copy (checked with MSVC /O2 /Gw
+  // and /OPT:ICF; GNU ld merges only SHF_MERGE sections).
+  if (static_cast<const void*>(get_crc_table()) == blfx_detail_zlib_crc_table()) {
+    std::puts("blfx and the program call the same zlib");
+    return 13;
+  }
+  // The program's zlib is the one its header describes. blfx's own copy is
+  // checked the same way by blfx_detail_export_probe(), so where the two
+  // versions differ their strings differ too.
+  if (std::strcmp(mine, ZLIB_VERSION) != 0) {
+    std::puts("the program's zlib is not the one its zlib.h describes");
+    return 14;
+  }
+#if BLFX_CONSUMER_SYSTEM_ZLIB_SHARED
+  if (in_executable(mine)) {
+    std::puts("the program's zlib calls do not reach the shared system zlib");
+    return 11;
+  }
+  if (!in_executable(blfx_own)) {
+    std::puts("blfx calls the shared system zlib instead of its own");
+    return 12;
+  }
+#else
+  // The build classed the system zlib as static: then it must be in this
+  // executable, so a misclassified shared zlib cannot skip checks 11 and 12.
+  if (!in_executable(mine)) {
+    std::puts("the system zlib was classed as static but lives in a shared library");
+    return 15;
+  }
+#endif
+  return 0;
+}
+}  // namespace
+#endif
+
+int main() {
+  if (std::string_view{BLFX_VERSION_STRING}.empty()) {
+    return 1;
+  }
+  if (blfx_detail_export_probe() != 0) {
+    std::puts("blfx_detail_export_probe failed");
+    return 2;
+  }
+#if BLFX_CONSUMER_SYSTEM_ZLIB
+  return check_zlib_binding();
+#else
+  return 0;
+#endif
+}

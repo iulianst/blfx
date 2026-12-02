@@ -1,0 +1,182 @@
+cmake_minimum_required(VERSION 3.21)
+
+project(blfx VERSION 0.1.0 LANGUAGES C CXX)
+
+# ---------------------------------------------------------------------------
+# Options
+# ---------------------------------------------------------------------------
+set(BLFX_CXX_STANDARD "20" CACHE STRING "C++ standard blfx is built with (20 or 23)")
+set_property(CACHE BLFX_CXX_STANDARD PROPERTY STRINGS "20" "23")
+if(NOT BLFX_CXX_STANDARD STREQUAL "20" AND NOT BLFX_CXX_STANDARD STREQUAL "23")
+  message(FATAL_ERROR "BLFX_CXX_STANDARD must be 20 or 23, not '${BLFX_CXX_STANDARD}'")
+endif()
+
+option(BLFX_BUILD_SHARED "Build blfx as a shared library" OFF)
+option(BLFX_WITH_C_ABI "Build the binlog-style C interface" ON)
+option(BLFX_USE_VENDORED_ZLIB "Build zlib from vendors/zlib instead of find_package(ZLIB)" OFF)
+option(BLFX_BUILD_FUZZERS "Build the fuzz targets (Clang, libFuzzer)" OFF)
+option(BLFX_ORACLE_TESTS "Build the differential test against a licensed library (local only)" OFF)
+option(BLFX_REALFILE_TESTS "Build the structure check over local real logs (local only)" OFF)
+option(BLFX_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
+option(BLFX_EXPERIMENTAL_WIN32 "Allow the experimental 32-bit Windows build" OFF)
+set(BLFX_SANITIZE "" CACHE STRING
+    "Sanitizers to enable: 'address;undefined' (GCC/Clang) or 'address' (MSVC); empty for none")
+
+if(BLFX_SANITIZE)
+  set(_blfx_debug_views_default ON)
+else()
+  set(_blfx_debug_views_default OFF)
+endif()
+option(BLFX_DEBUG_VIEWS "Check object views for use after invalidation (ON by default with sanitizers)"
+       ${_blfx_debug_views_default})
+
+# ---------------------------------------------------------------------------
+# Platform guards. They come before any find_package so that they fire first.
+# ---------------------------------------------------------------------------
+if(CMAKE_SIZEOF_VOID_P EQUAL 4 AND NOT (WIN32 AND BLFX_EXPERIMENTAL_WIN32))
+  message(FATAL_ERROR
+    "blfx: 32-bit builds are not supported. 32-bit Windows is an experimental target; "
+    "configure with -DBLFX_EXPERIMENTAL_WIN32=ON to build it on purpose.")
+endif()
+if(CMAKE_CXX_BYTE_ORDER STREQUAL "BIG_ENDIAN")
+  message(FATAL_ERROR "blfx: big-endian hosts are not supported.")
+endif()
+
+set(CMAKE_CXX_STANDARD ${BLFX_CXX_STANDARD})
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+if(NOT DEFINED CMAKE_RUNTIME_OUTPUT_DIRECTORY)
+  # One output directory so that test executables find a shared blfx on Windows.
+  set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/bin)
+endif()
+
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
+include(GenerateExportHeader)
+include(${PROJECT_SOURCE_DIR}/cmake/warnings.cmake)
+include(${PROJECT_SOURCE_DIR}/cmake/sanitizers.cmake)
+
+# ---------------------------------------------------------------------------
+# blfx::result is std::expected only when blfx itself is built as C++23 and the
+# standard library has it. Decided once here and recorded in blfx/config.hpp,
+# so the library and every consumer see the same type.
+# ---------------------------------------------------------------------------
+set(BLFX_RESULT_IS_STD_EXPECTED OFF)
+if(BLFX_CXX_STANDARD STREQUAL "23")
+  set(_blfx_probe_dir ${PROJECT_BINARY_DIR}/blfx_expected_probe)
+  file(WRITE ${_blfx_probe_dir}/expected_probe.cpp
+    "#include <expected>\nint main() { std::expected<int, int> e{1}; return e.has_value() ? 0 : 1; }\n")
+  try_compile(BLFX_HAVE_STD_EXPECTED ${_blfx_probe_dir}/build ${_blfx_probe_dir}/expected_probe.cpp
+              CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF
+              OUTPUT_VARIABLE _blfx_probe_output)
+  if(NOT BLFX_HAVE_STD_EXPECTED)
+    message(FATAL_ERROR "blfx: BLFX_CXX_STANDARD=23 needs std::expected, which this toolchain "
+                        "does not provide:\n${_blfx_probe_output}")
+  endif()
+  set(BLFX_RESULT_IS_STD_EXPECTED ON)
+endif()
+
+# ---------------------------------------------------------------------------
+# zlib: exactly one derived variable decides which one is linked.
+# ---------------------------------------------------------------------------
+if(BLFX_USE_VENDORED_ZLIB)
+  include(${PROJECT_SOURCE_DIR}/cmake/zlib_vendored.cmake)
+  set(BLFX_ZLIB_TARGET blfx_zlib)
+else()
+  find_package(ZLIB REQUIRED)
+  set(BLFX_ZLIB_TARGET ZLIB::ZLIB)
+endif()
+
+# ---------------------------------------------------------------------------
+# The library
+# ---------------------------------------------------------------------------
+set(BLFX_GENERATED_INCLUDE_DIR ${PROJECT_BINARY_DIR}/include)
+
+if(BLFX_BUILD_SHARED)
+  add_library(blfx SHARED)
+else()
+  add_library(blfx STATIC)
+endif()
+add_library(blfx::blfx ALIAS blfx)
+
+target_sources(blfx PRIVATE src/config_check.cpp)
+target_include_directories(blfx
+  PUBLIC
+    $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
+    $<BUILD_INTERFACE:${BLFX_GENERATED_INCLUDE_DIR}>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
+target_compile_features(blfx PUBLIC cxx_std_${BLFX_CXX_STANDARD})
+target_link_libraries(blfx PRIVATE ${BLFX_ZLIB_TARGET})
+set_target_properties(blfx PROPERTIES
+  VERSION ${PROJECT_VERSION}
+  SOVERSION ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR})
+if(BLFX_BUILD_SHARED)
+  set_target_properties(blfx PROPERTIES
+    CXX_VISIBILITY_PRESET hidden
+    C_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN ON)
+else()
+  # Static builds expand BLFX_API to nothing. The export header CMake writes
+  # for a static target already does so; the definition keeps that explicit
+  # for consumers of the installed package.
+  target_compile_definitions(blfx PUBLIC BLFX_STATIC_DEFINE)
+endif()
+blfx_set_warnings(blfx)
+blfx_enable_sanitizers(blfx)
+
+generate_export_header(blfx
+  BASE_NAME BLFX
+  EXPORT_MACRO_NAME BLFX_API
+  EXPORT_FILE_NAME ${BLFX_GENERATED_INCLUDE_DIR}/blfx/export.hpp)
+configure_file(cmake/version.hpp.in ${BLFX_GENERATED_INCLUDE_DIR}/blfx/version.hpp @ONLY)
+configure_file(cmake/config.hpp.in ${BLFX_GENERATED_INCLUDE_DIR}/blfx/config.hpp @ONLY)
+
+# ---------------------------------------------------------------------------
+# Install and export
+# ---------------------------------------------------------------------------
+set(_blfx_install_targets blfx)
+if(BLFX_USE_VENDORED_ZLIB AND NOT BLFX_BUILD_SHARED)
+  # A static blfx carries its zlib to the consumer's link (blfx::blfx_zlib).
+  list(APPEND _blfx_install_targets blfx_zlib)
+endif()
+install(TARGETS ${_blfx_install_targets}
+  EXPORT blfxTargets
+  ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+  LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+  RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+  INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(DIRECTORY include/blfx DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+  FILES_MATCHING PATTERN "*.hpp" PATTERN "*.h")
+install(FILES
+  ${BLFX_GENERATED_INCLUDE_DIR}/blfx/export.hpp
+  ${BLFX_GENERATED_INCLUDE_DIR}/blfx/version.hpp
+  ${BLFX_GENERATED_INCLUDE_DIR}/blfx/config.hpp
+  DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/blfx)
+
+set(BLFX_INSTALL_CMAKEDIR ${CMAKE_INSTALL_LIBDIR}/cmake/blfx)
+install(EXPORT blfxTargets NAMESPACE blfx:: DESTINATION ${BLFX_INSTALL_CMAKEDIR})
+
+if(BLFX_USE_VENDORED_ZLIB)
+  set(BLFX_CONFIG_FIND_DEPENDENCIES "")
+else()
+  set(BLFX_CONFIG_FIND_DEPENDENCIES "find_dependency(ZLIB)")
+endif()
+configure_package_config_file(cmake/blfxConfig.cmake.in
+  ${PROJECT_BINARY_DIR}/blfxConfig.cmake
+  INSTALL_DESTINATION ${BLFX_INSTALL_CMAKEDIR})
+write_basic_package_version_file(${PROJECT_BINARY_DIR}/blfxConfigVersion.cmake
+  VERSION ${PROJECT_VERSION}
+  COMPATIBILITY SameMinorVersion)
+install(FILES
+  ${PROJECT_BINARY_DIR}/blfxConfig.cmake
+  ${PROJECT_BINARY_DIR}/blfxConfigVersion.cmake
+  DESTINATION ${BLFX_INSTALL_CMAKEDIR})
+
+# ---------------------------------------------------------------------------
+# Tests
+# ---------------------------------------------------------------------------
+include(CTest)
+if(BUILD_TESTING)
+  add_subdirectory(tests)
+endif()
