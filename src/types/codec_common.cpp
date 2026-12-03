@@ -247,6 +247,14 @@ void put_bytes(std::span<std::byte> out, std::uint64_t offset, std::span<const s
   std::copy(bytes.begin(), bytes.end(), out.begin() + static_cast<std::ptrdiff_t>(offset));
 }
 
+const type_row& typed_row_of(object_type type) noexcept {
+  const type_row* row = find_type(static_cast<std::uint32_t>(type));
+  if (row == nullptr) {
+    invariant_failed("a typed struct's type has no row in the type table");
+  }
+  return *row;
+}
+
 object_view opaque_fallback(const object_view& view) {
   const type_row* row = find_type(view.type());
   object_flags flags = view.anomalies() | object_flags::typed_decode_failed;

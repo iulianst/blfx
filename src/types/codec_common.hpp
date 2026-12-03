@@ -20,6 +20,7 @@
 #include <blfx/error.hpp>
 #include <blfx/object.hpp>
 #include <blfx/object_header.hpp>
+#include <blfx/object_type.hpp>
 
 #include <array>
 #include <cstddef>
@@ -125,6 +126,11 @@ void write_header(std::span<std::byte> out, const type_row& row, std::uint32_t t
 // checked as take_parts() checks them (abort on a bad row).
 void write_parts(std::span<std::byte> out, std::uint64_t start, std::span<const variable_part_row> rows,
                  std::span<const std::span<const std::byte>> parts) noexcept;
+
+// The type table's row of a type blfx has a typed struct for. The table is
+// a run-time span, so a type without a row is an internal error that stops
+// the process.
+[[nodiscard]] const type_row& typed_row_of(object_type type) noexcept;
 
 // Copies `bytes` to `out` at `offset` (inside `out`, checked by the caller).
 void put_bytes(std::span<std::byte> out, std::uint64_t offset, std::span<const std::byte> bytes) noexcept;

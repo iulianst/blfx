@@ -37,6 +37,7 @@ blfx_add_test_executable(blfx_unit_tests
   unit/io_test.cpp
   unit/object_type_test.cpp
   unit/objects_can_test.cpp
+  unit/objects_general_test.cpp
   unit/reader_test.cpp
   unit/timestamp_test.cpp
   unit/writer_test.cpp)
@@ -57,7 +58,8 @@ if(NOT BLFX_BUILD_SHARED)
   target_sources(blfx_unit_tests PRIVATE unit/checked_test.cpp unit/append_bytes_test.cpp
     unit/file_header_test.cpp unit/last_object_time_test.cpp unit/container_test.cpp
     unit/object_stream_test.cpp unit/writer_internal_test.cpp unit/type_table_test.cpp
-    unit/codec_framework_test.cpp unit/can_layout_rows_test.cpp)
+    unit/codec_framework_test.cpp unit/can_layout_rows_test.cpp
+    unit/general_layout_rows_test.cpp)
   if(WIN32)
     target_sources(blfx_unit_tests PRIVATE unit/file_kind_win32_test.cpp)
   endif()
