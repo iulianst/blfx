@@ -20,6 +20,7 @@ struct stats {
   std::size_t largest = 0;   // the largest single request in the window
   std::uint64_t count = 0;   // allocations made in the window
   std::int64_t live = 0;     // allocations minus deallocations in the window
+  std::uint64_t total = 0;   // bytes requested by the allocations in the window
 };
 
 // Starts a window: zeroes the counters and starts recording.

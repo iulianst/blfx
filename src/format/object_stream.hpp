@@ -1,0 +1,259 @@
+// The object stream: objects framed across the payloads of the log
+// containers (internal).
+//
+// The container payloads, concatenated in file order, form one stream in
+// which objects are framed by their base header's size field and followed by
+// the inner padding of their type (docs/format-notes.md §4, §6, §7). An
+// object may span any number of containers. The stream holds the current
+// container's payload (from the container reader, one at a time), a carry of
+// at most 64 bytes taken over from earlier payloads (for a header or a
+// padding lookahead that crosses a container boundary), and one assembly
+// buffer for objects that do not lie in one payload. The assembly buffer
+// grows only as bytes arrive and never past the object's size, which is
+// checked against max_object_size first, nor past what the file can still
+// provide (grow()).
+//
+// In recovery mode an object whose size runs past the end of the stream, or
+// into a damaged container that recovery mode steps over, is searched: the
+// bytes already taken for it become the replay, the stream's front until the
+// end or the damage (nothing joins them before it), and the search for the
+// next plausible object header starts at the byte after the object's start
+// (docs/format-notes.md §5). While the end or the damage is known, an object
+// that cannot fit in the bytes held is refused at its frame, so the bytes are
+// copied at most once and searched at most once. A replay ends at the end of
+// the stream, or where the container error is reported and the stream goes
+// on at the next payload; it is dropped there, so one is held at a time.
+//
+// The reader drives it one object at a time: frame(), then take() (the
+// object's bytes) or discard(), then release(). header_bytes() serves a
+// peek. Every call can be retried after a throw (an allocation failure, or a
+// throwing byte_source): what a call commits before it can throw is kept, so
+// a retry resumes where it stopped and reports the same result.
+#ifndef BLFX_SRC_FORMAT_OBJECT_STREAM_HPP
+#define BLFX_SRC_FORMAT_OBJECT_STREAM_HPP
+
+#include "container_reader.hpp"
+
+#include <blfx/error.hpp>
+#include <blfx/object.hpp>
+#include <blfx/object_header.hpp>
+#include <blfx/options.hpp>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <vector>
+
+namespace blfx::detail {
+
+inline constexpr std::uint32_t object_base_header_size = 16;
+inline constexpr std::size_t max_common_header = 40;  // the version-2 header
+
+// The header of an object whose first bytes are `first` (at least
+// min(osz, 40) of them, osz the object's size field): the base header, and
+// the common header of version 1 or 3 when osz >= 32, of version 2 when
+// osz >= 40 (docs/format-notes.md §6). `body_offset` is where the bytes
+// after the decoded header start: 32, 40, or 16 when only the base header
+// was decoded. Nothing at or past osz is read.
+struct decoded_header {
+  object_header header;
+  std::size_t body_offset = object_base_header_size;
+};
+[[nodiscard]] decoded_header decode_common_header(std::span<const std::byte> first, std::uint32_t object_size) noexcept;
+
+// The object the stream has framed.
+struct framed_object {
+  std::uint32_t object_size = 0;
+  std::uint32_t type = 0;
+  std::uint64_t stream_offset = 0;     // where it starts in the stream
+  std::uint64_t file_offset = 0;       // the container it starts in
+  std::uint64_t index = 0;             // objects framed before it
+  object_flags flags = object_flags::none;
+};
+
+class object_stream {
+public:
+  object_stream(container_reader containers, const reader_options& options) noexcept;
+  object_stream(object_stream&&) noexcept = default;
+  object_stream& operator=(object_stream&&) noexcept = default;
+  object_stream(const object_stream&) = delete;
+  object_stream& operator=(const object_stream&) = delete;
+  ~object_stream() = default;
+
+  // Frames the next object, or does nothing when one is framed. False at
+  // the end of the stream. An error names the container, the stream offset
+  // and the object index; in strict mode, and after errc::truncated or an
+  // I/O error in both modes, the stream is then at its end. In recovery
+  // mode a damaged object or container is reported once and the next
+  // call searches on after it; an object that runs past the end of the
+  // stream, or into a damaged container, is searched past at once
+  // (errc::corrupt_object when a later object is found in its bytes, else
+  // errc::truncated or the container error), and the next call frames what
+  // the search found; the container error then follows those objects.
+  [[nodiscard]] result<bool> frame();
+  // The framed object.
+  [[nodiscard]] const framed_object& framed() const noexcept { return framed_; }
+  // The framed object's first min(osz, 40) bytes; valid until the next call.
+  [[nodiscard]] result<std::span<const std::byte>> header_bytes();
+  // The framed object's osz bytes; valid until the next call of any member
+  // but framed() and release(). Its padding_anomaly flag is known once this
+  // returns: the bytes after it are looked at before it is handed out.
+  [[nodiscard]] result<std::span<const std::byte>> take();
+  // Passes over the framed object's bytes. Strict mode keeps none of them;
+  // recovery mode keeps them as take() does, since an object that runs past
+  // the end of the stream or into a damaged container is searched.
+  [[nodiscard]] result<void> discard();
+  // After take() or discard() returned: moves past the object.
+  void release() noexcept;
+
+  // Positions the recovery search examined so far.
+  [[nodiscard]] std::uint64_t search_positions() const noexcept { return search_positions_; }
+
+private:
+  static constexpr std::size_t carry_capacity = 64;
+  // The bytes after an object looked at to decide where the next one
+  // starts: a "LOBJ" at any of the four positions after it.
+  static constexpr std::size_t lookahead = 7;
+
+  enum class state { gap, framed, taking, taken, ended };
+
+  struct origin {
+    std::uint64_t container_offset = 0;
+    bool length_mismatch = false;
+  };
+  // The origin of the bytes from stream offset `start` on (until the next
+  // run's start), in 16 bytes: the container offset with the length
+  // mismatch in its top bit (a file offset is below 2^63:
+  // container_reader::open refuses a data end at or beyond it). A run is
+  // kept per container an object spans, and
+  // a container is at least 33 file bytes, so the runs' vector, even
+  // doubled, stays below the file's size.
+  struct origin_run {
+    static constexpr std::uint64_t mismatch_bit = std::uint64_t{1} << 63;
+    std::uint64_t start = 0;
+    std::uint64_t packed = 0;
+    origin_run(std::uint64_t at, const origin& where) noexcept
+        : start(at), packed(where.container_offset | (where.length_mismatch ? mismatch_bit : 0)) {}
+    [[nodiscard]] std::uint64_t container_offset() const noexcept { return packed & ~mismatch_bit; }
+    [[nodiscard]] origin where() const noexcept { return origin{container_offset(), (packed & mismatch_bit) != 0}; }
+  };
+  static_assert(sizeof(origin_run) == 16);
+
+  // Bytes from the front of the stream that are held: the carry, then the
+  // rest of the current payload.
+  [[nodiscard]] std::size_t buffered() const noexcept;
+  [[nodiscard]] std::byte at(std::size_t i) const noexcept;
+  [[nodiscard]] origin origin_at(std::size_t i) const noexcept;
+  // The bytes at the front that lie in one piece of memory.
+  [[nodiscard]] std::span<const std::byte> front_piece() const noexcept;
+  void consume(std::size_t n) noexcept;
+  // Holds at least n (<= 64) bytes from the front when the stream has them,
+  // loading containers as needed; returns min(n, held). Fewer means the
+  // stream ended or a container failed (barrier_ holds its error).
+  std::size_t ensure(std::size_t n);
+  // Reports the container error held in barrier_ and applies it: in
+  // recovery mode a damaged container drops the bytes held (an object that
+  // ran into it was searched first) and the replay, and the search restarts
+  // at the next payload; else the end.
+  [[nodiscard]] error take_barrier();
+  // A container error held in barrier_ that recovery mode steps over.
+  [[nodiscard]] bool barrier_recoverable() const noexcept;
+  // True when the bytes held are all the stream will give before its end
+  // or before an error that ends it: no container can be loaded any more.
+  [[nodiscard]] bool final_bytes() const noexcept;
+  // True when no byte can join the bytes held: final_bytes(), or a pending
+  // container error that recovery mode steps over (the bytes after it are
+  // another span of the stream).
+  [[nodiscard]] bool bounded() const noexcept;
+  // Frees the replay and its origins (and the front, if it is the replay).
+  void drop_replay() noexcept;
+  // "object of N bytes runs past the end of the stream", or "into a damaged
+  // container" while one that recovery mode steps over is pending.
+  [[nodiscard]] std::string cut_message(std::uint32_t object_size) const;
+  [[nodiscard]] bool lobj_at(std::size_t i) const noexcept;
+  [[nodiscard]] bool plausible() const noexcept;
+  // Recovery mode, the object at the front (whose start error `err`
+  // reports) running past the bytes held, with bounded(): the search runs
+  // from the byte after the front over the bytes held. Returns `err` as
+  // errc::corrupt_object when a plausible header is found (the next frame
+  // starts there); else `err` itself (errc::truncated) with the stream at
+  // its end, or the pending container error (take_barrier()). Reads only
+  // bytes held, so it neither allocates nor throws.
+  [[nodiscard]] error search_after_cut(error err) noexcept;
+  // Recovery mode, take() having copied every byte the stream gives for an
+  // object before its end or a damaged container: those bytes, kept in the
+  // assembly buffer, become the replay and are searched (search_after_cut).
+  // Builds its error first, the only step that can throw.
+  [[nodiscard]] error replay_cut();
+  // Recovery mode: records the origin of the n bytes at the front, which
+  // the object being taken is about to copy, so that a replay of them
+  // knows their containers.
+  void note_origins(std::size_t n);
+  // Moves the front to the next plausible object header (true) or to the
+  // end of the stream (false).
+  [[nodiscard]] result<bool> search();
+  // Decides where the object after the one just taken starts, and whether
+  // that is an anomaly.
+  void decide_gap();
+  [[nodiscard]] error make_error(errc code, std::string message, std::uint64_t file_offset,
+                                 std::uint64_t stream_offset) const;
+  // Grows the assembly buffer to hold `need` bytes, keeping the first
+  // `keep`, for an object of `limit` bytes. Geometric (twice the bytes
+  // kept) for linear copying, but never past `limit`, nor past what the
+  // file can still provide: the bytes kept and held when no container can
+  // come any more; those plus the file bytes the container scan has not
+  // reached while every container so far was stored (a stored payload is
+  // never longer than its container). Once a compressed container was seen
+  // a later payload can be longer than its file bytes, and the bound is
+  // twice the bytes kept (never less than `need`).
+  void grow(std::size_t keep, std::size_t need, std::size_t limit);
+
+  container_reader containers_;
+  std::uint64_t max_object_size_;
+  bool recover_;
+
+  state state_ = state::gap;
+  bool search_ = false;     // the next frame searches for a plausible header first
+  std::size_t gap_skip_ = 0;  // bytes before the next object (its predecessor's pad)
+
+  std::array<std::byte, carry_capacity> carry_{};
+  std::array<origin, carry_capacity> carry_origin_{};
+  std::size_t carry_begin_ = 0;
+  std::size_t carry_end_ = 0;
+  std::span<const std::byte> cur_;
+  std::size_t cur_pos_ = 0;
+  origin cur_origin_;
+  // Recovery mode: the bytes of an object that ran past the end of the
+  // stream or into a damaged container, kept and searched (cur_ points into
+  // it; the carry is empty and no container is loaded while it is the
+  // front). Their origins come from replay_runs_. Dropped when the stream
+  // goes on after the damaged container (take_barrier()).
+  std::unique_ptr<std::byte[]> replay_;
+  std::vector<origin_run> replay_runs_;
+  // Recovery mode: the origins of the bytes the object being taken copied.
+  std::vector<origin_run> object_runs_;
+  bool compressed_seen_ = false;  // a compressed container was loaded
+  bool stream_end_ = false;
+  std::optional<error> barrier_;
+  std::uint64_t stream_pos_ = 0;  // stream offset of the front
+
+  framed_object framed_;
+  std::uint64_t next_index_ = 0;
+  std::size_t taken_ = 0;
+  bool discarding_ = false;
+  bool zero_copy_ = false;
+  std::span<const std::byte> out_;
+  std::unique_ptr<std::byte[]> buf_;
+  std::size_t buf_capacity_ = 0;
+  std::array<std::byte, max_common_header> head_{};
+
+  std::uint64_t search_positions_ = 0;
+};
+
+}  // namespace blfx::detail
+
+#endif

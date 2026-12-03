@@ -11,6 +11,7 @@ std::atomic<bool> recording{false};
 std::atomic<std::size_t> largest{0};
 std::atomic<std::uint64_t> count{0};
 std::atomic<std::int64_t> live{0};
+std::atomic<std::uint64_t> total{0};
 
 std::atomic<int> allocations_before_failure{-1};
 std::atomic<int> failures{0};
@@ -48,6 +49,7 @@ void* allocate(std::size_t n, form f) {
   if (recording.load()) {
     count.fetch_add(1);
     live.fetch_add(1);
+    total.fetch_add(n);
     std::size_t seen = largest.load();
     while (n > seen && !largest.compare_exchange_weak(seen, n)) {
     }
@@ -71,12 +73,13 @@ void reset() noexcept {
   largest.store(0);
   count.store(0);
   live.store(0);
+  total.store(0);
   recording.store(true);
 }
 
 stats snapshot() noexcept {
   recording.store(false);
-  return stats{largest.load(), count.load(), live.load()};
+  return stats{largest.load(), count.load(), live.load(), total.load()};
 }
 
 void fail_after(int n) noexcept { allocations_before_failure.store(n); }

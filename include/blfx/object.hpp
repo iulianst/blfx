@@ -1,0 +1,118 @@
+// Objects read from a BLF file: a non-owning view and an owning copy.
+//
+// An object_view from blfx::reader::next() points into the reader's own
+// buffers. It, and every span taken from it, is valid only until the next
+// call of next(), skip(), peek() or rewind() on that reader, or the reader's
+// move or destruction: any of these may reuse or free the bytes it points
+// at. To keep an object longer, copy it: blfx::object owned{view}.
+//
+// Builds configured with BLFX_DEBUG_VIEWS (blfx/config.hpp; on by default
+// with sanitizers) check every accessor of a view from a reader against the
+// reader's generation and abort with "blfx: stale object_view" on a view
+// used after it was invalidated; they also give every object handed out its
+// own allocation, freed at the next invalidating call, so that a stale span
+// is a use after free a sanitizer reports. The view's layout is the same in
+// every build.
+#ifndef BLFX_OBJECT_HPP
+#define BLFX_OBJECT_HPP
+
+#include <blfx/export.hpp>
+#include <blfx/object_header.hpp>
+
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <vector>
+
+#ifdef _MSC_VER
+// Exported classes have standard-library members (C4251); see error.hpp.
+#pragma warning(push)
+#pragma warning(disable : 4251 4275)
+#endif
+
+namespace blfx {
+
+// What the reader noticed about an object while framing it. Each
+// enumerator is added by the part of blfx that first raises it.
+enum class object_flags : std::uint32_t {
+  none = 0,
+  // The bytes after the object did not match the inner padding its type
+  // number calls for, and the next object was found by the padding tolerance
+  // (docs/format-notes.md §7).
+  padding_anomaly = 1u << 1,
+  // The object starts in a stored container whose declared length differs
+  // from its stored byte count (docs/format-notes.md §4).
+  container_length_mismatch = 1u << 8
+};
+
+constexpr object_flags operator|(object_flags a, object_flags b) noexcept {
+  return static_cast<object_flags>(static_cast<std::uint32_t>(a) | static_cast<std::uint32_t>(b));
+}
+constexpr object_flags operator&(object_flags a, object_flags b) noexcept {
+  return static_cast<object_flags>(static_cast<std::uint32_t>(a) & static_cast<std::uint32_t>(b));
+}
+// True when every bit of `flag` is set in `set` (false for flag none).
+constexpr bool has(object_flags set, object_flags flag) noexcept {
+  return flag != object_flags::none && (set & flag) == flag;
+}
+
+class object;
+namespace detail {
+struct view_access;
+}
+
+class BLFX_API object_view {
+public:
+  // The decoded header: the base header, and the common header of header
+  // versions 1 and 3 (32 bytes) or 2 (40 bytes) when the object is long
+  // enough to hold it (docs/format-notes.md §6).
+  const object_header& header() const noexcept;
+  // The whole object, osz bytes; its padding is not included.
+  std::span<const std::byte> bytes() const noexcept;
+  // The bytes after the decoded header: from +32 or +40, or from +16 when
+  // only the base header was decoded.
+  std::span<const std::byte> body() const noexcept;
+  // The object type number (+12).
+  std::uint32_t type() const noexcept;
+  object_flags anomalies() const noexcept;
+
+private:
+  friend class object;
+  friend struct detail::view_access;
+
+  object_view(const object_header& header, std::span<const std::byte> bytes, std::size_t body_offset,
+              object_flags anomalies, const std::uint64_t* generation, std::uint64_t stamp) noexcept;
+
+  object_header header_;
+  std::span<const std::byte> bytes_;
+  std::size_t body_offset_;
+  object_flags anomalies_;
+  // The debug check's stamp: the reader's generation counter and its value
+  // when the view was made. Null and zero when there is no check (an owned
+  // object's view, or a build without BLFX_DEBUG_VIEWS).
+  const std::uint64_t* generation_;
+  std::uint64_t stamp_;
+};
+
+// An owning copy of an object. Its view() is valid while the object lives
+// and is not assigned to.
+class BLFX_API object {
+public:
+  explicit object(object_view view);  // copies the view's bytes
+
+  object_view view() const noexcept;
+
+private:
+  std::vector<std::byte> bytes_;
+  object_header header_;
+  std::size_t body_offset_;
+  object_flags anomalies_;
+};
+
+}  // namespace blfx
+
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
+
+#endif

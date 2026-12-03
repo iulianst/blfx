@@ -5,12 +5,15 @@
 #include "blf_builder.hpp"
 #include "container_scan.hpp"
 
+#include "result_util.hpp"
+
 #include <gtest/gtest.h>
 
 #include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <span>
 #include <vector>
 
 namespace {
@@ -309,4 +312,39 @@ TEST(Container, HeaderLength160WithoutContainer) {
     ASSERT_TRUE(out.open_error);
     EXPECT_EQ(out.open_error->code, errc::bad_header);
   }
+}
+
+namespace {
+
+// A source that reports `size` bytes and fails every read: only its size is
+// used when the header length is 144.
+class sized_source final : public blfx::byte_source {
+public:
+  explicit sized_source(std::uint64_t size) : size_(size) {}
+  std::uint64_t size() const noexcept override { return size_; }
+  blfx::result<void> read_at(std::uint64_t, std::span<std::byte>) override {
+    return blfx::detail::fail(errc::io_error, "not readable");
+  }
+
+private:
+  std::uint64_t size_;
+};
+
+}  // namespace
+
+// A data end at or beyond 2^63 is refused when the reader is opened: the
+// object stream keeps a container offset below 2^63 with a flag in the top
+// bit, so a custom byte_source that large would set that flag falsely. Just
+// below is accepted.
+TEST(Container, DataEndAt2Pow63Refused) {
+  constexpr std::uint64_t limit = std::uint64_t{1} << 63;
+  for (const std::uint64_t size : {limit, limit + 1, std::numeric_limits<std::uint64_t>::max()}) {
+    SCOPED_TRACE(size);
+    sized_source source(size);
+    auto opened = blfx::detail::container_reader::open(source, 144, size, blfx::reader_options{});
+    ASSERT_FALSE(opened.has_value());
+    EXPECT_EQ(opened.error().code, errc::invalid_argument);
+  }
+  sized_source source(limit);
+  EXPECT_TRUE(blfx::detail::container_reader::open(source, 144, limit - 1, blfx::reader_options{}).has_value());
 }
