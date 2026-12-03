@@ -95,7 +95,9 @@ public:
   // size, or the tail container's offset once a tail is recognised. A header
   // length above 144 is accepted only when a container header starts there
   // (else errc::bad_header); below 144 is errc::bad_header too. A data end
-  // before the header's end or beyond the source is errc::invalid_argument.
+  // before the header's end, beyond the source, or at or beyond 2^63 (the
+  // object stream keeps a flag in a container offset's top bit) is
+  // errc::invalid_argument.
   [[nodiscard]] static result<container_reader> open(byte_source& source, std::uint32_t header_length,
                                                      std::uint64_t data_end, const reader_options& options);
 
@@ -120,6 +122,17 @@ public:
   // container, or to a search hit after the damaged position), not because
   // of the count.
   [[nodiscard]] std::uint64_t positions_examined() const noexcept { return positions_; }
+
+  // True when next() can return no further container: the scan ended, or no
+  // byte of the data region is left after the last container. False does not
+  // promise a good container, only that file bytes remain to be scanned.
+  [[nodiscard]] bool exhausted() const noexcept { return done_ || pos_ >= data_end_; }
+
+  // The file bytes the scan has not reached yet: from where the next
+  // container may start to the data end (0 once exhausted). Every container
+  // still to come lies in them, so a stored payload still to come is never
+  // longer than this; a compressed one can be.
+  [[nodiscard]] std::uint64_t remaining_bytes() const noexcept { return exhausted() ? 0 : data_end_ - pos_; }
 
 private:
   container_reader(byte_source& source, std::uint64_t start, std::uint64_t data_end,

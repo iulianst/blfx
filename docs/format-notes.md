@@ -392,16 +392,185 @@ writer never closed them were kept, and both were read back through the
 documented API, counting the objects it returned and noting where it
 failed.
 
-Objects: to be filled by T4.
+Objects inside the stream:
+
+- **An object's signature changed**: the library stopped reading at that
+  object; it did not look for the next one. blfx refuses the object as
+  corrupt: strict mode ends there, recovery mode searches on (below).
+- **An object size of 0 or 8**: the library crashed. **200000 or
+  0x7fffffff** in a short file: the library reported the size when asked
+  for the next object's header, then failed or crashed when asked for the
+  object, and nothing more could be read. blfx refuses a size below 16, or
+  above its object cap (64 MiB by default), as a corrupt object before
+  anything is sized from it. A size within the cap whose object runs past
+  the end of the stream means a cut file in strict mode; recovery mode
+  searches past it (below).
+- **A size of 52 or 60 on a 56-byte object**: the library returned the
+  object with that size, then could not read the next one. blfx does the
+  same: the object is handed out with the size it declares, and the next
+  frame, 4 bytes early or late, is refused as a corrupt object.
+- **The type changed to 200**: returned as an object of type 200, and
+  reading went on. **The type changed to 10**: reading ended there. blfx
+  hands out a type-10 object inside the stream as an ordinary object (its
+  bytes, not a nested container) and reads on, as it does any type.
+- **Header size 0 or 64, header version 7**: ignored by the library; blfx
+  ignores them too for framing (§6).
+
+In recovery mode blfx goes on after a damaged object: it searches forward,
+one byte at a time from the byte after the damaged object's start, for a
+plausible object header: "LOBJ", header size 16, 32 or 40, header version
+1, 2 or 3, an object size of at least the header size and within the cap,
+and an object that either fits in the bytes the stream still holds or may
+go on in a container still to come (none can while a damaged container is
+pending: the object must then fit in the bytes before it). After a damaged
+container (one that recovery mode skips, §4 and above), the bytes held
+before it are searched first when an object ran into it (below), then
+dropped, and the search starts at the next payload's first byte. Each
+damage is reported once, as an error from the call that met it; the next
+call goes on with the search. Every step moves forward.
+
+An object whose size is within the cap but runs past the end of the stream
+(a wrong size, or a file cut inside that object) is searched in recovery
+mode too, as a container whose size runs past the end is (§4): the bytes
+already read for it are kept, and the search runs over them from the byte
+after the object's start, at once. When it finds an object, the damage is
+reported as a corrupt object and the read goes on there; when it finds
+none, the stream was cut: the read ends with the cut reported (or with the
+container error that ended the stream). Since the end of the stream is then
+known, a later object that cannot fit in the bytes left is searched past at
+its frame, so no byte is read into the object buffer or searched twice. The
+kept bytes stay in the buffer they were read into; nothing new is
+allocated for them. A skip in recovery mode keeps the object's bytes for
+the same reason.
+
+The same holds for an object that runs into a damaged container recovery
+mode skips: the bytes read for it up to that container are kept and
+searched from the byte after its start, and the end of those bytes is a
+boundary (an object found in them must fit in them). When an object is
+found, the wrong size is reported once as a corrupt object at its own
+start, and the read goes on with the complete objects in its bytes; when
+none is found, only the container error is reported, since a good object
+cut by a damaged container cannot be told from a wrong size. The
+container error follows those objects, and the read then goes on at the
+next payload. So the order is: the objects before the wrong size, the
+corrupt object, the objects in its bytes, the container error, the objects
+after the damaged container. The kept bytes are dropped when the read
+moves past the damaged container, so at most one object's kept bytes
+(never more than the object buffer already held) exist at a time, however
+often this happens in a file.
+
+**Limitation: an object size within the cap that is wrong but still lies
+inside the stream.** It frames a wrong object, which is handed out, and the
+next frame is refused (recovery mode then searches on).
+
+**Memory.** An object's buffer grows only as its bytes arrive: geometrically
+(twice the bytes it holds, for linear copying), never past the object's
+size, and never past what the file can still give: the bytes already
+read (after decompression), plus the file bytes not yet scanned while
+every container so far was stored (a stored payload is no longer than its
+container). A compressed container can give more than its file bytes, so
+once one has been seen the bound is twice the bytes received (never less
+than needed); once no container is left, the bytes in memory.
 
 ## 6. Object base header and framing
 
-To be filled by T4, including that the header size and version are not used
-for framing.
+Every object in the stream starts with the 16-byte base header of
+CAN_and_General §3.1.3: signature "LOBJ", header size (2 bytes), header
+version (2 bytes), object size (4 bytes), object type (4 bytes). The object
+size counts the object's own bytes only, never the padding after it (§7).
+
+**Framing.** blfx frames the stream by the object size alone:
+
+1. 16 bytes are needed at the frame position. Fewer than 16 bytes left at
+   the end of the stream are padding when they are all zero, and mean a cut
+   stream otherwise.
+2. The signature must be "LOBJ", else the object is corrupt.
+3. The object size must be at least 16 and at most the object cap, else the
+   object is corrupt.
+
+The header size and header version are not used for framing: an object
+whose header size was patched to 0 or 64, or whose version was patched to
+7, was still read by the library with every other object of the file, and
+the library's writer wrote objects with header size 16, an unexpected
+header version, unknown types and a bad signature verbatim. The object
+type is not used for framing either, except for the padding after the
+object (§7). An object of type 10 inside the stream is an ordinary object.
+An object may start in one container's payload and end in another, its
+header included; it is read whole.
+
+**Common header blocks.** After the base header, header versions 1 and 3
+hold a 16-byte block (header size 32): flags (4 bytes), client index (2
+bytes; for version 3 the size of the object's static part), object version
+(2 bytes) and the timestamp. Header version 2 holds a 24-byte block (header
+size 40): flags (4 bytes), timestamp status (1 byte), a reserved byte,
+object version (2 bytes), the timestamp, and the original timestamp. The
+timestamps are **8 bytes** on disk, where the published documents list 4:
+a timestamp of 0x1122334455 was written as 55 44 33 22 11 00 00 00, and the
+version-2 original timestamp follows at +32. Only type 128 was seen with
+version 3, and it held 12 in the static-size field.
+
+**What blfx decodes.** blfx decodes the common header by the header
+version, when the object is long enough to hold it: versions 1 and 3 when
+the object size is at least 32, version 2 when it is at least 40. Any other
+version, or a shorter object, is decoded as the base header only, and the
+object's body then starts at +16.
+
+Established by: files with objects of each header version written through
+the documented API, read byte by byte; objects written with chosen header
+fields (flags, client index, object version, 40-bit timestamps); the
+library's writer given objects with odd header sizes, versions, types,
+signatures and sizes; and library-written files with header fields patched,
+read back through the documented API.
 
 ## 7. Inner padding by type number
 
-To be filled by T4.
+Inside the stream, some object types are followed by **osz mod 4** zero pad
+bytes (osz is the object size), and every other type by none. Like the
+container pad (§4), this is not "round up to a multiple of 4".
+
+The padded types are 6, 7, 8, 9, 32, 33, 65, 69, 71, 72, 76, 77, 78, 79,
+80, 81, 83, 84, 85, 90, 92, 93, 96, 97 and 102. Every other type, documented
+or not, is unpadded: among them 115, 118 to 123, 124, 128, 130, 131, 132,
+the fixed-size types, and unknown types such as 0, 200 and 300.
+
+What was observed and what is extended: the reader's expectation for the
+fixed-size types (written verbatim, without padding) was checked only for
+types 1 and 86, and is extended from them to every fixed-size type (written
+through the documented API a fixed-size type never has an odd size). Type 82
+(fixed-size in the published layout) was not exercised for padding; it is
+counted as unpadded with the other fixed-size types.
+
+Examples: osz 69, type 71: 1 pad byte; osz 69, type 120: none; osz 55,
+type 8: 3; osz 69, type 90: 1; osz 55, types 124 and 130: none; osz 57,
+type 115: none.
+
+Established by: objects of odd sizes were written through the documented
+API (each variable-length documented type, and fixed-size and unknown
+types written verbatim), and the pad bytes the writer put after each were
+counted; for these types the list rests on what the writer wrote. The
+reader was checked on files composed from such objects: a type-200 object
+followed by 3 pad bytes, a type-71 object without its pad byte and a
+type-120 object with 3 pad bytes each stopped the read, while the files as
+the writer produced them were read whole. For the types without a published
+layout (raw objects of size 45, or the library's own structures with odd
+variable lengths) and for type 115 (size 57), each written object was
+followed by a CAN message, and each file was then rebuilt with the padding
+toggled (pad bytes added where there were none, removed where there were
+some) and read back: the library read the next object only with the
+padding as its writer produced it. Type 90 is the only padded type among
+those without a published layout. A structure-only check of real
+measurement logs agreed: types 65, 71 and 72 padded at every residue,
+types 119 and 120 never.
+
+**What blfx reads.** blfx skips the type's pad after each object and
+expects the next object there; the pad bytes are not checked. When no
+"LOBJ" follows the pad but one starts at another of the four positions
+right after the object (0 to 3 bytes on), and only zero bytes lie before
+it, blfx reads on from there and flags the object whose padding was off
+(padding_anomaly): a writer that padded a type the list says is unpadded,
+or the reverse, is read whole. The four positions may lie in the next
+container. No other position is tried; anything else is a damaged stream
+(§5).
 
 ## 8. Writer behaviour
 

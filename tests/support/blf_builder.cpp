@@ -3,6 +3,7 @@
 
 #include <zlib.h>
 
+#include <algorithm>
 #include <stdexcept>
 
 namespace blfx::test {
@@ -71,6 +72,23 @@ std::uint64_t blf_builder::container(std::span<const std::byte> payload, const c
   return offset;
 }
 
+std::vector<std::uint64_t> blf_builder::split(std::span<const std::byte> stream, const std::vector<std::size_t>& pieces,
+                                              const container_options& options) {
+  std::vector<std::uint64_t> offsets;
+  std::size_t at = 0;
+  for (const std::size_t n : pieces) {
+    if (n > stream.size() - at) {
+      throw std::out_of_range("blf_builder: pieces longer than the stream");
+    }
+    offsets.push_back(container(stream.subspan(at, n), options));
+    at += n;
+  }
+  if (at < stream.size()) {
+    offsets.push_back(container(stream.subspan(at), options));
+  }
+  return offsets;
+}
+
 void blf_builder::raw(std::span<const std::byte> bytes) { bytes_.insert(bytes_.end(), bytes.begin(), bytes.end()); }
 
 void blf_builder::zeros(std::size_t n) { bytes_.insert(bytes_.end(), n, std::byte{0}); }
@@ -78,6 +96,42 @@ void blf_builder::zeros(std::size_t n) { bytes_.insert(bytes_.end(), n, std::byt
 void blf_builder::put_u16(std::uint64_t offset, std::uint16_t v) { put_le(bytes_, offset, v, 2); }
 void blf_builder::put_u32(std::uint64_t offset, std::uint32_t v) { put_le(bytes_, offset, v, 4); }
 void blf_builder::put_u64(std::uint64_t offset, std::uint64_t v) { put_le(bytes_, offset, v, 8); }
+
+std::vector<std::byte> make_object(std::uint32_t type, std::uint32_t size, std::uint32_t seed,
+                                   const object_options& o) {
+  if (size < 16 || o.signature.size() != 4) {
+    throw std::invalid_argument("blf_builder: an object has 16 bytes or more and a four-character signature");
+  }
+  std::vector<std::byte> out;
+  for (const char c : o.signature) {
+    out.push_back(static_cast<std::byte>(c));
+  }
+  append_le(out, o.header_size, 2);
+  append_le(out, o.header_version, 2);
+  append_le(out, o.object_size.value_or(size), 4);
+  append_le(out, type, 4);
+  std::vector<std::byte> common;
+  if (o.header_version == 1 || o.header_version == 2 || o.header_version == 3) {
+    append_le(common, o.flags, 4);
+    append_le(common, o.client_index, 2);
+    append_le(common, o.object_version, 2);
+    append_le(common, o.timestamp, 8);
+    if (o.header_version == 2) {
+      append_le(common, o.original_timestamp, 8);
+    }
+  }
+  const std::size_t room = size - out.size();
+  common.resize(std::min(common.size(), room));
+  out.insert(out.end(), common.begin(), common.end());
+  const auto body = pattern(size - out.size(), seed);
+  out.insert(out.end(), body.begin(), body.end());
+  return out;
+}
+
+void append(std::vector<std::byte>& stream, std::span<const std::byte> object, std::size_t pad, std::byte pad_byte) {
+  stream.insert(stream.end(), object.begin(), object.end());
+  stream.insert(stream.end(), pad, pad_byte);
+}
 
 std::vector<std::byte> zlib_compress(std::span<const std::byte> data, int level) {
   uLongf size = compressBound(static_cast<uLong>(data.size()));

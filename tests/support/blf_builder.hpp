@@ -53,12 +53,43 @@ public:
   void put_u32(std::uint64_t offset, std::uint32_t v);
   void put_u64(std::uint64_t offset, std::uint64_t v);
 
+  // Appends containers holding consecutive pieces of `stream`, the i-th of
+  // pieces[i] bytes; the bytes left after the last piece go in one more
+  // container (none when nothing is left). Returns their offsets.
+  std::vector<std::uint64_t> split(std::span<const std::byte> stream, const std::vector<std::size_t>& pieces,
+                                   const container_options& options = {});
+
   std::uint64_t size() const noexcept { return bytes_.size(); }
   const std::vector<std::byte>& bytes() const noexcept { return bytes_; }
 
 private:
   std::vector<std::byte> bytes_;
 };
+
+// The fields of a synthetic object (blfx::test::make_object).
+struct object_options {
+  std::string signature = "LOBJ";               // +0, four characters
+  std::uint16_t header_size = 32;               // +4
+  std::uint16_t header_version = 1;             // +6
+  std::optional<std::uint32_t> object_size;     // +8 instead of the object's real size
+  std::uint32_t flags = 2;                      // +16 (when the object reaches it)
+  std::uint16_t client_index = 0;               // +20 (versions 1 and 3); +20 low byte is the
+                                                // timestamp status for version 2
+  std::uint16_t object_version = 0;             // +22
+  std::uint64_t timestamp = 0;                  // +24
+  std::uint64_t original_timestamp = 0;         // +32 (version 2 only)
+};
+
+// An object of `size` bytes (at least 16) of type `type`: the base header,
+// then, as far as `size` reaches, the common header of its header version
+// (versions 1 and 3: 32 bytes; 2: 40; any other: none), then bytes of
+// pattern(..., seed), which hold no 0x4C, so no "LOBJ" appears by chance.
+std::vector<std::byte> make_object(std::uint32_t type, std::uint32_t size, std::uint32_t seed = 1,
+                                   const object_options& options = {});
+
+// Appends `object` and then `pad` bytes of `pad_byte` to `stream`.
+void append(std::vector<std::byte>& stream, std::span<const std::byte> object, std::size_t pad = 0,
+            std::byte pad_byte = std::byte{0});
 
 // One zlib stream of `data`, made by zlib's compress2 at `level`.
 std::vector<std::byte> zlib_compress(std::span<const std::byte> data, int level);

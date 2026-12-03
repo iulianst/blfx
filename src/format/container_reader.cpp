@@ -158,6 +158,9 @@ result<container_reader> container_reader::open(byte_source& source, std::uint32
   if (data_end < header_length || data_end > source.size()) {
     return fail(errc::invalid_argument, "the data end lies outside the file");
   }
+  if (data_end >= (std::uint64_t{1} << 63)) {
+    return fail(errc::invalid_argument, "the data end is at or beyond 2^63");
+  }
   if (header_length > min_header_length) {
     // A longer header is accepted only when a container starts at its end;
     // the observed library read garbage after one (docs/format-notes.md §5).
