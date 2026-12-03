@@ -1,0 +1,123 @@
+name: PR title
+
+# PRs are squash-merged, so the PR title becomes the commit subject on main:
+# it must be a Conventional Commit. release-please reads the PR body's
+# commit-override block instead of the squash message, so the body is
+# checked too (step pr-body). `edited` re-checks a title or body changed
+# after the last run.
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+    branches: [main]
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  pr-title:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Linux]
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      - name: Conventional Commit title
+        id: check
+        # The title is untrusted text: it reaches the shell only through
+        # env and is only ever matched, never evaluated or echoed.
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -euo pipefail
+          re='^(feat|fix|perf|refactor|test|build|ci|docs|chore|revert)(\([a-z0-9-]+\))?!?: .+'
+          if [[ "$PR_TITLE" =~ $re ]]; then
+            echo "PR title is a Conventional Commit"
+          else
+            echo "::error::PR title must match: type(scope)!: description, with type one of feat fix perf refactor test build ci docs chore revert, a lower-case scope, and a space after the colon"
+            exit 1
+          fi
+
+      - name: Commit-override block in the PR body
+        id: pr-body
+        # release-please reads only the block between the two override
+        # markers of the merged PR's body (one Conventional subject per
+        # line, optionally a last `Release-As: X.Y.Z` line after a blank
+        # line). Every PR except a marker-free Dependabot or release-please
+        # one must end with exactly one such block, and a marker anywhere
+        # else would make release-please read the wrong text. The body is
+        # untrusted: it reaches the step only through env, is never echoed,
+        # and is only matched line by line.
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import os, re, sys
+
+          BEGIN = "BEGIN_COMMIT_OVERRIDE"
+          END = "END_COMMIT_OVERRIDE"
+          SUBJECT = re.compile(r"(feat|fix|perf|refactor|test|build|ci|docs|chore|revert)(\([a-z0-9-]+\))?!?: .+")
+          FOOTER = re.compile(r"Release-As: [0-9]+\.[0-9]+\.[0-9]+")
+
+          body = os.environ.get("PR_BODY", "")
+          head = os.environ.get("HEAD_REF", "")
+          # release-please ends a block line at \n or \r only; str.splitlines()
+          # would also break at \v, \f, \x1c-\x1e, \x85, U+2028/U+2029.
+          text = body.replace("\r\n", "\n").replace("\r", "\n")
+          lines = text.split("\n")
+
+          def blank(s):
+              return s.strip(" \t") == ""
+
+          errors = []
+          bot = head.startswith("dependabot/") or head.startswith("release-please--")
+          has_marker = BEGIN in text or END in text
+          if bot and not has_marker:
+              print("bot PR without a commit-override block: nothing to check")
+              sys.exit(0)
+
+          b_lines = [i for i, s in enumerate(lines) if s.strip(" \t") == BEGIN]
+          e_lines = [i for i, s in enumerate(lines) if s.strip(" \t") == END]
+          if text.count(BEGIN) != 1 or text.count(END) != 1:
+              errors.append("the body must hold each override marker exactly once, as its one block "
+                            "(a marker named in prose or quoted makes release-please read the wrong text)")
+          elif len(b_lines) != 1 or len(e_lines) != 1:
+              errors.append("each override marker must stand alone on its line")
+          elif b_lines[0] > e_lines[0]:
+              errors.append("the begin marker must come before the end marker")
+          elif not all(blank(s) for s in lines[e_lines[0] + 1:]):
+              errors.append("nothing but whitespace may follow the end marker: the block is the body's end")
+          else:
+              block = lines[b_lines[0] + 1:e_lines[0]]
+              content = [(i, s) for i, s in enumerate(block) if not blank(s)]
+              if not content:
+                  errors.append("the block holds no subject line")
+              else:
+                  last_i, last = content[-1]
+                  subjects = content
+                  if FOOTER.fullmatch(last):
+                      subjects = content[:-1]
+                      if not subjects:
+                          errors.append("a Release-As line needs at least one subject before it")
+                      elif not blank(block[last_i - 1]):
+                          errors.append("the Release-As line must follow a blank line")
+                  for n, (_i, s) in enumerate(subjects, start=1):
+                      if "BEGIN_NESTED_COMMIT" in s or "END_NESTED_COMMIT" in s:
+                          errors.append(f"block line {n} holds a nested-commit marker")
+                      elif not SUBJECT.fullmatch(s):
+                          errors.append(f"block line {n} is not a Conventional Commit subject "
+                                        "(type(scope)!: description), nor a last Release-As: X.Y.Z line")
+              outside = lines[:b_lines[0]] + lines[e_lines[0] + 1:]
+              if any(s.lstrip(" \t").lower().startswith("release-as:") for s in outside):
+                  errors.append("a Release-As line outside the block is ignored by release-please; "
+                                "make it the block's last line")
+          for e in errors:
+              print("::error::" + e)
+          if errors:
+              sys.exit(1)
+          print("commit-override block is well-formed")
+          PY

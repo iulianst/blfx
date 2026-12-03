@@ -1,0 +1,1085 @@
+"""Tests for ci/lint_workflows.py: each rule refuses what it forbids and
+accepts its allowed forms (in-memory YAML fixtures), plus the real
+workflow files and the shape of their jobs."""
+
+import io
+import os
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import lint_workflows as lw  # noqa: E402
+
+REPO = Path(__file__).resolve().parents[2]
+SCRIPT = REPO / "ci" / "lint_workflows.py"
+SHA = "3d3c42e5aac5ba805825da76410c181273ba90b1"
+SAME_REPO = "github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository"
+
+
+def rules(text, name="ci.yml"):
+    return [f.rule for f in lw.lint_text(name, textwrap.dedent(text))]
+
+
+def wf(jobs, head="on:\n  push:\n"):
+    return head + "jobs:\n" + textwrap.indent(textwrap.dedent(jobs), "  ")
+
+
+LINUX_JOB = """\
+j:
+  runs-on: [self-hosted, Linux]
+  steps:
+{steps}
+"""
+
+
+def linux_steps(steps):
+    return wf(LINUX_JOB.format(steps=textwrap.indent(textwrap.dedent(steps), "    ")))
+
+
+# Fixtures written raw (not through wf()/linux_steps(), which would indent
+# or dedent the lines a test is about).
+RAW_HEAD = "on: push\njobs:\n  j:\n    runs-on: [self-hosted, Linux]\n    steps:\n"
+WIN_HEAD = "on: push\njobs:\n  j:\n    runs-on: [self-hosted, Windows]\n    steps:\n"
+
+
+class L0Shape(unittest.TestCase):
+    def test_flow_mapping_steps_refused(self):
+        self.assertIn("L0", rules(linux_steps('- {run: "echo ${{ github.head_ref }}"}\n')))
+        self.assertIn("L0", rules(linux_steps("- {uses: actions/checkout@v4}\n")))
+
+    def test_flow_mapping_job_refused(self):
+        self.assertIn("L0", rules(wf("j: {runs-on: [self-hosted, Linux], steps: []}\n")))
+
+    def test_block_mappings_accepted(self):
+        self.assertNotIn("L0", rules(linux_steps("- run: echo\n- uses: ./x\n")))
+
+    def test_yaml11_line_breaks_refused(self):
+        # libyaml-derived parsers (YamlDotNet, go-yaml) break lines at NEL,
+        # LS and PS, which this linter keeps inside one line: a `run:` key
+        # after one is a real key to them and invisible to L3 here.
+        for ch in ("\x85", "\u2028", "\u2029"):
+            text = linux_steps(f"- name: x{ch}  run: echo ${{{{ github.head_ref }}}}\n")
+            self.assertIn("L0", rules(text), repr(ch))
+
+    def test_explicit_key_refused(self):
+        # `? run` / `: value` is the key `run` to a YAML loader; the reader
+        # here sees no key on either line, so L2/L3/L7/L8 would never run.
+        text = linux_steps("- name: x\n  ? run\n  : echo ${{ github.head_ref }}\n")
+        self.assertIn("L0", rules(text))
+        self.assertIn("L0", rules(linux_steps("- ? uses\n  : actions/checkout@v4\n")))
+
+    def test_escaped_quoted_key_refused(self):
+        # "r\u0075n" is the key `run` once the escape is read.
+        text = linux_steps('- name: x\n  "r\\u0075n": echo ${{ github.head_ref }}\n')
+        self.assertIn("L0", rules(text))
+        self.assertIn("L0", rules(linux_steps('- "u\\x73es": actions/checkout@v4\n')))
+
+
+class L1Triggers(unittest.TestCase):
+    def test_refused(self):
+        self.assertIn("L1", rules("on: pull_request_target\njobs: {}\n"))
+        self.assertIn("L1", rules("on:\n  workflow_run:\n    workflows: [CI]\njobs: {}\n"))
+        self.assertIn("L1", rules("on: [push, issue_comment]\njobs: {}\n"))
+
+    def test_comment_and_neighbours_accepted(self):
+        self.assertEqual(rules("# no pull_request_target here\non:\n  pull_request:\n  push:\njobs: {}\n"), [])
+
+
+class L2Pins(unittest.TestCase):
+    def test_refused(self):
+        for ref in ("actions/checkout@v4", "actions/checkout@main", "actions/checkout@" + SHA[:39],
+                    "docker://alpine:3", "actions/checkout@" + SHA.upper()):
+            with self.subTest(ref=ref):
+                self.assertIn("L2", rules(linux_steps(f"- uses: {ref}\n")))
+
+    def test_accepted(self):
+        self.assertNotIn("L2", rules(linux_steps(f"- uses: ilammy/msvc-dev-cmd@{SHA} # v1\n")))
+        text = wf("call:\n  uses: ./.github/workflows/release-build.yml\n")
+        self.assertNotIn("L2", rules(text))
+
+
+class L3RunExpressions(unittest.TestCase):
+    def refused(self, step_text):
+        self.assertIn("L3", rules(linux_steps(step_text)), step_text)
+
+    def test_key_line(self):
+        self.refused("- run: echo ${{ github.head_ref }}\n")
+
+    def test_block_literal_line_2(self):
+        self.refused("- run: |\n    echo a\n    echo ${{ github.head_ref }}\n")
+
+    def test_after_a_blank_line(self):
+        self.refused("- run: |\n    echo a\n\n    echo ${{ github.head_ref }}\n")
+
+    def test_folded_strip(self):
+        self.refused("- run: >-\n    echo a\n    ${{ matrix.os }}\n")
+
+    def test_indent_indicator(self):
+        self.refused("- run: |2\n      echo ${{ inputs.x }}\n")
+
+    def test_multiline_plain(self):
+        self.refused("- run: echo a\n    ${{ needs.x.outputs.y }}\n")
+
+    def test_multiline_double_quoted(self):
+        self.refused('- run: "echo a\n    ${{ steps.s.outputs.o }}"\n')
+
+    def test_quoted_continuation_not_indented(self):
+        # Inside a quoted scalar YAML loaders do not enforce the indentation
+        # of continuation lines, so an expression on a line at or left of
+        # the key's column is still part of the script. Written raw:
+        # wf()/linux_steps() would indent the column-0 line.
+        for step in ('      - run: "echo\n${{ github.head_ref }}"\n',
+                     "      - run: 'echo\n${{ github.head_ref }}'\n",
+                     '      - run: "echo\n        \t${{ github.head_ref }}"\n',
+                     '      - run: &a "echo\n${{ github.head_ref }}"\n'):
+            self.assertIn("L3", [f.rule for f in lw.lint_text("ci.yml", RAW_HEAD + step)], step)
+
+    def test_one_line_quoted_accepted(self):
+        self.assertNotIn("L3", rules(linux_steps("- run: \"echo 'a # b'\"  # c\n- run: 'it''s'\n")))
+
+    def test_quoted_key(self):
+        self.refused('- "run": echo ${{ github.head_ref }}\n')
+        self.refused("- name: x\n  'run': |\n    echo ${{ github.head_ref }}\n")
+
+    def test_escaped_dollar(self):
+        self.refused('- run: "echo \\x24{{ github.head_ref }}"\n')
+        self.refused('- run: "echo \\u0024{{ github.head_ref }}"\n')
+        self.refused('- run: "echo \\U00000024{{ github.head_ref }}"\n')
+
+    def test_escaped_brace(self):
+        # `$\x7B{ ... }}` is `${{ ... }}` once YAML has decoded the escape.
+        self.refused('- run: "echo $\\x7B{ github.head_ref }}"\n')
+        self.refused('- run: "echo $\\x7b{ github.head_ref }}"\n')
+        self.refused('- run: "echo $\\u007B{ github.head_ref }}"\n')
+        self.refused('- run: "echo $\\U0000007b{ github.head_ref }}"\n')
+
+    def test_escaped_line_break_in_double_quoted(self):
+        # A backslash at a line end in a double-quoted scalar joins the next
+        # line with no space: `$` + `{{ ... }}` becomes `${{ ... }}`.
+        self.refused('- run: "echo $\\\n    {{ github.head_ref }}"\n')
+        self.refused('- run: &a "echo $\\\n    {{ github.head_ref }}"\n')
+
+    def test_shell_line_continuation_accepted(self):
+        self.assertNotIn("L3", rules(linux_steps("- run: |\n    cmake -S . \\\n      -B build\n")))
+        self.assertNotIn("L3", rules(linux_steps("- run: cmake -S . \\\n    -B build\n")))
+
+    def test_alias(self):
+        self.refused("- run: *payload\n")
+        self.refused("- name: x\n  'run': *payload\n")
+
+    def test_crlf_file(self):
+        text = linux_steps("- run: |\n    echo a\n    echo ${{ github.head_ref }}\n").replace("\n", "\r\n")
+        self.assertIn("L3", [f.rule for f in lw.lint_text("ci.yml", text)])
+
+    def test_non_yaml_line_break_characters(self):
+        # YAML breaks lines only at LF and CR; a form feed, vertical tab,
+        # file/group/record separator, NEL, LS or PS stays inside the run
+        # value, so the expression after it is still in the script.
+        for ch in ("\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"):
+            self.refused(f"- run: echo a{ch}${{{{ github.head_ref }}}}\n")
+
+    def line_layer(self, text):
+        with mock.patch.object(lw, "lint_parsed", lambda *a: []):
+            return [f.rule for f in lw.lint_text("ci.yml", text)]
+
+    def test_expression_in_a_step_shell(self):
+        # GitHub expands `${{ }}` in `shell:` too, and the shell string is
+        # the command line the script runs under (line layer alone here).
+        for step in ('- run: echo\n  shell: bash -c "${{ github.head_ref }} {0}"\n',
+                     "- run: echo\n  shell: ${{ matrix.shell }}\n",
+                     "- run: echo\n  shell: >-\n    bash -e\n    ${{ inputs.x }} {0}\n",
+                     '- run: echo\n  shell: "bash \\x24{{ github.head_ref }} {0}"\n'):
+            with self.subTest(step=step):
+                self.assertIn("L3", self.line_layer(linux_steps(step)))
+        text = "on: push\ndefaults:\n  run:\n    shell: ${{ inputs.s }}\njobs: {}\n"
+        self.assertIn("L3", self.line_layer(text))
+
+    def test_plain_shells_accepted(self):
+        self.assertNotIn("L3", self.line_layer(linux_steps("- run: echo\n  shell: bash -e {0}\n")))
+
+    def test_env_and_defaults_accepted(self):
+        text = "on: push\ndefaults:\n  run:\n    shell: bash\n" + "jobs:\n" + textwrap.indent(
+            LINUX_JOB.format(steps=textwrap.indent(
+                "- env:\n    X: ${{ github.head_ref }}\n  run: echo \"$X\"\n- run: echo b\n", "    ")), "  ")
+        self.assertEqual(rules(text), [])
+
+
+class L4Runners(unittest.TestCase):
+    def job(self, runs_on, extra=""):
+        return wf(f"j:\n  runs-on: {runs_on}\n{extra}  steps:\n    - run: echo\n      shell: bash\n"
+                  "      if: runner.os == 'Linux'\n")
+
+    def test_refused_in_ci(self):
+        for r in ("self-hosted", "[self-hosted, release]", "[self-hosted, release, release-linux]",
+                  "[self-hosted, macOS]", '[self-hosted, "${{ matrix.os }}"]', "${{ fromJSON(x) }}",
+                  '[self-hosted, Linux, "${{ matrix.extra }}"]'):
+            with self.subTest(runs_on=r):
+                self.assertIn("L4", rules(self.job(r)))
+
+    def test_matrix_os_refused_even_beside_a_literal_label(self):
+        # blfx has no matrix.os: an expression in runs-on is refused even when
+        # a literal OS label stands beside it and the matrix looks harmless.
+        bad = self.job('[self-hosted, Windows, "${{ matrix.os }}"]',
+                       "  strategy:\n    matrix:\n      os: [Linux, Windows]\n")
+        self.assertIn("L4", rules(bad))
+
+    def test_literal_os_labels_accepted(self):
+        for r in ("[self-hosted, Linux]", "[self-hosted, Windows]"):
+            with self.subTest(runs_on=r):
+                self.assertNotIn("L4", rules(self.job(r)))
+
+    def test_release_files_exempt(self):
+        text = self.job("[self-hosted, release, release-linux]")
+        self.assertNotIn("L4", rules(text, "release.yml"))
+        self.assertNotIn("L4", rules(text, "release-build.yml"))
+        self.assertIn("L4", rules(text, "ci.yml"))
+
+    def test_label_json_inputs(self):
+        call = ("package:\n  uses: ./.github/workflows/release-build.yml\n  with:\n"
+                "    linux_labels: '{linux}'\n    windows_labels: '[\"self-hosted\", \"Windows\"]'\n")
+        bad = wf(call.replace("{linux}", '["self-hosted", "release"]'))
+        self.assertIn("L4", rules(bad))
+        good = wf(call.replace("{linux}", '["self-hosted", "Linux"]'))
+        self.assertNotIn("L4", rules(good))
+
+
+class L5Vcpkg(unittest.TestCase):
+    STEP = "- run: python3 -I ci/ensure_vcpkg.py --manifest vcpkg.json\n"
+
+    def test_refused_in_release_files(self):
+        self.assertIn("L5", rules(linux_steps(self.STEP), "release-build.yml"))
+        self.assertIn("L5", rules(linux_steps(self.STEP), "release.yml"))
+
+    def test_refused_in_a_job_calling_release_build(self):
+        text = wf("package:\n  uses: ./.github/workflows/release-build.yml\n  with:\n"
+                  "    mode: ci\n    note: run ci/ensure_vcpkg.py first\n")
+        self.assertIn("L5", rules(text))
+
+    def test_accepted_in_build_job(self):
+        text = wf("build-linux:\n  runs-on: [self-hosted, Linux]\n  steps:\n    " + self.STEP)
+        self.assertNotIn("L5", rules(text))
+
+
+class L6SecretsInherit(unittest.TestCase):
+    def test_refused(self):
+        text = wf("call:\n  uses: ./.github/workflows/release-build.yml\n  secrets: inherit\n")
+        self.assertIn("L6", rules(text, "release-dry-run.yml"))
+
+    def test_named_secret_accepted(self):
+        text = wf("call:\n  uses: ./.github/workflows/x.yml\n  secrets:\n    A: ${{ secrets.A }}\n")
+        self.assertNotIn("L6", rules(text, "release.yml"))
+
+
+class L7Checkout(unittest.TestCase):
+    def test_missing_and_true_refused(self):
+        self.assertIn("L7", rules(linux_steps(f"- uses: actions/checkout@{SHA}\n")))
+        self.assertIn("L7", rules(linux_steps(f"- uses: actions/checkout@{SHA}\n  with:\n    persist-credentials: true\n")))
+        self.assertIn("L7", rules(linux_steps(f"- uses: actions/checkout@{SHA}\n  with:\n    submodules: false\n")))
+
+    def test_other_letter_case_refused(self):
+        self.assertIn("L7", rules(linux_steps(f"- uses: Actions/Checkout@{SHA}\n")))
+
+    def test_false_accepted(self):
+        self.assertNotIn("L7", rules(linux_steps(f"- uses: actions/checkout@{SHA} # v7\n  with:\n    persist-credentials: false\n")))
+
+
+class L8Shells(unittest.TestCase):
+    WIN = "j:\n  runs-on: [self-hosted, Windows]\n  steps:\n"
+    LABELS = "j:\n  runs-on: ${{ fromJSON(inputs.windows_labels) }}\n  steps:\n"
+
+    def job(self, head, steps):
+        return wf(head + textwrap.indent(textwrap.dedent(steps), "    "))
+
+    def l8(self, text):
+        return [r for r in rules(text) if r == "L8"]
+
+    def test_bash_needs_linux_if(self):
+        for head in (self.WIN, self.LABELS):
+            with self.subTest(head=head):
+                self.assertTrue(self.l8(self.job(head, "- run: echo\n  shell: bash\n")))
+                self.assertTrue(self.l8(self.job(head, "- run: echo\n  shell: bash\n  if: runner.os == 'Linux' || true\n")))
+                self.assertTrue(self.l8(self.job(head, "- run: echo\n  shell: bash\n  if: always() && runner.os == 'Linux'\n")))
+                self.assertTrue(self.l8(self.job(
+                    head, "- run: echo\n  shell: bash\n  if: ${{ runner.os == 'Linux' && a }} b ${{ c }}\n")))
+                self.assertTrue(self.l8(self.job(head, "- run: echo\n  shell: bash\n  if: runner.os == 'Windows'\n")))
+
+    def test_pwsh_needs_windows_if_outside_a_windows_only_job(self):
+        self.assertTrue(self.l8(self.job(self.LABELS, "- run: echo\n  shell: pwsh\n")))
+        self.assertTrue(self.l8(self.job(self.LABELS, "- run: echo\n  shell: pwsh\n  if: runner.os == 'Linux'\n")))
+
+    def test_other_shell_refused(self):
+        self.assertTrue(self.l8(self.job(self.WIN, "- run: echo\n  shell: python\n  if: runner.os == 'Linux'\n")))
+
+    def test_accepted_forms(self):
+        self.assertEqual(self.l8(self.job(
+            self.LABELS, "- run: echo\n  shell: bash\n  if: ${{ runner.os == 'Linux' && always() }}\n")), [])
+        self.assertEqual(self.l8(self.job(
+            self.LABELS, "- run: echo\n  shell: bash\n  if: runner.os == 'Linux'\n"
+            "- run: echo\n  shell: pwsh\n  if: runner.os == 'Windows'\n"
+            "- uses: actions/upload-artifact@" + SHA + "\n")), [])
+
+    def test_missing_shell_refused_in_windows_capable_jobs(self):
+        step = "  steps:\n    - run: echo\n"
+        self.assertTrue(self.l8(wf("j:\n  runs-on: [self-hosted, Windows]\n" + step)))
+        self.assertTrue(self.l8(wf("j:\n  runs-on: ${{ fromJSON(inputs.linux_labels) }}\n" + step)))
+        self.assertTrue(self.l8(wf('j:\n  runs-on: [self-hosted, "${{ matrix.os }}"]\n'
+                                   "  strategy:\n    matrix:\n      os: [Linux]\n" + step)))
+
+    def test_windows_only_literal_takes_pwsh_without_if(self):
+        self.assertEqual(self.l8(wf("j:\n  runs-on: [self-hosted, Windows]\n  steps:\n"
+                                    "    - run: echo\n      shell: pwsh\n")), [])
+
+    def test_linux_only_literal_job_needs_no_shell(self):
+        self.assertEqual(self.l8(wf("j:\n  runs-on: [self-hosted, Linux]\n  steps:\n    - run: echo\n")), [])
+
+    def test_implies_os(self):
+        self.assertTrue(lw.implies_os("runner.os == 'Linux'", "Linux"))
+        self.assertTrue(lw.implies_os("${{ runner.os == 'Linux' && failure() }}", "Linux"))
+        self.assertFalse(lw.implies_os("runner.os == 'Linux' || true", "Linux"))
+        self.assertFalse(lw.implies_os("failure() && runner.os == 'Linux'", "Linux"))
+        self.assertFalse(lw.implies_os("${{ runner.os == 'Linux' && a }} b ${{ c }}", "Linux"))
+        self.assertFalse(lw.implies_os(None, "Linux"))
+
+
+class L9OracleAndRealLogNames(unittest.TestCase):
+    NAMES = ("BLFX_ORACLE_TESTS", "BLFX_ORACLE_LIBRARY", "BLFX_REALFILE_TESTS", "BLFX_REALFILE_DIR")
+
+    def test_each_name_in_each_place_refused(self):
+        for name in self.NAMES:
+            places = {
+                "env": linux_steps(f"- env:\n    X: {name}\n  run: echo\n"),
+                "run": linux_steps(f"- run: |\n    echo a\n    cmake -D{name}=ON .\n"),
+                "with": linux_steps(f"- uses: ./x\n  with:\n    args: -D{name}=OFF\n"),
+                "comment": "# " + name + " never runs in CI\n" + linux_steps("- run: echo\n"),
+                "lower case": linux_steps(f"- run: echo {name.lower()}\n"),
+            }
+            for where, text in places.items():
+                with self.subTest(name=name, where=where):
+                    self.assertIn("L9", rules(text))
+
+    def test_prefix_alone_accepted(self):
+        self.assertNotIn("L9", rules(linux_steps("- run: echo BLFX_ORACLE BLFX_REALFILE\n")))
+
+
+class L10Fetching(unittest.TestCase):
+    def test_refused(self):
+        for cmd in ("curl -O x", "wget x", "Invoke-WebRequest x", "iwr x", "irm x", "Start-BitsTransfer x",
+                    "git clone x", "git -c a=b clone x", "CURL.EXE -s x", "echo a && curl -s x"):
+            with self.subTest(cmd=cmd):
+                self.assertIn("L10", rules(linux_steps(f"- run: |\n    echo a\n    {cmd}\n")))
+
+    def test_accepted(self):
+        for text in (linux_steps("- run: echo curlew xcurl iwrx clones gitclone\n"),
+                     linux_steps("- env:\n    TOOL: curl\n  run: echo\n"),
+                     "# curl is never used here\n" + linux_steps("- run: echo\n")):
+            with self.subTest(text=text):
+                self.assertNotIn("L10", rules(text))
+
+
+IN_CI = os.environ.get("GITHUB_ACTIONS") == "true"
+NO_YAML = "PyYAML is not importable in this Python; the parsed layer runs in CI"
+# ci-ok's one check step, fed the needed jobs' results only through env.
+CI_OK_CHECK_STEP = ("      - id: check\n        env:\n          RESULTS: ${{ toJSON(needs) }}\n"
+                    "        run: echo\n")
+
+
+class L12Needs(unittest.TestCase):
+    """ci-ok needs every job of its file except build-x86 (plan C7: allowed
+    to fail, never in ci-ok's needs)."""
+
+    @staticmethod
+    def text(needs, extra=()):
+        jobs = ""
+        for j in ["a", *extra]:
+            jobs += f"  {j}:\n    runs-on: [self-hosted, Linux]\n    steps:\n      - run: echo\n"
+        jobs += ("  ci-ok:\n    needs: [" + ", ".join(needs) + "]\n    if: always()\n"
+                 "    runs-on: [self-hosted, Linux]\n    steps:\n" + CI_OK_CHECK_STEP)
+        return "on: push\njobs:\n" + jobs
+
+    def l12(self, text):
+        with mock.patch.object(lw, "lint_parsed", lambda *a: []):
+            return [f for f in lw.lint_text("ci.yml", text) if f.rule == "L12"]
+
+    def test_missing_job_refused(self):
+        self.assertTrue(self.l12(self.text(["a"], extra=["b"])))
+        self.assertTrue(self.l12(self.text(["a"], extra=["fuzz", "build-x86"])))
+
+    def test_exempt_job_in_needs_refused(self):
+        self.assertTrue(self.l12(self.text(["a", "build-x86"], extra=["build-x86"])))
+
+    def test_scalar_and_list_forms(self):
+        self.assertEqual(self.l12(self.text(["a"])), [])
+        self.assertEqual(self.l12(self.text(["a"]).replace("needs: [a]", "needs: a")), [])
+        self.assertEqual(self.l12(self.text(["a"]).replace("needs: [a]", "needs:\n      - a")), [])
+        self.assertTrue(self.l12(self.text(["a"]).replace("    needs: [a]\n", "")))
+
+    def test_exempt_job_left_out_accepted(self):
+        self.assertEqual(self.l12(self.text(["a", "b"], extra=["b", "build-x86"])), [])
+
+    def test_no_ci_ok_job(self):
+        self.assertEqual(self.l12(linux_steps("- run: echo\n")), [])
+
+    # job ids compare case-folded on both sides
+    def test_needs_compared_case_folded(self):
+        self.assertEqual(self.l12(self.text(["a", "Build-Linux"], extra=["build-linux"])), [])
+        self.assertEqual(self.l12(self.text(["a", "build-linux"], extra=["Build-Linux"])), [])
+        self.assertEqual(self.l12(self.text(["a"], extra=["Build-X86"])), [])
+        self.assertTrue(self.l12(self.text(["a", "BUILD-x86"], extra=["build-x86"])))
+
+    # continue-on-error on ci-ok, a job it needs, or their steps
+    COE = {
+        "needed job": ("  a:\n", "  a:\n    continue-on-error: true\n"),
+        "needed job, false": ("  a:\n", "  a:\n    continue-on-error: false\n"),
+        "needed job, expression": ("  a:\n", "  a:\n    continue-on-error: ${{ matrix.x }}\n"),
+        "step of a needed job": ("  a:\n    runs-on: [self-hosted, Linux]\n    steps:\n      - run: echo\n",
+                                 "  a:\n    runs-on: [self-hosted, Linux]\n    steps:\n      - run: echo\n"
+                                 "        continue-on-error: true\n"),
+        "ci-ok itself": ("  ci-ok:\n", "  ci-ok:\n    continue-on-error: true\n"),
+        "step of ci-ok": ("      - id: check\n", "      - id: check\n        Continue-On-Error: true\n"),
+    }
+
+    def coe(self, label, base):
+        old, new = self.COE[label]
+        self.assertEqual(base.count(old), 1, label)
+        return base.replace(old, new)
+
+    def test_continue_on_error_refused(self):
+        base = self.text(["a"])
+        for label in self.COE:
+            with self.subTest(case=label):
+                found = self.l12(self.coe(label, base))
+                self.assertTrue(any("continue-on-error" in f.text for f in found), [str(f) for f in found])
+
+    def test_continue_on_error_through_folded_needs(self):
+        text = self.text(["a", "Build-Linux"], extra=["build-linux"])
+        text = text.replace("  build-linux:\n", "  build-linux:\n    continue-on-error: true\n")
+        found = self.l12(text)
+        self.assertTrue(any("job 'build-linux' sets continue-on-error" in f.text for f in found),
+                        [str(f) for f in found])
+
+    def test_continue_on_error_on_the_exempt_job_accepted(self):
+        text = self.text(["a"], extra=["build-x86"])
+        text = text.replace("  build-x86:\n", "  build-x86:\n    continue-on-error: true\n")
+        self.assertEqual(self.l12(text), [])
+
+
+def ci_ok_case(label):
+    """L12 fixtures for the identity, file and condition of the ci-ok job:
+    (workflow file name, text, message fragment the finding must carry)."""
+    base = L12Needs.text(["a"])
+    ci_ok = "  ci-ok:\n    needs: [a]\n    if: always()\n"
+    spoof = "  spoof:\n    name: ci-ok\n    runs-on: [self-hosted, Linux]\n    steps:\n      - run: echo\n"
+
+    def job(new):
+        assert base.count(ci_ok) == 1
+        return base.replace(ci_ok, new)
+
+    cases = {
+        # another job reported as ci-ok beside the real one
+        "spoof job": ("ci.yml", base.replace("  ci-ok:\n", spoof + "  ci-ok:\n").replace(
+            "needs: [a]", "needs: [a, spoof]"), "one of 2 jobs reported as ci-ok"),
+        "spoof job, quoted upper-case name": ("ci.yml", base.replace("  ci-ok:\n", spoof.replace(
+            "name: ci-ok", "Name: ' CI-OK '") + "  ci-ok:\n").replace("needs: [a]", "needs: [a, spoof]"),
+            "one of 2 jobs reported as ci-ok"),
+        "spoof job, expression name": ("ci.yml", base.replace("  ci-ok:\n", spoof.replace(
+            "name: ci-ok", "name: ci-${{ 'ok' }}") + "  ci-ok:\n").replace("needs: [a]", "needs: [a, spoof]"),
+            "one of 2 jobs reported as ci-ok"),
+        "renamed ci-ok": ("ci.yml", job(ci_ok + "    name: all green\n"), "no name: other than ci-ok"),
+        "ci-ok renamed by an expression": ("ci.yml", job(ci_ok + "    name: ${{ 'ci-ok' }}\n"),
+                                           "no name: other than ci-ok"),
+        "ci-ok in pr-title.yml": ("pr-title.yml", base, "only ci.yml may hold"),
+        "job named ci-ok in pr-title.yml": ("pr-title.yml", L12Needs.text(["a"]).replace(
+            "  ci-ok:\n", spoof + "  ci-ok:\n").replace("  ci-ok:\n    needs", "  other:\n    needs"),
+            "only ci.yml may hold"),
+        "ci-ok in ci.yaml": ("ci.yaml", base, "only ci.yml may hold"),
+        "missing always()": ("ci.yml", job("  ci-ok:\n    needs: [a]\n"), "if: must be always()"),
+        "success()": ("ci.yml", job("  ci-ok:\n    needs: [a]\n    if: success()\n"), "if: must be always()"),
+        "always() && a ref test": ("ci.yml", job("  ci-ok:\n    needs: [a]\n"
+                                                 "    if: always() && github.ref == 'refs/heads/main'\n"),
+                                   "if: must be always()"),
+        "always() && !cancelled()": ("ci.yml", job("  ci-ok:\n    needs: [a]\n    if: always() && !cancelled()\n"),
+                                     "if: must be always()"),
+        "guard without its parentheses": ("ci.yml", job(f"  ci-ok:\n    needs: [a]\n    if: always() && {SAME_REPO}\n"),
+                                          "if: must be always()"),
+        "two if keys": ("ci.yml", job("  ci-ok:\n    needs: [a]\n    if: always()\n    If: always()\n"),
+                        "if: must be always()"),
+    }
+    # ci-ok's steps: no step if:, one check step fed RESULTS from its own env.
+    chk = "      - id: check\n"
+    step_env = "        env:\n          RESULTS: ${{ toJSON(needs) }}\n"
+    results = "RESULTS: ${{ toJSON(needs) }}"
+
+    def edit(old, new, text=None):
+        text = base if text is None else text
+        assert text.count(old) == 1, old
+        return text.replace(old, new)
+
+    has_if = "has an if:"
+    one_check = "exactly one step of ci-ok must have id: check"
+    holds = "the check step's env must hold RESULTS"
+    cases.update({
+        "if: false on the check step": ("ci.yml", edit(chk, chk + "        if: false\n"), has_if),
+        "If: on the check step": ("ci.yml", edit(chk, chk + "        If: ${{ false }}\n"), has_if),
+        "empty if: on the check step": ("ci.yml", edit(chk, "      - if:\n        id: check\n"), has_if),
+        "if: on another ci-ok step": ("ci.yml", base + "      - run: echo\n        if: always()\n", has_if),
+        "RESULTS as a JSON literal": ("ci.yml", edit(results, "RESULTS: '{\"a\": {\"result\": \"success\"}}'"),
+                                      holds),
+        "RESULTS of one job": ("ci.yml", edit(results, "RESULTS: ${{ toJSON(needs.a) }}"), holds),
+        "check step without env": ("ci.yml", edit(step_env, ""), holds),
+        "RESULTS moved to job env": ("ci.yml", edit(ci_ok, ci_ok + "    env:\n      " + results + "\n",
+                                                    edit(step_env, "")), "job 'ci-ok' env defines RESULTS"),
+        "results also in job env": ("ci.yml", edit(ci_ok, ci_ok + "    env:\n      results: x\n"),
+                                    "job 'ci-ok' env defines RESULTS"),
+        "job env as an expression": ("ci.yml", edit(ci_ok, ci_ok + "    env: ${{ fromJSON(inputs.e) }}\n"),
+                                     "job 'ci-ok' env is not a mapping"),
+        "RESULTS at workflow env": ("ci.yml", edit("on: push\n", "on: push\nenv:\n  Results: x\n"),
+                                    "the workflow env defines RESULTS"),
+        "two id: check steps": ("ci.yml", base + "      - id: check\n        run: echo\n", one_check),
+        "no check step": ("ci.yml", edit(chk, "      - id: verify\n"), one_check),
+    })
+    # The other required check, pr-title.yml's job.
+    pr = pr_title_text()
+    pr_if = f"    if: {SAME_REPO}\n"
+    pr_step = "      - id: check\n"
+    pr_if_only = "the pr-title job's if: may only be the same-repository guard"
+    cases.update({
+        "pr-title: if: always()": ("pr-title.yml", edit(pr_if, "    if: always()\n", pr), pr_if_only),
+        "pr-title: guard and more": ("pr-title.yml", edit(pr_if, f"    if: ({SAME_REPO}) && github.actor != 'x'\n",
+                                                          pr), pr_if_only),
+        "pr-title: if: false": ("pr-title.yml", edit(pr_if, "    if: false\n", pr), pr_if_only),
+        "pr-title: job continue-on-error": ("pr-title.yml", edit(pr_if, pr_if + "    continue-on-error: false\n",
+                                                                 pr), "sets continue-on-error"),
+        "pr-title: step continue-on-error": ("pr-title.yml", edit(pr_step, pr_step + "        continue-on-error: true\n",
+                                                                  pr), "sets continue-on-error"),
+        "pr-title: step if": ("pr-title.yml", edit(pr_step, pr_step + "        if: false\n", pr), has_if),
+        "pr-title: step If": ("pr-title.yml", edit("      - id: pr-body\n",
+                                                   "      - id: pr-body\n        If: ${{ always() }}\n", pr), has_if),
+        "pr-title.yaml: step if": ("pr-title.yaml", edit(pr_step, pr_step + "        if: false\n", pr), has_if),
+        "pr-title: renamed job, step if": ("pr-title.yml", edit("  pr-title:\n", "  title:\n",
+                                                                edit(pr_step, pr_step + "        if: false\n", pr)),
+                                           has_if),
+        "pr-title: two if keys": ("pr-title.yml", edit(pr_if, pr_if + pr_if.replace("if:", "If:"), pr), pr_if_only),
+    })
+    return cases[label]
+
+
+def pr_title_text():
+    """pr-title.yml's job in the shape of the real file: the same-repository
+    guard, two steps, no step if:."""
+    return ("on: pull_request\njobs:\n  pr-title:\n"
+            f"    if: {SAME_REPO}\n"
+            "    runs-on: [self-hosted, Linux]\n    steps:\n"
+            "      - id: check\n        run: echo\n"
+            "      - id: pr-body\n        run: echo\n")
+
+
+CI_OK_REFUSED = ("spoof job", "spoof job, quoted upper-case name", "spoof job, expression name", "renamed ci-ok",
+                 "ci-ok renamed by an expression", "ci-ok in pr-title.yml", "job named ci-ok in pr-title.yml",
+                 "ci-ok in ci.yaml", "missing always()", "success()", "always() && a ref test",
+                 "always() && !cancelled()", "guard without its parentheses",
+                 "if: false on the check step", "If: on the check step", "empty if: on the check step",
+                 "if: on another ci-ok step", "RESULTS as a JSON literal", "RESULTS of one job",
+                 "check step without env", "RESULTS moved to job env", "results also in job env",
+                 "job env as an expression", "RESULTS at workflow env", "two id: check steps", "no check step",
+                 "pr-title: if: always()", "pr-title: guard and more", "pr-title: if: false",
+                 "pr-title: job continue-on-error", "pr-title: step continue-on-error", "pr-title: step if",
+                 "pr-title: step If", "pr-title.yaml: step if", "pr-title: renamed job, step if")
+# Refused by the line layer only through its folded-key view; the parsed
+# layer refuses the duplicate key itself (L11).
+CI_OK_LINE_ONLY = ("two if keys", "pr-title: two if keys")
+
+
+def ci_ok_accepted():
+    base = L12Needs.text(["a"])
+    ci_ok = "    if: always()\n"
+    return {
+        "always()": base,
+        "inside ${{ }}": base.replace(ci_ok, "    if: ${{ always() }}\n"),
+        "with the guard": base.replace(ci_ok, f"    if: always() && ({SAME_REPO})\n"),
+        "with the guard, spaced": base.replace(
+            ci_ok, "    if: ${{   always()  &&  (" + SAME_REPO.replace(" || ", "\n      ||  ") + ") }}\n"),
+        "named ci-ok": base.replace(ci_ok, ci_ok + "    name: CI-OK\n"),
+        "a job named by an expression": base.replace(
+            "  a:\n", "  a:\n    name: build (${{ matrix.os }})\n"),
+        "no ci-ok in pr-title.yml": linux_steps("- run: echo\n"),
+        "RESULTS spaced": base.replace("RESULTS: ${{ toJSON(needs) }}", "RESULTS: ${{   toJSON(needs)  }}"),
+        "other env beside RESULTS": base.replace(
+            "    if: always()\n", "    if: always()\n    env:\n      X: y\n").replace(
+            "          RESULTS:", "          Y: z\n          RESULTS:"),
+        "step if: on a needed job": base.replace(
+            "  a:\n    runs-on: [self-hosted, Linux]\n    steps:\n      - run: echo\n",
+            "  a:\n    runs-on: [self-hosted, Linux]\n    steps:\n      - run: echo\n        if: false\n"),
+        "pr-title job": pr_title_text(),
+        "pr-title job, guard inside ${{ }}": pr_title_text().replace(
+            f"    if: {SAME_REPO}\n", f"    if: ${{{{ {SAME_REPO} }}}}\n"),
+        "pr-title job without if:": pr_title_text().replace(f"    if: {SAME_REPO}\n", ""),
+    }
+
+
+class L12CiOkJob(unittest.TestCase):
+    """Which job answers the required check, where it may live, and its if:
+    (a renamed, duplicated or conditional ci-ok can leave the check passing
+    after a failure)."""
+
+    def l12(self, name, text):
+        with mock.patch.object(lw, "lint_parsed", lambda *a: []):
+            return [f for f in lw.lint_text(name, text) if f.rule == "L12"]
+
+    def test_refused(self):
+        for label in CI_OK_REFUSED + CI_OK_LINE_ONLY:
+            name, text, fragment = ci_ok_case(label)
+            with self.subTest(case=label):
+                found = self.l12(name, text)
+                self.assertTrue(any(fragment in f.text for f in found), [str(f) for f in found])
+
+    def test_accepted(self):
+        for label, text in ci_ok_accepted().items():
+            name = "pr-title.yml" if "pr-title" in label else "ci.yml"
+            with self.subTest(case=label):
+                self.assertEqual([str(f) for f in self.l12(name, text)], [])
+
+    def test_may_be_ci_ok(self):
+        for n in ("ci-ok", " CI-OK ", "${{ x }}", "ci-${{ x }}", "${{ x }}-ok", "c${{ x }}", "${{ x "):
+            with self.subTest(name=n):
+                self.assertTrue(lw._may_be_ci_ok(n))
+        for n in ("ci-ok2", "build (${{ matrix.os }})", "ci ok", "x${{ y }}"):
+            with self.subTest(name=n):
+                self.assertFalse(lw._may_be_ci_ok(n))
+
+
+class ParsedLayerAvailable(unittest.TestCase):
+    def test_pyyaml_present_in_ci(self):
+        # In CI the parsed layer must run, not be skipped.
+        if not IN_CI:
+            self.skipTest("only checked under GITHUB_ACTIONS=true")
+        self.assertIsNotNone(lw._yaml)
+
+
+class ParsedLayerWithoutYaml(unittest.TestCase):
+    """The import fallback, simulated."""
+
+    def test_fails_closed_in_ci(self):
+        with mock.patch.object(lw, "_yaml", None), mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
+            got = lw.lint_parsed("ci.yml", "on: push\njobs: {}\n")
+        self.assertEqual([f.rule for f in got], ["L11"])
+        self.assertIn("PyYAML", got[0].text)
+
+    def test_skips_with_one_notice_elsewhere(self):
+        env = {k: v for k, v in os.environ.items() if k != "GITHUB_ACTIONS"}
+        err = io.StringIO()
+        with mock.patch.object(lw, "_yaml", None), mock.patch.object(lw, "_yaml_notice_given", False), \
+                mock.patch.dict(os.environ, env, clear=True), mock.patch.object(sys, "stderr", err):
+            a = lw.lint_parsed("ci.yml", "on: push\njobs: {}\n")
+            b = lw.lint_parsed("ci.yml", "on: push\njobs: {}\n")
+        self.assertEqual((a, b), ([], []))
+        self.assertEqual(err.getvalue().count("PyYAML"), 1, err.getvalue())
+
+
+@unittest.skipIf(getattr(lw, "_yaml", None) is None and not IN_CI, NO_YAML)
+class ParsedLayer(unittest.TestCase):
+    """L11 alone (lint_parsed, the line rules not run) against every shape
+    that once slipped past the line rules, with the libyaml loader and the
+    pure-Python one."""
+
+    def loaders(self):
+        base = [lw._yaml.SafeLoader]
+        if getattr(lw._yaml, "CSafeLoader", None) is not None:
+            base.append(lw._yaml.CSafeLoader)
+        return [(b.__name__, lw._make_strict_loader(b)) for b in base]
+
+    def texts(self, text, name="ci.yml"):
+        out = []
+        for lname, loader in self.loaders():
+            with mock.patch.object(lw, "_StrictLoader", loader):
+                got = lw.lint_parsed(name, text)
+            self.assertEqual({f.rule for f in got} - {"L11"}, set())
+            out.append((lname, [f.text for f in got]))
+        return out
+
+    def flagged(self, text, needle, name="ci.yml"):
+        for lname, got in self.texts(text, name):
+            with self.subTest(loader=lname):
+                self.assertTrue(any(needle in t for t in got), f"{needle!r} not in {got} for {text!r}")
+
+    def clean(self, text, name="ci.yml"):
+        for lname, got in self.texts(text, name):
+            with self.subTest(loader=lname):
+                self.assertEqual(got, [], repr(text))
+
+    # ---- the historical bypasses of the line layer
+
+    def test_escaped_dollar_and_brace(self):
+        for v in ('"echo \\x24{{ github.head_ref }}"', '"echo \\u0024{{ github.head_ref }}"',
+                  '"echo \\U00000024{{ github.head_ref }}"', '"echo $\\x7B{ github.head_ref }}"',
+                  '"echo $\\u007b{ github.head_ref }}"', '"echo $\\\n  {{ github.head_ref }}"'):
+            self.flagged(RAW_HEAD + f"      - run: {v}\n", "(L3)")
+
+    def test_alias_and_anchor(self):
+        self.flagged(RAW_HEAD + "      - run: *p\n", "alias refused")
+        self.flagged("x: &p echo ${{ github.head_ref }}\n" + RAW_HEAD + "      - run: *p\n", "anchor")
+        self.flagged(RAW_HEAD + "      - run: &p echo\n", "anchor")
+
+    def test_merge_key(self):
+        self.flagged(RAW_HEAD + "      - name: x\n        <<: {run: echo}\n", "merge key")
+
+    def test_explicit_tag(self):
+        self.flagged(RAW_HEAD + "      - run: !!str echo\n", "tag")
+        self.flagged(RAW_HEAD + "      - run: ! echo\n", "tag")
+
+    def test_explicit_key(self):
+        self.flagged(RAW_HEAD + "      - name: x\n        ? run\n        : echo ${{ github.head_ref }}\n", "(L3)")
+        self.flagged(RAW_HEAD + "      - ? uses\n        : actions/checkout@v4\n", "(L2)")
+
+    def test_escaped_quoted_key(self):
+        self.flagged(RAW_HEAD + '      - name: x\n        "r\\u0075n": echo ${{ github.head_ref }}\n', "(L3)")
+        self.flagged(RAW_HEAD + '      - "u\\x73es": actions/checkout@v4\n', "(L2)")
+
+    def test_nel_ls_ps_hidden_key(self):
+        for ch in ("\x85", "\u2028", "\u2029"):
+            self.flagged(RAW_HEAD + f"      - name: x{ch}        run: echo ${{{{ github.head_ref }}}}\n", "(L3)")
+
+    def test_quoted_continuation_at_column_0(self):
+        self.flagged(RAW_HEAD + '      - run: "echo\n${{ github.head_ref }}"\n', "(L3)")
+        self.flagged(RAW_HEAD + "      - run: 'echo\n${{ github.head_ref }}'\n", "(L3)")
+
+    def test_form_feed_and_other_control_characters(self):
+        for ch in ("\x0c", "\x0b", "\x1c"):
+            self.flagged(RAW_HEAD + f"      - name: x{ch}\n        run: echo\n", "parse error")
+            self.flagged(RAW_HEAD + f"      - run: echo a{ch}${{{{ github.head_ref }}}}\n", "parse error")
+
+    # ---- blfx's own rules on decoded values: an escape hides the word from
+    # the line layer (see test_line_layer_misses_escaped_spellings)
+
+    ESCAPED = {
+        "L1": ('on: "pull_request_t\\x61rget"\njobs: {}\n', "ci.yml"),
+        "L5": (RAW_HEAD + '      - run: "python3 -I ci/ensure_v\\x63pkg.py"\n', "release-build.yml"),
+        "L6": ('on: push\njobs:\n  call:\n    uses: ./.github/workflows/x.yml\n    secrets: "inh\\x65rit"\n',
+               "ci.yml"),
+        "L9": (RAW_HEAD + '      - run: "echo BLFX_ORACLE_T\\x45STS"\n', "ci.yml"),
+        "L10": (RAW_HEAD + '      - run: "c\\x75rl -s x"\n', "ci.yml"),
+    }
+
+    def test_decoded_triggers(self):
+        self.flagged(*self.ESCAPED["L1"][:1], "(L1)")
+        self.flagged('on: [push, "workflow_r\\x75n"]\njobs: {}\n', "(L1)")
+
+    def test_decoded_vcpkg(self):
+        text, name = self.ESCAPED["L5"]
+        self.flagged(text, "(L5)", name)
+        self.flagged("on: push\njobs:\n  package:\n    uses: ./.github/workflows/release-build.yml\n"
+                     '    with:\n      note: "run ci/ensure_v\\x63pkg.py"\n', "(L5)")
+        # A build job that does not call release-build.yml may provision vcpkg.
+        self.clean(RAW_HEAD + "      - run: python3 -I ci/ensure_vcpkg.py\n")
+
+    def test_decoded_secrets_inherit(self):
+        self.flagged(self.ESCAPED["L6"][0], "(L6)")
+        self.clean("on: push\njobs:\n  call:\n    uses: ./.github/workflows/x.yml\n    secrets:\n"
+                   "      A: ${{ secrets.A }}\n")
+
+    def test_decoded_forbidden_names(self):
+        self.flagged(self.ESCAPED["L9"][0], "(L9)")
+        self.flagged(RAW_HEAD + '      - env:\n          "BLFX_REALFILE_D\\x49R": x\n        run: echo\n', "(L9)")
+        self.flagged(RAW_HEAD + "      - uses: ./x\n        with:\n          args: -Dblfx_oracle_library=x\n", "(L9)")
+
+    def test_decoded_fetch_words(self):
+        self.flagged(self.ESCAPED["L10"][0], "(L10)")
+        for v in ('"git cl\\x6fne x"', '"Invoke-WebR\\x65quest x"', '"echo a; \\x77get x"'):
+            self.flagged(RAW_HEAD + f"      - run: {v}\n", "(L10)")
+
+    def test_runs_on(self):
+        text = ("on: push\njobs:\n  j:\n    runs-on: [self-hosted, release]\n    steps:\n"
+                "      - run: echo\n        shell: bash\n        if: runner.os == 'Linux'\n")
+        self.flagged(text, "(L4)")
+        self.clean(text, "release.yml")
+
+    # ---- the parsed layer's own refusals
+
+    def test_duplicate_keys(self):
+        self.flagged(RAW_HEAD + "      - run: echo\n        run: echo ${{ github.head_ref }}\n", "duplicate key")
+        self.flagged(RAW_HEAD + "      - run: echo\n        Run: echo ${{ github.head_ref }}\n", "duplicate key")
+
+    def test_non_string_keys(self):
+        for k in ("true", "1", "~"):
+            self.flagged(RAW_HEAD + f"      - run: echo\n        {k}: x\n", "not a string")
+        self.flagged(RAW_HEAD + "      - run: echo\n        ? [a]\n        : x\n", "not a string")
+
+    def test_non_string_values(self):
+        for step in ("- run: 123\n", "- run: true\n", "- run: [echo]\n", "- run:\n",
+                     "- uses: true\n", "- run: echo\n  shell: 1\n"):
+            self.flagged(RAW_HEAD + textwrap.indent(step, "      "), "not a string")
+
+    def test_case_folded_keys_still_checked(self):
+        self.flagged(RAW_HEAD + "      - RUN: echo ${{ github.head_ref }}\n", "(L3)")
+        self.flagged(RAW_HEAD + "      - Uses: actions/checkout@v4\n", "(L2)")
+
+    def test_uses_pin(self):
+        for ref in ("actions/checkout@v4", "docker://alpine:3", f'"actions/checkout@{SHA}\\n"',
+                    "actions/checkout@" + SHA.upper()):
+            self.flagged(RAW_HEAD + f"      - uses: {ref}\n", "(L2)")
+        self.flagged("on: push\njobs:\n  call:\n    uses: org/repo/.github/workflows/x.yml@main\n", "(L2)")
+
+    def test_run_anywhere(self):
+        # Fail closed: a `run` string under any key is checked.
+        self.flagged(RAW_HEAD + "      - uses: ./x\n        with:\n          run: ${{ github.head_ref }}\n", "(L3)")
+
+    def test_checkout_credentials(self):
+        co = f"      - uses: actions/checkout@{SHA}\n"
+        self.flagged(RAW_HEAD + co, "(L7)")
+        for v in ("true", "no", "off", "'False'", "0"):
+            self.flagged(RAW_HEAD + co + f"        with:\n          persist-credentials: {v}\n", "(L7)")
+        self.flagged(RAW_HEAD + f"      - uses: Actions/Checkout@{SHA}\n", "(L7)")
+
+    def test_windows_shell(self):
+        self.flagged(WIN_HEAD + "      - run: echo\n", "(L8)")
+        self.flagged(WIN_HEAD + "      - run: echo\n        shell: bash\n", "(L8)")
+
+    def test_shell_expression(self):
+        for v in ('bash -c "${{ github.head_ref }} {0}"', "${{ matrix.shell }}",
+                  '"bash \\x24{{ github.head_ref }} {0}"', '"bash $\\u007b{ inputs.x }} {0}"'):
+            self.flagged(RAW_HEAD + f"      - run: echo\n        shell: {v}\n", "shell: value (L3)")
+        self.flagged("on: push\ndefaults:\n  run:\n    shell: ${{ inputs.s }}\njobs: {}\n", "shell: value (L3)")
+
+    def test_ci_ok_needs(self):
+        self.flagged(L12Needs.text(["a"], extra=["b"]), "(L12)")
+        self.flagged(L12Needs.text(["a", "build-x86"], extra=["build-x86"]), "(L12)")
+
+    def test_ci_ok_needs_case_folded(self):
+        for lname, got in self.texts(L12Needs.text(["a", "Build-Linux"], extra=["build-linux"])):
+            with self.subTest(loader=lname):
+                self.assertFalse([g for g in got if "(L12)" in g], got)
+
+    def test_ci_ok_job_refused(self):
+        for label in CI_OK_REFUSED:
+            name, text, fragment = ci_ok_case(label)
+            with self.subTest(case=label):
+                self.flagged(text, fragment, name)
+                self.flagged(text, "(L12)", name)
+
+    def test_ci_ok_job_accepted(self):
+        for label, text in ci_ok_accepted().items():
+            name = "pr-title.yml" if "pr-title" in label else "ci.yml"
+            with self.subTest(case=label):
+                self.clean(text, name)
+
+    def test_ci_ok_duplicate_if_key(self):
+        name, text, _ = ci_ok_case("two if keys")
+        self.flagged(text, "duplicate key 'If'", name)
+
+    def test_ci_ok_continue_on_error(self):
+        # Spellings the line reader does not read as a mapping: a flow
+        # mapping step and a flow mapping job.
+        flow_step = L12Needs.text(["a"]).replace(
+            "  a:\n    runs-on: [self-hosted, Linux]\n    steps:\n      - run: echo\n",
+            "  a:\n    runs-on: [self-hosted, Linux]\n    steps:\n      - {run: echo, continue-on-error: true}\n")
+        flow_job = L12Needs.text(["a"]).replace(
+            "  a:\n    runs-on: [self-hosted, Linux]\n    steps:\n      - run: echo\n",
+            "  a: {runs-on: [self-hosted, Linux], continue-on-error: true, steps: [{run: echo}]}\n")
+        for label, text in (("flow step", flow_step), ("flow job", flow_job)):
+            with self.subTest(case=label):
+                self.assertNotEqual(text, L12Needs.text(["a"]))
+                self.flagged(text, "continue-on-error")
+                self.assertFalse(L12Needs().l12(text), "the line layer reads this spelling: not a parsed-only case")
+
+    # ---- accepted
+
+    def test_accepted(self):
+        co = f"      - uses: actions/checkout@{SHA} # v7\n        with:\n"
+        for v in ("false", "False", "FALSE", "'false'", '"false"'):
+            self.clean(RAW_HEAD + co + f"          persist-credentials: {v}\n")
+        self.clean(RAW_HEAD + "      - uses: actions/checkout@" + SHA + "\n        with:\n"
+                   "          Persist-Credentials: false\n")
+        self.clean(RAW_HEAD + '      - env:\n          X: ${{ github.head_ref }}\n        run: |\n'
+                   '          echo "$X" "${HOME}"\n          echo $VAR\n')
+        self.clean("on: push\ndefaults:\n  run:\n    shell: bash\njobs:\n  j:\n    runs-on: [self-hosted, Linux]\n"
+                   "    defaults:\n      run:\n        shell: bash\n    steps:\n      - run: echo\n"
+                   "      - uses: ./local\n")
+        self.clean(WIN_HEAD + "      - run: echo\n        shell: pwsh\n")
+        self.clean(RAW_HEAD + "      - run: echo curlew xcurl iwrx clones gitclone BLFX_ORACLE\n"
+                   "        env:\n          TOOL: curl\n")
+
+    def test_real_workflows(self):
+        for p in sorted((REPO / ".github" / "workflows").glob("*.yml")):
+            with self.subTest(file=p.name):
+                self.clean(p.read_text(encoding="utf-8"), p.name)
+
+    def test_line_layer_misses_escaped_spellings(self):
+        # Why the decoded checks above exist: the line layer alone passes
+        # each escaped spelling, which GitHub decodes into the refused word.
+        for rule, (text, name) in self.ESCAPED.items():
+            with self.subTest(rule=rule), mock.patch.object(lw, "lint_parsed", lambda *a: []):
+                self.assertNotIn(rule, [f.rule for f in lw.lint_text(name, text)])
+
+
+class RealFiles(unittest.TestCase):
+    def run_cli(self, path):
+        return subprocess.run([sys.executable, "-I", str(SCRIPT), str(path)], capture_output=True,
+                              text=True, stdin=subprocess.DEVNULL)
+
+    def test_repository_workflows_are_clean(self):
+        p = self.run_cli(REPO / ".github" / "workflows")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+    def test_crlf_copy_gives_the_same_scripts(self):
+        # A Windows checkout or `git archive` export may carry CRLF; the
+        # scripts the harness runs must not pick up a carriage return.
+        for name in ("ci.yml", "pr-title.yml"):
+            src = (REPO / ".github" / "workflows" / name).read_text(encoding="utf-8").replace("\r\n", "\n")
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as d:
+                lf, crlf = Path(d) / "lf.yml", Path(d) / "crlf.yml"
+                lf.write_bytes(src.encode("utf-8"))
+                crlf.write_bytes(src.replace("\n", "\r\n").encode("utf-8"))
+                a = [(x.job, x.step_id, x.shell, x.script) for x in lw.run_blocks(lf)]
+                b = [(x.job, x.step_id, x.shell, x.script) for x in lw.run_blocks(crlf)]
+                self.assertTrue(a)
+                self.assertEqual([x for x in b if "\r" in x[3]], [])
+                self.assertEqual(a, b)
+
+    def test_crlf_copy_is_clean(self):
+        for name in ("ci.yml", "pr-title.yml"):
+            src = (REPO / ".github" / "workflows" / name).read_text(encoding="utf-8")
+            crlf = src.replace("\r\n", "\n").replace("\n", "\r\n")
+            with self.subTest(name=name):
+                self.assertEqual([str(f) for f in lw.lint_text(name, crlf)], [])
+
+    def edited(self, old, new, name="ci.yml"):
+        src = (REPO / ".github" / "workflows" / name).read_text(encoding="utf-8").replace("\r\n", "\n")
+        self.assertEqual(src.count(old), 1, old)
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / name).write_text(src.replace(old, new), encoding="utf-8")
+            return self.run_cli(d)
+
+    def test_ci_ok_check_step_skipped(self):
+        p = self.edited("        id: check\n", "        id: check\n        if: false\n")
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertIn("has an if:", p.stdout)
+
+    def test_ci_ok_results_replaced(self):
+        p = self.edited("          RESULTS: ${{ toJSON(needs) }}\n", "          RESULTS: '{}'\n")
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertIn("env must hold RESULTS", p.stdout)
+
+    def test_ci_ok_results_at_workflow_env(self):
+        p = self.edited("permissions:\n  contents: read\n\ndefaults:",
+                        "permissions:\n  contents: read\n\nenv:\n  RESULTS: x\n\ndefaults:")
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertIn("the workflow env defines RESULTS", p.stdout)
+
+    def test_pr_title_step_skipped(self):
+        p = self.edited("        id: pr-body\n", "        id: pr-body\n        if: false\n", "pr-title.yml")
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertIn("has an if:", p.stdout)
+
+    def test_pr_title_job_condition(self):
+        p = self.edited("  pr-title:\n    if: github.event_name", "  pr-title:\n    if: false && github.event_name",
+                        "pr-title.yml")
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertIn("pr-title job's if:", p.stdout)
+
+    def test_pr_title_continue_on_error(self):
+        p = self.edited("        id: check\n", "        id: check\n        continue-on-error: true\n", "pr-title.yml")
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertIn("sets continue-on-error", p.stdout)
+
+    def test_expression_on_line_2_of_a_real_run_block(self):
+        marker = "        run: |\n          set -euo pipefail\n          python3 -I - <<'PY'\n"
+        p = self.edited(marker, marker[:-len("          python3 -I - <<'PY'\n")]
+                        + '          echo "${{ github.head_ref }}"\n          python3 -I - <<\'PY\'\n')
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertIn(": L3:", p.stdout)
+
+    def test_real_log_switch_in_a_comment(self):
+        p = self.edited("jobs:\n", "# BLFX_REALFILE_DIR\njobs:\n")
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertIn(": L9:", p.stdout)
+
+    def test_job_missing_from_ci_ok(self):
+        p = self.edited("    needs: [gate, workflow-lint, ci-scripts]\n", "    needs: [gate, workflow-lint]\n")
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertIn(": L12:", p.stdout)
+
+    def test_ci_ok_condition_weakened(self):
+        p = self.edited("    if: always() && (github.event_name", "    if: always() && !cancelled() && (github.event_name")
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertIn(": L12:", p.stdout)
+
+    def test_ci_ok_renamed(self):
+        p = self.edited("  ci-ok:\n", "  ci-ok:\n    name: all green\n")
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertIn(": L12:", p.stdout)
+
+    def test_curl_step(self):
+        old = "      - name: Environment tripwire\n"
+        p = self.edited(old, "      - run: curl -s x\n" + old)
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertIn(": L10:", p.stdout)
+
+    def test_usage_errors(self):
+        p = subprocess.run([sys.executable, "-I", str(SCRIPT)], capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL)
+        self.assertEqual(p.returncode, 2)
+        self.assertEqual(self.run_cli(REPO / "no-such-dir").returncode, 2)
+
+
+SAME_REPO_IF = SAME_REPO
+
+
+class JobShape(unittest.TestCase):
+    """The shape the spec fixes for every job of ci.yml and pr-title.yml."""
+
+    def jobs(self, name):
+        doc = lw.parse_yaml((REPO / ".github" / "workflows" / name).read_text(encoding="utf-8"))
+        return doc, dict(lw._jobs(doc))
+
+    def test_ci_jobs(self):
+        doc, jobs = self.jobs("ci.yml")
+        self.assertEqual(sorted(jobs), ["ci-ok", "ci-scripts", "gate", "workflow-lint"])
+        for job_id, job in jobs.items():
+            with self.subTest(job=job_id):
+                self.assertEqual(lw._list_values(job.get("runs-on")), ["self-hosted", "Linux"])
+                self.assertEqual(str(job.get("timeout-minutes")), "10")
+                perms = job.get("permissions")
+                self.assertEqual(dict(perms), {"contents": "read"})
+                cond = str(job.get("if"))
+                if job_id == "ci-ok":
+                    self.assertEqual(cond, f"always() && ({SAME_REPO})")
+                else:
+                    self.assertEqual(cond, SAME_REPO)
+                    if job_id != "gate":
+                        self.assertEqual(lw._list_values(job.get("needs")), ["gate"])
+                for st in lw._steps(job):
+                    uses = lw._s(st.get("uses"))
+                    if uses and uses.startswith("actions/checkout@"):
+                        self.assertEqual(str(st["with"].get("submodules")), "false")
+        # A job missing from ci-ok's needs would not block a merge.
+        self.assertEqual(sorted(lw._list_values(jobs["ci-ok"].get("needs"))),
+                         sorted(k for k in jobs if k != "ci-ok" and k not in lw.CI_OK_EXEMPT))
+        conc = doc.get("concurrency")
+        self.assertIn("github.run_id", str(conc.get("group")))
+        self.assertEqual(dict(doc.get("permissions")), {"contents": "read"})
+
+    def test_gate_runs_the_tripwire(self):
+        _, jobs = self.jobs("ci.yml")
+        runs = [b for b in lw.run_blocks(REPO / ".github" / "workflows" / "ci.yml") if b.job == "gate"]
+        self.assertEqual([(b.step_id, b.script.strip()) for b in runs],
+                         [("tripwire", "python3 -I ci/env_tripwire.py")])
+
+    def test_pr_title_job(self):
+        doc, jobs = self.jobs("pr-title.yml")
+        self.assertEqual(sorted(jobs), ["pr-title"])
+        job = jobs["pr-title"]
+        self.assertEqual(str(job.get("permissions")), "{}")
+        self.assertEqual(str(doc.get("permissions")), "{}")
+        self.assertEqual(str(job.get("if")), SAME_REPO)
+        self.assertEqual(lw._list_values(job.get("runs-on")), ["self-hosted", "Linux"])
+        self.assertEqual([lw._s(s.get("id")) for s in lw._steps(job)], ["check", "pr-body"])
+        self.assertFalse(any("uses" in s for s in lw._steps(job)))
+
+
+if __name__ == "__main__":
+    unittest.main()

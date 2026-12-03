@@ -1,0 +1,1279 @@
+#!/usr/bin/env python3
+"""Repository rules for GitHub Actions workflows (stdlib, plus PyYAML for L11).
+
+The workflows run on self-hosted runners on the owner's machine, so these
+rules guard what actionlint does not:
+
+L0  (shape) every job and every step is a block mapping, so no rule is
+    bypassed by a flow mapping such as `- {run: ...}`; no NEL, LS or PS
+    character, which GitHub's parser reads as a line break; and every
+    mapping line is a plain or quoted key without escapes (an explicit
+    `? run` key, or a quoted key spelled with a YAML escape, would name a
+    key no rule sees);
+L1  the triggers pull_request_target, workflow_run and issue_comment are
+    forbidden anywhere (they run trusted code on untrusted input);
+L2  every `uses:` is a local path (./...) or pinned to a full 40-hex commit;
+L3  no `${{` anywhere in a `run:` value: expressions reach scripts only
+    through `env:` (script injection); nor a YAML escape spelling `$` or
+    `{` (x24, u0024, U00000024, x7b, ... after a backslash), nor an escaped
+    line break inside a double-quoted run value, nor a run value that is an
+    alias or a quoted scalar running past its first line (a loader does not
+    check the indentation of a quoted scalar's continuation lines). Lines
+    break only at LF, CRLF and CR (YAML 1.2 5.4). A run value is the text after `run:` on its line plus every
+    following line indented deeper than the key (blank lines included), so
+    block scalars and multi-line plain or quoted scalars are covered alike.
+    Every `shell:` value (a step's or defaults.run's) is held to the same
+    checks: GitHub expands expressions there too;
+L4 outside release.yml / release-build.yml every `runs-on` names the literal
+    label Linux or Windows and holds no expression; a label-JSON `*_labels`
+    input passed to release-build.yml contains "Linux" resp. "Windows".
+    Release runner registrations carry no OS label, so such a job can never
+    land on them;
+L5  ensure_vcpkg (the CI vcpkg provisioning) never appears in release.yml,
+    release-build.yml or in a job that calls release-build.yml (release
+    archives are built without vcpkg);
+L6  `secrets: inherit` is refused;
+L7  every actions/checkout step (any letter case) sets
+    `persist-credentials: false`;
+L8  in a job that can run on Windows every `run:` step names its shell, and
+    the shell is tied to its OS: `bash` only under an `if:` that implies
+    runner.os == 'Linux' (on Windows `bash` may resolve to WSL's launcher),
+    `pwsh`/`cmd` only in a literal Windows-only job or under an `if:` that
+    implies runner.os == 'Windows'. A job whose runs-on holds an
+    expression counts as able to run on Windows;
+L9  the switches and paths of the optional oracle test and of the local
+    real-log check (BLFX_ORACLE_TESTS, BLFX_ORACLE_LIBRARY,
+    BLFX_REALFILE_TESTS, BLFX_REALFILE_DIR) appear nowhere in a workflow
+    file, comments included, in any letter case: neither ever runs in CI;
+L10 no `run:` value fetches anything by URL: the words curl, wget,
+    Invoke-WebRequest, iwr, Invoke-RestMethod, irm and Start-BitsTransfer
+    (whole words, any letter case) and `git ... clone` are refused. The
+    only network inputs are pinned actions, submodules and vcpkg through
+    ci/ensure_vcpkg.py;
+L12 the required check ci-ok. A ci-ok job is any job whose id folds to
+    ci-ok or whose `name:` (GitHub reports a job under its name) folds to
+    ci-ok or holds an expression that may evaluate to it. Only ci.yml may
+    hold one, and at most one (the linter reads one file at a time, so this
+    is how "one across all workflow files" is kept): another job answering
+    the check could pass it while the real one fails. A ci-ok job has no
+    `name:` other than ci-ok; its `if:` is exactly always() or
+    `always() && (<same-repository guard>)` (inside `${{ }}` or not, runs
+    of whitespace as one space): any other condition can skip it, and a
+    skipped required check counts as passed. Its `needs` lists every other
+    job of the file except build-x86, and never build-x86 (allowed to
+    fail): a job ci-ok does not need never blocks a merge. Job ids and keys
+    compare case-folded (fail closed, as the parsed layer folds keys).
+    Neither ci-ok nor a job it needs, nor any of their steps, sets
+    `continue-on-error` (any value, an expression included): a job or
+    step allowed to fail would count as a success in ci-ok's needs.
+    No step of ci-ok has an `if:` key (any value: a skipped step passes);
+    exactly one of its steps has `id: check`, and that step's env holds
+    `RESULTS` whose value, runs of whitespace as one space, is exactly
+    `${{ toJSON(needs) }}`; neither the ci-ok job's env nor the workflow's
+    defines RESULTS (case-folded), and either must be a mapping if
+    present. The other required check, every job of pr-title.yml (or
+    .yaml), has no `if:` other than the same-repository guard (an absent
+    one is allowed: it never skips the job), and neither it nor any of its
+    steps sets `continue-on-error`, and none of its steps has an `if:`.
+
+L11 (parsed) the second layer: PyYAML loads the file (a safe loader typed
+    by YAML 1.2's core schema, as GitHub's parser types plain scalars;
+    anchors, aliases, explicit tags, merge keys, duplicate keys (case-folded)
+    and non-string keys refused; a parse error is a finding), and on the
+    decoded document: L3 and L10 on every `run` string anywhere (the mapping
+    `defaults.run` excepted), L3 on every `shell` string anywhere, L2 on
+    every `uses` string anywhere, L6 on every
+    `secrets` value, L1 and L9 on every decoded key and string, L5 on the
+    decoded strings of a release file or of a job calling release-build.yml,
+    a step's every run/uses value (and a step's shell) must be a string, and
+    L4, L7, L8 and L12 as above. Without PyYAML it is a finding when
+    GITHUB_ACTIONS=true, else skipped with one notice. The line rules above
+    stay as the first layer.
+
+Usage: lint_workflows.py <workflows dir or file>...
+Exit 0 when clean, 1 with one `file:line: rule: text` line per finding,
+2 on a usage error.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Iterator, List, Optional, Tuple, Union
+
+# --------------------------------------------------------------------------
+# A small YAML-subset reader: block mappings and sequences, block scalars,
+# multi-line plain/quoted scalars, flow sequences kept as text. Enough for
+# workflow files; anything it cannot place is kept as text, never dropped.
+# --------------------------------------------------------------------------
+
+
+class Scalar(str):
+    line: int = 0
+    raw: str = ""
+    tag: str = ""        # the resolved YAML type, set by the parsed layer only
+
+
+class Map(dict):
+    line: int = 0
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.key_lines: dict = {}
+
+
+class Seq(list):
+    line: int = 0
+
+
+Node = Union[Scalar, Map, Seq, None]
+
+
+@dataclass
+class _Line:
+    no: int          # 1-based line number in the file
+    indent: int      # column of the first content character
+    text: str        # content without the indentation
+    raw: str         # the full line without its line break
+
+
+def _split_lines(text: str) -> List[_Line]:
+    # Only LF, CRLF and CR break a YAML line (YAML 1.2 5.4). str.splitlines
+    # also breaks at a form feed, vertical tab, NEL, LS, PS, ...: a `${{`
+    # after one would land on a "line" outside the run value and pass L3.
+    out = []
+    lines = re.split(r"\r\n|\r|\n", text)
+    if lines and lines[-1] == "":
+        lines.pop()
+    for i, raw in enumerate(lines, start=1):
+        stripped = raw.lstrip(" ")
+        out.append(_Line(i, len(raw) - len(stripped), stripped, raw))
+    return out
+
+
+def _is_blank_or_comment(ln: _Line) -> bool:
+    return ln.text.strip() == "" or ln.text.startswith("#")
+
+
+def _strip_comment(value: str) -> str:
+    """Drop a trailing ` # comment` outside quotes."""
+    quote = None
+    i = 0
+    while i < len(value):
+        c = value[i]
+        if quote:
+            if c == quote:
+                if quote == "'" and i + 1 < len(value) and value[i + 1] == "'":
+                    i += 2
+                    continue
+                quote = None
+            elif c == "\\" and quote == '"':
+                i += 2
+                continue
+        else:
+            if c in "'\"" and (i == 0 or value[i - 1] in " [,{:"):
+                quote = c
+            elif c == "#" and (i == 0 or value[i - 1] in " \t"):
+                return value[:i].rstrip()
+        i += 1
+    return value.rstrip()
+
+
+def _unquote(value: str) -> str:
+    v = value.strip()
+    if len(v) >= 2 and v[0] == v[-1] and v[0] in "'\"":
+        inner = v[1:-1]
+        return inner.replace("''", "'") if v[0] == "'" else inner
+    return v
+
+
+_KEY_RE = re.compile(r"""^(?P<key>"[^"]*"|'[^']*'|[^\s'"#][^:#]*?)\s*:(?:\s+(?P<rest>.*)|$)""")
+
+
+class _Reader:
+    def __init__(self, text: str) -> None:
+        self.lines = _split_lines(text)
+        self.i = 0
+        # Line numbers of mapping lines this reader could not read as a key
+        # (an explicit `? key` / `: value` pair, a key written with a YAML
+        # escape): a loader reads a key there that no rule would see.
+        self.unread: List[int] = []
+
+    def _next_sig(self, i: int) -> int:
+        while i < len(self.lines) and _is_blank_or_comment(self.lines[i]):
+            i += 1
+        return i
+
+    def _deeper_extent(self, start: int, indent: int) -> int:
+        """Index after the last line belonging to a value whose key sits at
+        `indent`: every following line indented deeper, blank lines
+        included (trailing blank lines are not part of it)."""
+        j = start
+        last = start
+        while j < len(self.lines):
+            ln = self.lines[j]
+            if ln.text.strip() == "":
+                j += 1
+                continue
+            if ln.indent > indent:
+                j += 1
+                last = j
+                continue
+            break
+        return last
+
+    def parse(self) -> Node:
+        i = self._next_sig(0)
+        if i >= len(self.lines):
+            return None
+        node, _ = self._block(i, self.lines[i].indent)
+        return node
+
+    def _block(self, i: int, indent: int) -> Tuple[Node, int]:
+        ln = self.lines[i]
+        if ln.text == "-" or ln.text.startswith("- "):
+            return self._seq(i, indent)
+        return self._map(i, indent)
+
+    def _value(self, i: int, key_indent: int, rest: str, line_no: int) -> Tuple[Node, int]:
+        """Value of a key (or a sequence item) whose text after the
+        indicator is `rest`; continuation lines are those deeper than
+        key_indent."""
+        rest_nc = _strip_comment(rest)
+        end = self._deeper_extent(i + 1, key_indent)
+        if rest_nc.startswith(("|", ">")):
+            body = self.lines[i + 1:end]
+            content = [b for b in body if b.text.strip() != ""]
+            if content:
+                ind = min(b.indent for b in content)
+                m = re.search(r"[1-9]", rest_nc)
+                if m:
+                    ind = key_indent + int(m.group(0))
+                while body and body[-1].text.strip() == "":
+                    body = body[:-1]
+                text = "\n".join(b.raw[ind:] if len(b.raw) >= ind else "" for b in body)
+                if "-" not in rest_nc[1:]:   # clip (default) or keep: end with one newline
+                    text += "\n"
+            else:
+                text = ""
+            s = Scalar(text)
+            s.line = line_no
+            s.raw = "\n".join([rest] + [b.raw for b in self.lines[i + 1:end]])
+            return s, end
+        if rest_nc == "":
+            j = self._next_sig(i + 1)
+            if j < len(self.lines):
+                nxt = self.lines[j]
+                if nxt.indent > key_indent:
+                    return self._block(j, nxt.indent)
+                if nxt.indent == key_indent and (nxt.text == "-" or nxt.text.startswith("- ")):
+                    return self._seq(j, key_indent)
+            return None, i + 1
+        parts = [rest_nc] + [_strip_comment(b.text) if b.text.strip() else "" for b in self.lines[i + 1:end]]
+        joined = " ".join(p for p in parts if p != "")
+        s = Scalar(_unquote(joined) if not joined.startswith(("[", "{")) else joined)
+        s.line = line_no
+        s.raw = "\n".join([rest] + [b.raw for b in self.lines[i + 1:end]])
+        return s, end
+
+    def _map(self, i: int, indent: int) -> Tuple[Map, int]:
+        m = Map()
+        m.line = self.lines[i].no
+        while True:
+            i = self._next_sig(i)
+            if i >= len(self.lines):
+                break
+            ln = self.lines[i]
+            if ln.indent != indent or ln.text == "-" or ln.text.startswith("- "):
+                break
+            km = _KEY_RE.match(ln.text)
+            if not km:
+                self.unread.append(ln.no)
+                i += 1
+                continue
+            if km.group("key").startswith('"') and "\\" in km.group("key"):
+                self.unread.append(ln.no)
+            key = _unquote(km.group("key"))
+            rest = km.group("rest") or ""
+            val, i = self._value(i, indent, rest, ln.no)
+            m[key] = val
+            m.key_lines[key] = ln.no
+        return m, i
+
+    def _seq(self, i: int, indent: int) -> Tuple[Seq, int]:
+        s = Seq()
+        s.line = self.lines[i].no
+        while True:
+            i = self._next_sig(i)
+            if i >= len(self.lines):
+                break
+            ln = self.lines[i]
+            if ln.indent != indent or not (ln.text == "-" or ln.text.startswith("- ")):
+                break
+            item = ln.text[1:].lstrip(" ")
+            col = indent + (len(ln.text) - len(item))
+            if item == "" or item.startswith("#"):
+                val, i = self._value(i, indent, "", ln.no)
+            elif _KEY_RE.match(item) and not item.startswith(("'", '"', "[", "{")) or (
+                    item[:1] in "'\"" and _KEY_RE.match(item)):
+                # "- key: value": a mapping whose keys sit at `col`.
+                self.lines[i] = _Line(ln.no, col, item, ln.raw)
+                val, i = self._map(i, col)
+            else:
+                val, i = self._value(i, indent, item, ln.no)
+            s.append(val)
+        return s, i
+
+
+def parse_yaml(text: str) -> Node:
+    return _Reader(text).parse()
+
+
+def parse_yaml_unread(text: str) -> Tuple[Node, List[int]]:
+    """The parsed document and the mapping lines the reader could not read
+    as a key (see _Reader.unread)."""
+    r = _Reader(text)
+    return r.parse(), r.unread
+
+
+# --------------------------------------------------------------------------
+# Workflow helpers
+# --------------------------------------------------------------------------
+
+
+@dataclass
+class RunBlock:
+    job: str
+    step_id: Optional[str]
+    step_name: Optional[str]
+    shell: Optional[str]
+    script: str
+    line: int
+
+
+def _jobs(doc: Node) -> List[Tuple[str, Map]]:
+    if not isinstance(doc, Map):
+        return []
+    jobs = doc.get("jobs")
+    if not isinstance(jobs, Map):
+        return []
+    return [(k, v) for k, v in jobs.items() if isinstance(v, Map)]
+
+
+def _steps(job: Map) -> List[Map]:
+    steps = job.get("steps")
+    if not isinstance(steps, Seq):
+        return []
+    return [s for s in steps if isinstance(s, Map)]
+
+
+def run_blocks(path: Union[str, Path]) -> List[RunBlock]:
+    """Every `run:` step of a workflow file, with its job id, step id, shell
+    (the step's own, else the job's or the workflow's default) and script."""
+    text = Path(path).read_text(encoding="utf-8")
+    doc = parse_yaml(text)
+    wf_shell = _default_shell(doc)
+    out = []
+    for job_id, job in _jobs(doc):
+        job_shell = _default_shell(job) or wf_shell
+        for step in _steps(job):
+            if "run" in step and isinstance(step["run"], Scalar):
+                shell = step.get("shell")
+                out.append(RunBlock(job_id, _s(step.get("id")), _s(step.get("name")),
+                                    _s(shell) or job_shell, str(step["run"]),
+                                    step.key_lines.get("run", 0)))
+    return out
+
+
+def _s(v: Node) -> Optional[str]:
+    return str(v) if isinstance(v, Scalar) else None
+
+
+def _default_shell(node: Node) -> Optional[str]:
+    if isinstance(node, Map):
+        d = node.get("defaults")
+        if isinstance(d, Map) and isinstance(d.get("run"), Map):
+            return _s(d["run"].get("shell"))
+    return None
+
+
+# --------------------------------------------------------------------------
+# Rules
+# --------------------------------------------------------------------------
+
+RELEASE_FILES = {"release.yml", "release-build.yml"}
+FORBIDDEN_TRIGGERS = ("pull_request_target", "workflow_run", "issue_comment")
+OS_LABELS = ("Linux", "Windows")
+SHA_RE = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
+
+
+@dataclass
+class Finding:
+    file: str
+    line: int
+    rule: str
+    text: str
+
+    def __str__(self) -> str:
+        return f"{self.file}:{self.line}: {self.rule}: {self.text}"
+
+
+@dataclass
+class _Ctx:
+    name: str
+    lines: List[_Line]
+    doc: Node
+    unread: List[int] = field(default_factory=list)
+    findings: List[Finding] = field(default_factory=list)
+
+    def add(self, line: int, rule: str, text: str) -> None:
+        self.findings.append(Finding(self.name, line, rule, text))
+
+
+def _key_lines(lines: List[_Line], key: str) -> Iterator[Tuple[int, _Line, str]]:
+    """Lines holding `key:` as a mapping key (optionally as a sequence
+    item's first key), not inside a comment. Yields (index, line, rest)."""
+    k = re.escape(key)
+    pat = re.compile(r"^(?:-\s+)*(?:" + k + "|\"" + k + "\"|'" + k + r"')\s*:(?:\s+(.*)|$)")
+    for idx, ln in enumerate(lines):
+        if ln.text.startswith("#"):
+            continue
+        m = pat.match(ln.text)
+        if m:
+            yield idx, ln, m.group(1) or ""
+
+
+def _extent(lines: List[_Line], idx: int) -> Tuple[str, int]:
+    """Text of the value of the key on lines[idx]: the rest of its line plus
+    every following line indented deeper than the key (blank lines
+    included). Returns (text, end index)."""
+    ln = lines[idx]
+    key_col = ln.indent + (len(ln.text) - len(ln.text.lstrip("- ")))
+    parts = [ln.raw]
+    j = idx + 1
+    while j < len(lines):
+        nxt = lines[j]
+        if nxt.text.strip() == "" or nxt.indent > key_col:
+            parts.append(nxt.raw)
+            j += 1
+            continue
+        break
+    return "\n".join(parts), j
+
+
+YAML11_BREAKS = ("\x85", "\u2028", "\u2029")
+
+
+def _rule_l0(c: _Ctx) -> None:
+    """Fail closed on shapes the other rules cannot see: every job and every
+    step must be a block mapping (a flow mapping `- {run: ...}` would be
+    read as text and skip L2/L3/L7/L8)."""
+    # NEL, LS and PS are line breaks to libyaml-derived parsers (YamlDotNet
+    # on GitHub, go-yaml in actionlint) but not to this reader, so a key
+    # after one would be a real key that no rule here sees.
+    for ln in c.lines:
+        if any(ch in ln.raw for ch in YAML11_BREAKS):
+            c.add(ln.no, "L0", "NEL, LS or PS character (a line break to GitHub's YAML parser)")
+    # An explicit key (`? run` then `: ...`) or an escaped quoted key
+    # (`"r\u0075n":`) is a real key to a YAML loader that this reader
+    # cannot name, so L2/L3/L7/L8 would never see it.
+    for no in c.unread:
+        c.add(no, "L0", "mapping line not readable as a plain or quoted key "
+                        "(explicit `?` key, escaped quoted key, or other shape)")
+    if not isinstance(c.doc, Map):
+        c.add(1, "L0", "workflow is not a block mapping")
+        return
+    jobs = c.doc.get("jobs")
+    if jobs is None or (isinstance(jobs, Scalar) and jobs.strip() == "{}"):
+        return
+    if not isinstance(jobs, Map):
+        c.add(c.doc.key_lines.get("jobs", 1), "L0", "jobs must be a block mapping")
+        return
+    for job_id, job in jobs.items():
+        line = jobs.key_lines.get(job_id, 1)
+        if not isinstance(job, Map):
+            c.add(line, "L0", f"job '{job_id}' must be a block mapping")
+            continue
+        steps = job.get("steps")
+        if steps is None:
+            continue
+        if not isinstance(steps, Seq):
+            c.add(job.key_lines.get("steps", line), "L0", f"job '{job_id}': steps must be a block sequence")
+            continue
+        for st in steps:
+            if not isinstance(st, Map):
+                c.add(getattr(st, "line", 0) or job.key_lines.get("steps", line), "L0",
+                      f"job '{job_id}': every step must be a block mapping")
+
+
+def _rule_l1(c: _Ctx) -> None:
+    for ln in c.lines:
+        code = _strip_comment(ln.text) if not ln.text.startswith("#") else ""
+        for trig in FORBIDDEN_TRIGGERS:
+            if re.search(r"(?<![A-Za-z0-9_])" + trig + r"(?![A-Za-z0-9_])", code):
+                c.add(ln.no, "L1", f"forbidden trigger or context '{trig}'")
+
+
+def _rule_l2(c: _Ctx) -> None:
+    for _, ln, rest in _key_lines(c.lines, "uses"):
+        v = _unquote(_strip_comment(rest))
+        if v.startswith("./"):
+            continue
+        if not SHA_RE.match(v):
+            c.add(ln.no, "L2", f"'uses: {v}' is neither ./local nor pinned to a 40-hex commit SHA")
+
+
+# A double-quoted YAML scalar can spell `$` or `{` as an escape, or join two
+# lines with an escaped line break (`$\` + newline + `{{`), and an alias can
+# pull in a value written elsewhere; each would hide `${{` from the text.
+_DOLLAR_ESCAPE_RE = re.compile(r"\\(?:x(?:24|7[bB])|u00(?:24|7[bB])|U000000(?:24|7[bB]))")
+_ALIAS_RES = {k: re.compile(r"^(?:-\s+)*(?:" + k + "|\"" + k + "\"|'" + k + r"')\s*:\s*\*")
+              for k in ("run", "shell")}
+# A run value that is a double-quoted scalar (after any tag or anchor).
+_DQ_START_RE = re.compile(r"""^(?:[!&]\S*\s+)*\"""")
+# A run value that is a quoted scalar of either kind (after any tag or anchor).
+_Q_START_RE = re.compile(r"""^(?:[!&]\S*\s+)*(["'])""")
+
+
+def _quote_closes_on_line(value: str) -> bool:
+    """For a value starting (after any tag or anchor) with a quote: whether
+    that quoted scalar ends on the same line. YAML loaders do not enforce
+    the indentation of a quoted scalar's continuation lines, so a value
+    that goes on may reach lines the indentation-based extent never sees."""
+    m = _Q_START_RE.match(value)
+    if not m:
+        return True
+    q = m.group(1)
+    i = m.end()
+    while i < len(value):
+        ch = value[i]
+        if q == '"' and ch == "\\":
+            i += 2
+            continue
+        if ch == q:
+            if q == "'" and value[i + 1:i + 2] == "'":
+                i += 2
+                continue
+            return True
+        i += 1
+    return False
+
+
+def _rule_l3(c: _Ctx) -> None:
+    # `shell:` (a step's, or defaults.run's) is checked like `run:`: GitHub
+    # expands expressions in it too, and it is the command line the script
+    # runs under.
+    for key in ("run", "shell"):
+        for idx, ln, rest in _key_lines(c.lines, key):
+            text, _ = _extent(c.lines, idx)
+            if "${{" in text:
+                c.add(ln.no, "L3", f"'${{{{' inside a {key}: value; pass the expression through env: instead")
+            elif _DOLLAR_ESCAPE_RE.search(text):
+                c.add(ln.no, "L3", f"escaped '$' or '{{' inside a {key}: value; write it without YAML escapes for them")
+            elif _DQ_START_RE.match(rest.strip()) and re.search(r"\\[ \t]*(?:\r?\n|$)", text):
+                c.add(ln.no, "L3", f"escaped line break inside a double-quoted {key}: value; use a block scalar")
+            elif not _quote_closes_on_line(rest.strip()):
+                c.add(ln.no, "L3", f"a quoted {key}: value must end on its own line; use a block scalar")
+            elif _ALIAS_RES[key].match(ln.text):
+                c.add(ln.no, "L3", f"a {key}: value must not be a YAML alias")
+
+
+def _flow_items(text: str) -> List[str]:
+    t = text.strip()
+    if t.startswith("[") and t.endswith("]"):
+        t = t[1:-1]
+    return [_unquote(x.strip()) for x in t.split(",") if x.strip() != ""]
+
+
+def _list_values(node: Node) -> Optional[List[str]]:
+    if isinstance(node, Seq):
+        return [str(x) for x in node if isinstance(x, Scalar)] if all(isinstance(x, Scalar) for x in node) else None
+    if isinstance(node, Scalar):
+        if node.strip().startswith("["):
+            return _flow_items(node)
+        return [str(node)]
+    return None
+
+
+_EXPR_RE = re.compile(r"^\$\{\{\s*(.*?)\s*\}\}$", re.S)
+
+
+def _runs_on_items(node: Node) -> Optional[List[str]]:
+    vals = _list_values(node)
+    return [v.strip() for v in vals] if vals is not None else None
+
+
+def _has_expr(items: List[str]) -> bool:
+    return any("${{" in i or "}}" in i for i in items)
+
+
+def _calls_release_build(job: Map) -> bool:
+    uses = _s(job.get("uses"))
+    return bool(uses) and uses.split("@")[0].strip().endswith("release-build.yml")
+
+
+def _rule_l4(c: _Ctx) -> None:
+    if c.name in RELEASE_FILES:
+        return
+    for job_id, job in _jobs(c.doc):
+        line = job.key_lines.get("runs-on", job.line)
+        if "runs-on" in job:
+            items = _runs_on_items(job["runs-on"])
+            ok = items is not None and any(i in OS_LABELS for i in items) and not _has_expr(items)
+            if not ok:
+                c.add(line, "L4", f"job '{job_id}': runs-on must name the label Linux or Windows "
+                                  "and hold no expression")
+        if _calls_release_build(job):
+            w = job.get("with")
+            if isinstance(w, Map):
+                for k, v in w.items():
+                    if not k.endswith("_labels"):
+                        continue
+                    want = "Linux" if "linux" in k.lower() else "Windows" if "windows" in k.lower() else None
+                    if want is None or not isinstance(v, Scalar) or f'"{want}"' not in str(v):
+                        c.add(w.key_lines.get(k, job.line), "L4",
+                              f"job '{job_id}': input {k} must contain \"{want or 'Linux/Windows'}\"")
+
+
+def _rule_l5(c: _Ctx) -> None:
+    if c.name in RELEASE_FILES:
+        for ln in c.lines:
+            if "ensure_vcpkg" in ln.text and not ln.text.startswith("#"):
+                c.add(ln.no, "L5", f"ensure_vcpkg in {c.name}: release builds use no vcpkg")
+        return
+    jobs = c.doc.get("jobs") if isinstance(c.doc, Map) else None
+    if not isinstance(jobs, Map):
+        return
+    for job_id, job in jobs.items():
+        if not (isinstance(job, Map) and _calls_release_build(job)):
+            continue
+        start = jobs.key_lines[job_id]
+        idx = next(i for i, ln in enumerate(c.lines) if ln.no == start)
+        text, _ = _extent(c.lines, idx)
+        for k, t in enumerate(text.split("\n")):
+            if "ensure_vcpkg" in t and not t.lstrip().startswith("#"):
+                c.add(start + k, "L5", f"ensure_vcpkg in job '{job_id}', which calls release-build.yml "
+                                       "(release archives use no vcpkg)")
+
+
+def _rule_l6(c: _Ctx) -> None:
+    for _, ln, rest in _key_lines(c.lines, "secrets"):
+        if _unquote(_strip_comment(rest)) == "inherit":
+            c.add(ln.no, "L6", "'secrets: inherit' is refused; pass named secrets only")
+
+
+def _all_steps(doc: Node) -> Iterator[Tuple[str, Map]]:
+    for job_id, job in _jobs(doc):
+        for st in _steps(job):
+            yield job_id, st
+
+
+def _rule_l7(c: _Ctx) -> None:
+    for job_id, st in _all_steps(c.doc):
+        uses = _s(st.get("uses"))
+        # Owner and repository names are case-insensitive on GitHub.
+        if uses and uses.split("@")[0].strip().lower() == "actions/checkout":
+            w = st.get("with")
+            pc = w.get("persist-credentials") if isinstance(w, Map) else None
+            if not (isinstance(pc, Scalar) and str(pc).strip() == "false"):
+                c.add(st.key_lines.get("uses", st.line), "L7",
+                      f"job '{job_id}': actions/checkout needs 'persist-credentials: false'")
+
+
+def implies_os(cond: Optional[str], os_name: str) -> bool:
+    """True only when the `if:` text is syntactically a conjunction whose
+    first term is runner.os == '<os_name>' (fail closed)."""
+    if cond is None:
+        return False
+    t = cond.strip()
+    m = _EXPR_RE.match(t)
+    if m:
+        t = m.group(1).strip()
+    if "${{" in t or "}}" in t:
+        return False
+    test = f"runner.os == '{os_name}'"
+    if t == test:
+        return True
+    if t.startswith(test) and t[len(test):].lstrip().startswith("&&") and "||" not in t:
+        return True
+    return False
+
+
+def _windows_only_literal(items: Optional[List[str]]) -> bool:
+    return items is not None and "Windows" in items and "Linux" not in items and not _has_expr(items)
+
+
+def _linux_only(job: Map) -> bool:
+    """Fail closed: Linux-only only for a literal runs-on naming Linux and
+    not Windows, with no expression."""
+    items = _runs_on_items(job.get("runs-on"))
+    if items is None or _has_expr(items):
+        return False
+    return "Linux" in items and "Windows" not in items
+
+
+def _rule_l8(c: _Ctx) -> None:
+    for job_id, job in _jobs(c.doc):
+        if "uses" in job and "runs-on" not in job:
+            continue
+        if _linux_only(job):
+            continue
+        win_only = _windows_only_literal(_runs_on_items(job.get("runs-on")))
+        for st in _steps(job):
+            if "run" not in st:
+                continue
+            line = st.key_lines.get("run", st.line)
+            shell = _s(st.get("shell"))
+            cond = _s(st.get("if"))
+            if shell is None:
+                c.add(line, "L8", f"job '{job_id}' can run on Windows: this run: step needs an explicit shell")
+            elif shell.strip() == "bash":
+                if not implies_os(cond, "Linux"):
+                    c.add(line, "L8", f"job '{job_id}': shell bash needs an if: starting with runner.os == 'Linux'")
+            elif shell.strip() in ("pwsh", "cmd"):
+                if not win_only and not implies_os(cond, "Windows"):
+                    c.add(line, "L8", f"job '{job_id}': shell {shell} needs an if: starting with runner.os == 'Windows'")
+            else:
+                c.add(line, "L8", f"job '{job_id}': shell '{shell}' is not allowed in a Windows-capable job")
+
+
+# The optional oracle test's and the local real-log check's switches and
+# paths: neither ever runs in CI, so no workflow names them (the one
+# negative check, the env tripwire and the archive configure live in ci/
+# scripts).
+FORBIDDEN_NAMES = ("BLFX_ORACLE_TESTS", "BLFX_ORACLE_LIBRARY", "BLFX_REALFILE_TESTS", "BLFX_REALFILE_DIR")
+
+
+def _rule_l9(c: _Ctx) -> None:
+    for ln in c.lines:
+        up = ln.raw.upper()
+        for name in FORBIDDEN_NAMES:
+            if name in up:
+                c.add(ln.no, "L9", f"{name} must not appear in a workflow file (not even in a comment)")
+
+
+# Fetching by URL in a run step (clean room: no build input from the web).
+# Whole words in any letter case (PowerShell names are case-insensitive).
+FETCH_WORDS = ("curl", "wget", "Invoke-WebRequest", "iwr", "Invoke-RestMethod", "irm", "Start-BitsTransfer")
+_FETCH_RE = re.compile(r"(?i)(?<![A-Za-z0-9_])(?:" + "|".join(re.escape(w) for w in FETCH_WORDS)
+                       + r")(?![A-Za-z0-9_])")
+# `git clone` with any options between the two words on one command.
+_GIT_CLONE_RE = re.compile(r"(?i)(?<![A-Za-z0-9_])git(?![A-Za-z0-9_])[^\n;&|]*?"
+                           r"(?<![A-Za-z0-9_-])clone(?![A-Za-z0-9_])")
+
+
+def _rule_l10(c: _Ctx) -> None:
+    for idx, ln, _rest in _key_lines(c.lines, "run"):
+        text, _ = _extent(c.lines, idx)
+        m = _FETCH_RE.search(text) or _GIT_CLONE_RE.search(text)
+        if m:
+            c.add(ln.no, "L10", f"'{m.group(0)}' in a run: value: workflows fetch nothing by URL")
+
+
+# The aggregate check and the jobs it may leave out: build-x86 is allowed to
+# fail (continue-on-error, plan C7) and so is never in its needs.
+CI_OK = "ci-ok"
+CI_OK_EXEMPT = ("build-x86",)
+
+
+def _continue_on_error(c: _Ctx, job_id: str, job: Map, check: str = CI_OK) -> None:
+    """L12: `continue-on-error` (key matched case-folded, any value) on the
+    job or on any of its steps."""
+    for key in job:
+        if key.casefold() == "continue-on-error":
+            c.add(job.key_lines.get(key, job.line), "L12",
+                  f"job '{job_id}' sets continue-on-error: {check} would count its failure as a success")
+    for st in _steps(job):
+        for key in st:
+            if key.casefold() == "continue-on-error":
+                c.add(st.key_lines.get(key, st.line), "L12",
+                      f"a step of job '{job_id}' sets continue-on-error: {check} would not see it fail")
+
+
+def _step_ifs(c: _Ctx, job_id: str, job: Map, check: str) -> None:
+    """L12: an `if:` key (case-folded, any value, an empty one included) on
+    any step of a required check's job: a skipped step counts as passed,
+    so a skipped check step leaves the job green."""
+    for st in _steps(job):
+        for key, _ in _folded_get(st, "if"):
+            c.add(st.key_lines.get(key, st.line), "L12",
+                  f"a step of job '{job_id}' has an if: (a skipped step passes): every step of the "
+                  f"{check} job runs unconditionally")
+
+
+# The only file that may hold the ci-ok job: lint_workflows checks one file
+# at a time, so "at most one ci-ok job across all workflow files" is "none
+# outside ci.yml, at most one inside it".
+CI_OK_FILE = "ci.yml"
+# The only condition allowed after `always() &&` on ci-ok: the
+# same-repository guard every job of ci.yml carries. Any other conjunct (a
+# status function, a ref or event test, `false`) can skip ci-ok, and a
+# skipped required check counts as passed.
+CI_OK_SAME_REPO = ("github.event_name != 'pull_request' || "
+                   "github.event.pull_request.head.repo.full_name == github.repository")
+_ANY_EXPR_RE = re.compile(r"\$\{\{.*?\}\}", re.S)
+
+
+def _squash(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _cond_text(cond: str) -> str:
+    """An `if:` value without one surrounding `${{ }}`, runs of whitespace
+    as one space."""
+    t = cond.strip()
+    m = _EXPR_RE.match(t)
+    if m:
+        t = m.group(1).strip()
+    return _squash(t)
+
+
+def _ci_ok_if(cond: str) -> bool:
+    """`always()` alone, or `always() && (<same-repository guard>)`,
+    optionally inside one `${{ }}`; runs of whitespace compare as one space."""
+    return _cond_text(cond) in ("always()", f"always() && ({CI_OK_SAME_REPO})")
+
+
+def _may_be_ci_ok(name: str) -> bool:
+    """Whether a job `name:` is, or may evaluate to, ci-ok (case-folded,
+    surrounding whitespace ignored). A name holding an expression may, unless
+    its literal text holds a character that cannot appear in ci-ok (fail
+    closed: an unclosed `${{` counts as an expression to the end)."""
+    if "${{" not in name:
+        return name.strip().casefold() == CI_OK
+    literal = _ANY_EXPR_RE.sub("", name)
+    literal = literal.split("${{", 1)[0]
+    return all(ch.isspace() or set(ch.casefold()) <= set(CI_OK) for ch in literal)
+
+
+def _folded_get(m: Map, key: str) -> List[Tuple[str, Node]]:
+    """Every (key, value) of `m` whose key folds to `key` (the line layer
+    keeps keys as written, the parsed layer folds them)."""
+    return [(k, v) for k, v in m.items() if k.casefold() == key]
+
+
+def _rule_l12(c: _Ctx) -> None:
+    jobs = _jobs(c.doc)
+    if _is_pr_title_file(c.name):
+        _check_pr_title(c, jobs)
+    # A ci-ok job is one GitHub may report as the check ci-ok: its id folds
+    # to ci-ok, or its `name:` (the reported name when present) does or may.
+    ci_ok = []
+    for job_id, job in jobs:
+        names = [(k, _s(v)) for k, v in _folded_get(job, "name")]
+        if job_id.casefold() == CI_OK or any(n is not None and _may_be_ci_ok(n) for _, n in names):
+            ci_ok.append((job_id, job, names))
+    if not ci_ok:
+        return
+    if c.name != CI_OK_FILE:
+        for job_id, job, _ in ci_ok:
+            c.add(job.line, "L12", f"job '{job_id}' is or may be reported as {CI_OK}: only {CI_OK_FILE} "
+                                   f"may hold the {CI_OK} job (the one required check)")
+        return
+    if len(ci_ok) > 1:
+        for job_id, job, _ in ci_ok:
+            c.add(job.line, "L12", f"job '{job_id}' is one of {len(ci_ok)} jobs reported as {CI_OK}: "
+                                   "at most one may answer the required check")
+    for job_id, job, names in ci_ok:
+        _check_ci_ok(c, jobs, job_id, job, names)
+
+
+def _check_ci_ok(c: _Ctx, jobs: List[Tuple[str, Map]], job_id: str, job: Map,
+                 names: List[Tuple[str, Optional[str]]]) -> None:
+    # A name other than ci-ok renames the required check away from this job.
+    for key, n in names:
+        if n is None or n.strip().casefold() != CI_OK:
+            c.add(job.key_lines.get(key, job.line), "L12",
+                  f"job '{job_id}': the {CI_OK} job must have no name: other than {CI_OK}")
+    # always() alone, or with the same-repository guard: anything else can
+    # leave ci-ok skipped after a failure, and a skipped required check
+    # counts as passed.
+    conds = _folded_get(job, "if")
+    if len(conds) != 1 or _s(conds[0][1]) is None or not _ci_ok_if(_s(conds[0][1])):
+        c.add(job.key_lines.get(conds[0][0] if conds else "if", job.line), "L12",
+              f"job '{job_id}': if: must be always() or always() && (<same-repository guard>)")
+    # Job ids by their case-folded form, both sides compared folded.
+    folded_ids = {k.casefold(): (k, v) for k, v in jobs}
+    self_id = job_id.casefold()
+    line = job.key_lines.get("needs", job.line)
+    got = _list_values(job.get("needs"))
+    if got is None or any("${{" in g for g in got):
+        c.add(line, "L12", f"{CI_OK}: needs must be a literal list of the job ids it waits for")
+        got = []
+    got = [g.strip() for g in got]
+    folded = {g.casefold() for g in got}
+    exempt_ids = {e.casefold() for e in CI_OK_EXEMPT}
+    missing = sorted(orig for f, (orig, _) in folded_ids.items()
+                     if f != self_id and f not in exempt_ids and f not in folded)
+    exempt = [g for g in got if g.casefold() in exempt_ids]
+    if missing:
+        c.add(line, "L12", f"{CI_OK} must need every job (a job it does not need never blocks a merge); "
+                           f"missing: {', '.join(missing)}")
+    if exempt:
+        c.add(line, "L12", f"{CI_OK} must not need {', '.join(exempt)} (allowed to fail)")
+    # ci-ok itself (chosen unattended: the most direct bypass) and every job
+    # it needs, through the same folded ids.
+    for f in sorted({self_id} | folded):
+        if f in folded_ids:
+            _continue_on_error(c, folded_ids[f][0], folded_ids[f][1])
+    _ci_ok_steps(c, job_id, job)
+
+
+# ci-ok's check step: the one step with this id, fed the needed jobs'
+# results only through this env value (whitespace runs as one space).
+CI_OK_STEP_ID = "check"
+CI_OK_RESULTS = "RESULTS"
+CI_OK_RESULTS_VALUE = "${{ toJSON(needs) }}"
+
+
+def _results_in(c: _Ctx, where: str, holder: Map) -> None:
+    """A job- or workflow-level env that defines RESULTS (case-folded), or
+    that is not a mapping (an expression may define it), is refused: the
+    check step must read the needed jobs' results from its own env only."""
+    for key, env in _folded_get(holder, "env"):
+        line = holder.key_lines.get(key, holder.line)
+        if isinstance(env, Map):
+            for k, _ in _folded_get(env, CI_OK_RESULTS.casefold()):
+                c.add(env.key_lines.get(k, line), "L12",
+                      f"{where} env defines {CI_OK_RESULTS}: only the {CI_OK} check step's own env may")
+        elif env is not None:
+            c.add(line, "L12", f"{where} env is not a mapping: it may define {CI_OK_RESULTS}")
+
+
+def _ci_ok_steps(c: _Ctx, job_id: str, job: Map) -> None:
+    """No step of ci-ok has an if:; exactly one step has id: check, and its
+    env holds RESULTS: ${{ toJSON(needs) }}; neither the job's nor the
+    workflow's env defines RESULTS."""
+    _step_ifs(c, job_id, job, CI_OK)
+    checks = [st for st in _steps(job)
+              if any(_s(v) is not None and _s(v).strip().casefold() == CI_OK_STEP_ID
+                     for _, v in _folded_get(st, "id"))]
+    if len(checks) != 1:
+        c.add(job.key_lines.get("steps", job.line), "L12",
+              f"job '{job_id}': exactly one step of {CI_OK} must have id: {CI_OK_STEP_ID} "
+              f"(found {len(checks)})")
+    else:
+        st = checks[0]
+        envs = _folded_get(st, "env")
+        values = []
+        if len(envs) == 1 and isinstance(envs[0][1], Map):
+            values = [_s(v) for _, v in _folded_get(envs[0][1], CI_OK_RESULTS.casefold())]
+        if len(values) != 1 or values[0] is None or _squash(values[0]) != CI_OK_RESULTS_VALUE:
+            c.add(st.key_lines.get(envs[0][0], st.line) if envs else st.line, "L12",
+                  f"job '{job_id}': the {CI_OK_STEP_ID} step's env must hold "
+                  f"{CI_OK_RESULTS}: {CI_OK_RESULTS_VALUE}")
+    _results_in(c, f"job '{job_id}'", job)
+    if isinstance(c.doc, Map):
+        _results_in(c, "the workflow", c.doc)
+
+
+# The other required check: the pr-title job of pr-title.yml (every job of
+# that file, fail closed). Its only allowed job-level if: is the
+# same-repository guard (or none: an absent if: never skips it).
+PR_TITLE = "pr-title"
+
+
+def _is_pr_title_file(name: str) -> bool:
+    p = Path(name)
+    return p.stem.casefold() == PR_TITLE and p.suffix.casefold() in (".yml", ".yaml")
+
+
+def _check_pr_title(c: _Ctx, jobs: List[Tuple[str, Map]]) -> None:
+    for job_id, job in jobs:
+        conds = _folded_get(job, "if")
+        if len(conds) > 1 or (conds and (_s(conds[0][1]) is None
+                                         or _cond_text(_s(conds[0][1])) != CI_OK_SAME_REPO)):
+            c.add(job.key_lines.get(conds[0][0], job.line), "L12",
+                  f"job '{job_id}': the {PR_TITLE} job's if: may only be the same-repository guard")
+        _continue_on_error(c, job_id, job, PR_TITLE)
+        _step_ifs(c, job_id, job, PR_TITLE)
+
+
+RULES =(_rule_l0, _rule_l1, _rule_l2, _rule_l3, _rule_l4, _rule_l5, _rule_l6, _rule_l7, _rule_l8,
+         _rule_l9, _rule_l10, _rule_l12)
+
+
+# --------------------------------------------------------------------------
+# L11: the parsed layer. The rules above read raw text, and each new YAML
+# spelling (escapes, aliases, explicit keys, other line breaks, ...) was a
+# new way past them. This layer lets a real YAML parser (PyYAML) decode the
+# file and checks the decoded values, so a spelling that hides `${{`, a
+# fetch word, a forbidden name or a key from the text cannot hide it from
+# the parser.
+# --------------------------------------------------------------------------
+
+try:
+    import yaml as _yaml
+except ImportError:          # a Python without PyYAML
+    _yaml = None
+
+_yaml_notice_given = False
+
+_CORE_SCHEMA = (
+    ("tag:yaml.org,2002:null", r"^(?:~|null|Null|NULL|)$", ["~", "n", "N", ""]),
+    ("tag:yaml.org,2002:bool", r"^(?:true|True|TRUE|false|False|FALSE)$", list("tTfF")),
+    ("tag:yaml.org,2002:int", r"^(?:[-+]?[0-9]+|0o[0-7]+|0x[0-9a-fA-F]+)$", list("-+0123456789")),
+    ("tag:yaml.org,2002:float",
+     r"^(?:[-+]?(?:\.[0-9]+|[0-9]+(?:\.[0-9]*)?)(?:[eE][-+]?[0-9]+)?"
+     r"|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))$", list("-+.0123456789")),
+)
+
+
+def _make_strict_loader(base):
+    """A safe loader whose plain-scalar typing is YAML 1.2's core schema
+    (what GitHub's parser applies), not PyYAML's YAML 1.1: `on`, `no` and
+    `off` stay strings, booleans are only true/True/TRUE/false/False/FALSE,
+    and `<<` is a plain key. Anchors, aliases and tags are refused before
+    composing (_events_ok); merge, duplicate and non-string keys while
+    walking (_to_node)."""
+    cls = type("_StrictLoader", (base,), {"yaml_implicit_resolvers": {}})
+    for tag, rx, first in _CORE_SCHEMA:
+        cls.add_implicit_resolver(tag, re.compile(rx), first)
+    return cls
+
+
+if _yaml is not None:
+    # The libyaml-backed loader when PyYAML was built with it.
+    _StrictLoader = _make_strict_loader(getattr(_yaml, "CSafeLoader", None) or _yaml.SafeLoader)
+
+STR_TAG = "tag:yaml.org,2002:str"
+BOOL_TAG = "tag:yaml.org,2002:bool"
+
+
+class _ParsedError(Exception):
+    def __init__(self, line: int, text: str) -> None:
+        super().__init__(text)
+        self.line = line
+
+
+def _mark_line(obj) -> int:
+    mark = getattr(obj, "start_mark", None)
+    return mark.line + 1 if mark is not None else 1
+
+
+def _events_ok(text: str) -> None:
+    """Refuse every anchor, alias and explicit tag: an alias pulls a value
+    written elsewhere into a key, and a tag changes how a value is typed."""
+    for ev in _yaml.parse(text, Loader=_StrictLoader):
+        if isinstance(ev, _yaml.AliasEvent):
+            raise _ParsedError(_mark_line(ev), "YAML alias refused")
+        if getattr(ev, "anchor", None) is not None:
+            raise _ParsedError(_mark_line(ev), "YAML anchor refused")
+        if isinstance(ev, (_yaml.ScalarEvent, _yaml.MappingStartEvent, _yaml.SequenceStartEvent)) \
+                and ev.tag is not None:
+            raise _ParsedError(_mark_line(ev), f"explicit YAML tag {ev.tag!r} refused")
+
+
+def _to_node(n, findings: List[Tuple[int, str]]) -> Node:
+    """A composed YAML node as the Map/Seq/Scalar the rules above read.
+    Keys are case-folded (an action's inputs, and possibly GitHub's own
+    keywords, match case-insensitively); a key that is not a string, the
+    merge key `<<`, and two keys equal after folding are findings."""
+    if isinstance(n, _yaml.MappingNode):
+        m = Map()
+        m.line = _mark_line(n)
+        for kn, vn in n.value:
+            line = _mark_line(kn)
+            if not (isinstance(kn, _yaml.ScalarNode) and kn.tag == STR_TAG):
+                findings.append((line, "mapping key that is not a string"))
+                continue
+            key = kn.value.casefold()
+            if key == "<<":
+                findings.append((line, "merge key '<<' refused"))
+                continue
+            if key in m:
+                findings.append((line, f"duplicate key '{kn.value}'"))
+                continue
+            m[key] = _to_node(vn, findings)
+            m.key_lines[key] = line
+        return m
+    if isinstance(n, _yaml.SequenceNode):
+        s = Seq()
+        s.line = _mark_line(n)
+        s.extend(_to_node(x, findings) for x in n.value)
+        return s
+    if n.tag == "tag:yaml.org,2002:null":
+        return None
+    sc = Scalar(n.value.lower() if n.tag == BOOL_TAG else n.value)
+    sc.line = _mark_line(n)
+    sc.tag = n.tag
+    return sc
+
+
+def _uses_ok(v: str) -> bool:
+    """L2's predicate: a local path or a full 40-hex commit pin."""
+    return v.startswith("./") or SHA_RE.fullmatch(v) is not None
+
+
+def _strings(node: Node, line: int = 1) -> Iterator[Tuple[int, str]]:
+    """Every decoded key and scalar under `node`, with its line."""
+    if isinstance(node, Map):
+        for key, val in node.items():
+            kl = node.key_lines.get(key, node.line)
+            yield kl, key
+            yield from _strings(val, kl)
+    elif isinstance(node, Seq):
+        for x in node:
+            yield from _strings(x, node.line)
+    elif isinstance(node, Scalar):
+        yield node.line or line, str(node)
+
+
+def _walk(node: Node, path: Tuple[str, ...], findings: List[Tuple[int, str]]) -> None:
+    """L3 and L10 on every `run`, L2 on every `uses` and L6 on every
+    `secrets` key anywhere (an env variable or action input of that name
+    included: fail closed), except the mapping `defaults.run` at the
+    workflow root or under a job."""
+    if isinstance(node, Seq):
+        for x in node:
+            _walk(x, path + ("[]",), findings)
+        return
+    if not isinstance(node, Map):
+        return
+    for key, val in node.items():
+        line = node.key_lines.get(key, node.line)
+        is_defaults_run = key == "run" and isinstance(val, Map) and (
+            path == ("defaults",) or (len(path) == 3 and path[0] == "jobs" and path[2] == "defaults"))
+        if key == "run" and not is_defaults_run:
+            if not (isinstance(val, Scalar) and val.tag == STR_TAG):
+                findings.append((line, "run: value is not a string"))
+            else:
+                if "${{" in val:
+                    findings.append((line, "'${{' inside the decoded run: value (L3)"))
+                m = _FETCH_RE.search(val) or _GIT_CLONE_RE.search(val)
+                if m:
+                    findings.append((line, f"'{m.group(0)}' in the decoded run: value (L10)"))
+        elif key == "shell" and isinstance(val, Scalar) and "${{" in val:
+            # Any `shell` string (a step's, defaults.run's, fail closed
+            # elsewhere): GitHub expands expressions there too.
+            findings.append((line, "'${{' inside the decoded shell: value (L3)"))
+        elif key == "uses":
+            if not (isinstance(val, Scalar) and val.tag == STR_TAG):
+                findings.append((line, "uses: value is not a string"))
+            elif not _uses_ok(str(val)):
+                findings.append((line, f"decoded 'uses: {val}' is neither ./local nor pinned "
+                                       "to a 40-hex commit SHA (L2)"))
+        elif key == "secrets" and isinstance(val, Scalar) and val.strip().casefold() == "inherit":
+            findings.append((line, "decoded 'secrets: inherit' is refused (L6)"))
+        _walk(val, path + (key,), findings)
+
+
+def _decoded_names(doc: Node, findings: List[Tuple[int, str]]) -> None:
+    """L1 and L9 on every decoded key and string (comments are the line
+    layer's: the parser drops them)."""
+    for line, s in _strings(doc):
+        for trig in FORBIDDEN_TRIGGERS:
+            if re.search(r"(?<![A-Za-z0-9_])" + trig + r"(?![A-Za-z0-9_])", s):
+                findings.append((line, f"forbidden trigger or context '{trig}' (L1)"))
+        up = s.upper()
+        for name in FORBIDDEN_NAMES:
+            if name in up:
+                findings.append((line, f"{name} must not appear in a workflow file (L9)"))
+
+
+def _decoded_vcpkg(name: str, doc: Node, findings: List[Tuple[int, str]]) -> None:
+    """L5 on decoded strings: a release file, or a job calling
+    release-build.yml, names ensure_vcpkg nowhere."""
+    if name in RELEASE_FILES:
+        scopes = [doc]
+    else:
+        scopes = [job for _, job in _jobs(doc) if _calls_release_build(job)]
+    for scope in scopes:
+        for line, s in _strings(scope):
+            if "ensure_vcpkg" in s:
+                findings.append((line, "decoded ensure_vcpkg where release builds use no vcpkg (L5)"))
+
+
+def _steps_typed(doc: Node, findings: List[Tuple[int, str]]) -> None:
+    """At step level: shell must be a string (run and uses are checked by
+    _walk anywhere)."""
+    for _, st in _all_steps(doc):
+        if "shell" in st and not (isinstance(st["shell"], Scalar) and st["shell"].tag == STR_TAG):
+            findings.append((st.key_lines.get("shell", st.line), "shell: value is not a string"))
+
+
+def lint_parsed(name: str, text: str) -> List[Finding]:
+    """The parsed layer (L11) alone: PyYAML decodes the file; L1, L2, L3,
+    L5, L6, L9, L10 and the step value types are checked on the decoded
+    values, and L4, L7, L8 and L12 run on the decoded document. Without PyYAML:
+    one finding when GITHUB_ACTIONS is true (fail closed in CI), else one
+    notice on stderr and no findings."""
+    global _yaml_notice_given
+    out: List[Finding] = []
+    if _yaml is None:
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            return [Finding(name, 1, "L11", "PyYAML is not importable: the parsed layer cannot run")]
+        if not _yaml_notice_given:
+            print("lint_workflows: PyYAML not importable; the parsed layer (L11) is skipped",
+                  file=sys.stderr)
+            _yaml_notice_given = True
+        return out
+    found: List[Tuple[int, str]] = []
+    try:
+        _events_ok(text)
+        root = _yaml.compose(text, Loader=_StrictLoader)
+    except _ParsedError as e:
+        return [Finding(name, e.line, "L11", str(e))]
+    except _yaml.YAMLError as e:
+        mark = getattr(e, "problem_mark", None)
+        first = str(e).strip().splitlines()[0] if str(e).strip() else type(e).__name__
+        return [Finding(name, mark.line + 1 if mark is not None else 1, "L11",
+                        f"YAML parse error: {first}")]
+    doc = _to_node(root, found) if root is not None else None
+    _walk(doc, (), found)
+    _decoded_names(doc, found)
+    _decoded_vcpkg(name, doc, found)
+    _steps_typed(doc, found)
+    ctx = _Ctx(name, [], doc)
+    _rule_l4(ctx)
+    _rule_l7(ctx)
+    _rule_l8(ctx)
+    _rule_l12(ctx)
+    for f in ctx.findings:
+        found.append((f.line, f"{f.text} ({f.rule})"))
+    for line, text_ in found:
+        out.append(Finding(name, line, "L11", text_))
+    return out
+
+
+def lint_text(name: str, text: str) -> List[Finding]:
+    doc, unread = parse_yaml_unread(text)
+    ctx = _Ctx(name, _split_lines(text), doc, unread)
+    for rule in RULES:
+        rule(ctx)
+    return sorted(ctx.findings + lint_parsed(name, text), key=lambda f: (f.line, f.rule))
+
+
+def lint_paths(paths: List[Path]) -> List[Finding]:
+    files: List[Path] = []
+    for p in paths:
+        if p.is_dir():
+            files += sorted(list(p.glob("*.yml")) + list(p.glob("*.yaml")))
+        else:
+            files.append(p)
+    out: List[Finding] = []
+    for f in files:
+        out += lint_text(f.name, f.read_text(encoding="utf-8"))
+    return out
+
+
+def main(argv: List[str]) -> int:
+    if not argv:
+        print(__doc__.strip().splitlines()[-3], file=sys.stderr)
+        return 2
+    paths = [Path(a) for a in argv]
+    missing = [str(p) for p in paths if not p.exists()]
+    if missing:
+        print(f"lint_workflows: not found: {', '.join(missing)}", file=sys.stderr)
+        return 2
+    findings = lint_paths(paths)
+    for f in findings:
+        print(f)
+    return 1 if findings else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
