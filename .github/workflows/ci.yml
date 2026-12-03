@@ -1,0 +1,139 @@
+name: CI
+
+# Runs on the owner's self-hosted runners. Rules this file keeps (checked by
+# ci/lint_workflows.py and actionlint in the workflow-lint job):
+# - no `${{ }}` inside a run: block; expressions reach scripts through env:
+#   (script injection on a self-hosted machine);
+# - every action pinned to a full commit SHA, checkout without persisted
+#   credentials;
+# - every job runs only for same-repository events (defence in depth: a fork
+#   PR runs its own copy of this file, so the barrier is the repository
+#   setting that keeps fork-PR workflows off);
+# - no step fetches anything by URL; nothing is installed at run time.
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+  merge_group:
+
+# A PR's runs share one group and a newer push cancels the older run. Every
+# other run gets a group of its own: a shared group without cancel-in-progress
+# still cancels a *pending* run when a third one queues, so a main commit
+# could otherwise end up never tested.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  gate:
+    # First job; every other job needs it. Fails fast on a runner whose
+    # environment exposes the vendor SDK, the oracle library, real logs or a
+    # preset vcpkg root (ci/env_tripwire.py names the variable, never its
+    # value), so no later job queues on a misconfigured registration.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Linux]
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: false
+      - name: Environment tripwire
+        id: tripwire
+        run: python3 -I ci/env_tripwire.py
+
+  workflow-lint:
+    needs: gate
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Linux]
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: false
+      - name: actionlint (pre-installed, pinned version)
+        env:
+          ACTIONLINT_VERSION: 1.7.12
+        run: |
+          set -euo pipefail
+          if ! command -v actionlint >/dev/null; then
+            echo "::error::actionlint $ACTIONLINT_VERSION is not installed on this runner"
+            exit 1
+          fi
+          got=$(actionlint -version | sed -n 1p)
+          if [ "$got" != "$ACTIONLINT_VERSION" ]; then
+            echo "::error::actionlint $got found, $ACTIONLINT_VERSION expected"
+            exit 1
+          fi
+          actionlint
+      - name: Repository workflow rules
+        run: python3 -I ci/lint_workflows.py .github/workflows
+
+  ci-scripts:
+    # Unit tests of every ci/ script, including the inline-step harness that
+    # runs the run: blocks of ci-ok and pr-title from these workflow files.
+    needs: gate
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Linux]
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: false
+      - name: Unit tests of the CI scripts
+        run: python3 -I -m unittest discover -s ci/tests -v
+
+  ci-ok:
+    # The one check to require: fails unless every job it needs succeeded
+    # (a skipped job counts as a failure; a skipped required check would
+    # otherwise count as passed).
+    needs: [gate, workflow-lint, ci-scripts]
+    if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, Linux]
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Every needed job succeeded
+        id: check
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import json, os, sys
+          needs = json.loads(os.environ["RESULTS"])
+          if not isinstance(needs, dict) or not needs:
+              print("::error::no needed job results")
+              sys.exit(1)
+          bad = {}
+          for k, v in needs.items():
+              r = v.get("result") if isinstance(v, dict) else None
+              print(f"{k}: {r if isinstance(v, dict) else 'not a job result object'}")
+              if r != "success":
+                  bad[k] = r
+          if bad:
+              print("::error::not successful: " + ", ".join(f"{k}={r}" for k, r in bad.items()))
+              sys.exit(1)
+          PY
