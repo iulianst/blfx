@@ -117,6 +117,7 @@ target_sources(blfx PRIVATE
   src/format/zlib_codec.cpp
   src/io/memory_sink.cpp
   src/io/memory_source.cpp
+  src/types/codec_can.cpp
   src/types/codec_common.cpp
   src/types/timestamp.cpp
   src/types/type_table.cpp)

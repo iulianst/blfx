@@ -998,9 +998,42 @@ structure size:
   data: each length member is 2 or 4 bytes wide, lies inside the fixed
   part and counts units of at least one byte. A row breaking that is an
   internal error that stops the process, whatever the object's size.
-- Bytes past the last member (fixed-size types) or past the last part
-  (variable-length types) are the object's trailing bytes, kept and
-  written back by the encoder.
+- Bytes past the last part (variable-length types) or past the end of the
+  last present member (fixed-size types; past the header when no member is
+  present) are the object's trailing bytes, kept and written back by the
+  encoder right after that member. For a fixed-size type they include the
+  structure's tail padding, a short object's partial last member, and any
+  bytes past the structure. The reference library writes a fixed-size
+  object as the caller's structure bytes, unchanged (§12.1), so non-zero
+  tail padding is normal in real files, and a typed decode then encode
+  neither drops nor invents a byte there.
+- A fixed-size object shorter than its structure is flagged
+  fixed_part_short. The encoder writes the decoded extent (the last present
+  member, then the trailing bytes), byte for byte, and widens the object
+  with zeros to the whole structure only when every member is present and
+  the struct does not carry fixed_part_short (a struct built in code).
+  A struct whose last members are absent is written up to its last present
+  member; an absent member before a present one (which no decode produces)
+  is written as zero.
+- The trailing bytes always start at the end of the last present member,
+  also in a struct built or changed in code, so an encode then decode does
+  not always give the same struct back, though the object written is
+  well-formed. When the last members are absent and the trailing bytes are
+  long enough to cover one of them whole, those bytes are written where the
+  absent members belong and a reader reads them back as members: a 40-byte
+  type 86 given 16 trailing bytes encodes as 56 bytes and reads back with
+  every member present and no trailing bytes. (A decoded short object
+  never does this: its trailing bytes end before its first absent member
+  does.) When every member is present (no fixed_part_short) and the
+  trailing bytes are shorter than the structure's tail padding, they are
+  written at the last member's end, not at the structure's end, and the
+  zeros that widen the object follow them: a type 2 (members ending at 36)
+  given 2 trailing bytes encodes as 40 bytes and reads back with 4 trailing
+  bytes, the last two zero.
+- An alignment gap between two present members (type 129's byte 35, §12.1)
+  is not a member and not trailing: it is written as zero, and a non-zero
+  byte there does not survive a decode then encode. (A byte-for-byte copy of
+  any object is the untyped write, which keeps every byte.)
 
 **What a typed encode writes.** The encoder writes each length member from
 the size of its part, never from the struct's own length member, and
@@ -1011,9 +1044,11 @@ header its type's objects carry (§9), zero bytes in the gaps and pointer
 slots, and the trailing bytes. The header version written is always the
 type's, not the field the decoded object carried, and version 2's reserved
 byte (+21) is written as zero. A decode then encode reproduces the input
-byte for byte when the input was in this canonical form; an object flagged
-header_mismatch, or one whose byte +21 was not zero, comes back with those
-bytes changed.
+byte for byte when the input was in this canonical form (zero interior
+gaps and pointer slots); an object flagged header_mismatch, or one whose
+byte +21 or an interior gap byte was not zero, comes back with those bytes
+changed. For the fixed-size types the encoder may write into the very
+buffer the decoded struct's trailing bytes point into (it moves them first).
 
 Versioned layouts (LIN, Ethernet status): to be filled by T11c.
 
@@ -1023,7 +1058,67 @@ To be filled by the per-type tasks.
 
 ### 12.1 CAN and general objects
 
-To be filled by T7a-T8b.
+**Fixed-size CAN objects** (types 1 to 5, 31, 44, 73, 74, 86, 129). On disk
+each is its 64-bit C structure (§11); the structures hold no pointers, so the
+32-bit Windows structures have the same offsets and sizes. Members, in
+order, with offset and width in bytes after the 32-byte version-1 header:
+
+| Type | Object (CAN_and_General §) | Members | Size | Bytes that are not members |
+|---|---|---|---|---|
+| 1 | CAN message (§3.2.1) | channel 32/2, flags 34/1, DLC 35/1, ID 36/4, data 40/8 | 48 | none |
+| 2 | CAN error frame (§3.5) | channel 32/2, length 34/2 | 40 | 36..39 tail padding |
+| 3 | CAN overload frame (§3.8) | channel 32/2, dummy 34/2 | 40 | 36..39 tail padding |
+| 4 | CAN driver statistic (§3.9) | channel 32/2, bus load 34/2, then six 4-byte counters at 36, 40, 44, 48, 52, 56 | 64 | 60..63 tail padding |
+| 5 | application trigger (§3.20) | pre-trigger time 32/**8**, post-trigger time 40/**8**, channel 48/2, flags 50/2, reserved 52/4 | 56 | none |
+| 31 | CAN driver error (§3.10) | channel 32/2, TX errors 34/1, RX errors 35/1, error code 36/4 | 40 | none |
+| 44 | CAN driver hardware sync (§3.12) | channel 32/2, flags 34/1, dummy 35/1 | 40 | 36..39 tail padding |
+| 73 | CAN error frame, extended (§3.6) | channel 32/2, length 34/2, flags 36/4, ECC 40/1, position 41/1, DLC 42/1, reserved 43/1, frame length in ns 44/4, ID 48/4, extended flags 52/2, reserved 54/2, data 56/8 | 64 | none |
+| 74 | CAN driver error, extended (§3.11) | channel 32/2, TX errors 34/1, RX errors 35/1, error code 36/4, flags 40/4, state 44/1, reserved 45/1, 46/2, 48/16 (four 4-byte values) | 64 | none |
+| 86 | CAN message 2 (§3.3) | as type 1 to 47, then frame length 48/4, bit count 52/1, reserved 53/1, 54/2 | 56 | none |
+| 129 | CAN settings changed (§3.13) | channel 32/2, change type 34/1, bit timings 36/8 (arbitration 36/4, data 40/4) | 48 | 35 alignment gap, 44..47 tail padding |
+
+Every offset is the natural alignment of the documented member types except
+in type 5: the document prints the two trigger times as 4-byte members (a
+48-byte object), but they are 8 bytes wide, at 32 and 40, and the object is
+56 bytes. The documents list every member of these structures; none is
+unnamed.
+
+Further facts blfx relies on:
+
+- The flags byte of types 1 and 86 follows the document's bit table (bit 7
+  remote frame, bit 6 wake-up, bit 5 single-wire, bits 0 to 3 direction).
+  The document's extraction lines for the wake-up and single-wire bits mask
+  bit 7, which contradicts that table and the document's own composing
+  line; the reference library's helpers take bit 6 and bit 5.
+- The DLC of types 1 and 86 is stored as found; the data member is always 8
+  bytes, and blfx's valid_data() gives the first min(DLC, 8) of them (a DLC
+  above 8 says nothing about further bytes: the object holds none).
+- Type 129's change type is an unsigned byte; the document's "-1, invalid"
+  is the value 0xFF.
+- Type numbers: all eleven are class C (§10); 4 and 31 are also class L.
+- The reference library does not check these objects' sizes on read: a
+  type-86 object written with 40 or 57 bytes was read back with that size
+  (§11), so blfx decodes shorter objects with the later members absent and
+  keeps every byte after the last present member as trailing.
+- Tail padding (types 2, 3, 4, 44, 129) is part of the trailing bytes and
+  written back as found; a cut inside it (a 38-byte type 2) is written back
+  at its own size. Type 129's byte 35 is the only interior alignment gap of
+  these eleven structures: it is trailing (kept) while the bit timings at
+  36 are absent, and is written as zero once they are present (§11).
+
+Established by: the C structures' sizes, member offsets and alignment were
+measured on Windows x64, Linux x86-64 and 32-bit Windows (identical for
+these types, natural alignment throughout); the library writes a fixed-size
+object as the caller's structure bytes, unchanged, and the object sizes in
+its files equal the structure sizes, tail padding included (§11); real logs
+held types 4 and 31 at 64 and 40 bytes in every occurrence; the library's
+flag helpers were evaluated on every single-bit input and on mixed values
+(the wake-up helper gives bit 6, the single-wire helper bit 5, the remote
+helper bit 7, the direction helper bits 0 to 3; the composing helper gives
+0xE1 for direction 1 with all three bits set and 0xEF with every argument
+0xFF).
+
+General objects of this document: to be filled by T7b-T8b.
 
 ### 12.2 Ethernet
 

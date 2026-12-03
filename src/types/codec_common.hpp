@@ -6,8 +6,10 @@
 // lying wholly inside the object is present; one lying wholly or partly
 // past osz is absent. Variable parts are taken only when the object holds
 // its whole fixed part; their lengths are summed in 64 bits and checked
-// against osz before any part is sliced. Bytes past the last member or part
-// are the object's trailing bytes, kept for the re-encode.
+// against osz before any part is sliced. Bytes past the last present member
+// (fixed-size types: tail padding included) or past the last part
+// (variable-length types) are the object's trailing bytes, kept for the
+// re-encode.
 #ifndef BLFX_SRC_TYPES_CODEC_COMMON_HPP
 #define BLFX_SRC_TYPES_CODEC_COMMON_HPP
 

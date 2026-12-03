@@ -55,9 +55,11 @@ enum class object_flags : std::uint32_t {
   // blfx::visit() passes it on as an opaque object_view carrying this flag
   // (docs/format-notes.md §11).
   typed_unavailable = 1u << 2,
-  // A typed decode of a variable-length object shorter than its fixed part:
-  // its variable parts are absent and no length member was used
-  // (docs/format-notes.md §11). Set in a typed struct's anomalies.
+  // A typed decode of an object shorter than its type's fixed part. For a
+  // variable-length type its variable parts are absent and no length member
+  // was used; for a fixed-size type (shorter than its structure) the encoder
+  // keeps the decoded extent instead of widening the object to the whole
+  // structure (docs/format-notes.md §11). Set in a typed struct's anomalies.
   fixed_part_short = 1u << 3,
   // The object starts in a stored container whose declared length differs
   // from its stored byte count (docs/format-notes.md §4).
