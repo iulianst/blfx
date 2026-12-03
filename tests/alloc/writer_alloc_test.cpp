@@ -1,0 +1,406 @@
+// Allocations of the writer (the counting allocator of
+// tests/support/counting_new): writing allocates nothing once the writer is
+// made (its buffers and zlib's state are allocated at create), and an
+// allocation that fails anywhere, in blfx or in the sink, leaves a writer
+// that close() turns into a file blfx reads cleanly, holding a prefix of
+// the objects written and counting exactly them (docs/format-notes.md §8).
+#include "api/writer_access.hpp"
+#include "blf_builder.hpp"
+#include "closing_test_sink.hpp"
+#include "counting_new.hpp"
+#include "failing_sink.hpp"
+#include "object_read.hpp"
+#include "writer_helpers.hpp"
+
+#include <blfx/writer.hpp>
+
+#include <gtest/gtest.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <new>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace {
+
+using blfx::errc;
+using blfx::flush_mode;
+using blfx::writer_options;
+using blfx::test::make_object;
+using blfx::test::read_le;
+namespace cn = blfx::test::counting_new;
+
+// See container_alloc_test.cpp: MSVC's debug library allocates an
+// iterator-debugging proxy in string's noexcept move constructor; failing
+// it terminates the process, so that size is never failed there.
+std::size_t debug_proxy_size() {
+#if defined(_MSC_VER) && defined(_ITERATOR_DEBUG_LEVEL) && _ITERATOR_DEBUG_LEVEL != 0
+  return sizeof(std::_Container_proxy);
+#else
+  return 0;
+#endif
+}
+
+// A sink that keeps only a byte count: it allocates nothing.
+class counting_sink final : public blfx::byte_sink {
+public:
+  blfx::result<void> write(std::span<const std::byte> d) override {
+    size_ += d.size();
+    return {};
+  }
+  blfx::result<void> write_at(std::uint64_t, std::span<const std::byte>) override { return {}; }
+  blfx::result<void> flush() override { return {}; }
+  blfx::result<void> truncate(std::uint64_t n) override {
+    size_ = n;
+    return {};
+  }
+  std::uint64_t size() const noexcept override { return size_; }
+
+private:
+  std::uint64_t size_ = 0;
+};
+
+}  // namespace
+
+// After create(), thousands of objects over several compressed containers,
+// a flush and close() allocate nothing.
+TEST(WriterAlloc, NoAllocationAfterCreate) {
+  writer_options o;
+  o.compression_level = 6;
+  auto made = blfx::writer::create(std::make_unique<counting_sink>(), o);
+  ASSERT_TRUE(made.has_value());
+  blfx::writer& w = made.value();
+  std::vector<std::vector<std::byte>> objects;
+  for (std::uint32_t i = 0; i < 64; ++i) {
+    objects.push_back(make_object(i % 2 == 0 ? 86 : 72, 55 + i, i + 1));
+  }
+  std::vector<blfx::object_view> views;
+  for (const auto& obj : objects) {
+    views.push_back(blfx::object_view::from_bytes(obj).value());
+  }
+  cn::reset();
+  for (int round = 0; round < 100; ++round) {
+    for (const auto& v : views) {
+      ASSERT_TRUE(w.write(v).has_value());
+    }
+  }
+  ASSERT_TRUE(w.flush(flush_mode::both).has_value());
+  ASSERT_TRUE(w.close().has_value());
+  const cn::stats s = cn::snapshot();
+  EXPECT_EQ(s.count, 0u);
+  EXPECT_GT(w.statistics().uncompressed_size, 3u * 131072u);  // several containers were written
+}
+
+// Every allocation in turn is made to fail, from create() to close(). After
+// the throw the caller goes on as a careless one would (the remaining
+// writes, a flush, close()); the file then reads cleanly: a prefix of the
+// objects, as many as 0x20 says, at most followed by the start of one cut
+// object (truncated).
+TEST(WriterAlloc, EveryAllocationFailureLeavesReadableFile) {
+  std::vector<std::vector<std::byte>> objects;
+  for (std::uint32_t i = 0; i < 3000; ++i) {
+    objects.push_back(make_object(i % 3 == 0 ? 72 : 86, 56 + (i % 5), i + 1));
+  }
+  cn::never_fail_size(debug_proxy_size());
+  int failures = 0;
+  for (int k = 0;; ++k) {
+    SCOPED_TRACE(k);
+    auto state = std::make_shared<blfx::test::sink_state>();
+    std::optional<blfx::writer> w;
+    const int before = cn::injected_failures();
+    bool threw = false;
+    std::size_t next = 0;
+    try {
+      cn::fail_after(k);
+      writer_options o;
+      o.compression_level = k % 2 == 0 ? 6 : 0;
+      auto made = blfx::writer::create(std::make_unique<blfx::test::failing_sink>(state), o);
+      if (!made) {
+        cn::fail_after(-1);
+        FAIL() << made.error().message;
+      }
+      w.emplace(std::move(made).value());
+      for (; next < objects.size(); ++next) {
+        if (next == 2000) {
+          (void)w->flush(flush_mode::container);
+        }
+        (void)blfx::test::write_bytes(*w, objects[next]);
+      }
+      (void)w->close();
+      cn::fail_after(-1);
+    } catch (const std::bad_alloc&) {
+      cn::fail_after(-1);
+      threw = true;
+    }
+    if (cn::injected_failures() == before) {
+      EXPECT_FALSE(threw);
+      break;
+    }
+    ++failures;
+    ASSERT_TRUE(threw);
+    if (!w) {
+      continue;  // create() threw: no writer
+    }
+    // The careless caller: the rest of the objects, a flush, close().
+    for (++next; next < objects.size(); ++next) {
+      (void)blfx::test::write_bytes(*w, objects[next]);
+    }
+    (void)w->flush(flush_mode::both);
+    (void)w->close();
+    const auto out = blfx::test::read_all(state->bytes);
+    ASSERT_FALSE(out.open_error.has_value());
+    ASSERT_TRUE(out.ended);
+    const auto got = out.object_events();
+    const auto counted = read_le(state->bytes, 0x20, 4);
+    ASSERT_EQ(got.size(), counted);
+    for (std::size_t i = 0; i < got.size(); ++i) {
+      ASSERT_EQ(got[i].bytes, objects[i]) << i;
+    }
+    const auto errors = out.errors();
+    ASSERT_LE(errors.size(), 1u);
+    if (!errors.empty()) {
+      EXPECT_EQ(errors[0], errc::truncated);
+    }
+    EXPECT_EQ(read_le(state->bytes, 0x10, 8), state->bytes.size());
+  }
+  cn::never_fail_size(0);
+  EXPECT_GT(failures, 5);
+}
+
+// close() of a writer over a file it opened (a closing_test_sink, closed
+// and destroyed by the writer as its own file), while each allocation of
+// close() in turn fails, in two cases: a failed writer whose header rewrite
+// and close fail too, and a sound writer whose close alone fails. The
+// exception leaves close(); the writer never calls the sink after closing
+// it, nor a destroyed sink; the next close() returns the error an
+// uninterrupted close() returns, or, when the throw came while the close's
+// own error was being made, the same with the close named as interrupted
+// (never success); the file is closed once in all and the writer is closed.
+// A write() and a flush() made between the throw and the retry are refused
+// (errc::invalid_state once close() has rewritten the header, else the
+// failed writer's own error) and add nothing to the file.
+TEST(WriterAlloc, CloseOfOwnFileUnderAllocationFailure) {
+  struct run {
+    std::shared_ptr<blfx::test::sink_state> state = std::make_shared<blfx::test::sink_state>();
+    std::optional<blfx::writer> w;
+  };
+  const auto prepare = [](bool writer_failed) {
+    run r;
+    writer_options o;
+    o.compression_level = 0;
+    auto made =
+        blfx::detail::writer_access::create_closing(std::make_unique<blfx::test::closing_test_sink>(r.state), o);
+    if (!made) {
+      throw std::runtime_error(made.error().message);
+    }
+    r.w.emplace(std::move(made).value());
+    if (!blfx::test::write_bytes(*r.w, make_object(86, 56, 1)) || !r.w->flush(flush_mode::container)) {
+      throw std::runtime_error("the first container was not written");
+    }
+    if (writer_failed) {
+      (void)blfx::test::write_bytes(*r.w, make_object(86, 56, 2));
+      r.state->fail_write = r.state->writes;
+      if (r.w->flush(flush_mode::container)) {
+        throw std::runtime_error("the second container's write did not fail");
+      }
+      r.state->fail_write_at = true;
+    }
+    r.state->fail_close = true;
+    return r;
+  };
+  const std::string interrupted = "closing the file was interrupted by an exception";
+  cn::never_fail_size(debug_proxy_size());
+  for (const bool writer_failed : {true, false}) {
+    SCOPED_TRACE(writer_failed ? "failed writer" : "sound writer");
+    std::string want;
+    {
+      run r = prepare(writer_failed);
+      auto c = r.w->close();
+      ASSERT_FALSE(c.has_value());
+      want = c.error().message;
+    }
+    const auto cut = want.find("; closing the file failed: ");
+    const std::string want_interrupted =
+        cut == std::string::npos ? interrupted : want.substr(0, cut) + "; " + interrupted;
+    int failures = 0;
+    int interrupted_seen = 0;
+    for (int k = 0;; ++k) {
+      SCOPED_TRACE(k);
+      run r = prepare(writer_failed);
+      const int before = cn::injected_failures();
+      bool threw = false;
+      try {
+        cn::fail_after(k);
+        auto c = r.w->close();
+        cn::fail_after(-1);
+        ASSERT_FALSE(c.has_value());
+        EXPECT_EQ(c.error().message, want);
+      } catch (const std::bad_alloc&) {
+        cn::fail_after(-1);
+        threw = true;
+      }
+      if (cn::injected_failures() == before) {
+        EXPECT_FALSE(threw);
+        EXPECT_EQ(r.state->closes, 1);
+        EXPECT_TRUE(r.state->destroyed);
+        break;
+      }
+      ++failures;
+      ASSERT_TRUE(threw);
+      // Between the throw and the retry, write() and flush() are refused.
+      // The file's close is called only once close() has rewritten the
+      // header: from then on the writer is closing (errc::invalid_state,
+      // also for the failed writer); before, only the failed writer can be
+      // here, and it reports its own failure.
+      const bool closing = r.state->closes == 1;
+      EXPECT_TRUE(closing || writer_failed);
+      const auto late_write = blfx::test::write_bytes(*r.w, make_object(86, 56, 3));
+      const auto late_flush = r.w->flush(flush_mode::both);
+      for (const auto* late : {&late_write, &late_flush}) {
+        ASSERT_FALSE(late->has_value());
+        if (closing) {
+          EXPECT_EQ(late->error().code, errc::invalid_state);
+          EXPECT_EQ(late->error().message, "the writer is closing; call close() again");
+        } else {
+          EXPECT_EQ(late->error().code, errc::io_error);
+        }
+      }
+      auto again = r.w->close();
+      ASSERT_FALSE(again.has_value());
+      EXPECT_EQ(again.error().code, errc::io_error);
+      if (again.error().message == want_interrupted) {
+        ++interrupted_seen;
+      } else {
+        EXPECT_EQ(again.error().message, want);
+      }
+      EXPECT_EQ(r.w->close().error().message, again.error().message);
+      EXPECT_TRUE(r.w->statistics().closed);
+      EXPECT_EQ(r.state->closes, 1);
+      EXPECT_EQ(r.state->calls_after_close, 0);
+      EXPECT_TRUE(r.state->destroyed);
+      // The first container is whole (and, for the sound writer, the header
+      // was rewritten): blfx reads its object.
+      const auto out = blfx::test::read_all(r.state->bytes);
+      ASSERT_TRUE(out.ended);
+      EXPECT_EQ(out.objects(), 1u);
+    }
+    EXPECT_GT(failures, 0);
+    EXPECT_GT(interrupted_seen, 0);
+  }
+  cn::never_fail_size(0);
+}
+
+// close() over a caller's sink whose flush fails, and over a file the writer
+// opened whose close fails, while each allocation of close() in turn fails.
+// After the throw, the caller writes a small object and one larger than a
+// container, ends the current container, calls every setter, reads the
+// statistics, then calls close() again. Every write() that succeeds reaches
+// the file and its count; once close() has rewritten the header (the writer
+// is closing) every one of these calls is errc::invalid_state and changes
+// nothing, and statistics() reports the header written, not closed; a setter
+// that succeeds reaches the header; the writer never calls its own file
+// after closing it (docs/format-notes.md §8).
+TEST(WriterAlloc, CallsAfterCloseThrewPastHeaderRewrite) {
+  const blfx::system_time start{2021, 3, 2, 9, 13, 14, 15, 678};
+  cn::never_fail_size(debug_proxy_size());
+  for (const bool own_file : {false, true}) {
+    SCOPED_TRACE(own_file ? "own file, close fails" : "caller sink, flush fails");
+    int closing_seen = 0;
+    for (int k = 0;; ++k) {
+      SCOPED_TRACE(k);
+      auto state = std::make_shared<blfx::test::sink_state>();
+      writer_options o;
+      o.compression_level = 0;
+      std::optional<blfx::writer> w;
+      if (own_file) {
+        auto made =
+            blfx::detail::writer_access::create_closing(std::make_unique<blfx::test::closing_test_sink>(state), o);
+        ASSERT_TRUE(made.has_value());
+        w.emplace(std::move(made).value());
+      } else {
+        auto made = blfx::writer::create(std::make_unique<blfx::test::failing_sink>(state), o);
+        ASSERT_TRUE(made.has_value());
+        w.emplace(std::move(made).value());
+      }
+      ASSERT_TRUE(blfx::test::write_bytes(*w, make_object(86, 56, 1)).has_value());
+      if (own_file) {
+        state->fail_close = true;
+      } else {
+        state->fail_flush = true;
+      }
+      const int before = cn::injected_failures();
+      bool threw = false;
+      try {
+        cn::fail_after(k);
+        (void)w->close();
+        cn::fail_after(-1);
+      } catch (const std::bad_alloc&) {
+        cn::fail_after(-1);
+        threw = true;
+      }
+      if (cn::injected_failures() == before) {
+        EXPECT_FALSE(threw);
+        break;
+      }
+      ASSERT_TRUE(threw);
+      const auto small = make_object(86, 56, 2);
+      const auto large = make_object(200, 131072 + 64, 3);
+      std::vector<blfx::result<void>> writes;
+      writes.push_back(blfx::test::write_bytes(*w, small));
+      writes.push_back(blfx::test::write_bytes(*w, large));
+      const auto flushed = w->flush(flush_mode::container);
+      const auto app = w->set_application(1, 2, 3, 4);
+      const auto level = w->set_compression_level(1);
+      const auto started = w->set_measurement_start(start);
+      const auto comment = w->set_comment_attribute(u"N", u"V");
+      const blfx::file_info stats = w->statistics();
+      const bool closing = !writes[0].has_value() && writes[0].error().code == errc::invalid_state;
+      if (closing) {
+        ++closing_seen;
+        const std::vector<blfx::result<void>>& ws = writes;
+        for (const blfx::result<void>* r : {&ws[0], &ws[1], &flushed, &app, &level, &started, &comment}) {
+          ASSERT_FALSE(r->has_value());
+          EXPECT_EQ(r->error().code, errc::invalid_state);
+          EXPECT_EQ(r->error().message, "the writer is closing; call close() again");
+        }
+        // The header close() wrote, the writer not yet closed.
+        EXPECT_FALSE(stats.closed);
+        EXPECT_EQ(stats.object_count, 1u);
+        EXPECT_EQ(stats.application_id, 0u);
+        EXPECT_EQ(stats.file_length, read_le(state->bytes, 0x10, 8));
+      }
+      std::size_t accepted = 0;
+      for (const auto& r : writes) {
+        if (r.has_value()) {
+          ++accepted;
+        }
+      }
+      (void)w->close();
+      EXPECT_TRUE(w->statistics().closed);
+      EXPECT_EQ(state->calls_after_close, 0);
+      const auto out = blfx::test::read_all(state->bytes);
+      ASSERT_FALSE(out.open_error.has_value());
+      ASSERT_TRUE(out.ended);
+      EXPECT_TRUE(out.errors().empty());
+      // The header counts the file's objects. An object accepted after the
+      // throw means close() had not failed the writer (its first object was
+      // written whole), and it is in the file; a closing writer's file holds
+      // the first object only.
+      EXPECT_EQ(read_le(state->bytes, 0x20, 4), out.objects());
+      if (accepted != 0) {
+        EXPECT_EQ(out.objects(), 1 + accepted);
+      }
+      if (closing) {
+        EXPECT_EQ(out.objects(), 1u);
+      }
+      EXPECT_EQ(read_le(state->bytes, 0x0C, 1), app.has_value() ? 1u : 0u);
+    }
+    EXPECT_GT(closing_seen, 0);
+  }
+  cn::never_fail_size(0);
+}

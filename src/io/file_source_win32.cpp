@@ -3,6 +3,7 @@
 #include <blfx/io.hpp>
 
 #include "../result_util.hpp"
+#include "closing_sink.hpp"
 #include "file_kind_win32.hpp"
 
 #ifndef NOMINMAX
@@ -46,6 +47,12 @@ public:
     }
   }
   HANDLE get() const noexcept { return h_; }
+  // Gives up ownership: the caller closes the returned handle.
+  HANDLE release() noexcept {
+    const HANDLE h = h_;
+    h_ = INVALID_HANDLE_VALUE;
+    return h;
+  }
 
 private:
   HANDLE h_;
@@ -93,11 +100,14 @@ private:
   std::uint64_t size_;
 };
 
-class file_sink final : public byte_sink {
+class file_sink final : public detail::closing_sink {
 public:
   explicit file_sink(handle h) noexcept : h_(std::move(h)) {}
 
   result<void> write(std::span<const std::byte> data) override {
+    if (released()) {
+      return closed_error();
+    }
     auto r = write_range(size_, data);
     if (!r.has_value()) {
       return r;
@@ -111,10 +121,16 @@ public:
     if (offset > size_ || size_ - offset < data.size()) {
       return detail::fail(errc::invalid_argument, "rewrite past the end of the file", offset);
     }
+    if (released()) {
+      return closed_error();
+    }
     return write_range(offset, data);
   }
 
   result<void> flush() override {
+    if (released()) {
+      return closed_error();
+    }
     if (!FlushFileBuffers(h_.get())) {
       return detail::fail(errc::io_error, system_message("flush failed"), size_);
     }
@@ -124,6 +140,9 @@ public:
   result<void> truncate(std::uint64_t new_size) override {
     if (new_size > size_) {
       return detail::fail(errc::invalid_argument, "truncate cannot grow the file", new_size);
+    }
+    if (released()) {
+      return closed_error();
     }
     LARGE_INTEGER pos{};
     pos.QuadPart = static_cast<LONGLONG>(new_size);  // <= size_, which the file holds
@@ -136,7 +155,23 @@ public:
 
   std::uint64_t size() const noexcept override { return size_; }
 
+  result<void> close() override {
+    if (released()) {
+      return {};
+    }
+    // The handle is released by this call whatever CloseHandle returns.
+    if (!CloseHandle(h_.release())) {
+      return detail::fail(errc::io_error, system_message("closing the file failed"), size_);
+    }
+    return {};
+  }
+
 private:
+  // INVALID_HANDLE_VALUE is also the current process's pseudo handle, so a
+  // released sink must never pass it to a file call.
+  bool released() const noexcept { return h_.get() == INVALID_HANDLE_VALUE; }
+  static result<void> closed_error() { return detail::fail(errc::io_error, "the file is closed"); }
+
   result<void> write_range(std::uint64_t offset, std::span<const std::byte> data) {
     // Keeps every offset within LONGLONG (checked before subtracting).
     constexpr std::uint64_t offset_limit = ~std::uint64_t{0} >> 1;
@@ -221,7 +256,7 @@ result<std::unique_ptr<byte_source>> open_file_source(const std::filesystem::pat
       std::make_unique<file_source>(std::move(h), static_cast<std::uint64_t>(size.QuadPart)));
 }
 
-result<std::unique_ptr<byte_sink>> create_file_sink(const std::filesystem::path& path) {
+result<std::unique_ptr<detail::closing_sink>> detail::create_closing_file_sink(const std::filesystem::path& path) {
   // FILE_READ_ATTRIBUTES: require_disk_file reads the file's attributes.
   handle h(CreateFileW(path.c_str(), GENERIC_WRITE | FILE_READ_ATTRIBUTES, FILE_SHARE_READ, nullptr,
                        CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
@@ -232,7 +267,15 @@ result<std::unique_ptr<byte_sink>> create_file_sink(const std::filesystem::path&
   if (!disk.has_value()) {
     return detail::fail(std::move(disk).error());
   }
-  return std::unique_ptr<byte_sink>(std::make_unique<file_sink>(std::move(h)));
+  return std::unique_ptr<detail::closing_sink>(std::make_unique<file_sink>(std::move(h)));
+}
+
+result<std::unique_ptr<byte_sink>> create_file_sink(const std::filesystem::path& path) {
+  auto sink = detail::create_closing_file_sink(path);
+  if (!sink.has_value()) {
+    return detail::fail(std::move(sink).error());
+  }
+  return std::unique_ptr<byte_sink>(std::move(sink).value());
 }
 
 }  // namespace blfx

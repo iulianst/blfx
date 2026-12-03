@@ -3,6 +3,17 @@
 
 #include <zlib.h>
 
+// compress_into() resets the one stream and sets the next container's level
+// with deflateParams. zlib before 1.2.12 flushes on such a level change
+// right after a reset (between its fast levels 1 to 3 and its slower ones)
+// into the output pointer of the previous container, so the streams it then
+// makes do not inflate (seen with 1.2.11 on levels 6, 1, 6, 9, 2: the
+// second, third and fifth stream were refused). blfx therefore needs 1.2.12
+// or later; the build refuses an older zlib.h, and CMake asks for 1.2.12.
+#if !defined(ZLIB_VERNUM) || ZLIB_VERNUM < 0x12c0
+#error "blfx needs zlib 1.2.12 or later (ZLIB_VERNUM 0x12c0)"
+#endif
+
 #include <atomic>
 #include <limits>
 #include <new>
@@ -147,5 +158,79 @@ inflate_result inflate_exact(std::span<const std::byte> in, std::span<std::byte>
 }
 
 std::uint64_t inflate_call_count() noexcept { return inflate_calls.load(std::memory_order_relaxed); }
+
+// The stream lives on the heap: zlib's state points back at its z_stream
+// (deflate checks that), so the z_stream must never move.
+struct deflater::impl {
+  z_stream s{};
+  bool ready = false;
+
+  impl() {
+    s.zalloc = blfx_zlib_alloc;
+    s.zfree = blfx_zlib_free;
+    s.opaque = Z_NULL;
+    // deflateInit_ rather than the deflateInit macro (see inflate_exact).
+    // zlib's default window and memory level, so that the stream header
+    // follows the level alone; the level is set again for every stream.
+    const int init = deflateInit_(&s, Z_DEFAULT_COMPRESSION, ZLIB_VERSION, static_cast<int>(sizeof(z_stream)));
+    if (init == Z_MEM_ERROR) {
+      throw std::bad_alloc();
+    }
+    // Anything else but Z_OK (a zlib library that does not match its
+    // header) leaves the stream unusable: compress_into() then refuses.
+    ready = init == Z_OK;
+  }
+  impl(const impl&) = delete;
+  impl& operator=(const impl&) = delete;
+  ~impl() {
+    if (ready) {
+      deflateEnd(&s);
+    }
+  }
+};
+
+deflater::deflater() : impl_(std::make_unique<impl>()) {}
+deflater::~deflater() = default;
+deflater::deflater(deflater&&) noexcept = default;
+deflater& deflater::operator=(deflater&&) noexcept = default;
+
+bool deflater::ready() const noexcept { return impl_ && impl_->ready; }
+
+std::optional<std::uint64_t> deflater::bound(std::uint64_t n) noexcept {
+  constexpr std::uint64_t uint_limit = std::numeric_limits<uInt>::max();
+  if (n > uint_limit) {
+    return std::nullopt;
+  }
+  // zlib's documented bound: n plus a few bytes per 16 KiB plus 13, far
+  // below 2^64 for n below 2^32 (and below 2^32 for every n a writer uses).
+  return std::uint64_t{compressBound(static_cast<uLong>(n))};
+}
+
+std::optional<std::size_t> deflater::compress_into(std::span<const std::byte> in, int level,
+                                                   std::span<std::byte> out) noexcept {
+  constexpr std::uint64_t uint_limit = std::numeric_limits<uInt>::max();
+  if (!ready() || level < 1 || level > 9 || out.empty() || std::uint64_t{in.size()} > uint_limit ||
+      std::uint64_t{out.size()} > uint_limit) {
+    return std::nullopt;
+  }
+  z_stream& s = impl_->s;
+  // A reset keeps the allocated state; deflateParams right after a reset has
+  // nothing to flush (zlib 1.2.12 or later, see the check at the top), so it
+  // only sets the level and allocates nothing.
+  if (deflateReset(&s) != Z_OK || deflateParams(&s, level, Z_DEFAULT_STRATEGY) != Z_OK) {
+    return std::nullopt;
+  }
+  Bytef empty_in = 0;
+  // zlib does not write through next_in (see inflate_exact).
+  s.next_in = in.empty() ? &empty_in : const_cast<Bytef*>(reinterpret_cast<const Bytef*>(in.data()));
+  s.avail_in = static_cast<uInt>(in.size());
+  s.next_out = reinterpret_cast<Bytef*>(out.data());
+  s.avail_out = static_cast<uInt>(out.size());
+  const int rc = deflate(&s, Z_FINISH);
+  if (rc != Z_STREAM_END || s.avail_in != 0) {
+    return std::nullopt;  // the stream did not fit in `out`
+  }
+  return out.size() - static_cast<std::size_t>(s.avail_out);
+}
 
 }  // namespace blfx::detail

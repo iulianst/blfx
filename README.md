@@ -12,8 +12,8 @@ proprietary `binlog.dll` / `libbinlog.so`:
   so nothing in a file is refused or lost, and write it back unchanged;
 - a modern C++20 API, plus a C ABI with binlog-style function names, so code
   written against binlog can switch with minimal changes;
-- zlib-compressed containers, using a system/vcpkg zlib or a vendored
-  fallback;
+- zlib-compressed containers, using a system/vcpkg zlib (1.2.12 or later)
+  or a vendored fallback;
 - Windows and Linux (MSVC, GCC, Clang), little-endian hosts.
 
 **Status:** in design. Nothing is usable yet.

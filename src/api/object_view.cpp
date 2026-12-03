@@ -2,9 +2,14 @@
 // accessors are compiled into the library so that the debug check follows
 // the library's configuration, never the consumer's macros.
 #include <blfx/config.hpp>
+#include <blfx/endian.hpp>
 #include <blfx/object.hpp>
 
+#include "../format/object_stream.hpp"
+#include "../result_util.hpp"
+
 #include <cstdint>
+#include <string>
 #include <cstdio>
 #include <cstdlib>
 
@@ -66,6 +71,26 @@ std::uint32_t object_view::type() const noexcept {
 object_flags object_view::anomalies() const noexcept {
   check_stamp(generation_, stamp_);
   return anomalies_;
+}
+
+result<object_view> object_view::from_bytes(std::span<const std::byte> bytes) {
+  if (bytes.size() < detail::object_base_header_size) {
+    return detail::fail(errc::invalid_object,
+                        "an object needs at least 16 bytes, got " + std::to_string(bytes.size()));
+  }
+  // Both loads lie inside the 16 bytes checked above.
+  const std::uint32_t signature = load_le<std::uint32_t>(bytes, 0).value_or(0);
+  const std::uint32_t size = load_le<std::uint32_t>(bytes, 8).value_or(0);
+  if (signature != 0x4A424F4Cu) {  // "LOBJ"
+    return detail::fail(errc::invalid_object, "the object does not start with \"LOBJ\"");
+  }
+  if (size < detail::object_base_header_size || std::uint64_t{size} != std::uint64_t{bytes.size()}) {
+    return detail::fail(errc::invalid_object, "object size " + std::to_string(size) +
+                                                  " is below 16 or differs from the " +
+                                                  std::to_string(bytes.size()) + " bytes given");
+  }
+  const detail::decoded_header d = detail::decode_common_header(bytes, size);
+  return object_view(d.header, bytes, d.body_offset, object_flags::none, nullptr, 0);
 }
 
 object::object(object_view view) : header_(view.header()), body_offset_(0), anomalies_(view.anomalies()) {

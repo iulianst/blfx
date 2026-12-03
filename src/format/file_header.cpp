@@ -134,7 +134,7 @@ std::array<std::byte, file_header_size> serialise_file_header(const raw_header& 
   image out{};
   const std::span<std::byte> s{out};
   put_signature(s);
-  // blfx always writes a 144-byte header (spec §3.1, write column); a longer
+  // blfx always writes a 144-byte header (docs/format-notes.md §2); a longer
   // length parsed from a file stays readable in h.header_length.
   store_field<std::uint32_t>(s, off_header_length, file_header_size);
   store_field<std::uint32_t>(s, off_version_field, h.version_field);

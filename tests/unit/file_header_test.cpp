@@ -152,7 +152,7 @@ TEST(FileHeader, ProvisionalKeepsOnlyKnownFields) {
   expect_bytes_eq(provisional_header(expected_fields()), want);
 }
 
-// blfx always writes header length 144 (spec §3.1, write column), even when
+// blfx always writes header length 144 (format-notes §2), even when
 // the fields come from a file whose longer header length (160 here) was
 // parsed; that value stays readable in raw_header.
 TEST(FileHeader, WritesHeaderLength144WhateverParsed) {

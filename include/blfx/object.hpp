@@ -13,9 +13,13 @@
 // own allocation, freed at the next invalidating call, so that a stale span
 // is a use after free a sanitizer reports. The view's layout is the same in
 // every build.
+//
+// object_view::from_bytes() makes a view of an object a caller built, to
+// write it (blfx/writer.hpp).
 #ifndef BLFX_OBJECT_HPP
 #define BLFX_OBJECT_HPP
 
+#include <blfx/error.hpp>
 #include <blfx/export.hpp>
 #include <blfx/object_header.hpp>
 
@@ -75,6 +79,14 @@ public:
   // The object type number (+12).
   std::uint32_t type() const noexcept;
   object_flags anomalies() const noexcept;
+
+  // A view of the object in `bytes`, which must hold exactly one object: at
+  // least 16 bytes, the signature "LOBJ", and a size field (+8) of at least
+  // 16 that equals bytes.size(); else errc::invalid_object. The header is
+  // decoded as for any object read (by its header version). Type 10 is not
+  // refused here (writer::write() decides). The view points into `bytes` and
+  // is valid exactly as long as that memory is; it carries no reader stamp.
+  static result<object_view> from_bytes(std::span<const std::byte> bytes);
 
 private:
   friend class object;

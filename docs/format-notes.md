@@ -574,8 +574,106 @@ container. No other position is tried; anything else is a damaged stream
 
 ## 8. Writer behaviour
 
-To be filled by T5: provisional header, rewrite at close, the counted fields,
-flushing, pad timing.
+What blfx's writer writes, and where it differs from the observed library
+on purpose.
+
+**Provisional header.** blfx writes the header as soon as a writer is
+created, not with the first container: the signature, header length 144,
+the version number, the compression level byte and the application values
+known then; every other byte zero (§2). A file whose writer never closes it
+is therefore a valid BLF file from the start (blfx reads it as the objects of
+its whole containers, and as not closed). The observed library wrote
+nothing before its first container and left the application values out of
+its provisional header (§2).
+
+**Containers.** The object stream is cut into containers of exactly 131072
+uncompressed bytes, except the last one before a flush or the close (§4). A
+container is written as soon as it is full, before the call that filled it
+returns, and each container is written in one piece together with its
+osz mod 4 pad bytes. The observed library wrote a container's pad only with
+whatever it wrote next, so a file it never closed lacked its last pad and
+its reader could not read it (§4, §5); blfx's unclosed files end with a
+whole, padded container. Level 0 stores the payload; levels 1 to 9 write one
+zlib stream (zlib's default window and memory level, so the stream's
+header bytes follow the level as in §4); a higher level acts as 9. A
+container is written at the level in force when its first byte was placed:
+a new level takes effect from the next container, and a container already
+holding bytes keeps its level. The header's level byte holds the last level
+set, at most 9 (§2). Which container the observed library compressed at a
+level set after objects were written was not observed; its header byte
+held the last level set. blfx needs zlib 1.2.12 or later: blfx resets one
+zlib stream and sets the next container's level on it, and zlib 1.2.11,
+on such a level change right after a reset, wrote a flush into the
+previous container's output, so the streams it made after that did not
+inflate (levels 6, 1, 6, 9, 2 in turn: the second, third and fifth were
+refused). Inside the stream each object is followed by the inner pad of
+its type (§7).
+
+**Rewrite at close.** close() writes the last container (when it holds any
+byte) and rewrites all 144 header bytes in place: 0x10 the file length,
+0x18 144 plus 32 plus the uncompressed payload length of each container
+(pads not counted), 0x20 the number of objects the writer accepted (every
+object it wrote, unknown types and caller-written type 115 included; an
+object it refused is not counted), the application values and level byte
+as last set, 0x28 the
+start time exactly as set (zeros when none), 0x38 by §3, and 0x48..0x57
+zero: blfx writes no tail container and no final container. The observed
+library, at close, appends a tail container and a final container and points
+0x48..0x57 at them; its reader, given a closed file from which both were
+removed and whose 0x48..0x57 were zeroed, read every object. 0x20 is kept
+in 64 bits and written saturated at 2^32 - 1 (reasoning; a file of more
+objects was not observed).
+A file with no object is the header alone (0x10 = 0x18 = 144, 0x20 = 0).
+After the rewrite close() flushes the sink and closes a file the writer
+opened itself. Its error is the writer's first I/O error, else the first
+of these steps that failed; every later failed step (the header rewrite,
+the flush, closing the file) is named in its message.
+
+**Flushing.** A flush with bit 0 (flag 1) writes the current container
+now, with its pad, so the next object starts a new container; with bit 1
+(flag 2) it flushes the sink. The observed library, given flag 1, closed the
+container but wrote it only with its next write; with flag 2 alone the file
+grew only by the pending pad of the previous container; with 1 and 2 it
+closed and wrote the container. Writing the container at once differs only
+in when the bytes reach the file, not in what the closed file holds.
+
+**What blfx refuses to write.** The observed library wrote the caller's
+bytes as they were for fixed-size and unknown types, a wrong signature and
+16-byte objects included, accepted type 10 and type 115, and returned
+success with nothing written for an object of size 0. blfx refuses, with
+nothing written, an object shorter than 16 bytes, one without the signature
+"LOBJ", one whose size field is below 16 or differs from the bytes given,
+and type 10 (a container object inside the stream ends the observed
+library's read, §6) unless the caller allows container objects. It also
+refuses, as an invalid argument, an object larger than 64 MiB, the largest
+object blfx's reader reads with its default options, so that every file
+blfx writes reads back with them (no observed limit is claimed: the
+observed library's handling of such objects was not tried). Type 115 is
+written as an ordinary object. The header size and version are written as
+given.
+
+**After a failed write.** If writing a container fails, the bytes after the
+last container written whole may hold a container header whose object size
+runs past the end of the file, and the observed library crashed on such a
+file (§5). blfx therefore cuts the file back to the end of the last
+container written whole (with its pad) inside the call that failed, before
+it returns the error. The writer then refuses further writes with that
+error, and its close() rewrites the header for the file as it was cut: 0x10
+that length, 0x18 over the containers kept, 0x20 the number of objects
+whose last byte lies in them (an object cut by the lost container is not
+counted; one whose pad alone was lost is), and 0x38 from the last of those
+objects, or as for no object when none is (§3). An exception thrown by the
+sink or by an allocation while a call is writing is treated the same way.
+A sink that cannot be cut back keeps the torn container; the error says so.
+
+Established by: the observed library's side by the snapshots of §2 and §4
+(the file's length and first bytes after creation, setters, objects,
+flushes with each flag, and close, and a run that never closed its file),
+by the writes of damaged and unusual objects of §6 and §7, and by its reader
+on a closed file with its two closing containers cut off and 0x48..0x57
+zeroed, and on a file with a container whose size runs past the end of the
+file (§5). blfx's side by its own tests: every file
+blfx writes is walked container by container and read back.
 
 ## 9. Header versions, timestamps and flags
 

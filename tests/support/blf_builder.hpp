@@ -102,6 +102,38 @@ std::vector<std::byte> noise(std::size_t n, std::uint32_t seed);
 // without 0x4C.
 std::vector<std::byte> pattern(std::size_t n, std::uint32_t seed);
 
+
+// One container found by walk_file().
+struct walked_container {
+  std::uint64_t offset = 0;
+  bool signature_ok = false;  // "LOBJ", header size 16, header version 1, type 10
+  bool zero_fields = false;   // +18, +20 and +28 are zero
+  std::uint32_t object_size = 0;
+  std::uint16_t method = 0;
+  std::uint32_t declared_length = 0;  // +24
+  std::vector<std::byte> data;        // the bytes after +32: stored payload or zlib stream
+  std::vector<std::byte> payload;     // stored, or inflated by zlib's uncompress2
+  std::uint64_t pad = 0;              // object_size mod 4
+  bool pad_zero = true;
+};
+
+struct walked_file {
+  bool clean = true;  // every container whole, with its pad, up to the file's end
+  std::string problem;
+  std::vector<walked_container> containers;
+  std::vector<std::byte> stream;  // the payloads concatenated
+};
+
+// Walks a file's containers from offset 144 by hand (not with blfx's
+// reader), each followed by object_size mod 4 pad bytes, up to the file's
+// end; stops at the first container that does not frame, or whose payload
+// is not exactly its +24 length (stored), or does not inflate to exactly
+// that length with no byte after the stream's end (zlib).
+walked_file walk_file(const std::vector<std::byte>& file);
+
+// A little-endian field of `width` bytes (1 to 8) at `offset`.
+std::uint64_t read_le(const std::vector<std::byte>& file, std::uint64_t offset, int width);
+
 }  // namespace blfx::test
 
 #endif
