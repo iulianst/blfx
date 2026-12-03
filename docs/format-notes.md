@@ -75,13 +75,155 @@ established:
 
 ## 2. File statistics header
 
-To be filled by T2: field map, provisional header, fields the reader ignores.
+Every BLF file starts with a 144-byte header. All integers are
+little-endian. A time is eight 16-bit fields: year, month, day of week
+(0 = Sunday), day, hour, minute, second, millisecond.
+
+| Offset | Size | Field |
+|---|---|---|
+| 0x00 | 4 | signature, the ASCII bytes "LOGG" |
+| 0x04 | 4 | header length, 144 |
+| 0x08 | 4 | library version number: major × 1000000 + minor × 10000 + build × 100 + patch |
+| 0x0C | 1 | application id |
+| 0x0D | 1 | compression level: the last level set before closing, at most 9 |
+| 0x0E | 1 | application major version |
+| 0x0F | 1 | application minor version |
+| 0x10 | 8 | file length in bytes |
+| 0x18 | 8 | uncompressed size: 144 plus, for every container, 32 plus the container's uncompressed payload length; the padding after a container is not counted |
+| 0x20 | 4 | number of objects the caller wrote (containers and the writer's own closing objects not counted) |
+| 0x24 | 1 | application build number; 0x25..0x27 are zero |
+| 0x28 | 16 | measurement start time |
+| 0x38 | 16 | last object time (§3) |
+| 0x48 | 8 | file offset of the tail container (§15) |
+| 0x50 | 4 | length of the tail container, its padding included |
+| 0x54 | 4 | length of the final container, its padding included |
+| 0x58 | 56 | zero |
+
+Established by: files were written through the documented API with known
+inputs (no objects up to many thousands, every compression level, start
+times set and not set, application values such as id 5, major 1, minor 2,
+build 3, and 255, 254, 253, 252) and their headers compared byte by byte.
+Each field moved with exactly one input: the application values appeared at
+0x0C, 0x0E, 0x0F and 0x24, the level set last at 0x0D, the object count at
+0x20, the start time at 0x28. 0x10 always equalled the actual file length.
+0x18 matched the sum above in every file; a file whose single container was
+followed by two padding bytes had 0x10 two bytes larger than 0x18. 0x48 +
+0x50 + 0x54 equalled the file length in every closed file. The bytes
+0x25..0x27 and 0x58..0x8F were zero in every file written. The library
+version number 5050600 is the value the observed library wrote.
+
+**What blfx reads.** The signature must be "LOGG" and the file must hold
+144 bytes, else the file is not a BLF file. The header length must be at
+least 144 and must not reach past the file's end, else the header is bad
+(the observed library, given a file whose header length was changed to 160,
+read garbage, and changed to 128, read no object). The file length, uncompressed size and
+object count are reported but never trusted: files whose writer did not
+close them hold zeros there (below). The start and last object times are
+reported as the file holds them, invalid values included. 0x25..0x27 and
+0x58..0x8F are not read. blfx always writes header length 144; a longer
+length read from a file is reported but never written back.
+
+**Provisional header.** The observed library writes nothing until it
+writes its first container. The header it writes then holds only the
+signature, the header length, the version number and the compression level
+(0x00..0x0B and 0x0D); every other byte is zero, the application values
+too, even when they were already set. At close it rewrites the whole
+header. Application values and the compression level set after objects were
+written still reach the closed file's header. A file whose writer never
+closed it keeps the provisional header. blfx writes its provisional header
+when the writer is created, so that a file left behind by a crash before
+the first container is still a valid, empty BLF file; it holds the same
+fields plus the application values known at that time.
+
+Established by: the first 144 bytes and the length of a file were read
+after its creation, after each setter, after the first object, after
+thousands of objects, after a flush and after closing, and from a run that
+ended without closing the file.
 
 ## 3. Last-object time
 
-To be filled by T2: the field's bit rule, its arithmetic, the start check, the
-out-of-range rule, truncation, the short last object and the case with no
-object written.
+The 16 bytes at 0x38 hold the measurement start time plus the timestamp of
+the **last object written**: not the largest timestamp, and not the last
+object that has one. blfx computes it as the observed Windows library does,
+on every platform.
+
+**Arithmetic.** Every quantity is an unsigned 64-bit count of 100-ns units
+since 1601-01-01 00:00:00.000 in the proleptic Gregorian calendar.
+
+1. S is the start time in these units. It is computed only for a start that
+   passes the start check below; a start that fails gives zeros.
+2. The offset comes from the last object's flags, by **bits** (bit 0 =
+   10 µs, bit 1 = ns (CAN_and_General §3.1.4)): bit 0 set gives the raw
+   timestamp × 100 (10 µs units), modulo 2^64; otherwise bit 1 set gives
+   the raw timestamp / 100, rounded down (nanoseconds); with neither bit
+   the offset is 0. Flags 3 and 0xFFFFFFFF behave as 1, 0x80000002 as 2,
+   and 4 and 0x80000000 add nothing.
+3. T = (S + offset) modulo 2^64.
+4. If T is 2^63 or more, the field is all zeros. Otherwise it is the
+   calendar date of T truncated to whole milliseconds (⌊T / 10000⌋ ms after
+   the epoch), with the day of week computed from the date.
+
+The offset and the sum wrap on purpose; they feed only this field.
+Consequences: sub-millisecond remainders are dropped (0.5 and 0.999999 ms
+add nothing, 1.5 and 1.999999 ms add 1 ms, 2.5 ms adds 2 ms); a 10-µs
+timestamp whose nanosecond value would pass 2^64 is still exact (raw
+1844674407370956 lands on 2605-09-28 12:48:49.387 from 2021-03-09
+13:14:15.678); a raw value of 2^64 − 1 in 10-µs units wraps to start
+− 10 µs and shows as start − 1 ms; nanosecond timestamps from 2^63 up are
+unsigned and land centuries ahead. The result's year is at most 30828.
+
+**Start check.** The start passes when its year is 1601 to 30827, its
+month 1 to 12, its day 1 to the length of that month (leap years by the
+Gregorian rule), its hour 0 to 23, minute and second 0 to 59 and
+millisecond 0 to 999. Its day of week is neither checked nor used. A start
+that fails gives zeros at 0x38 whatever the offset, an offset of 0
+included; 0x28 still holds the start exactly as set. The check is on the
+start's fields, not on S: 30828-09-14 02:48:05.000 is below 2^63 units and
+still fails, while a sum that lands in year 30828 below 2^63 is written
+(30827-12-31 23:59:59.999 plus 1 ms gives 30828-01-01, a Saturday).
+
+**The epoch** is reasoning, not an observation: the observed values fix
+steps 2 to 4, and every epoch gives the same results as long as S and T
+stay below 2^63. 1601-01-01 is chosen because it is the Windows file-time
+epoch, the earliest start the library accepted, and the epoch that puts the
+observed zeros where they fall. It lies 134774 days before 1970-01-01: the
+369 years 1601..1969 have 369 × 365 days plus 89 leap days (the 92 years
+divisible by 4 from 1604 to 1968, less 1700, 1800 and 1900).
+
+**Short last object.** If the last object is shorter than 32 bytes, it
+carries no timestamp: the offset is 0 and nothing past the object's own
+bytes is read. This is blfx's rule. The observed library instead took the
+flags and timestamp from the caller's memory past the object, whatever its
+size, so its result for such an object depends on bytes that are not part
+of the file.
+
+**Header version.** The last object's header version field is not looked
+at: versions 0, 4 and 0xFFFF gave the same result as version 1.
+
+**No object written.** blfx computes the field as for a last object with
+offset 0: the start with its day of week recomputed, or zeros when the
+start fails the check. Without a start time 0x28 and 0x38 both stay zero.
+The observed library added an offset left over in memory it never
+initialised here (sometimes a previous file's last offset, sometimes
+arbitrary values), so its result is not determined by the file; blfx
+writes the case where that memory held zero.
+
+Established by: files were written with a start time of 2021-03-09
+13:14:15.678 (a Tuesday) or a start at the edges of the accepted range,
+one or two objects with chosen flags, raw timestamps, sizes and header
+versions, or no object at all, and 0x38 was read back. Examples:
+objects at 1, 2 and 3 ms in nanoseconds gave .681; raw 3000000 in 10-µs
+units gave start + 30 s; 23:59:59.500 plus 1 s gave the next day,
+day of week 3, 00:00:00.500; flags 3 with raw 1500000 gave 13:14:30.678;
+raw 10^17 in 10-µs units gave zeros, raw 9 × 10^16 gave 30541-01-19; starts
+in year 1600, 1500, 0 and 30828, month 13, February 30, hour 24 and
+millisecond 1000 gave zeros, and 1601-01-01 00:00:00.000 plus 1.5 ms gave
+1601-01-01 00:00:00.001, a Monday; a start with day of week 7 gave day of
+week 2. The 64-bit Windows and 32-bit Windows libraries wrote identical
+bytes. The Linux library agreed for ordinary values but computed the field
+as a signed 64-bit nanosecond sum, so it differs at the extremes (very large
+timestamps, starts outside the accepted range, invalid fields, which it
+normalises); blfx follows the Windows arithmetic.
 
 ## 4. Log containers
 
