@@ -105,35 +105,38 @@ times set and not set, application values such as id 5, major 1, minor 2,
 build 3, and 255, 254, 253, 252) and their headers compared byte by byte.
 Each field moved with exactly one input: the application values appeared at
 0x0C, 0x0E, 0x0F and 0x24, the level set last at 0x0D, the object count at
-0x20, the start time at 0x28. 0x10 always equalled the actual file length.
-0x18 matched the sum above in every file; a file whose single container was
-followed by two padding bytes had 0x10 two bytes larger than 0x18. 0x48 +
-0x50 + 0x54 equalled the file length in every closed file. The bytes
-0x25..0x27 and 0x58..0x8F were zero in every file written. The library
-version number 5050600 is the value the observed library wrote.
+0x20, the start time at 0x28. 0x10 equalled the actual file length in
+every closed file. 0x18 matched the sum above in every file; a file in which
+only its one data container (object size 230) was followed by pad bytes, two
+of them, had 0x10 two bytes larger than 0x18. 0x48 + 0x50 + 0x54 equalled
+the file length in every closed file. The bytes 0x25..0x27 and 0x58..0x8F
+were zero in every file written. The library version number 5050600 is the
+value the observed library wrote. A structure-only check of real
+measurement logs agreed: 0x10 equal to the file length, 0x18 not below it,
+0x48 + 0x50 + 0x54 equal to the file length, and the zero bytes zero.
 
 **What blfx reads.** The signature must be "LOGG" and the file must hold
 144 bytes, else the file is not a BLF file. The header length must be at
 least 144 and must not reach past the file's end, else the header is bad
 (the observed library, given a file whose header length was changed to 160,
-read garbage, and changed to 128, read no object). The file length, uncompressed size and
+read one garbage object, and changed to 128, read no object). The file length, uncompressed size and
 object count are reported but never trusted: files whose writer did not
 close them hold zeros there (below). The start and last object times are
 reported as the file holds them, invalid values included. 0x25..0x27 and
 0x58..0x8F are not read. blfx always writes header length 144; a longer
 length read from a file is reported but never written back.
 
-**Provisional header.** The observed library writes nothing until it
-writes its first container. The header it writes then holds only the
+**Provisional header.** The observed library writes nothing to the file
+until it writes its first container (after the first object the file was
+still empty). The header it writes then holds only the
 signature, the header length, the version number and the compression level
 (0x00..0x0B and 0x0D); every other byte is zero, the application values
 too, even when they were already set. At close it rewrites the whole
 header. Application values and the compression level set after objects were
 written still reach the closed file's header. A file whose writer never
-closed it keeps the provisional header. blfx writes its provisional header
-when the writer is created, so that a file left behind by a crash before
-the first container is still a valid, empty BLF file; it holds the same
-fields plus the application values known at that time.
+closed it keeps the provisional header. blfx's provisional header holds the
+same fields plus the application values known when it is made; when blfx's
+writer writes it is recorded with the writer (§8).
 
 Established by: the first 144 bytes and the length of a file were read
 after its creation, after each setter, after the first object, after
@@ -147,8 +150,11 @@ the **last object written**: not the largest timestamp, and not the last
 object that has one. blfx computes it as the observed Windows library does,
 on every platform.
 
-**Arithmetic.** Every quantity is an unsigned 64-bit count of 100-ns units
-since 1601-01-01 00:00:00.000 in the proleptic Gregorian calendar.
+**Arithmetic.** The steps below are a reading of the observed results, not
+an observation of how the library computes them: they reproduce every
+result observed, the extreme ones included. Every quantity is an unsigned
+64-bit count of 100-ns units since 1601-01-01 00:00:00.000 in the proleptic
+Gregorian calendar.
 
 1. S is the start time in these units. It is computed only for a start that
    passes the start check below; a start that fails gives zeros.
@@ -203,10 +209,12 @@ at: versions 0, 4 and 0xFFFF gave the same result as version 1.
 **No object written.** blfx computes the field as for a last object with
 offset 0: the start with its day of week recomputed, or zeros when the
 start fails the check. Without a start time 0x28 and 0x38 both stay zero.
-The observed library added an offset left over in memory it never
-initialised here (sometimes a previous file's last offset, sometimes
-arbitrary values), so its result is not determined by the file; blfx
-writes the case where that memory held zero.
+The observed library's result here varied between runs: sometimes the
+start, sometimes the start plus the last offset of a file written earlier
+by the same process, sometimes unrelated dates. The reading that fits is
+an offset left over in memory the library never initialised for this file,
+so its result is not determined by the file; blfx writes the case where
+that offset is zero.
 
 Established by: files were written with a start time of 2021-03-09
 13:14:15.678 (a Tuesday) or a start at the edges of the accepted range,
@@ -220,19 +228,171 @@ in year 1600, 1500, 0 and 30828, month 13, February 30, hour 24 and
 millisecond 1000 gave zeros, and 1601-01-01 00:00:00.000 plus 1.5 ms gave
 1601-01-01 00:00:00.001, a Monday; a start with day of week 7 gave day of
 week 2. The 64-bit Windows and 32-bit Windows libraries wrote identical
-bytes. The Linux library agreed for ordinary values but computed the field
-as a signed 64-bit nanosecond sum, so it differs at the extremes (very large
-timestamps, starts outside the accepted range, invalid fields, which it
-normalises); blfx follows the Windows arithmetic.
+bytes. The Linux library agreed for ordinary values but differed at the
+extremes (very large timestamps, starts outside the accepted range, invalid
+fields, which it normalises); its results fit a signed 64-bit nanosecond
+sum. blfx follows the Windows results.
 
 ## 4. Log containers
 
-To be filled by T3: framing, methods, levels and zlib headers, the split size,
-top-level padding.
+After the file header, a BLF file is a sequence of log containers. The
+objects a caller writes are not stored at the top level of the file: they
+are packed, one after the other, into the payloads of these containers.
+
+**Framing.** A container is an object of type 10 with the usual 16-byte base
+header (signature "LOBJ", header size 16, header version 1, object size,
+type), followed by:
+
+| Offset | Size | Field |
+|---|---|---|
+| +16 | 2 | compression method: 0 stored, 2 zlib |
+| +18 | 2 | zero |
+| +20 | 4 | zero |
+| +24 | 4 | uncompressed payload length |
+| +28 | 4 | unspecified: it differed between two runs that wrote identical inputs |
+| +32 | | the payload: stored bytes, or one compressed stream |
+
+The object size is 32 plus the number of payload bytes the container holds
+(stored or compressed). blfx writes +18, +20 and +28 as zero.
+
+**Methods and levels.** At compression level 0 the payload is stored
+(method 0) and its length field equals the object size − 32. At levels 1 to
+9 the payload is one zlib stream (RFC 1950), method 2, which decompresses to
+exactly the length field. The stream's first two bytes are 78 01 at level 1,
+78 5E at levels 2 to 5, 78 9C at level 6 and 78 DA at levels 7 to 9. A level
+above 9 acts as 9.
+
+**Split size.** Each container holds exactly 131072 uncompressed bytes,
+except the last one written before the file is closed or flushed. Objects
+are split across containers wherever that boundary falls: a single object of
+300067 bytes, of a type followed by osz mod 4 inner pad bytes (§7), takes
+300067 + 3 = 300070 bytes of the stream and spans three containers,
+131072 + 131072 + 37926 bytes. The payloads, concatenated in file order,
+form one stream in which the objects are framed (§6).
+
+**Top-level padding.** After a container of object size N come N mod 4 pad
+bytes, not "round up to a multiple of 4": object sizes 14211, 230 and 87 are
+followed by 3, 2 and 3 pad bytes, and a size divisible by 4 by none. The
+next container starts right after them. The pad bytes are not counted in the
+header's uncompressed size (0x18, §2). The observed library does not write
+a container's pad bytes together with the container but with what it writes
+next: the next container, or the pad bytes alone (a flush that closed no
+container grew the file by just the 3 pending pad bytes). A file whose writer
+never closed it therefore ends without the pad of its last container.
+
+Established by: files were written through the documented API with known
+objects at every compression level, and their bytes were walked container by
+container. The object sizes and pad counts above are from such files; the
+header's uncompressed size matched 144 plus 32 plus each payload length
+with the pads left out. The zlib header bytes were read at each level. An
+object of 300067 bytes showed where containers are cut. The same inputs
+written twice gave different values at +28. The pad timing comes from
+snapshots of the file's length and bytes taken after its creation, after
+objects, after a flush and after closing; from a run that ended without
+closing the file, whose last container lacked its pad; from runs flushing
+with each flush flag, where the flag that closes no container grew the file
+by the pending pad alone; and from that never-closed file with its missing
+pad bytes appended, which the library then read (§5). A structure-only
+check of real measurement logs agreed: thousands of containers, every pad
+residue 0 to 3, all following the rule.
+
+**What blfx reads.** The scan starts at the header length and accepts a
+container only when "LOBJ", header size 16 and type 10 are there; a header
+length above 144 is accepted only when such a container starts at its end.
+A stored payload is the object size − 32 bytes; its length field is not used
+(the observed library ignores it, §5); a mismatch is flagged, not refused,
+and the flag is passed on to the objects that start in that container. A zlib payload must fill exactly its
+declared length and end there; bytes after the stream's end inside the
+container must be zero. Any other method is refused. Before any buffer is
+sized from the file: a stored payload must not exceed the payload cap
+(16 MiB by default), a compressed payload must not exceed twice the cap plus
+1024 bytes, and the declared length must not exceed the cap; decompression
+writes into a buffer of exactly the declared length, so no stream can make
+blfx allocate more. The next container is looked for at the object size plus
+the pad. When that position is exactly the end of the data, the sequence
+ends there whatever the pad bytes hold. When the pad reaches past the end
+of the data, the bytes left (none, or one or two of its three bytes) are
+taken as that container's pad, missing or partly written, and the sequence
+ends there too, whatever they hold: the all-zero test below is only for
+bytes that are not a container's pad. When no "LOBJ" is at the pad's end but
+one is at the end of the object size, the pad between them is taken as
+missing. Fewer than 16 bytes left after the last container and its pad end
+the sequence when they are all zero, and mean a cut file otherwise.
 
 ## 5. How the reference reader treats damaged and unclosed files
 
-To be filled by T3 and T4.
+How the observed library reacted to files damaged on purpose, and what blfx
+does instead. blfx reads every complete object it can and reports what it
+could not read; it never crashes on, or hides, bad input.
+
+Containers:
+
+- **Header length changed** to 160: the library read one garbage object;
+  to 128: no object. blfx refuses a length below 144, and a longer one unless a
+  container starts at its end.
+- **Never closed** (provisional header, no pad after the last container):
+  the library read no object; with the missing pad bytes appended (header
+  still provisional) it read every complete object. blfx reads every
+  complete object.
+- **A container cut in the middle**, in a file whose header tail offset
+  (0x48) was zeroed so that the library scanned the containers: the library
+  skipped the cut container and returned the objects of the complete ones
+  before it. With 0x48 still pointing at the tail the cut removed, it read
+  no object at all. blfx delivers everything before the cut container, then
+  reports the file as cut.
+- **The second container's signature changed**: the library returned the
+  objects before it, including the object split into it, whose missing
+  bytes it took from the damaged container anyway (a wrong value), then
+  stopped. **A container's type changed to 11**: the library returned one
+  garbage object. blfx refuses both as corrupt containers (only "LOBJ",
+  header size 16 and type 10 frame a container): strict mode ends there,
+  recovery mode searches on for the next container.
+- **A container size reaching past the end of the file**: the library
+  crashed. blfx reports the file as cut.
+- **A wrong length field or flipped bytes in a zlib stream**: the library
+  returned partial or silently corrupted data, or stopped. blfx refuses the
+  container as corrupt.
+- **Method 1 on a stored container**: the library read the payload as
+  stored (only that case was tried). Method 3 on a compressed container
+  gave no object. blfx refuses every method other than 0 and 2 rather than
+  guess.
+- **Non-zero pad bytes** and a **stored payload whose length field is
+  wrong**: the library ignored both. blfx ignores the pad bytes too, and
+  reads the stored bytes, flagging the length mismatch.
+- **Missing pad bytes**: the library needs the pad bytes. blfx accepts a
+  container that starts where the pad should have begun, and a file that
+  ends where the pad should have begun or inside it, whatever the pad bytes
+  there hold.
+
+In recovery mode blfx goes on after a damaged container: a container whose
+header frames correctly but whose payload fails is skipped by its size
+(decompressed at most once); a damaged header, or a size reaching past the
+end with more containers after it, is skipped by searching forward, one byte
+at a time from the byte after it, for the next container header. Each skip is
+reported. Every step moves forward, so the read always ends. Recovery costs
+one pass over the file plus at most one decompression per container: no
+buffer is cleared when it is sized, and the search keeps the last 4096
+bytes it read, so a run of damaged headers is not read again for each one.
+
+**Limitation: a wrong container size that still lies inside the file.**
+blfx steps over a container by its size and never searches inside that
+span, so the containers inside it are lost (this case was not tried with
+the library). A stored container takes them into its payload, with no
+error in either mode; its length field then disagrees and is flagged. A
+compressed one is refused as corrupt (the bytes after its stream are not
+zero), and recovery mode goes on after the span. Searching inside every
+failing container would end the guarantee of at most one decompression per
+container.
+
+Established by: files written through the documented API were damaged on
+purpose (cut at many points, header length, signatures, container types,
+object sizes, compression method, length fields and pad bytes changed,
+compressed bytes flipped, the header's tail offset zeroed), files whose
+writer never closed them were kept, and both were read back through the
+documented API, counting the objects it returned and noting where it
+failed.
+
+Objects: to be filled by T4.
 
 ## 6. Object base header and framing
 
