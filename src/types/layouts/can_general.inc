@@ -358,6 +358,148 @@ inline constexpr member_row water_mark_event[] = {
     {"mQueueState", 32, 4, mk::u32, 32, 32},
 };
 
+// ---------------------------------------------------------------------------
+// The variable-length general objects (docs/format-notes.md §11, §12.1). The
+// disk offset of each row is the 32-bit Windows structure's: the fixed part
+// on disk is that structure (types 6 to 9, 65, 72, 92, 93, 96, 97), or its
+// prefix up to the first pointer member (type 128). A pointer row is the
+// 4-byte slot of the 32-bit structure (zero on disk, or past the fixed
+// part); its 64-bit offset is the 8-byte pointer's. Each type's parts table
+// pairs a part with its length member and its pointer slots, in the order
+// the parts follow the fixed part.
+
+// Types 6 to 9, VBLEnvironmentVariable (CAN_and_General §3.14): fixed part
+// 48 bytes, 40..47 the two pointer slots.
+inline constexpr member_row environment_variable[] = {
+    {"mHeader", 0, 32, mk::bytes, 0, 0},
+    {"mNameLength", 32, 4, mk::u32, 32, 32},
+    {"mDataLength", 36, 4, mk::u32, 36, 36},
+    {"mName", 40, 4, mk::pointer, 40, 40},
+    {"mData", 44, 4, mk::pointer, 48, 44},
+};
+inline constexpr variable_part_row environment_variable_parts[] = {
+    {"mName", 32, 4, 1, 40, 40},
+    {"mData", 36, 4, 1, 48, 44},
+};
+
+// Type 65, VBLAppText (CAN_and_General §3.21): fixed part 48 bytes, 44..47
+// the pointer slot.
+inline constexpr member_row app_text[] = {
+    {"mHeader", 0, 32, mk::bytes, 0, 0},
+    {"mSource", 32, 4, mk::u32, 32, 32},
+    {"mReserved", 36, 4, mk::u32, 36, 36},
+    {"mTextLength", 40, 4, mk::u32, 40, 40},
+    {"mText", 44, 4, mk::pointer, 48, 44},
+};
+inline constexpr variable_part_row app_text_parts[] = {
+    {"mText", 40, 4, 1, 48, 44},
+};
+
+// Type 72, VBLSystemVariable (CAN_and_General §3.15): fixed part 64 bytes,
+// 56..63 the two pointer slots.
+inline constexpr member_row system_variable[] = {
+    {"mHeader", 0, 32, mk::bytes, 0, 0},
+    {"mType", 32, 4, mk::u32, 32, 32},
+    {"mRepresentation", 36, 4, mk::u32, 36, 36},
+    {"mReserved", 40, 8, mk::bytes, 40, 40},  // two u32
+    {"mNameLength", 48, 4, mk::u32, 48, 48},
+    {"mDataLength", 52, 4, mk::u32, 52, 52},
+    {"mName", 56, 4, mk::pointer, 56, 56},
+    {"mData", 60, 4, mk::pointer, 64, 60},
+};
+inline constexpr variable_part_row system_variable_parts[] = {
+    {"mName", 48, 4, 1, 56, 56},
+    {"mData", 52, 4, 1, 64, 60},
+};
+
+// Type 92, VBLEventComment (CAN_and_General §3.22): fixed part 48 bytes,
+// 40..43 the pointer slot, 44..47 tail padding of the 32-bit structure.
+inline constexpr member_row event_comment[] = {
+    {"mHeader", 0, 32, mk::bytes, 0, 0},
+    {"mCommentedEventType", 32, 4, mk::u32, 32, 32},
+    {"mTextLength", 36, 4, mk::u32, 36, 36},
+    {"mText", 40, 4, mk::pointer, 40, 40},
+};
+inline constexpr variable_part_row event_comment_parts[] = {
+    {"mText", 36, 4, 1, 40, 40},
+};
+
+// Type 93, VBLWlanFrame (CAN_and_General §3.17): fixed part 48 bytes, 44..47
+// the pointer slot; the frame length is 2 bytes wide.
+inline constexpr member_row wlan_frame[] = {
+    {"mHeader", 0, 32, mk::bytes, 0, 0},
+    {"mChannel", 32, 2, mk::u16, 32, 32},
+    {"mFlags", 34, 2, mk::u16, 34, 34},
+    {"mDir", 36, 1, mk::u8, 36, 36},
+    {"mRadioChannel", 37, 1, mk::u8, 37, 37},
+    {"mSignalStrength", 38, 2, mk::i16, 38, 38},
+    {"mSignalQuality", 40, 2, mk::u16, 40, 40},
+    {"mFrameLength", 42, 2, mk::u16, 42, 42},
+    {"mFrameData", 44, 4, mk::pointer, 48, 44},
+};
+inline constexpr variable_part_row wlan_frame_parts[] = {
+    {"mFrameData", 42, 2, 1, 48, 44},
+};
+
+// Type 96, VBLGlobalMarker (CAN_and_General §3.23): fixed part 72 bytes; 45..47
+// an alignment gap, 60..71 the three pointer slots.
+inline constexpr member_row global_marker[] = {
+    {"mHeader", 0, 32, mk::bytes, 0, 0},
+    {"mCommentedEventType", 32, 4, mk::u32, 32, 32},
+    {"mForegroundColor", 36, 4, mk::u32, 36, 36},
+    {"mBackgroundColor", 40, 4, mk::u32, 40, 40},
+    {"mIsRelocatable", 44, 1, mk::u8, 44, 44},
+    {"mGroupNameLength", 48, 4, mk::u32, 48, 48},
+    {"mMarkerNameLength", 52, 4, mk::u32, 52, 52},
+    {"mDescriptionLength", 56, 4, mk::u32, 56, 56},
+    {"mGroupName", 60, 4, mk::pointer, 64, 60},
+    {"mMarkerName", 64, 4, mk::pointer, 72, 64},
+    {"mDescription", 68, 4, mk::pointer, 80, 68},
+};
+inline constexpr variable_part_row global_marker_parts[] = {
+    {"mGroupName", 48, 4, 1, 64, 60},
+    {"mMarkerName", 52, 4, 1, 72, 64},
+    {"mDescription", 56, 4, 1, 80, 68},
+};
+
+// Type 97, VBLAfdxFrame (CAN_and_General §3.24): fixed part 72 bytes; 55 and
+// 58..59 alignment gaps, 66..67 an alignment gap, 68..71 the pointer slot;
+// the payload length is 2 bytes wide.
+inline constexpr member_row afdx_frame[] = {
+    {"mHeader", 0, 32, mk::bytes, 0, 0},
+    {"mSourceAddress", 32, 6, mk::bytes, 32, 32},
+    {"mChannel", 38, 2, mk::u16, 38, 38},
+    {"mDestinationAddress", 40, 6, mk::bytes, 40, 40},
+    {"mDir", 46, 2, mk::u16, 46, 46},
+    {"mType", 48, 2, mk::u16, 48, 48},
+    {"mTPID", 50, 2, mk::u16, 50, 50},
+    {"mTCI", 52, 2, mk::u16, 52, 52},
+    {"mEthChannel", 54, 1, mk::u8, 54, 54},
+    {"mAfdxFlags", 56, 2, mk::u16, 56, 56},
+    {"mBAGusec", 60, 4, mk::u32, 60, 60},
+    {"mPayLoadLength", 64, 2, mk::u16, 64, 64},
+    {"mPayLoad", 68, 4, mk::pointer, 72, 68},
+};
+inline constexpr variable_part_row afdx_frame_parts[] = {
+    {"mPayLoad", 64, 2, 1, 72, 68},
+};
+
+// Type 128, VBLTriggerCondition (CAN_and_General §3.19): header version 3;
+// the static part (state and the two lengths) at 32..43 is the whole fixed
+// part on disk (44 bytes); the two pointers of the dynamic part lie past it.
+inline constexpr member_row trigger_condition[] = {
+    {"mHeader", 0, 32, mk::bytes, 0, 0},
+    {"mState", 32, 4, mk::u32, 32, 32},
+    {"mTriggerBlockNameLength", 36, 4, mk::u32, 36, 36},
+    {"mTriggerConditionLength", 40, 4, mk::u32, 40, 40},
+    {"mTriggerBlockName", 44, 4, mk::pointer, 48, 44},
+    {"mTriggerCondition", 48, 4, mk::pointer, 56, 48},
+};
+inline constexpr variable_part_row trigger_condition_parts[] = {
+    {"mTriggerBlockName", 36, 4, 1, 48, 44},
+    {"mTriggerCondition", 40, 4, 1, 56, 48},
+};
+
 }  // namespace blfx::detail::layouts
 
 #endif

@@ -61,6 +61,16 @@ enum class object_flags : std::uint32_t {
   // keeps the decoded extent instead of widening the object to the whole
   // structure (docs/format-notes.md §11). Set in a typed struct's anomalies.
   fixed_part_short = 1u << 3,
+  // A typed decode found a length above the maximum the document states for
+  // it (a WLAN frame above 2342 bytes, an AFDX payload above 1582). The
+  // object is decoded as it is, and such a struct is still written
+  // (docs/format-notes.md §12.1). Set in a typed struct's anomalies.
+  exceeds_documented_max = 1u << 6,
+  // A typed decode found a part whose length does not fit its declared
+  // form (a system variable's data that is not a whole number of its
+  // elements); the raw bytes are still delivered (docs/format-notes.md
+  // §12.1). Set in a typed struct's anomalies.
+  malformed = 1u << 7,
   // The object starts in a stored container whose declared length differs
   // from its stored byte count (docs/format-notes.md §4).
   container_length_mismatch = 1u << 8,

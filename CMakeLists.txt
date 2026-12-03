@@ -120,6 +120,7 @@ target_sources(blfx PRIVATE
   src/types/codec_can.cpp
   src/types/codec_common.cpp
   src/types/codec_general.cpp
+  src/types/codec_general_var.cpp
   src/types/timestamp.cpp
   src/types/type_table.cpp)
 if(WIN32)
