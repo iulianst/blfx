@@ -94,9 +94,15 @@ struct synthetic {
     return {part_a.value_or(std::span<const std::byte>{}), part_b.value_or(std::span<const std::byte>{})};
   }
 
+  // Byte parts: copied as they are, one length unit per byte.
+  std::array<d::part_plan, 2> plans() const {
+    const auto p = spans();
+    return {d::part_plan{p[0], 1, 1, p[0].size()}, d::part_plan{p[1], 1, 1, p[1].size()}};
+  }
+
   blfx::result<std::uint64_t> encoded_size(const blfx::encode_options&) const {
     const auto p = spans();
-    auto widths = d::check_length_widths(synthetic_parts, p);
+    auto widths = d::check_length_widths(synthetic_parts, plans());
     if (!widths) {
       return d::error_result<std::uint64_t>(std::move(widths).error());
     }
@@ -124,7 +130,7 @@ struct synthetic {
     (void)blfx::store_le<std::uint32_t>(o, 48, len_a.value_or(0));
     (void)blfx::store_le<std::uint16_t>(o, 52, len_b.value_or(0));
     const auto p = spans();
-    d::write_parts(o, disk_fixed_size, synthetic_parts, p);
+    d::write_parts(o, disk_fixed_size, synthetic_parts, plans());
     d::put_bytes(o, std::uint64_t{disk_fixed_size} + p[0].size() + p[1].size(), trailing);
     return {};
   }

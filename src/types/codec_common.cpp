@@ -5,6 +5,7 @@
 #include "../bytes/checked.hpp"
 #include "../format/object_stream.hpp"
 #include "../result_util.hpp"
+#include "wide.hpp"
 
 #include <blfx/visit.hpp>
 
@@ -128,6 +129,31 @@ result<variable_parts> take_parts(const typed_object& object, std::uint64_t star
   return v;
 }
 
+namespace {
+
+// Each part's length member as read, times the row's unit. Only called once
+// the object holds its whole fixed part, in which every length member lies
+// (check_part_rows), so each is present.
+std::array<std::uint64_t, max_variable_parts> read_lengths(const typed_object& object,
+                                                          std::span<const variable_part_row> rows) noexcept {
+  std::array<std::uint64_t, max_variable_parts> lengths{};
+  for (std::size_t i = 0; i < rows.size() && i < lengths.size(); ++i) {
+    const variable_part_row& r = rows[i];
+    const std::optional<std::uint64_t> units =
+        r.length_width == 2 ? std::optional<std::uint64_t>{member<std::uint16_t>(object, r.length_disk_offset)}
+                            : std::optional<std::uint64_t>{member<std::uint32_t>(object, r.length_disk_offset)};
+    // A unit of at most 255 bytes times a count below 2^32 never overflows.
+    const auto bytes = units ? checked_mul(*units, r.unit) : std::nullopt;
+    if (!bytes) {
+      invariant_failed("a variable part's length member inside the fixed part could not be read");
+    }
+    lengths[i] = *bytes;
+  }
+  return lengths;
+}
+
+}  // namespace
+
 result<variable_parts> take_parts(const typed_object& object, std::uint64_t start,
                                   std::span<const variable_part_row> rows) {
   if (rows.size() > max_variable_parts) {
@@ -140,22 +166,64 @@ result<variable_parts> take_parts(const typed_object& object, std::uint64_t star
     v.anomalies = object_flags::fixed_part_short;
     return v;
   }
-  std::array<std::uint64_t, max_variable_parts> lengths{};
-  for (std::size_t i = 0; i < rows.size(); ++i) {
-    const variable_part_row& r = rows[i];
-    // The member lies inside the fixed part (checked above), which the
-    // object holds whole: it is always present.
-    const std::optional<std::uint64_t> units =
-        r.length_width == 2 ? std::optional<std::uint64_t>{member<std::uint16_t>(object, r.length_disk_offset)}
-                            : std::optional<std::uint64_t>{member<std::uint32_t>(object, r.length_disk_offset)};
-    // A unit of at most 255 bytes times a count below 2^32 never overflows.
-    const auto bytes = units ? checked_mul(*units, r.unit) : std::nullopt;
-    if (!bytes) {
-      invariant_failed("a variable part's length member inside the fixed part could not be read");
-    }
-    lengths[i] = *bytes;
-  }
+  const auto lengths = read_lengths(object, rows);
   return take_parts(object, start, std::span<const std::uint64_t>{lengths.data(), rows.size()});
+}
+
+std::optional<std::array<std::uint64_t, max_variable_parts + 1>> wide_part_bytes(std::span<const std::uint64_t> units,
+                                                                                 std::uint64_t width) noexcept {
+  std::array<std::uint64_t, max_variable_parts + 1> b{};
+  if (units.size() > max_variable_parts) {
+    return std::nullopt;
+  }
+  std::uint64_t sum = 0;
+  for (std::size_t i = 0; i < units.size(); ++i) {
+    const auto bytes = checked_mul(units[i], width);
+    const auto next = bytes ? checked_add(sum, *bytes) : std::nullopt;
+    if (!next) {
+      return std::nullopt;
+    }
+    b[i] = *bytes;
+    sum = *next;
+  }
+  b[units.size()] = sum;
+  return b;
+}
+
+result<variable_parts> take_wide_parts(const typed_object& object, std::uint64_t start,
+                                       std::span<const variable_part_row> rows) {
+  if (rows.size() > max_variable_parts) {
+    return fail(errc::invalid_argument, "more variable parts than the framework holds");
+  }
+  check_part_rows(rows, start);
+  // Checked before any length is looked at: osz - start is never formed
+  // with osz below start.
+  if (!holds_fixed_part(object, start)) {
+    variable_parts v;
+    v.anomalies = object_flags::fixed_part_short;
+    return v;
+  }
+  const auto units = read_lengths(object, rows);
+  const std::span<const std::uint64_t> counts{units.data(), rows.size()};
+  const std::uint64_t room = std::uint64_t{object.bytes.size()} - start;
+  // Width 2 first, so that a sum of 0 is width 2; for a sum above 0 at most
+  // one width fits, since 2 * sum differs from 4 * sum.
+  for (const std::uint64_t width : {std::uint64_t{2}, std::uint64_t{4}}) {
+    const auto bytes = wide_part_bytes(counts, width);
+    if (!bytes || (*bytes)[rows.size()] != room) {
+      continue;
+    }
+    auto taken = take_parts(object, start, std::span<const std::uint64_t>{bytes->data(), rows.size()});
+    if (!taken) {
+      return taken;
+    }
+    variable_parts v = std::move(taken).value();
+    v.unit_width = static_cast<int>(width);
+    return v;
+  }
+  return fail(errc::corrupt_object, "the wide-text lengths fit the object's " +
+                                        std::to_string(object.bytes.size()) +
+                                        " bytes exactly at neither 2 nor 4 bytes per character");
 }
 
 result<std::uint64_t> encoded_object_size(std::uint64_t start, std::span<const std::uint64_t> sizes) {
@@ -175,16 +243,14 @@ result<std::uint64_t> encoded_object_size(std::uint64_t start, std::span<const s
   return total;
 }
 
-result<void> check_length_widths(std::span<const variable_part_row> rows,
-                                 std::span<const std::span<const std::byte>> parts) {
+result<void> check_length_widths(std::span<const variable_part_row> rows, std::span<const part_plan> parts) {
   check_part_rows(rows, std::nullopt);
   for (std::size_t i = 0; i < rows.size() && i < parts.size(); ++i) {
     const variable_part_row& r = rows[i];
-    const std::uint64_t units = parts[i].size() / r.unit;
     const std::uint64_t limit = r.length_width == 2 ? 0xFFFFu : 0xFFFFFFFFu;
-    if (units > limit || parts[i].size() % r.unit != 0) {
+    if (parts[i].units > limit) {
       return fail(errc::invalid_object, "variable part " + std::string(r.name) + " of " +
-                                            std::to_string(parts[i].size()) + " bytes does not fit its " +
+                                            std::to_string(parts[i].units) + " units does not fit its " +
                                             std::to_string(r.length_width) + "-byte length member");
     }
   }
@@ -223,20 +289,34 @@ void write_header(std::span<std::byte> out, const type_row& row, std::uint32_t t
 }
 
 void write_parts(std::span<std::byte> out, std::uint64_t start, std::span<const variable_part_row> rows,
-                 std::span<const std::span<const std::byte>> parts) noexcept {
+                 std::span<const part_plan> parts) noexcept {
   check_part_rows(rows, start);
   std::uint64_t at = start;
   for (std::size_t i = 0; i < rows.size() && i < parts.size(); ++i) {
     const variable_part_row& r = rows[i];
-    const std::uint64_t units = parts[i].size() / r.unit;
+    const part_plan& p = parts[i];
     // check_length_widths() has made sure the count fits the member.
     if (r.length_width == 2) {
-      (void)store_le<std::uint16_t>(out, r.length_disk_offset, static_cast<std::uint16_t>(units));
+      (void)store_le<std::uint16_t>(out, r.length_disk_offset, static_cast<std::uint16_t>(p.units));
     } else {
-      (void)store_le<std::uint32_t>(out, r.length_disk_offset, static_cast<std::uint32_t>(units));
+      (void)store_le<std::uint32_t>(out, r.length_disk_offset, static_cast<std::uint32_t>(p.units));
     }
-    put_bytes(out, at, parts[i]);
-    at += parts[i].size();
+    // units * width <= the object's size, a u32 (encoded_object_size()).
+    const std::uint64_t bytes = p.units * static_cast<std::uint64_t>(p.width);
+    if (p.source_width == p.width) {
+      put_bytes(out, at, p.source);
+    } else {
+      if (!le_range_fits(out.size(), at, bytes)) {
+        invariant_failed("a converted wide part does not fit the output it was sized for");
+      }
+      const std::uint64_t written =
+          convert_into(wide_units{p.source, p.source_width}, p.width,
+                       out.subspan(static_cast<std::size_t>(at), static_cast<std::size_t>(bytes)));
+      if (written != p.units) {
+        invariant_failed("a wide part converted to another unit count than its plan");
+      }
+    }
+    at += bytes;
   }
 }
 
@@ -246,6 +326,8 @@ void put_bytes(std::span<std::byte> out, std::uint64_t offset, std::span<const s
   }
   std::copy(bytes.begin(), bytes.end(), out.begin() + static_cast<std::ptrdiff_t>(offset));
 }
+
+void internal_error(const char* what) noexcept { invariant_failed(what); }
 
 const type_row& typed_row_of(object_type type) noexcept {
   const type_row* row = find_type(static_cast<std::uint32_t>(type));

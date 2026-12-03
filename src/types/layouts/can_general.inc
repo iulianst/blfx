@@ -500,6 +500,30 @@ inline constexpr variable_part_row trigger_condition_parts[] = {
     {"mTriggerCondition", 40, 4, 1, 56, 48},
 };
 
+// Type 118, VBLTestStructure (CAN_and_General §3.34): fixed part 60 bytes,
+// the 32-bit structure up to its first pointer; 38..39 an alignment gap. The
+// three lengths count wide characters, whose width the object's size
+// decides (format-notes §14); the part rows' unit stays 1.
+inline constexpr member_row test_structure[] = {
+    {"mHeader", 0, 32, mk::bytes, 0, 0},
+    {"mExecutingObjectIdentity", 32, 4, mk::u32, 32, 32},
+    {"mType", 36, 2, mk::u16, 36, 36},
+    {"mUniqueNo", 40, 4, mk::u32, 40, 40},
+    {"mAction", 44, 2, mk::u16, 44, 44},
+    {"mResult", 46, 2, mk::u16, 46, 46},
+    {"mExecutingObjectNameLength", 48, 4, mk::u32, 48, 48},
+    {"mNameLength", 52, 4, mk::u32, 52, 52},
+    {"mTextLength", 56, 4, mk::u32, 56, 56},
+    {"mExecutingObjectName", 60, 4, mk::pointer, 64, 60},
+    {"mName", 64, 4, mk::pointer, 72, 64},
+    {"mText", 68, 4, mk::pointer, 80, 68},
+};
+inline constexpr variable_part_row test_structure_parts[] = {
+    {"mExecutingObjectName", 48, 4, 1, 64, 60},
+    {"mName", 52, 4, 1, 72, 64},
+    {"mText", 56, 4, 1, 80, 68},
+};
+
 }  // namespace blfx::detail::layouts
 
 #endif

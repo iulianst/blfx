@@ -42,11 +42,24 @@ void decode_with(const d::variable_part_row& part, std::uint32_t osz) {
   (void)d::take_parts(t.value(), 56, std::span<const d::variable_part_row>{rows});
 }
 
+// The same through the wide-text take (type 118's).
+void decode_wide_with(const d::variable_part_row& part, std::uint32_t osz) {
+  const std::vector<std::byte> bytes = blfx::test::make_object(200, osz, 3);
+  std::vector<std::byte> o = bytes;
+  for (std::size_t i = 32; i < o.size() && i < 56; ++i) {
+    o[i] = std::byte{0};
+  }
+  auto view = blfx::object_view::from_bytes(o);
+  auto t = d::begin_decode(view.value(), row);
+  const std::array<d::variable_part_row, 1> rows{part};
+  (void)d::take_wide_parts(t.value(), 56, std::span<const d::variable_part_row>{rows});
+}
+
 // Checks and writes one part of 4 bytes with the row `part`.
 void encode_with(const d::variable_part_row& part, bool write) {
   const std::array<d::variable_part_row, 1> rows{part};
   const std::array<std::byte, 4> data{};
-  const std::array<std::span<const std::byte>, 1> parts{std::span<const std::byte>{data}};
+  const std::array<d::part_plan, 1> parts{d::part_plan{std::span<const std::byte>{data}, 1, 1, data.size()}};
   if (write) {
     std::vector<std::byte> out(64);
     d::write_parts(out, 56, rows, parts);
@@ -66,6 +79,8 @@ constexpr d::variable_part_row good{"p", 52, 4, 1, 0, 0};
 TEST(CodecInvariantDeathTest, UnitZero) {
   EXPECT_DEATH(decode_with(unit_zero, 64), "internal error");
   EXPECT_DEATH(decode_with(unit_zero, 40), "internal error");  // shorter than the fixed part
+  EXPECT_DEATH(decode_wide_with(unit_zero, 64), "internal error");
+  EXPECT_DEATH(decode_wide_with(unit_zero, 40), "internal error");
   EXPECT_DEATH(encode_with(unit_zero, false), "internal error");
   EXPECT_DEATH(encode_with(unit_zero, true), "internal error");
 }
@@ -74,6 +89,7 @@ TEST(CodecInvariantDeathTest, LengthWidthNotTwoOrFour) {
   for (const auto& r : {width_three, width_eight}) {
     EXPECT_DEATH(decode_with(r, 64), "internal error");
     EXPECT_DEATH(decode_with(r, 40), "internal error");
+    EXPECT_DEATH(decode_wide_with(r, 64), "internal error");
     EXPECT_DEATH(encode_with(r, false), "internal error");
     EXPECT_DEATH(encode_with(r, true), "internal error");
   }
@@ -82,6 +98,8 @@ TEST(CodecInvariantDeathTest, LengthWidthNotTwoOrFour) {
 TEST(CodecInvariantDeathTest, LengthMemberOutsideFixedPart) {
   EXPECT_DEATH(decode_with(past_fixed_part, 64), "internal error");
   EXPECT_DEATH(decode_with(past_fixed_part, 40), "internal error");
+  EXPECT_DEATH(decode_wide_with(past_fixed_part, 64), "internal error");
+  EXPECT_DEATH(decode_wide_with(past_fixed_part, 40), "internal error");
 }
 
 // The type-table row of a typed struct's type: a type blfx has no row for
@@ -95,6 +113,8 @@ TEST(CodecInvariantDeathTest, TypedTypeWithoutTableRow) {
 TEST(CodecInvariant, ValidRowPasses) {
   decode_with(good, 64);
   decode_with(good, 40);
+  decode_wide_with(good, 64);
+  decode_wide_with(good, 40);
   encode_with(good, false);
   encode_with(good, true);
 }

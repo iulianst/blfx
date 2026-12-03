@@ -607,6 +607,28 @@ TEST(AfdxFrame, PartAboveLengthWidthRefused) {
   EXPECT_EQ(e.error().code, blfx::errc::invalid_object);
 }
 
+// A struct flagged fixed_part_short is written short (format-notes §11): an
+// event comment with its two members (to 40), text_length 100 and 20
+// trailing bytes would be a 60-byte object, past the 48-byte fixed part,
+// whose text runs past its end; it is refused and nothing is written.
+TEST(EventComment, ShortStructWithTextLengthRefused) {
+  const std::vector<std::byte> twenty(20, std::byte{0x41});
+  blfx::event_comment c;
+  c.commented_event_type = 1;
+  c.text_length = 100;
+  c.anomalies = blfx::object_flags::fixed_part_short;
+  c.trailing = span_of(twenty);
+  auto size = c.encoded_size(blfx::encode_options{});
+  ASSERT_FALSE(size.has_value());
+  EXPECT_EQ(size.error().code, blfx::errc::invalid_object);
+  std::vector<std::byte> out(80, std::byte{0xEE});
+  const auto before = out;
+  auto e = c.encode_to(out, blfx::encode_options{});
+  ASSERT_FALSE(e.has_value());
+  EXPECT_EQ(e.error().code, blfx::errc::invalid_object);
+  EXPECT_EQ(out, before);
+}
+
 // ---------------------------------------------------------------------------
 // Type 128 (CAN_and_General §3.19): a version-3 header whose +20 is the
 // static part's size, 12, which the encoder writes whatever the struct holds.

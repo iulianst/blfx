@@ -72,6 +72,7 @@ struct variable_parts {
   std::array<std::optional<std::span<const std::byte>>, max_variable_parts> parts{};
   std::span<const std::byte> trailing;  // past the last part
   object_flags anomalies = object_flags::none;  // fixed_part_short
+  int unit_width = 1;  // bytes per length unit: 1, or the wide text's 2 or 4
 };
 
 // True when the object holds its whole fixed part, which ends at `start`.
@@ -95,17 +96,46 @@ struct variable_parts {
 [[nodiscard]] result<variable_parts> take_parts(const typed_object& object, std::uint64_t start,
                                                 std::span<const variable_part_row> rows);
 
+// The same for wide-text parts (docs/format-notes.md §14), whose 4-byte
+// length members count code units of a width the object's size decides: an
+// object shorter than its fixed part gives every part absent and
+// fixed_part_short, without looking at the lengths; otherwise the width w
+// is 2 when the parts' bytes, w times each length (products and sum in 64
+// bits), end exactly at osz, else 4 when they do (a sum of 0 is width 2),
+// else errc::corrupt_object. There are never trailing bytes. unit_width
+// says the width found.
+[[nodiscard]] result<variable_parts> take_wide_parts(const typed_object& object, std::uint64_t start,
+                                                     std::span<const variable_part_row> rows);
+
+// The bytes `units` code units of `width` bytes each take, and their sum
+// (the last element), in 64 bits: empty when a product or the sum does not
+// fit 64 bits (it never does for 4-byte lengths, but nothing relies on it).
+[[nodiscard]] std::optional<std::array<std::uint64_t, max_variable_parts + 1>> wide_part_bytes(
+    std::span<const std::uint64_t> units, std::uint64_t width) noexcept;
+
+// What a typed encode writes for one variable part: its source bytes (units
+// of source_width bytes; 1 for a byte part), the width written (1 for a byte
+// part, else 2 or 4) and the number of units written, which the length
+// member holds (a byte part: its size; a wide part: its units converted to
+// the width written). The part takes units * width bytes.
+struct part_plan {
+  std::span<const std::byte> source;
+  int source_width = 1;
+  int width = 1;
+  std::uint64_t units = 0;
+};
+
 // The size of an object whose fixed part ends at `start`, followed by parts
 // of these byte sizes (trailing bytes included as one more size), summed in
 // 64 bits: errc::invalid_object when it passes 2^32 - 1, the largest size
 // an object's size field holds.
 [[nodiscard]] result<std::uint64_t> encoded_object_size(std::uint64_t start, std::span<const std::uint64_t> sizes);
 
-// errc::invalid_object unless each part's size, in units of its row's unit,
-// fits its length member's width (2 bytes: 65535; 4 bytes: 2^32 - 1). A
-// row of width other than 2 or 4, or of unit 0, aborts (internal error).
+// errc::invalid_object unless each part's unit count fits its length
+// member's width (2 bytes: 65535; 4 bytes: 2^32 - 1). A row of width other
+// than 2 or 4, or of unit 0, aborts (internal error).
 [[nodiscard]] result<void> check_length_widths(std::span<const variable_part_row> rows,
-                                               std::span<const std::span<const std::byte>> parts);
+                                               std::span<const part_plan> parts);
 
 // errc::invalid_argument when `out` is smaller than `size`.
 [[nodiscard]] result<void> check_output(std::span<const std::byte> out, std::uint64_t size);
@@ -120,17 +150,24 @@ struct variable_parts {
 void write_header(std::span<std::byte> out, const type_row& row, std::uint32_t type, std::uint32_t size,
                   const object_header& header) noexcept;
 
-// Writes each part's length member (from the part's size, never from the
-// struct's length member) and copies the parts back to back from `start`.
-// `out` must hold start plus every part (check_output first). The rows are
-// checked as take_parts() checks them (abort on a bad row).
+// Writes each part's length member (the plan's unit count, never the
+// struct's length member) and the parts back to back from `start`: a part
+// written at its own width is copied as it is, one at another width is
+// converted (wide.hpp). `out` must hold start plus every part (check_output
+// first). The rows are checked as take_parts() checks them, and a
+// conversion that gives another count than its plan aborts (internal
+// errors).
 void write_parts(std::span<std::byte> out, std::uint64_t start, std::span<const variable_part_row> rows,
-                 std::span<const std::span<const std::byte>> parts) noexcept;
+                 std::span<const part_plan> parts) noexcept;
 
 // The type table's row of a type blfx has a typed struct for. The table is
 // a run-time span, so a type without a row is an internal error that stops
 // the process.
 [[nodiscard]] const type_row& typed_row_of(object_type type) noexcept;
+
+// Reports an internal error (a broken invariant of blfx's own code, never a
+// property of a file) on stderr and stops the process.
+[[noreturn]] void internal_error(const char* what) noexcept;
 
 // Copies `bytes` to `out` at `offset` (inside `out`, checked by the caller).
 void put_bytes(std::span<std::byte> out, std::uint64_t offset, std::span<const std::byte> bytes) noexcept;
