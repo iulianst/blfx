@@ -510,10 +510,14 @@ version-2 original timestamp follows at +32. Only type 128 was seen with
 version 3, and it held 12 in the static-size field.
 
 **What blfx decodes.** blfx decodes the common header by the header
-version, when the object is long enough to hold it: versions 1 and 3 when
-the object size is at least 32, version 2 when it is at least 40. Any other
-version, or a shorter object, is decoded as the base header only, and the
-object's body then starts at +16.
+version, from an object size of 32 bytes on: versions 1 and 3 whole, and
+version 2 up to its timestamp (flags, timestamp status, object version,
+timestamp, all inside the first 32 bytes), with its original timestamp
+only when the object size is at least 40 (§9 gives the reason). The
+object's body starts after the whole header: at +32 for versions 1 and 3,
+at +40 for version 2. Any other version, an object shorter than 32 bytes,
+or a version-2 object of 32 to 39 bytes, has its body from +16; only the
+base header is decoded for the first two.
 
 Established by: files with objects of each header version written through
 the documented API, read byte by byte; objects written with chosen header
@@ -677,16 +681,341 @@ blfx writes is walked container by container and read back.
 
 ## 9. Header versions, timestamps and flags
 
-To be filled by T6.
+**The three common headers.** After the 16-byte base header (§6) an object
+carries one of three blocks, chosen by its type (CAN_and_General §3.1.4 to
+§3.1.6; the table in §10 names each type's header):
+
+- Version 1, 32 bytes: flags (+16, 4 bytes), client index (+20, 2 bytes),
+  object version (+22, 2 bytes), timestamp (+24, 8 bytes).
+- Version 2, 40 bytes: flags (+16), timestamp status (+20, 1 byte), a
+  reserved byte (+21), object version (+22), timestamp (+24, 8 bytes),
+  original timestamp (+32, 8 bytes). The MOST objects of types 33 to 39, 67
+  to 70, 76 to 85 and 95 carry it.
+- Version 3, 32 bytes: as version 1, but +20 holds the size of the object's
+  static part. Only type 128 carries it, with static size 12.
+
+Both timestamps are 8 bytes on disk, where CAN_and_General §3.1.4 and §3.1.5
+print 4-byte members (§6 gives the evidence; the LIN and MOST documents
+print 8 bytes).
+
+**Flags, client index, object version, timestamp status.** The flags word
+is written exactly as the caller gives it; the documents define 1
+(timestamp in 10-microsecond units) and 2 (nanoseconds) (CAN_and_General
+§3.1.4). The client index and the object version are written and read
+unchanged: values 0x1234 and 0x5678 came back as written. The timestamp
+status bits of version 2 (bit 0 original timestamp valid, bit 1 software
+timestamp, bit 5 protocol specific; CAN_and_General §3.1.5) are reported
+as the raw byte.
+
+**The unit rule: bit 0 decides.** The reference library converts a
+timestamp to nanoseconds by bit 0 of the flags alone: with bit 0 set the
+timestamp is multiplied by 10000, with any other value it is taken as
+nanoseconds, including 0, 4 and 0x80000002, which the documents do not
+define; 3 and 0xFFFFFFFF act as 1. blfx's object_header::timestamp_ns()
+follows that rule, with three differences of its own:
+
+- A product that does not fit 64 bits gives no value, never a wrapped
+  one. 1844674407370955 x 10000 = 18446744073709550000 is the largest that
+  fits.
+- An object shorter than 32 bytes gives no value: it holds no timestamp.
+  The reference library reports a value for it anyway, built from bytes
+  left on the read handle. A reading that fits every result (a model, not
+  itself observed): each timestamp read and each object a seek examines
+  copies that object's first 32 bytes (fewer for a short object) into a
+  header copy the handle keeps, and the flags and timestamp are taken from
+  that copy. A 24-byte object thus gets its own flags and an earlier
+  object's timestamp, a 16-byte object both from earlier; before the first
+  copy the handle's copy is uninitialised, and the value observed was 0 or
+  arbitrary. blfx keeps no such state.
+- Every object of 32 bytes or more holds its flags (+16) and timestamp
+  (+24), and blfx decodes them for header versions 1, 2 and 3 (§6). So a
+  version-2 object of 32 to 39 bytes has a timestamp, although its
+  original timestamp (+32) is missing. That the library reads it too
+  follows from the model above, which takes the first 32 bytes of any
+  object; a version-2 object of 32 to 39 bytes was not itself observed.
+- A header version other than 1, 2 or 3 gives no value, as the library's
+  timestamp function fails on such an object. Its seek by time still
+  compares such an object by the flags and timestamp at +16 and +24 (header
+  versions 0, 4 and 0xFFFF). So, for objects of 32 bytes or more, the
+  seek's key is the timestamp at +24 by the same bit-0 unit rule, whatever
+  the header version, and timestamp_ns() gives that key wherever it gives
+  a value. (Shorter objects get no key in blfx; the library's seek uses
+  the left-over bytes above for them.)
+
+The last-object time in the file header (§3) uses a different rule (bits
+0 and 1); it is not this one.
+
+Established by: files of three objects (one at 1 ms with flags 2, the case
+object with raw timestamp 2000000, one at 3 ms with flags 2) written
+through the documented API, one file per case: flags 0, 1, 2, 3, 4,
+0x80000002 and 0xFFFFFFFF; objects of 16 and 24 bytes; header versions 0, 4
+and 0xFFFF. The library's timestamp function and its seek by time were
+called on each; the results were the same on Linux x86-64, 64-bit Windows
+and 32-bit Windows. Client index, object version and the 8-byte timestamps:
+objects written with chosen header fields, read byte by byte (§6).
+
+**Which header the typed layer decodes.** A typed decode (blfx/visit.hpp)
+decodes the header its type's objects carry (the table in §10), whatever
+the object's own header-version field says, and flags the object
+header_mismatch when the field differs; the field itself is reported as it
+is. The reference library does not look at the field when it reads (§6).
+The reader flags the object_view header_mismatch in the same case, as
+does object_view::from_bytes(), for every type whose header the table
+names (not for type 90, nor for a number without a row). An object shorter
+than its type's header has no typed form: blfx::visit() passes it on as an
+object_view flagged typed_unavailable and typed_decode_failed, and
+decode<T>() fails with corrupt_object. An object_view itself always
+decodes the header by its own version field (§6).
 
 ## 10. Object type numbers and their evidence class
 
-To be filled by T6.
+The number at +12 of every object names its type. The published documents
+give each object's name and fields, but not its number; the numbers below
+are what files written through the reference library hold, each with the
+evidence classes of §1. Header is the header version and size the type's
+objects carry (§9).
+
+| Type | Object (published name) | Header | Evidence |
+|---|---|---|---|
+| 1 | VBLCANMessage | 1/32 | C |
+| 2 | VBLCANErrorFrame | 1/32 | C |
+| 3 | VBLCANOverloadFrame | 1/32 | C |
+| 4 | VBLCANDriverStatistic | 1/32 | C, L |
+| 5 | VBLAppTrigger | 1/32 | C |
+| 6, 7, 8, 9 | VBLEnvironmentVariable (integer, double, string, data) | 1/32 | W, R |
+| 10 | log container (no published object) | 1/16 | W, L |
+| 11 | VBLLINMessage | 1/32 | C |
+| 12 | VBLLINCRCError | 1/32 | C |
+| 13 | VBLLINDLCInfo | 1/32 | C |
+| 14 | VBLLINReceiveError | 1/32 | C |
+| 15 | VBLLINSendError | 1/32 | C |
+| 16 | VBLLINSlaveTimeout | 1/32 | C |
+| 17 | VBLLINSchedulerModeChange | 1/32 | C |
+| 18 | VBLLINSyncError | 1/32 | C |
+| 19 | VBLLINBaudrateEvent | 1/32 | C |
+| 20 | VBLLINSleepModeEvent | 1/32 | C |
+| 21 | VBLLINWakeupEvent | 1/32 | C |
+| 22 | VBLMOSTSpy | 1/32 | C |
+| 23 | VBLMOSTCtrl | 1/32 | C |
+| 24 | VBLMOSTLightLock | 1/32 | C |
+| 25 | VBLMOSTStatistic | 1/32 | C |
+| 29 | VBLFLEXRAYData (no published layout) | 1/32 | C |
+| 30 | VBLFLEXRAYSync (no published layout) | 1/32 | C |
+| 31 | VBLCANDriverError | 1/32 | C, L |
+| 32 | VBLMOSTPkt (no published layout) | 1/32 | W, R |
+| 33 | VBLMOSTPkt2 | 2/40 | W, R |
+| 34 | VBLMOSTHWMode | 2/40 | C |
+| 35 | VBLMOSTReg | 2/40 | C |
+| 36 | VBLMOSTGenReg | 2/40 | C |
+| 37 | VBLMOSTNetState | 2/40 | C |
+| 38 | VBLMOSTDataLost | 2/40 | C |
+| 39 | VBLMOSTTrigger | 2/40 | C |
+| 40 | VBLFLEXRAYV6StartCycleEvent | 1/32 | C |
+| 41 | VBLFLEXRAYV6Message | 1/32 | C |
+| 42 | VBLLINChecksumInfo | 1/32 | C |
+| 43 | VBLLINSpikeEvent | 1/32 | C |
+| 44 | VBLCANDriverHwSync | 1/32 | C |
+| 45 | VBLFLEXRAYStatusEvent (no published layout) | 1/32 | C |
+| 46 | VBLGPSEvent | 1/32 | C |
+| 47 | VBLFLEXRAYVFrError | 1/32 | C |
+| 48 | VBLFLEXRAYVFrStatus | 1/32 | C |
+| 49 | VBLFLEXRAYVFrStartCycle | 1/32 | C |
+| 50 | VBLFLEXRAYVFrReceiveMsg | 1/32 | C |
+| 54 | VBLLINStatisticEvent | 1/32 | C |
+| 57 | VBLLINMessage2 | 1/32 | C |
+| 58 | VBLLINSendError2 | 1/32 | C |
+| 59 | VBLLINSyncError2 | 1/32 | C |
+| 60 | VBLLINCRCError2 | 1/32 | C |
+| 61 | VBLLINReceiveError2 | 1/32 | C |
+| 62 | VBLLINWakeupEvent2 | 1/32 | C |
+| 63 | VBLLINSpikeEvent2 | 1/32 | C |
+| 64 | VBLLINLongDomSignalEvent | 1/32 | C |
+| 65 | VBLAppText | 1/32 | W, R, L |
+| 66 | VBLFLEXRAYVFrReceiveMsgEx | 1/32 | C |
+| 67 | VBLMOSTStatisticEx | 2/40 | C |
+| 68 | VBLMOSTTxLight | 2/40 | C |
+| 69 | VBLMOSTAllocTab | 2/40 | W, R |
+| 70 | VBLMOSTStress | 2/40 | C |
+| 71 | VBLEthernetFrame | 1/32 | W, R, L |
+| 72 | VBLSystemVariable | 1/32 | W, R, L |
+| 73 | VBLCANErrorFrameExt | 1/32 | C |
+| 74 | VBLCANDriverErrorExt | 1/32 | C |
+| 75 | VBLLINLongDomSignalEvent2 | 1/32 | C |
+| 76 | VBLMOST150Message | 2/40 | W, R |
+| 77 | VBLMOST150Pkt | 2/40 | W, R |
+| 78 | VBLMOSTEthernetPkt | 2/40 | W, R |
+| 79 | VBLMOST150MessageFragment | 2/40 | W, R |
+| 80 | VBLMOST150PktFragment | 2/40 | W, R |
+| 81 | VBLMOSTEthernetPktFragment | 2/40 | W, R |
+| 82 | VBLMOSTSystemEvent | 2/40 | C |
+| 83 | VBLMOST150AllocTab | 2/40 | W, R |
+| 84 | VBLMOST50Message | 2/40 | W, R |
+| 85 | VBLMOST50Pkt | 2/40 | W, R |
+| 86 | VBLCANMessage2 | 1/32 | C |
+| 87 | VBLLINUnexpectedWakeup | 1/32 | C |
+| 88 | VBLLINShortOrSlowResponse | 1/32 | C |
+| 89 | VBLLINDisturbanceEvent | 1/32 | C |
+| 92 | VBLEventComment | 1/32 | W, R |
+| 93 | VBLWlanFrame | 1/32 | W, R |
+| 94 | VBLWlanStatistic | 1/32 | C |
+| 95 | VBLMOSTEcl | 2/40 | C |
+| 96 | VBLGlobalMarker | 1/32 | W, R |
+| 97 | VBLAfdxFrame | 1/32 | W, R |
+| 98 | VBLAfdxStatistic | 1/32 | C |
+| 100 | VBLCANFDMessage (no published layout) | 1/32 | C |
+| 101 | VBLCANFDMessage64 | 1/32 | C, L |
+| 102 | VBLEthernetRxError | 1/32 | W, R |
+| 103 | VBLEthernetStatus | 1/32 | C, L |
+| 104 | VBLCANFDErrorFrame64 | 1/32 | C, L |
+| 105 | VBLLINShortOrSlowResponse2 | 1/32 | C |
+| 106 | VBLAfdxStatus | 1/32 | C |
+| 107 | VBLAfdxBusStatistic | 1/32 | C |
+| 109 | VBLAfdxErrorEvent | 1/32 | C |
+| 110 | VBLA429ErrorEvent | 1/32 | C |
+| 111 | VBLA429Status | 1/32 | C |
+| 112 | VBLA429BusStatistic | 1/32 | C |
+| 113 | VBLA429Message | 1/32 | C |
+| 114 | VBLEthernetStatistic | 1/32 | C, L |
+| 115 | the library's tail index objects (no published object) | 1/32 | written by the library itself, L |
+| 118 | VBLTestStructure | 1/32 | W, R |
+| 119 | VBLDiagRequestInterpretation | 1/32 | W, R, L |
+| 120 | VBLEthernetFrameEx | 1/32 | W, R, L |
+| 121 | VBLEthernetFrameForwarded (the object of 120) | 1/32 | W, R |
+| 122 | VBLEthernetErrorEx | 1/32 | W, R |
+| 123 | VBLEthernetErrorForwarded (the object of 122) | 1/32 | W, R |
+| 125 | VBLDataLostBegin | 1/32 | C, L |
+| 126 | VBLDataLostEnd | 1/32 | C, L |
+| 127 | VBLWaterMarkEvent | 1/32 | C, L |
+| 128 | VBLTriggerCondition | 3/32 | W, R |
+| 129 | VBLCANSettingsChanged | 1/32 | C |
+| 133 | VBLEthernetPhyState | 1/32 | C, L |
+
+Remarks:
+- For the C rows the header and the object size were equally the
+  caller's (the size of the structure the program wrote, echoed by the
+  library); where an L mark is added, real logs confirm the size (§11).
+- The FlexRay document names no type constants, so every FlexRay row is C.
+  CAN_and_General §3.13 names another object's constant in its symbol
+  line, and LIN §3.2.7 names the checksum-info constant; the numbers in the
+  table are those of the interface's constant for each object itself (129
+  and 43). CAN_and_General §3.27 and §3.28 name one constant; the §3.28
+  object (VBLAfdxStatus, which holds the §3.27 line status) was written
+  with it.
+- Type 90 is not in the documents; what was observed of it is only its
+  padding (§7), and blfx knows it by that alone. blfx reads it, and every number
+  not in the table, as an opaque object.
+- Numbers seen nowhere: no other number than 10, 115 and those above
+  appeared in the scanned parts of real logs.
+
+Established by: one object of each documented type written through the
+documented API (with 3-, 5- and 7-byte variable parts of distinct byte
+patterns for the variable-length types), the files inspected byte by byte
+and read back through the API, on Linux x86-64 and 64-bit Windows; the
+size and pointer handling that gives W and R is described in §11; real
+measurement logs scanned for structure only (types, sizes, header fields).
 
 ## 11. Disk and memory forms
 
-To be filled by T6 and T11c: variable parts, short objects, versioned
-layouts.
+**Fixed-size objects.** On disk a fixed-size object is byte for byte the
+C structure of the reference library's 64-bit interface, tail padding
+included; on 32-bit Windows those structures are the same, since they hold
+no pointers. Real logs agree: every type-4 object is 64 bytes, 31 is 40,
+103 is 56, 114 is 104, 125 is 40, 126 is 56, 127 is 40 and 133 is 40, which
+for 4, 114, 125, 127 and 133 differs from a layout without alignment
+padding.
+
+**Variable-length objects.** The C structures hold pointers to their
+variable parts; files hold no pointers. On disk the object is a fixed part
+followed directly by the variable parts, in the order the document lists
+the pointer members, with no terminator or padding between them; the inner
+pad of §7 follows the whole object. The fixed part is the 32-bit (4-byte
+pointer) form of the structure:
+
+- the whole 32-bit structure, its 4-byte pointer slots zero and its tail
+  padding included, for types 6 to 9, 32, 33, 65, 69, 71, 72, 76 to 81, 83
+  to 85, 92, 93, 96 and 97;
+- that structure up to its first pointer member for types 102, 118, 119,
+  120 to 123 and 128.
+
+| Types | Variable parts start at | Bytes before the start | Parts, in order |
+|---|---|---|---|
+| 6 to 9 | 48 | 40..47 zero | name, data |
+| 32 | 64 | zero pointer slot | packet data |
+| 33, 76, 77, 84, 85 | 72 | zero pointer slot | packet or message data |
+| 65 | 48 | 44..47 zero on the documented API path; unspecified in the library's own attribute objects (§15) | text |
+| 69 | 48 | zero pointer slot | table data |
+| 71 | 64 | 56..63 zero | payload |
+| 72 | 64 | 56..63 zero | name, data |
+| 78, 81 | 88 | zero pointer slot | packet data, first data |
+| 79, 80 | 80 | zero pointer slot | first data |
+| 83 | 56 | zero pointer slot | table data |
+| 92 | 48 | 40..47 zero | text |
+| 93 | 48 | 44..47 zero | frame data |
+| 96 | 72 | 60..71 zero | group name, marker name, description |
+| 97 | 72 | 66..71 zero | payload |
+| 102 | 52 | none | frame data |
+| 118 | 60 | none | executing object name, name, text |
+| 119 | 56 | none | ECU qualifier, variant qualifier, service qualifier |
+| 120 to 123 | 64 | none | frame data |
+| 128 | 44 | none | trigger block name, trigger condition |
+
+The bytes before the start are written as zero by blfx and kept as they
+are on read. Each part's length is its length member (bytes; for type 118
+characters, §14). The CAN FD 64 objects (101, 104) carry their data and
+extension block differently (§13).
+
+Established by: each variable-length type written through the documented
+API with 3-, 5- and 7-byte (or 3 + 4) parts of distinct byte patterns,
+the files inspected (the parts follow the fixed part directly, and the
+fixed part's size equals the 32-bit structure, or its prefix up to the
+first pointer, as measured), then read back; the library rewrote the size
+of objects of these types from the fixed part and the lengths, or checked
+it, and rebuilt the pointers on read (the W and R classes of §10).
+
+**What a typed decode does with the bytes it is given.** The reference
+library does not check the size of fixed-size objects when it reads them
+(a type-86 object written with 40 or 57 bytes came back with that size),
+and files carry shorter, older forms of some objects. So blfx's typed
+decode is bounded by the object's size (osz) alone, never by its type's
+structure size:
+
+- A member lying wholly inside the object is present; a member lying
+  wholly or partly at or past osz is absent. Nothing at or past osz is
+  read.
+- An object shorter than its type's header (§9) has no typed form.
+- A variable-length object shorter than its fixed part has no variable
+  parts, is flagged fixed_part_short, and its length members are not used
+  (osz minus the start is never formed below the start).
+- Otherwise the parts are taken in order from the start; the lengths are
+  summed in 64 bits, and if the start plus the sum passes osz the decode
+  fails with corrupt_object (the object itself is still read and can be
+  skipped or written back).
+- When a typed decode fails, for either reason above, blfx::visit() passes
+  the object on as an object_view flagged typed_decode_failed (and
+  typed_unavailable when it is shorter than its type's header);
+  decode<T>() returns the error.
+- The layout rows a decode or encode uses are blfx's own tables, not file
+  data: each length member is 2 or 4 bytes wide, lies inside the fixed
+  part and counts units of at least one byte. A row breaking that is an
+  internal error that stops the process, whatever the object's size.
+- Bytes past the last member (fixed-size types) or past the last part
+  (variable-length types) are the object's trailing bytes, kept and
+  written back by the encoder.
+
+**What a typed encode writes.** The encoder writes each length member from
+the size of its part, never from the struct's own length member, and
+refuses (invalid_object) a part too long for its length member's width (2
+or 4 bytes) and an object that would pass 2^32 - 1 bytes, the largest its
+size field holds; all size arithmetic is done in 64 bits. It writes the
+header its type's objects carry (§9), zero bytes in the gaps and pointer
+slots, and the trailing bytes. The header version written is always the
+type's, not the field the decoded object carried, and version 2's reserved
+byte (+21) is written as zero. A decode then encode reproduces the input
+byte for byte when the input was in this canonical form; an object flagged
+header_mismatch, or one whose byte +21 was not zero, comes back with those
+bytes changed.
+
+Versioned layouts (LIN, Ethernet status): to be filled by T11c.
 
 ## 12. Per-type notes
 

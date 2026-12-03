@@ -6,10 +6,22 @@
 // timestamp) and, for version 2, by a 24-byte block (flags, timestamp status,
 // object version, timestamp, original timestamp) (CAN_and_General §3.1.3 to
 // §3.1.6; the timestamps are 64 bits wide on disk, docs/format-notes.md §6).
-// Fields an object does not hold (another header version, or an object too
-// short for its header) are zero, and original_timestamp is empty.
+// Fields an object does not hold (another header version, or an object
+// shorter than 32 bytes) are zero. A version-2 object of 32 to 39 bytes has
+// every field up to its timestamp; original_timestamp is empty unless the
+// object holds the whole 40-byte header.
+//
+// timestamp_ns() is the timestamp in nanoseconds by the reference library's
+// rule (docs/format-notes.md §9): with bit 0 of the flags set the timestamp
+// counts 10-microsecond units and is multiplied by 10000; with any other
+// flags value it is taken as nanoseconds already. It is empty when that
+// product does not fit 64 bits (it never wraps), when the object is shorter
+// than 32 bytes (it holds no timestamp), and when the header version is not
+// 1, 2 or 3.
 #ifndef BLFX_OBJECT_HEADER_HPP
 #define BLFX_OBJECT_HEADER_HPP
+
+#include <blfx/export.hpp>
 
 #include <cstdint>
 #include <optional>
@@ -28,6 +40,8 @@ struct object_header {
   std::uint16_t object_version = 0;       // +22 (versions 1, 2, 3)
   std::uint64_t timestamp = 0;            // +24 (versions 1, 2, 3)
   std::optional<std::uint64_t> original_timestamp;  // +32 (version 2)
+
+  BLFX_API std::optional<std::uint64_t> timestamp_ns() const noexcept;
 };
 
 }  // namespace blfx

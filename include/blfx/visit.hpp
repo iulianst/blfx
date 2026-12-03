@@ -1,0 +1,132 @@
+// Typed access to objects: blfx::decode<T>() and blfx::visit().
+//
+// decode<T>(view) decodes an object into the typed struct T of its type
+// (blfx/objects/*.hpp). The struct's spans point into the view's bytes, so
+// they are valid exactly as long as the view is (blfx/object.hpp). It
+// fails with errc::invalid_argument for an object of another type, with
+// errc::corrupt_object for an object shorter than its type's header (it has
+// no typed form) or whose variable parts' lengths run past its size; the
+// object itself stays readable as it is. A typed decode never fails
+// because an object is shorter or longer than its type's struct: members it
+// does not hold are absent, bytes past them are kept as `trailing`
+// (docs/format-notes.md §11).
+//
+// visit(view, f) calls f with the typed struct when blfx has one for the
+// object's type and the decode succeeds; otherwise it calls f with the
+// object_view itself (an opaque object). When a typed decode was tried and
+// failed, that view's anomalies() carry object_flags::typed_decode_failed,
+// and object_flags::typed_unavailable as well when the object is too short
+// for its type's header.
+//
+// Every overload of f must return the same type, ignoring references and
+// cv-qualifiers, and visit returns that type BY VALUE: the typed struct f
+// is given is visit's own temporary, so a reference f returns into it is
+// copied (or moved) out before the struct is destroyed. A pointer to the
+// struct or to one of its members must not be returned: it would dangle.
+// The struct's spans point into the view's bytes, not into the struct, and
+// stay valid as long as the view does.
+#ifndef BLFX_VISIT_HPP
+#define BLFX_VISIT_HPP
+
+#include <blfx/error.hpp>
+#include <blfx/export.hpp>
+#include <blfx/object.hpp>
+#include <blfx/object_type.hpp>
+#include <blfx/objects/can.hpp>
+#include <blfx/objects/ethernet.hpp>
+#include <blfx/objects/flexray.hpp>
+#include <blfx/objects/general.hpp>
+#include <blfx/objects/lin.hpp>
+#include <blfx/objects/most.hpp>
+#include <blfx/objects/tpdiag.hpp>
+
+#include <concepts>
+#include <cstdint>
+#include <type_traits>
+#include <utility>
+
+namespace blfx {
+
+namespace detail {
+
+template <class... Ts>
+struct type_list {};
+
+// Whether the typed struct T decodes objects of type number n: its own
+// accepts_type() when it has one (a struct shared by several numbers),
+// else its `type`.
+template <class T>
+constexpr bool accepts_type(std::uint32_t n) noexcept {
+  if constexpr (requires {
+                  { T::accepts_type(n) } -> std::convertible_to<bool>;
+                }) {
+    return T::accepts_type(n);
+  } else {
+    return n == static_cast<std::uint32_t>(T::type);
+  }
+}
+
+// `view` as visit() passes on an object whose typed decode failed, for
+// whatever reason: flagged typed_decode_failed, and typed_unavailable as
+// well when it is shorter than its type's header.
+BLFX_API object_view opaque_fallback(const object_view& view);
+
+// What visit() returns for a visitor F: the visitor's result on an
+// object_view, by value (references and cv-qualifiers removed).
+template <class F>
+using visit_result_t = std::remove_cvref_t<std::invoke_result_t<F, const object_view&>>;
+
+template <class R, class F, class Arg>
+R visit_call(F&& f, Arg&& arg) {
+  using own = std::remove_cvref_t<std::invoke_result_t<F, Arg>>;
+  static_assert(std::is_same_v<own, R>, "every overload of a blfx::visit() visitor must return the same type");
+  if constexpr (std::is_void_v<R>) {
+    std::forward<F>(f)(std::forward<Arg>(arg));
+  } else {
+    // Copied or moved out here, before the struct the visitor saw is
+    // destroyed.
+    return R(std::forward<F>(f)(std::forward<Arg>(arg)));
+  }
+}
+
+template <class R, class F>
+R visit_list(type_list<>, const object_view& view, F&& f) {
+  return visit_call<R>(std::forward<F>(f), view);
+}
+
+template <class R, class T, class... Rest, class F>
+R visit_list(type_list<T, Rest...>, const object_view& view, F&& f) {
+  if (accepts_type<T>(view.type())) {
+    auto decoded = T::decode(view);
+    if (decoded.has_value()) {
+      return visit_call<R>(std::forward<F>(f), std::move(decoded).value());
+    }
+    return visit_call<R>(std::forward<F>(f), opaque_fallback(view));
+  }
+  return visit_list<R>(type_list<Rest...>{}, view, std::forward<F>(f));
+}
+
+// The typed structs visit() dispatches to.
+using typed_structs = type_list<>;
+
+// visit() over the typed structs Ts only.
+template <class... Ts, class F>
+decltype(auto) visit_as(const object_view& view, F&& f) {
+  return visit_list<visit_result_t<F>>(type_list<Ts...>{}, view, std::forward<F>(f));
+}
+
+}  // namespace detail
+
+template <class T>
+result<T> decode(object_view view) {
+  return T::decode(view);
+}
+
+template <class F>
+decltype(auto) visit(object_view view, F&& f) {
+  return detail::visit_list<detail::visit_result_t<F>>(detail::typed_structs{}, view, std::forward<F>(f));
+}
+
+}  // namespace blfx
+
+#endif

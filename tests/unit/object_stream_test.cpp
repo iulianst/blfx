@@ -1,8 +1,8 @@
 // The object stream: objects framed across container payloads and their
 // inner padding (docs/format-notes.md §4, §6, §7). Files come from the
 // test-side hand assembler; expected bytes are the objects the test built.
-// The padded type list is written here by hand, independently of
-// src/format/inner_padding.cpp.
+// The padded type list is written here by hand, independently of the
+// type table (src/types/type_table.cpp) that inner padding reads.
 #include "blf_builder.hpp"
 #include "object_read.hpp"
 
@@ -42,6 +42,21 @@ std::vector<std::byte> one_container(const std::vector<std::byte>& stream, int l
 
 // A CAN message (type 86, 56 bytes) as the object after the one under test.
 std::vector<std::byte> can(std::uint32_t seed = 9) { return make_object(86, 56, seed); }
+
+// An object of `type` carrying the header its type's objects carry
+// (docs/format-notes.md §9, written here by hand): version 2 for the MOST
+// types 33 to 39, 67 to 70, 76 to 85 and 95, version 3 for 128, else 1; so
+// the reader has no header_mismatch to flag.
+std::vector<std::byte> typed_header_object(std::uint32_t type, std::uint32_t size, std::uint32_t seed) {
+  blfx::test::object_options o;
+  if ((type >= 33 && type <= 39) || (type >= 67 && type <= 70) || (type >= 76 && type <= 85) || type == 95) {
+    o.header_version = 2;
+    o.header_size = 40;
+  } else if (type == 128) {
+    o.header_version = 3;
+  }
+  return make_object(type, size, seed, o);
+}
 
 }  // namespace
 
@@ -184,7 +199,7 @@ TEST(InnerPadding, EachPaddedTypeResidues) {
   for (const std::uint32_t type : padded) {
     for (std::uint32_t r = 1; r <= 3; ++r) {
       SCOPED_TRACE(testing::Message() << "type " << type << " residue " << r);
-      const auto obj = make_object(type, 48 + r, type);
+      const auto obj = typed_header_object(type, 48 + r, type);
       const auto next = can();
       std::vector<std::byte> stream;
       append(stream, obj, r);
@@ -217,7 +232,7 @@ TEST(InnerPadding, UnpaddedTypes) {
     ASSERT_FALSE(listed_padded(type));
     for (const std::uint32_t osz : {57u, 49u, 50u, 51u}) {
       SCOPED_TRACE(testing::Message() << "type " << type << " osz " << osz);
-      const auto obj = make_object(type, osz, type + 1);
+      const auto obj = typed_header_object(type, osz, type + 1);
       const auto next = can();
       std::vector<std::byte> stream;
       append(stream, obj);

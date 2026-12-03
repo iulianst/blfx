@@ -6,6 +6,7 @@
 #include "../format/file_header.hpp"
 #include "../format/object_stream.hpp"
 #include "../result_util.hpp"
+#include "../types/type_table.hpp"
 #include "view_access.hpp"
 
 #include <algorithm>
@@ -213,7 +214,11 @@ result<std::optional<object_view>> reader::next() {
   stamp_of = &impl_->generation;
 #endif
   const detail::decoded_header d = detail::decode_common_header(bytes, s.framed().object_size);
-  const object_view view = detail::view_access::make(d.header, bytes, d.body_offset, s.framed().flags, stamp_of,
+  // header_mismatch is known once the object is framed: its type number
+  // names the header its objects carry (format-notes §9).
+  const object_flags flags =
+      s.framed().flags | detail::header_version_flags(s.framed().type, d.header.header_version);
+  const object_view view = detail::view_access::make(d.header, bytes, d.body_offset, flags, stamp_of,
                                                      stamp_of != nullptr ? impl_->generation : 0);
   s.release();
   ++impl_->info.objects_read;

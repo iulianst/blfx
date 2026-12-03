@@ -35,7 +35,9 @@ blfx_add_test_executable(blfx_unit_tests
   unit/bytes_test.cpp
   unit/result_test.cpp
   unit/io_test.cpp
+  unit/object_type_test.cpp
   unit/reader_test.cpp
+  unit/timestamp_test.cpp
   unit/writer_test.cpp)
 target_link_libraries(blfx_unit_tests PRIVATE blfx_test_support)
 target_compile_definitions(blfx_unit_tests PRIVATE
@@ -53,7 +55,8 @@ endif()
 if(NOT BLFX_BUILD_SHARED)
   target_sources(blfx_unit_tests PRIVATE unit/checked_test.cpp unit/append_bytes_test.cpp
     unit/file_header_test.cpp unit/last_object_time_test.cpp unit/container_test.cpp
-    unit/object_stream_test.cpp unit/writer_internal_test.cpp)
+    unit/object_stream_test.cpp unit/writer_internal_test.cpp unit/type_table_test.cpp
+    unit/codec_framework_test.cpp)
   if(WIN32)
     target_sources(blfx_unit_tests PRIVATE unit/file_kind_win32_test.cpp)
   endif()
@@ -64,7 +67,8 @@ blfx_add_test_executable(blfx_hostile_tests hostile/io_hostile_test.cpp hostile/
 target_link_libraries(blfx_hostile_tests PRIVATE blfx_test_support)
 if(NOT BLFX_BUILD_SHARED)
   target_sources(blfx_hostile_tests PRIVATE hostile/file_header_hostile_test.cpp
-    hostile/container_hostile_test.cpp hostile/object_hostile_test.cpp)
+    hostile/container_hostile_test.cpp hostile/object_hostile_test.cpp
+    hostile/codec_framework_hostile_test.cpp)
   target_include_directories(blfx_hostile_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 endif()
 
@@ -95,6 +99,18 @@ if(NOT WIN32 AND "address" IN_LIST BLFX_SANITIZE AND BLFX_DEBUG_VIEWS)
 else()
   blfx_add_skipped_test(blfx_view_death_tests
     "the view lifetime tests need AddressSanitizer and BLFX_DEBUG_VIEWS (not on Windows)")
+endif()
+
+# Layout-row invariant death tests of the typed-decode framework: they reach
+# its internal functions (a static blfx), and gtest death tests (fork) are
+# run on Linux only.
+if(NOT WIN32 AND NOT BLFX_BUILD_SHARED)
+  blfx_add_test_executable(blfx_codec_death_tests death/codec_invariant_test.cpp)
+  target_include_directories(blfx_codec_death_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+  target_link_libraries(blfx_codec_death_tests PRIVATE blfx_test_support)
+else()
+  blfx_add_skipped_test(blfx_codec_death_tests
+    "the layout-row death tests need a static blfx and run on Linux only")
 endif()
 
 # Defines fsync to inject EINTR; it reaches blfx's call only when blfx is

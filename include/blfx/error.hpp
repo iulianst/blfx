@@ -231,6 +231,19 @@ private:
 
 #endif
 
+namespace detail {
+// A result<T> holding the error `e`, spelt the same for both result types
+// (used by blfx's header templates).
+template <class T>
+result<T> error_result(blfx::error e) {
+#if BLFX_RESULT_IS_STD_EXPECTED
+  return std::unexpected<blfx::error>(std::move(e));
+#else
+  return result<T>(std::move(e));
+#endif
+}
+}  // namespace detail
+
 }  // namespace blfx
 
 template <>

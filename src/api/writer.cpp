@@ -16,6 +16,7 @@
 #include <span>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace blfx {
 
@@ -96,6 +97,10 @@ struct writer::impl {
   bool closed = false;
   std::optional<error> close_error;  // what close() returned, kept for a second call
   file_info final_info{};
+
+  // The typed write's encode buffer: it grows to the largest object a typed
+  // write has encoded and is reused after that.
+  std::vector<std::byte> typed_buffer;
 
   // The error a failed writer reports.
   error failure() const {
@@ -313,6 +318,53 @@ result<void> writer::write(object_view object) {
     }
     return {};
   });
+}
+
+result<encode_options> writer::typed_write_options() const {
+  if (!impl_) {
+    return detail::fail(invalid_state(moved_from));
+  }
+  const impl& s = *impl_;
+  if (s.closed) {
+    return detail::fail(invalid_state(already_closed));
+  }
+  if (s.finished) {
+    return detail::fail(invalid_state(closing));
+  }
+  if (s.failed) {
+    return detail::fail(s.failure());
+  }
+  encode_options o;
+  o.wide_char_width = s.options.wide_char_width;
+  o.can_fd_form = s.options.can_fd_form;
+  return o;
+}
+
+result<std::span<std::byte>> writer::typed_write_buffer(std::uint64_t size) {
+  if (!impl_) {
+    return detail::fail(invalid_state(moved_from));
+  }
+  // The same cap write() applies to every object, checked before the
+  // buffer grows, so a struct never makes the writer allocate more.
+  if (size > detail::max_written_object) {
+    return detail::fail(errc::invalid_argument, "an object of " + std::to_string(size) +
+                                                    " bytes is larger than the reader's default object cap of " +
+                                                    std::to_string(detail::max_written_object) + " bytes");
+  }
+  const auto n = static_cast<std::size_t>(size);  // at most 64 MiB here
+  std::vector<std::byte>& b = impl_->typed_buffer;
+  if (b.size() < n) {
+    b.resize(n);
+  }
+  return std::span<std::byte>{b.data(), n};
+}
+
+result<void> writer::write_encoded(std::span<const std::byte> object) {
+  auto view = object_view::from_bytes(object);
+  if (!view) {
+    return detail::fail(std::move(view).error());
+  }
+  return write(view.value());
 }
 
 result<void> writer::set_application(std::uint8_t id, std::uint8_t major, std::uint8_t minor, std::uint8_t build) {

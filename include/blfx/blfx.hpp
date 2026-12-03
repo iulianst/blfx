@@ -9,10 +9,12 @@
 #include <blfx/io.hpp>
 #include <blfx/object.hpp>
 #include <blfx/object_header.hpp>
+#include <blfx/object_type.hpp>
 #include <blfx/options.hpp>
 #include <blfx/reader.hpp>
 #include <blfx/system_time.hpp>
 #include <blfx/version.hpp>
+#include <blfx/visit.hpp>
 #include <blfx/writer.hpp>
 
 #endif
