@@ -39,7 +39,8 @@ endif()
 # Tests of blfx's internal functions include headers from src/. A shared blfx
 # hides its internal symbols, so they are built against a static blfx only.
 if(NOT BLFX_BUILD_SHARED)
-  target_sources(blfx_unit_tests PRIVATE unit/checked_test.cpp unit/append_bytes_test.cpp)
+  target_sources(blfx_unit_tests PRIVATE unit/checked_test.cpp unit/append_bytes_test.cpp
+    unit/file_header_test.cpp unit/last_object_time_test.cpp)
   if(WIN32)
     target_sources(blfx_unit_tests PRIVATE unit/file_kind_win32_test.cpp)
   endif()
@@ -47,6 +48,10 @@ if(NOT BLFX_BUILD_SHARED)
 endif()
 
 blfx_add_test_executable(blfx_hostile_tests hostile/io_hostile_test.cpp)
+if(NOT BLFX_BUILD_SHARED)
+  target_sources(blfx_hostile_tests PRIVATE hostile/file_header_hostile_test.cpp)
+  target_include_directories(blfx_hostile_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+endif()
 
 # Replaces the global operator new to fail chosen allocations. blfx's own
 # allocations reach the replacement only when blfx is linked statically, and a
