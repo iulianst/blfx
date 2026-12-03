@@ -84,7 +84,8 @@ if(BLFX_USE_VENDORED_ZLIB)
   include(${PROJECT_SOURCE_DIR}/cmake/zlib_vendored.cmake)
   set(BLFX_ZLIB_TARGET blfx_zlib)
 else()
-  find_package(ZLIB REQUIRED)
+  # 1.2.12: see the version check in src/format/zlib_codec.cpp.
+  find_package(ZLIB 1.2.12 REQUIRED)
   set(BLFX_ZLIB_TARGET ZLIB::ZLIB)
 endif()
 
@@ -103,13 +104,16 @@ add_library(blfx::blfx ALIAS blfx)
 target_sources(blfx PRIVATE
   src/api/object_view.cpp
   src/api/reader.cpp
+  src/api/writer.cpp
   src/config_check.cpp
   src/error.cpp
   src/format/container_reader.cpp
+  src/format/container_writer.cpp
   src/format/file_header.cpp
   src/format/inner_padding.cpp
   src/format/last_object_time.cpp
   src/format/object_stream.cpp
+  src/format/object_writer.cpp
   src/format/zlib_codec.cpp
   src/io/memory_sink.cpp
   src/io/memory_source.cpp)
@@ -177,7 +181,7 @@ install(EXPORT blfxTargets NAMESPACE blfx:: DESTINATION ${BLFX_INSTALL_CMAKEDIR}
 if(BLFX_USE_VENDORED_ZLIB)
   set(BLFX_CONFIG_FIND_DEPENDENCIES "")
 else()
-  set(BLFX_CONFIG_FIND_DEPENDENCIES "find_dependency(ZLIB)")
+  set(BLFX_CONFIG_FIND_DEPENDENCIES "find_dependency(ZLIB 1.2.12)")
 endif()
 configure_package_config_file(cmake/blfxConfig.cmake.in
   ${PROJECT_BINARY_DIR}/blfxConfig.cmake

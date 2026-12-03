@@ -1,4 +1,4 @@
-// zlib decompression of one container payload (internal).
+// zlib decompression and compression of container payloads (internal).
 //
 // A compressed container holds one zlib stream (RFC 1950) that decompresses
 // to exactly the length its header declares (docs/format-notes.md §4). The
@@ -10,6 +10,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <optional>
 #include <span>
 
 namespace blfx::detail {
@@ -37,6 +39,43 @@ enum class inflate_result {
 // The number of inflate_exact calls this process has made (a test hook: it
 // lets a test see how often a container was decompressed).
 [[nodiscard]] std::uint64_t inflate_call_count() noexcept;
+
+// One zlib compression stream, reused for every container a writer
+// compresses. Its state is allocated once, when it is made (through the
+// global operator new, as inflate_exact's), so compressing allocates
+// nothing. Each compress_into() call makes one complete zlib stream (RFC 1950,
+// zlib's default window and memory level), whose two header bytes follow
+// the level: 78 01 at level 1, 78 5E at 2 to 5, 78 9C at 6, 78 DA at 7 to 9
+// (docs/format-notes.md §4).
+class deflater {
+public:
+  // std::bad_alloc when zlib's state cannot be allocated.
+  deflater();
+  // False when zlib refused to make the stream for another reason (a zlib
+  // library that does not match its header); compress_into() then refuses.
+  [[nodiscard]] bool ready() const noexcept;
+  ~deflater();
+  deflater(deflater&&) noexcept;
+  deflater& operator=(deflater&&) noexcept;
+  deflater(const deflater&) = delete;
+  deflater& operator=(const deflater&) = delete;
+
+  // The largest stream compress_into() can make from `n` bytes (zlib's
+  // compressBound), for n below 2^32; empty for a larger n.
+  [[nodiscard]] static std::optional<std::uint64_t> bound(std::uint64_t n) noexcept;
+
+  // Compresses all of `in` at `level` (1 to 9) into one stream at the start
+  // of `out` and returns the stream's size. Empty, with `out` unspecified,
+  // when the level is outside 1 to 9, `in` or `out` is longer than zlib can
+  // take in one call (2^32 - 1), or the stream does not fit in `out` (it
+  // always fits in bound(in.size()) bytes).
+  [[nodiscard]] std::optional<std::size_t> compress_into(std::span<const std::byte> in, int level,
+                                                         std::span<std::byte> out) noexcept;
+
+private:
+  struct impl;
+  std::unique_ptr<impl> impl_;
+};
 
 }  // namespace blfx::detail
 

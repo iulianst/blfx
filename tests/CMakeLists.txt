@@ -35,7 +35,8 @@ blfx_add_test_executable(blfx_unit_tests
   unit/bytes_test.cpp
   unit/result_test.cpp
   unit/io_test.cpp
-  unit/reader_test.cpp)
+  unit/reader_test.cpp
+  unit/writer_test.cpp)
 target_link_libraries(blfx_unit_tests PRIVATE blfx_test_support)
 target_compile_definitions(blfx_unit_tests PRIVATE
   BLFX_TEST_PROJECT_VERSION="${PROJECT_VERSION}"
@@ -52,20 +53,24 @@ endif()
 if(NOT BLFX_BUILD_SHARED)
   target_sources(blfx_unit_tests PRIVATE unit/checked_test.cpp unit/append_bytes_test.cpp
     unit/file_header_test.cpp unit/last_object_time_test.cpp unit/container_test.cpp
-    unit/object_stream_test.cpp)
+    unit/object_stream_test.cpp unit/writer_internal_test.cpp)
   if(WIN32)
     target_sources(blfx_unit_tests PRIVATE unit/file_kind_win32_test.cpp)
   endif()
   target_include_directories(blfx_unit_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 endif()
 
-blfx_add_test_executable(blfx_hostile_tests hostile/io_hostile_test.cpp)
+blfx_add_test_executable(blfx_hostile_tests hostile/io_hostile_test.cpp hostile/writer_hostile_test.cpp)
+target_link_libraries(blfx_hostile_tests PRIVATE blfx_test_support)
 if(NOT BLFX_BUILD_SHARED)
   target_sources(blfx_hostile_tests PRIVATE hostile/file_header_hostile_test.cpp
     hostile/container_hostile_test.cpp hostile/object_hostile_test.cpp)
   target_include_directories(blfx_hostile_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
-  target_link_libraries(blfx_hostile_tests PRIVATE blfx_test_support)
 endif()
+
+# Round trips through the reader and the writer (public API).
+blfx_add_test_executable(blfx_roundtrip_tests roundtrip/writer_roundtrip_test.cpp)
+target_link_libraries(blfx_roundtrip_tests PRIVATE blfx_test_support)
 
 # Replaces the global operator new (support/counting_new) to record and to
 # fail chosen allocations. blfx's own allocations reach the replacement only
@@ -73,7 +78,7 @@ endif()
 # operator new, so it is built only then.
 if(NOT BLFX_BUILD_SHARED AND "${BLFX_SANITIZE}" STREQUAL "")
   blfx_add_test_executable(blfx_alloc_tests support/counting_new.cpp hostile/io_alloc_test.cpp
-    alloc/container_alloc_test.cpp alloc/object_alloc_test.cpp)
+    alloc/container_alloc_test.cpp alloc/object_alloc_test.cpp alloc/writer_alloc_test.cpp)
   target_include_directories(blfx_alloc_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
   target_link_libraries(blfx_alloc_tests PRIVATE blfx_test_support)
 else()

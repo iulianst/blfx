@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <stdexcept>
+#include <string>
+#include <utility>
 
 namespace blfx::test {
 
@@ -167,6 +169,101 @@ std::vector<std::byte> pattern(std::size_t n, std::uint32_t seed) {
       v = 0x4D;
     }
     out[i] = static_cast<std::byte>(v);
+  }
+  return out;
+}
+
+}  // namespace blfx::test
+
+namespace blfx::test {
+
+namespace {
+
+std::uint64_t get_le(const std::vector<std::byte>& in, std::uint64_t offset, int width) {
+  std::uint64_t v = 0;
+  for (int i = width - 1; i >= 0; --i) {
+    v = (v << 8) | std::to_integer<std::uint64_t>(in[static_cast<std::size_t>(offset) + static_cast<std::size_t>(i)]);
+  }
+  return v;
+}
+
+}  // namespace
+
+std::uint64_t read_le(const std::vector<std::byte>& file, std::uint64_t offset, int width) {
+  if (width < 1 || width > 8 || offset > file.size() || file.size() - offset < static_cast<std::uint64_t>(width)) {
+    throw std::out_of_range("read_le: field outside the file");
+  }
+  return get_le(file, offset, width);
+}
+
+walked_file walk_file(const std::vector<std::byte>& file) {
+  walked_file out;
+  std::uint64_t offset = 144;
+  while (offset < file.size()) {
+    if (file.size() - offset < 32) {
+      out.clean = false;
+      out.problem = "fewer than 32 bytes at " + std::to_string(offset);
+      return out;
+    }
+    walked_container c;
+    c.offset = offset;
+    c.signature_ok = get_le(file, offset, 4) == 0x4A424F4Cu && get_le(file, offset + 4, 2) == 16 &&
+                     get_le(file, offset + 6, 2) == 1 && get_le(file, offset + 12, 4) == 10;
+    c.object_size = static_cast<std::uint32_t>(get_le(file, offset + 8, 4));
+    c.method = static_cast<std::uint16_t>(get_le(file, offset + 16, 2));
+    c.zero_fields = get_le(file, offset + 18, 2) == 0 && get_le(file, offset + 20, 4) == 0 &&
+                    get_le(file, offset + 28, 4) == 0;
+    c.declared_length = static_cast<std::uint32_t>(get_le(file, offset + 24, 4));
+    if (!c.signature_ok || c.object_size < 32 || file.size() - offset < c.object_size) {
+      out.clean = false;
+      out.problem = "a bad or cut container at " + std::to_string(offset);
+      return out;
+    }
+    const auto first = file.begin() + static_cast<std::ptrdiff_t>(offset);
+    c.data.assign(first + 32, first + static_cast<std::ptrdiff_t>(c.object_size));
+    if (c.method == 0) {
+      if (c.data.size() != c.declared_length) {
+        out.clean = false;
+        out.problem = "a stored payload whose length is not its +24 at " + std::to_string(offset);
+        return out;
+      }
+      c.payload = c.data;
+    } else if (c.method == 2) {
+      c.payload.resize(c.declared_length);
+      uLongf got = c.declared_length;
+      uLong used = static_cast<uLong>(c.data.size());
+      // uncompress2 reports how much of the input the stream used: bytes
+      // after the stream's end are refused, not ignored.
+      const int rc = uncompress2(reinterpret_cast<Bytef*>(c.payload.data()), &got,
+                                 reinterpret_cast<const Bytef*>(c.data.data()), &used);
+      if (rc != Z_OK || got != c.declared_length) {
+        out.clean = false;
+        out.problem = "a zlib payload that does not inflate to its length at " + std::to_string(offset);
+        return out;
+      }
+      if (used != c.data.size()) {
+        out.clean = false;
+        out.problem = "bytes after the zlib stream's end at " + std::to_string(offset);
+        return out;
+      }
+    } else {
+      out.clean = false;
+      out.problem = "method " + std::to_string(c.method) + " at " + std::to_string(offset);
+      return out;
+    }
+    const std::uint64_t end = offset + c.object_size;
+    c.pad = c.object_size % 4;
+    if (file.size() - end < c.pad) {
+      out.clean = false;
+      out.problem = "a missing pad after the container at " + std::to_string(offset);
+      return out;
+    }
+    for (std::uint64_t i = 0; i < c.pad; ++i) {
+      c.pad_zero = c.pad_zero && file[static_cast<std::size_t>(end + i)] == std::byte{0};
+    }
+    out.stream.insert(out.stream.end(), c.payload.begin(), c.payload.end());
+    out.containers.push_back(std::move(c));
+    offset = end + out.containers.back().pad;
   }
   return out;
 }

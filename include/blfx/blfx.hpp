@@ -13,5 +13,6 @@
 #include <blfx/reader.hpp>
 #include <blfx/system_time.hpp>
 #include <blfx/version.hpp>
+#include <blfx/writer.hpp>
 
 #endif

@@ -3,6 +3,7 @@
 #include <blfx/io.hpp>
 
 #include "../result_util.hpp"
+#include "closing_sink.hpp"
 
 #include <cerrno>
 #include <cstring>
@@ -61,6 +62,12 @@ public:
     }
   }
   int get() const noexcept { return fd_; }
+  // Gives up ownership: the caller closes the returned descriptor.
+  int release() noexcept {
+    const int fd = fd_;
+    fd_ = -1;
+    return fd;
+  }
 
 private:
   int fd_;
@@ -101,11 +108,14 @@ private:
   std::uint64_t size_;
 };
 
-class file_sink final : public byte_sink {
+class file_sink final : public detail::closing_sink {
 public:
   explicit file_sink(descriptor fd, std::uint64_t size) noexcept : fd_(std::move(fd)), size_(size) {}
 
   result<void> write(std::span<const std::byte> data) override {
+    if (fd_.get() < 0) {
+      return closed_error();
+    }
     auto r = write_range(size_, data);
     if (!r.has_value()) {
       return r;
@@ -119,10 +129,16 @@ public:
     if (offset > size_ || size_ - offset < data.size()) {
       return detail::fail(errc::invalid_argument, "rewrite past the end of the file", offset);
     }
+    if (fd_.get() < 0) {
+      return closed_error();
+    }
     return write_range(offset, data);
   }
 
   result<void> flush() override {
+    if (fd_.get() < 0) {
+      return closed_error();
+    }
     // Retried when a signal interrupts it, as ftruncate is below.
     while (::fsync(fd_.get()) != 0) {
       if (errno != EINTR) {
@@ -136,6 +152,9 @@ public:
     if (new_size > size_) {
       return detail::fail(errc::invalid_argument, "truncate cannot grow the file", new_size);
     }
+    if (fd_.get() < 0) {
+      return closed_error();
+    }
     // new_size <= size_ <= offset_limit, so it fits off_t.
     while (::ftruncate(fd_.get(), static_cast<off_t>(new_size)) != 0) {
       if (errno != EINTR) {
@@ -148,7 +167,24 @@ public:
 
   std::uint64_t size() const noexcept override { return size_; }
 
+  result<void> close() override {
+    if (fd_.get() < 0) {
+      return {};
+    }
+    // Not retried on EINTR: the descriptor is released by the first call
+    // whatever it returns (POSIX leaves its state unspecified, Linux has
+    // always released it), and a retry could close a descriptor another
+    // thread has just been given.
+    const int rc = ::close(fd_.release());
+    if (rc != 0) {
+      return detail::fail(errc::io_error, system_message("closing the file failed"), size_);
+    }
+    return {};
+  }
+
 private:
+  static result<void> closed_error() { return detail::fail(errc::io_error, "the file is closed"); }
+
   result<void> write_range(std::uint64_t offset, std::span<const std::byte> data) {
     if (offset > offset_limit || data.size() > offset_limit - offset) {
       return detail::fail(errc::invalid_argument, "write beyond the largest file offset", offset);
@@ -225,14 +261,22 @@ result<std::unique_ptr<byte_source>> open_file_source(const std::filesystem::pat
   return std::unique_ptr<byte_source>(std::make_unique<file_source>(std::move(file.fd), file.size));
 }
 
-result<std::unique_ptr<byte_sink>> create_file_sink(const std::filesystem::path& path) {
+result<std::unique_ptr<detail::closing_sink>> detail::create_closing_file_sink(const std::filesystem::path& path) {
   // O_TRUNC acts only on a regular file, the only kind accepted afterwards.
   auto opened = open_regular(path, O_WRONLY | O_CREAT | O_TRUNC, "cannot create the file");
   if (!opened.has_value()) {
     return detail::fail(std::move(opened).error());
   }
   opened_file& file = opened.value();
-  return std::unique_ptr<byte_sink>(std::make_unique<file_sink>(std::move(file.fd), file.size));
+  return std::unique_ptr<detail::closing_sink>(std::make_unique<file_sink>(std::move(file.fd), file.size));
+}
+
+result<std::unique_ptr<byte_sink>> create_file_sink(const std::filesystem::path& path) {
+  auto sink = detail::create_closing_file_sink(path);
+  if (!sink.has_value()) {
+    return detail::fail(std::move(sink).error());
+  }
+  return std::unique_ptr<byte_sink>(std::move(sink).value());
 }
 
 }  // namespace blfx

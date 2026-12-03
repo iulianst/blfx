@@ -1,0 +1,851 @@
+// blfx::writer through its public API: the provisional header, containers,
+// their split, levels and pads, the header rewrite at close, setters,
+// flushing, statistics and the object refusals (docs/format-notes.md §2,
+// §3, §4, §7, §8). Every expected byte is worked out here by hand; the
+// containers are walked by the test's own walker and the objects read back
+// through blfx::reader.
+#include "blf_builder.hpp"
+#include "failing_sink.hpp"
+#include "object_read.hpp"
+#include "writer_helpers.hpp"
+
+#include <blfx/object.hpp>
+#include <blfx/reader.hpp>
+#include <blfx/writer.hpp>
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <memory>
+#include <span>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace {
+
+using blfx::errc;
+using blfx::flush_mode;
+using blfx::system_time;
+using blfx::writer;
+using blfx::writer_options;
+using blfx::test::make_object;
+using blfx::test::make_sink_writer;
+using blfx::test::read_le;
+using blfx::test::read_time;
+using blfx::test::time_text;
+using blfx::test::timed_object;
+using blfx::test::walk_file;
+using blfx::test::write_bytes;
+
+// 2021-03-09 13:14:15.678, a Tuesday (day of week 2).
+const system_time start_tuesday{2021, 3, 2, 9, 13, 14, 15, 678};
+
+std::vector<std::byte> concat(const std::vector<std::vector<std::byte>>& parts) {
+  std::vector<std::byte> out;
+  for (const auto& p : parts) {
+    out.insert(out.end(), p.begin(), p.end());
+  }
+  return out;
+}
+
+// The 144-byte header written by hand: every field at its offset
+// (format-notes §2), the rest zero.
+struct hand_header {
+  std::vector<std::byte> b = std::vector<std::byte>(144);
+  void put(std::size_t off, std::uint64_t v, int width) {
+    for (int i = 0; i < width; ++i) {
+      b[off + static_cast<std::size_t>(i)] = static_cast<std::byte>((v >> (8 * i)) & 0xFF);
+    }
+  }
+  void time(std::size_t off, const system_time& t) {
+    const std::uint16_t f[8] = {t.year, t.month, t.day_of_week, t.day, t.hour, t.minute, t.second, t.millisecond};
+    for (int i = 0; i < 8; ++i) {
+      put(off + 2 * static_cast<std::size_t>(i), f[i], 2);
+    }
+  }
+  hand_header() {
+    b[0] = std::byte{'L'};
+    b[1] = std::byte{'O'};
+    b[2] = std::byte{'G'};
+    b[3] = std::byte{'G'};
+    put(4, 144, 4);
+  }
+};
+
+std::vector<std::byte> first144(const std::vector<std::byte>& file) {
+  return std::vector<std::byte>(file.begin(), file.begin() + 144);
+}
+
+}  // namespace
+
+// create() writes the provisional header at once: the signature, length
+// 144, the version number, the level byte and the application values;
+// every statistic and both times zero. It reads as a file with no object
+// that was never closed.
+TEST(Writer, ProvisionalHeaderAtCreate) {
+  writer_options o;
+  o.application_id = 5;
+  o.application_major = 1;
+  o.application_minor = 2;
+  o.application_build = 3;
+  o.measurement_start = start_tuesday;
+  auto s = make_sink_writer(o);
+  hand_header h;
+  h.put(8, 5050600, 4);
+  h.put(0x0C, 5, 1);
+  h.put(0x0D, 6, 1);
+  h.put(0x0E, 1, 1);
+  h.put(0x0F, 2, 1);
+  h.put(0x24, 3, 1);
+  ASSERT_EQ(s.bytes().size(), 144u);
+  EXPECT_EQ(s.bytes(), h.b);
+  const auto out = blfx::test::read_all(s.bytes());
+  ASSERT_FALSE(out.open_error.has_value());
+  EXPECT_TRUE(out.ended);
+  EXPECT_EQ(out.objects(), 0u);
+  auto r = blfx::reader::open(blfx::make_memory_source(s.bytes()));
+  ASSERT_TRUE(r.has_value());
+  EXPECT_FALSE(r.value().info().closed);
+
+  // A level above 9 is written as 9.
+  writer_options high;
+  high.compression_level = 12;
+  auto t = make_sink_writer(high);
+  EXPECT_EQ(read_le(t.bytes(), 0x0D, 1), 9u);
+}
+
+// A container is written with its osz mod 4 pad bytes in the same write: a
+// flush that writes a container of osz 89 leaves 144 + 89 + 1 bytes, the
+// last a zero pad byte, before close() (format-notes §4, §8).
+TEST(Writer, PadWrittenWithContainer) {
+  writer_options o;
+  o.compression_level = 0;
+  auto s = make_sink_writer(o);
+  ASSERT_TRUE(write_bytes(*s, make_object(86, 57, 1)).has_value());
+  ASSERT_TRUE(s->flush(flush_mode::container).has_value());
+  ASSERT_EQ(s.bytes().size(), 144u + 89u + 1u);
+  EXPECT_EQ(s.bytes().back(), std::byte{0});
+  const auto walked = walk_file(s.bytes());
+  ASSERT_TRUE(walked.clean) << walked.problem;
+  ASSERT_EQ(walked.containers.size(), 1u);
+  EXPECT_EQ(walked.containers[0].object_size, 89u);
+  EXPECT_EQ(walked.containers[0].pad, 1u);
+  // Never closed, it still reads whole.
+  const auto out = blfx::test::read_all(s.bytes());
+  EXPECT_TRUE(out.ended);
+  EXPECT_EQ(out.objects(), 1u);
+}
+
+// The 300067-byte object of format-notes §4 (a padded type, so 300070
+// stream bytes) is cut into containers of 131072 + 131072 + 37926
+// uncompressed bytes, stored and compressed alike, and reads back whole.
+TEST(Writer, ContainerSplit131072) {
+  const auto big = make_object(72, 300067, 3);
+  for (const int level : {0, 6}) {
+    SCOPED_TRACE(level);
+    writer_options o;
+    o.compression_level = level;
+    auto s = make_sink_writer(o);
+    ASSERT_TRUE(write_bytes(*s, big).has_value());
+    ASSERT_TRUE(s->close().has_value());
+    const auto walked = walk_file(s.bytes());
+    ASSERT_TRUE(walked.clean) << walked.problem;
+    ASSERT_EQ(walked.containers.size(), 3u);
+    EXPECT_EQ(walked.containers[0].declared_length, 131072u);
+    EXPECT_EQ(walked.containers[1].declared_length, 131072u);
+    EXPECT_EQ(walked.containers[2].declared_length, 37926u);
+    std::vector<std::byte> want = big;
+    want.resize(want.size() + 3);
+    EXPECT_EQ(walked.stream, want);
+    for (const auto& c : walked.containers) {
+      EXPECT_TRUE(c.zero_fields);
+      EXPECT_TRUE(c.pad_zero);
+      EXPECT_EQ(c.method, level == 0 ? 0u : 2u);
+    }
+    const auto out = blfx::test::read_all(s.bytes());
+    ASSERT_TRUE(out.ended);
+    ASSERT_EQ(out.objects(), 1u);
+    EXPECT_EQ(out.events[0].bytes, big);
+  }
+}
+
+// Level 0 stores (method 0, declared length = stored bytes); levels 1 to 9
+// write one zlib stream (method 2) whose header bytes are 78 01 (1), 78 5E
+// (2 to 5), 78 9C (6), 78 DA (7 to 9); level 10 acts as 9, header byte 0x0D
+// included (format-notes §4).
+TEST(Writer, LevelsAndZlibHeaders) {
+  struct row {
+    int level;
+    std::uint8_t second;
+    std::uint8_t header_level;
+  };
+  const row rows[] = {{1, 0x01, 1}, {2, 0x5E, 2}, {3, 0x5E, 3}, {5, 0x5E, 5}, {6, 0x9C, 6},
+                      {7, 0xDA, 7}, {8, 0xDA, 8}, {9, 0xDA, 9}, {10, 0xDA, 9}};
+  std::vector<std::vector<std::byte>> objects;
+  for (std::uint32_t i = 0; i < 3000; ++i) {
+    objects.push_back(make_object(86, 56, i + 1));
+  }
+  const auto stream = concat(objects);
+  for (const row& r : rows) {
+    SCOPED_TRACE(r.level);
+    writer_options o;
+    o.compression_level = r.level;
+    auto s = make_sink_writer(o);
+    for (const auto& obj : objects) {
+      ASSERT_TRUE(write_bytes(*s, obj).has_value());
+    }
+    ASSERT_TRUE(s->close().has_value());
+    EXPECT_EQ(read_le(s.bytes(), 0x0D, 1), r.header_level);
+    const auto walked = walk_file(s.bytes());
+    ASSERT_TRUE(walked.clean) << walked.problem;
+    ASSERT_EQ(walked.containers.size(), 2u);
+    for (const auto& c : walked.containers) {
+      EXPECT_EQ(c.method, 2u);
+      ASSERT_GE(c.data.size(), 2u);
+      EXPECT_EQ(c.data[0], std::byte{0x78});
+      EXPECT_EQ(c.data[1], std::byte{r.second});
+    }
+    EXPECT_EQ(walked.stream, stream);
+  }
+  writer_options o;
+  o.compression_level = 0;
+  auto s = make_sink_writer(o);
+  for (const auto& obj : objects) {
+    ASSERT_TRUE(write_bytes(*s, obj).has_value());
+  }
+  ASSERT_TRUE(s->close().has_value());
+  EXPECT_EQ(read_le(s.bytes(), 0x0D, 1), 0u);
+  const auto walked = walk_file(s.bytes());
+  ASSERT_TRUE(walked.clean) << walked.problem;
+  ASSERT_EQ(walked.containers.size(), 2u);
+  EXPECT_EQ(walked.containers[0].object_size, 32u + 131072u);
+  for (const auto& c : walked.containers) {
+    EXPECT_EQ(c.method, 0u);
+    EXPECT_EQ(c.declared_length, c.data.size());
+  }
+  EXPECT_EQ(walked.stream, stream);
+}
+
+// The level changes between containers, back and forth across zlib's fast
+// levels (1 to 3) and its slow ones (4 to 9) and to and from level 0: each
+// container is written at the level set before its first byte, with the
+// method and zlib header bytes of format-notes §4 for that level, and every
+// container inflates to its declared length and reads back whole.
+TEST(Writer, LevelSwitchesAcrossContainers) {
+  const int levels[] = {6, 1, 6, 9, 2, 0, 4, 1, 7, 3, 0, 5, 9, 2, 8, 6};
+  const auto zlib_second = [](int level) -> std::uint8_t {
+    if (level == 1) {
+      return 0x01;
+    }
+    if (level <= 5) {
+      return 0x5E;
+    }
+    return level == 6 ? 0x9C : 0xDA;
+  };
+  auto s = make_sink_writer();
+  std::vector<std::vector<std::byte>> objects;
+  std::uint32_t seed = 1;
+  for (const int level : levels) {
+    ASSERT_TRUE(s->set_compression_level(level).has_value());
+    for (int i = 0; i < 400; ++i) {  // 400 x 56 bytes: one container each
+      objects.push_back(make_object(86, 56, seed++));
+      ASSERT_TRUE(write_bytes(*s, objects.back()).has_value());
+    }
+    ASSERT_TRUE(s->flush(flush_mode::container).has_value());
+  }
+  ASSERT_TRUE(s->close().has_value());
+  EXPECT_EQ(read_le(s.bytes(), 0x0D, 1), 6u);
+  const auto walked = walk_file(s.bytes());
+  ASSERT_TRUE(walked.clean) << walked.problem;
+  ASSERT_EQ(walked.containers.size(), std::size(levels));
+  for (std::size_t i = 0; i < std::size(levels); ++i) {
+    SCOPED_TRACE("container " + std::to_string(i) + " at level " + std::to_string(levels[i]));
+    const auto& c = walked.containers[i];
+    EXPECT_EQ(c.declared_length, 400u * 56u);
+    if (levels[i] == 0) {
+      EXPECT_EQ(c.method, 0u);
+    } else {
+      EXPECT_EQ(c.method, 2u);
+      ASSERT_GE(c.data.size(), 2u);
+      EXPECT_EQ(c.data[0], std::byte{0x78});
+      EXPECT_EQ(c.data[1], std::byte{zlib_second(levels[i])});
+    }
+  }
+  EXPECT_EQ(walked.stream, concat(objects));
+  const auto out = blfx::test::read_all(s.bytes());
+  ASSERT_TRUE(out.ended);
+  EXPECT_TRUE(out.errors().empty());
+  const auto got = out.object_events();
+  ASSERT_EQ(got.size(), objects.size());
+  for (std::size_t i = 0; i < got.size(); ++i) {
+    ASSERT_EQ(got[i].bytes, objects[i]) << i;
+  }
+}
+
+// The test's own container walker refuses what the reader would also
+// refuse or tolerate: a stored container whose +24 is not its stored length,
+// and a zlib container with a byte after the end of its stream.
+TEST(WalkFile, RefusesLengthMismatchAndBytesAfterStream) {
+  const auto payload = blfx::test::pattern(100, 7);
+  {
+    blfx::test::blf_builder b;
+    blfx::test::container_options c;
+    c.declared_length = 101;
+    b.container(payload, c);
+    const auto walked = walk_file(b.bytes());
+    EXPECT_FALSE(walked.clean);
+  }
+  {
+    blfx::test::blf_builder b;
+    blfx::test::container_options c;
+    c.level = 6;
+    c.after_data = {std::byte{0}};
+    b.container(payload, c);
+    const auto walked = walk_file(b.bytes());
+    EXPECT_FALSE(walked.clean);
+  }
+  {
+    blfx::test::blf_builder b;
+    blfx::test::container_options stored_c;
+    b.container(payload, stored_c);
+    blfx::test::container_options zlib_c;
+    zlib_c.level = 6;
+    b.container(payload, zlib_c);
+    const auto walked = walk_file(b.bytes());
+    EXPECT_TRUE(walked.clean) << walked.problem;
+    EXPECT_EQ(walked.containers.size(), 2u);
+  }
+}
+
+// 0x18 counts 144 plus 32 plus each container's uncompressed payload, not
+// the pads (format-notes §2): stored containers of osz 230 (pad 2) and 87
+// (pad 3) give 0x18 = 144 + 230 + 87 = 461 and a file of 466 bytes.
+TEST(Writer, Header0x18CountsNoPad) {
+  writer_options o;
+  o.compression_level = 0;
+  auto s = make_sink_writer(o);
+  ASSERT_TRUE(write_bytes(*s, make_object(86, 198, 1)).has_value());
+  ASSERT_TRUE(s->flush(flush_mode::container).has_value());
+  ASSERT_TRUE(write_bytes(*s, make_object(86, 55, 2)).has_value());
+  ASSERT_TRUE(s->close().has_value());
+  ASSERT_EQ(s.bytes().size(), 466u);
+  EXPECT_EQ(read_le(s.bytes(), 0x10, 8), 466u);
+  EXPECT_EQ(read_le(s.bytes(), 0x18, 8), 461u);
+  EXPECT_EQ(read_le(s.bytes(), 0x20, 4), 2u);
+}
+
+// close() rewrites all 144 bytes: hand-written expected image.
+TEST(Writer, CloseRewritesHeader) {
+  writer_options o;
+  o.compression_level = 0;
+  o.application_id = 5;
+  o.application_major = 1;
+  o.application_minor = 2;
+  o.application_build = 3;
+  o.measurement_start = start_tuesday;
+  auto s = make_sink_writer(o);
+  for (std::uint64_t ms = 1; ms <= 3; ++ms) {
+    ASSERT_TRUE(write_bytes(*s, timed_object(86, 56, 2, ms * 1000000, static_cast<std::uint32_t>(ms))).has_value());
+  }
+  ASSERT_TRUE(s->close().has_value());
+  hand_header h;
+  h.put(0x08, 5050600, 4);
+  h.put(0x0C, 5, 1);
+  h.put(0x0D, 0, 1);
+  h.put(0x0E, 1, 1);
+  h.put(0x0F, 2, 1);
+  h.put(0x10, 344, 8);  // 144 + 32 + 3 x 56, osz 200: no pad
+  h.put(0x18, 344, 8);
+  h.put(0x20, 3, 4);
+  h.put(0x24, 3, 1);
+  h.time(0x28, start_tuesday);
+  h.time(0x38, system_time{2021, 3, 2, 9, 13, 14, 15, 681});  // the last object, 3 ms
+  ASSERT_EQ(s.bytes().size(), 344u);
+  EXPECT_EQ(first144(s.bytes()), h.b);
+  auto r = blfx::reader::open(blfx::make_memory_source(s.bytes()));
+  ASSERT_TRUE(r.has_value());
+  EXPECT_TRUE(r.value().info().closed);
+  EXPECT_EQ(r.value().info().object_count, 3u);
+}
+
+// No object: the file is the header alone (0x10 = 0x18 = 144, 0x20 = 0);
+// 0x28 holds the start as set, 0x38 the start with its day of week
+// recomputed, zeros for a start that fails the check, both zero without a
+// start (format-notes §3).
+TEST(Writer, CloseWithNoObject) {
+  struct row {
+    std::optional<system_time> start;
+    system_time want_0x38;
+  };
+  const system_time friday_label{2021, 3, 5, 9, 13, 14, 15, 678};
+  const system_time month13{2021, 13, 5, 9, 13, 14, 15, 678};
+  const row rows[] = {{friday_label, start_tuesday},
+                      {month13, blfx::test::zero_time},
+                      {std::nullopt, blfx::test::zero_time}};
+  for (const row& r : rows) {
+    SCOPED_TRACE(r.start ? time_text(*r.start) : "no start");
+    writer_options o;
+    o.measurement_start = r.start;
+    auto s = make_sink_writer(o);
+    ASSERT_TRUE(s->close().has_value());
+    ASSERT_EQ(s.bytes().size(), 144u);
+    EXPECT_EQ(read_le(s.bytes(), 0x10, 8), 144u);
+    EXPECT_EQ(read_le(s.bytes(), 0x18, 8), 144u);
+    EXPECT_EQ(read_le(s.bytes(), 0x20, 4), 0u);
+    EXPECT_EQ(time_text(read_time(s.bytes(), 0x28)), time_text(r.start.value_or(blfx::test::zero_time)));
+    EXPECT_EQ(time_text(read_time(s.bytes(), 0x38)), time_text(r.want_0x38));
+  }
+}
+
+// A last object shorter than 32 bytes carries no timestamp: 0x38 = start +
+// 0, and nothing past its bytes is read (each object here lives in an
+// allocation of exactly its size, so a read past it is a heap overflow a
+// sanitizer reports; format-notes §3).
+TEST(Writer, ShortLastObject0x38) {
+  for (const std::uint32_t size : {16u, 24u}) {
+    SCOPED_TRACE(size);
+    writer_options o;
+    o.measurement_start = start_tuesday;
+    auto s = make_sink_writer(o);
+    ASSERT_TRUE(write_bytes(*s, timed_object(86, 56, 2, 1500000)).has_value());
+    const auto image = timed_object(200, size, 2, 999999999, 7);  // flags 2 at +16 when size is 24
+    auto exact = std::make_unique<std::byte[]>(size);
+    std::copy(image.begin(), image.end(), exact.get());
+    auto view = blfx::object_view::from_bytes(std::span<const std::byte>{exact.get(), size});
+    ASSERT_TRUE(view.has_value());
+    ASSERT_TRUE(s->write(view.value()).has_value());
+    ASSERT_TRUE(s->close().has_value());
+    EXPECT_EQ(time_text(read_time(s.bytes(), 0x38)), time_text(start_tuesday));
+    EXPECT_EQ(read_le(s.bytes(), 0x20, 4), 2u);
+  }
+}
+
+// Setters called after objects were written still reach the header at
+// close. A new level takes effect from the next container: the container
+// that already holds bytes keeps level 6 (78 9C) even for the object written
+// after the change, the next one is written at 9 (78 DA), and the header's
+// level byte holds 9 (format-notes §4, §8).
+TEST(Writer, SettersAfterWritesApplyAtClose) {
+  auto s = make_sink_writer();
+  ASSERT_TRUE(write_bytes(*s, make_object(86, 56, 1)).has_value());
+  EXPECT_EQ(read_le(s.bytes(), 0x0C, 4), 0x00000600u);  // id 0, level 6, major 0, minor 0
+  ASSERT_TRUE(s->set_application(9, 8, 7, 4).has_value());
+  ASSERT_TRUE(s->set_compression_level(9).has_value());
+  ASSERT_TRUE(s->set_measurement_start(start_tuesday).has_value());
+  ASSERT_TRUE(write_bytes(*s, make_object(86, 56, 2)).has_value());
+  ASSERT_TRUE(s->flush(flush_mode::container).has_value());
+  ASSERT_TRUE(write_bytes(*s, timed_object(86, 56, 2, 2000000)).has_value());
+  ASSERT_TRUE(s->close().has_value());
+  EXPECT_EQ(read_le(s.bytes(), 0x0C, 1), 9u);
+  EXPECT_EQ(read_le(s.bytes(), 0x0D, 1), 9u);
+  EXPECT_EQ(read_le(s.bytes(), 0x0E, 1), 8u);
+  EXPECT_EQ(read_le(s.bytes(), 0x0F, 1), 7u);
+  EXPECT_EQ(read_le(s.bytes(), 0x24, 1), 4u);
+  EXPECT_EQ(time_text(read_time(s.bytes(), 0x28)), time_text(start_tuesday));
+  EXPECT_EQ(time_text(read_time(s.bytes(), 0x38)), time_text(system_time{2021, 3, 2, 9, 13, 14, 15, 680}));
+  const auto walked = walk_file(s.bytes());
+  ASSERT_TRUE(walked.clean) << walked.problem;
+  ASSERT_EQ(walked.containers.size(), 2u);
+  EXPECT_EQ(walked.containers[0].data[1], std::byte{0x9C});
+  EXPECT_EQ(walked.containers[0].declared_length, 112u);
+  EXPECT_EQ(walked.containers[1].data[1], std::byte{0xDA});
+}
+
+TEST(Writer, NegativeLevelInvalidArgument) {
+  writer_options o;
+  o.compression_level = -1;
+  auto made = writer::create(std::make_unique<blfx::memory_sink>(), o);
+  ASSERT_FALSE(made.has_value());
+  EXPECT_EQ(made.error().code, errc::invalid_argument);
+  auto s = make_sink_writer();
+  auto r = s->set_compression_level(-1);
+  ASSERT_FALSE(r.has_value());
+  EXPECT_EQ(r.error().code, errc::invalid_argument);
+  ASSERT_TRUE(s->close().has_value());
+  EXPECT_EQ(read_le(s.bytes(), 0x0D, 1), 6u);
+}
+
+TEST(Writer, WideWidthNot2Or4InvalidArgument) {
+  for (const int width : {0, 1, 3, 8, -2}) {
+    writer_options o;
+    o.wide_char_width = width;
+    auto made = writer::create(std::make_unique<blfx::memory_sink>(), o);
+    ASSERT_FALSE(made.has_value()) << width;
+    EXPECT_EQ(made.error().code, errc::invalid_argument);
+  }
+  for (const int width : {2, 4}) {
+    writer_options o;
+    o.wide_char_width = width;
+    EXPECT_TRUE(writer::create(std::make_unique<blfx::memory_sink>(), o).has_value()) << width;
+  }
+}
+
+// A null sink and a sink that already holds bytes are refused.
+TEST(Writer, SinkRefusals) {
+  auto null_sink = writer::create(std::unique_ptr<blfx::byte_sink>{});
+  ASSERT_FALSE(null_sink.has_value());
+  EXPECT_EQ(null_sink.error().code, errc::invalid_argument);
+  auto used = std::make_unique<blfx::memory_sink>();
+  const std::byte one[1] = {std::byte{1}};
+  ASSERT_TRUE(used->write(one).has_value());
+  auto made = writer::create(std::move(used));
+  ASSERT_FALSE(made.has_value());
+  EXPECT_EQ(made.error().code, errc::invalid_argument);
+}
+
+TEST(Writer, WriteAfterCloseInvalidState) {
+  auto s = make_sink_writer();
+  ASSERT_TRUE(s->close().has_value());
+  const auto obj = make_object(86, 56, 1);
+  auto w = write_bytes(*s, obj);
+  ASSERT_FALSE(w.has_value());
+  EXPECT_EQ(w.error().code, errc::invalid_state);
+  EXPECT_EQ(s->flush(flush_mode::both).error().code, errc::invalid_state);
+  EXPECT_EQ(s->set_application(1, 1, 1, 1).error().code, errc::invalid_state);
+  EXPECT_EQ(s->set_compression_level(1).error().code, errc::invalid_state);
+  EXPECT_EQ(s->set_measurement_start(start_tuesday).error().code, errc::invalid_state);
+
+  // A moved-from writer.
+  auto t = make_sink_writer();
+  writer moved = std::move(*t);
+  auto m = write_bytes(*t, obj);
+  ASSERT_FALSE(m.has_value());
+  EXPECT_EQ(m.error().code, errc::invalid_state);
+  EXPECT_EQ(t->close().error().code, errc::invalid_state);
+  EXPECT_EQ(t->statistics().object_count, 0u);
+  EXPECT_FALSE(t->statistics().closed);
+  ASSERT_TRUE(write_bytes(moved, obj).has_value());
+  ASSERT_TRUE(moved.close().has_value());
+  EXPECT_EQ(read_le(t.bytes(), 0x20, 4), 1u);
+}
+
+// A second close() does nothing and returns the first one's result.
+TEST(Writer, CloseIdempotent) {
+  auto s = make_sink_writer();
+  ASSERT_TRUE(write_bytes(*s, make_object(86, 56, 1)).has_value());
+  ASSERT_TRUE(s->close().has_value());
+  const auto after_first = s.bytes();
+  const int rewrites = s.state->rewrites;
+  EXPECT_TRUE(s->close().has_value());
+  EXPECT_EQ(s.bytes(), after_first);
+  EXPECT_EQ(s.state->rewrites, rewrites);
+}
+
+// The destructor closes a writer that was not closed, and swallows what
+// close() reports or throws.
+TEST(Writer, DestructorClosesWithoutThrow) {
+  auto state = std::make_shared<blfx::test::sink_state>();
+  {
+    auto made = writer::create(std::make_unique<blfx::test::failing_sink>(state));
+    ASSERT_TRUE(made.has_value());
+    ASSERT_TRUE(write_bytes(made.value(), make_object(86, 56, 1)).has_value());
+  }
+  EXPECT_EQ(read_le(state->bytes, 0x10, 8), state->bytes.size());
+  EXPECT_EQ(read_le(state->bytes, 0x20, 4), 1u);
+  const auto out = blfx::test::read_all(state->bytes);
+  EXPECT_TRUE(out.ended);
+  EXPECT_EQ(out.objects(), 1u);
+
+  auto throwing = std::make_shared<blfx::test::sink_state>();
+  EXPECT_NO_THROW({
+    auto made = writer::create(std::make_unique<blfx::test::failing_sink>(throwing));
+    ASSERT_TRUE(made.has_value());
+    throwing->throw_write_at = true;
+  });
+  EXPECT_EQ(throwing->rewrites, 1);
+}
+
+// Type 10 (a log container) is refused unless allowed; allowed, it is
+// written as it is, with no pad (format-notes §7, §8).
+TEST(Writer, Type10RefusedByDefault) {
+  auto s = make_sink_writer();
+  auto w = write_bytes(*s, make_object(10, 48, 1));
+  ASSERT_FALSE(w.has_value());
+  EXPECT_EQ(w.error().code, errc::invalid_object);
+  EXPECT_EQ(s->statistics().object_count, 0u);
+  EXPECT_EQ(s->statistics().uncompressed_size, 144u);
+  ASSERT_TRUE(s->close().has_value());
+  EXPECT_EQ(s.bytes().size(), 144u);
+}
+
+TEST(Writer, Type10AllowedWithOption) {
+  writer_options o;
+  o.allow_container_objects = true;
+  o.compression_level = 0;
+  auto s = make_sink_writer(o);
+  const auto ten = make_object(10, 49, 1);
+  const auto after = make_object(86, 56, 2);
+  ASSERT_TRUE(write_bytes(*s, ten).has_value());
+  ASSERT_TRUE(write_bytes(*s, after).has_value());
+  ASSERT_TRUE(s->close().has_value());
+  const auto walked = walk_file(s.bytes());
+  ASSERT_TRUE(walked.clean) << walked.problem;
+  EXPECT_EQ(walked.stream, concat({ten, after}));
+  const auto out = blfx::test::read_all(s.bytes());
+  ASSERT_TRUE(out.ended);
+  ASSERT_EQ(out.objects(), 2u);
+  EXPECT_EQ(out.events[0].type, 10u);
+  EXPECT_EQ(out.events[0].bytes, ten);
+  EXPECT_EQ(out.events[1].bytes, after);
+}
+
+// The checked factory: at least 16 bytes, "LOBJ", a size field of at least
+// 16 equal to the span's size; the header decoded as for an object read.
+TEST(ObjectView, FromBytesChecks) {
+  const auto good = timed_object(86, 56, 2, 1234567, 3);
+  auto v = blfx::object_view::from_bytes(good);
+  ASSERT_TRUE(v.has_value());
+  EXPECT_EQ(v.value().type(), 86u);
+  EXPECT_EQ(v.value().bytes().data(), good.data());
+  EXPECT_EQ(v.value().bytes().size(), 56u);
+  EXPECT_EQ(v.value().body().size(), 24u);
+  EXPECT_EQ(v.value().header().object_size, 56u);
+  EXPECT_EQ(v.value().header().flags, 2u);
+  EXPECT_EQ(v.value().header().timestamp, 1234567u);
+  EXPECT_EQ(v.value().anomalies(), blfx::object_flags::none);
+
+  const auto refused = [](const std::vector<std::byte>& bytes) {
+    auto r = blfx::object_view::from_bytes(bytes);
+    return !r.has_value() && r.error().code == errc::invalid_object;
+  };
+  EXPECT_TRUE(refused(std::vector<std::byte>(good.begin(), good.begin() + 15)));
+  auto bad_sig = good;
+  bad_sig[3] = std::byte{'K'};
+  EXPECT_TRUE(refused(bad_sig));
+  blfx::test::object_options size_40;
+  size_40.object_size = 40;
+  EXPECT_TRUE(refused(make_object(86, 56, 1, size_40)));  // size field below the span size
+  blfx::test::object_options size_60;
+  size_60.object_size = 60;
+  EXPECT_TRUE(refused(make_object(86, 56, 1, size_60)));  // above
+  blfx::test::object_options size_8;
+  size_8.object_size = 8;
+  EXPECT_TRUE(refused(make_object(86, 16, 1, size_8)));
+  // Type 10 is the writer's decision, not the factory's.
+  EXPECT_TRUE(blfx::object_view::from_bytes(make_object(10, 48, 1)).has_value());
+  // A 16-byte object decodes the base header only.
+  const auto short16 = make_object(200, 16, 1);
+  auto s = blfx::object_view::from_bytes(short16);
+  ASSERT_TRUE(s.has_value());
+  EXPECT_EQ(s.value().body().size(), 0u);
+  EXPECT_EQ(s.value().header().flags, 0u);
+}
+
+// Flush bits: 1 writes the current container (none when it is empty), 2
+// flushes the sink, 3 both (format-notes §8).
+TEST(Writer, FlushModes) {
+  writer_options o;
+  o.compression_level = 0;
+  auto s = make_sink_writer(o);
+  ASSERT_TRUE(s->flush(flush_mode::container).has_value());
+  EXPECT_EQ(s.bytes().size(), 144u);
+  ASSERT_TRUE(write_bytes(*s, make_object(86, 56, 1)).has_value());
+  ASSERT_TRUE(s->flush(flush_mode::file).has_value());
+  EXPECT_EQ(s.state->flushes, 1);
+  EXPECT_EQ(s.bytes().size(), 144u);
+  ASSERT_TRUE(s->flush(flush_mode::container).has_value());
+  EXPECT_EQ(s.state->flushes, 1);
+  EXPECT_EQ(s.bytes().size(), 144u + 88u);
+  ASSERT_TRUE(write_bytes(*s, make_object(86, 56, 2)).has_value());
+  ASSERT_TRUE(s->flush(flush_mode::both).has_value());
+  EXPECT_EQ(s.state->flushes, 2);
+  EXPECT_EQ(s.bytes().size(), 144u + 88u + 88u);
+  ASSERT_TRUE(s->close().has_value());
+  const auto walked = walk_file(s.bytes());
+  ASSERT_TRUE(walked.clean) << walked.problem;
+  EXPECT_EQ(walked.containers.size(), 2u);
+}
+
+// statistics() before close: the values close() would write now, the
+// buffered container included in the uncompressed size, the file length so
+// far; after close: the header written.
+TEST(Writer, StatisticsBeforeClose) {
+  writer_options o;
+  o.compression_level = 0;
+  o.application_id = 5;
+  o.application_major = 1;
+  o.application_minor = 2;
+  o.application_build = 3;
+  o.measurement_start = start_tuesday;
+  auto s = make_sink_writer(o);
+  for (std::uint64_t ms = 1; ms <= 3; ++ms) {
+    ASSERT_TRUE(write_bytes(*s, timed_object(86, 56, 2, ms * 1000000, static_cast<std::uint32_t>(ms))).has_value());
+  }
+  const blfx::file_info before = s->statistics();
+  EXPECT_EQ(before.header_length, 144u);
+  EXPECT_EQ(before.version_field, 5050600u);
+  EXPECT_EQ(before.application_id, 5u);
+  EXPECT_EQ(before.application_major, 1u);
+  EXPECT_EQ(before.application_minor, 2u);
+  EXPECT_EQ(before.application_build, 3u);
+  EXPECT_EQ(before.compression_level, 0u);
+  EXPECT_EQ(before.file_length, 144u);
+  EXPECT_EQ(before.uncompressed_size, 344u);
+  EXPECT_EQ(before.object_count, 3u);
+  EXPECT_EQ(time_text(before.measurement_start), time_text(start_tuesday));
+  EXPECT_EQ(time_text(before.last_object_time), time_text(system_time{2021, 3, 2, 9, 13, 14, 15, 681}));
+  EXPECT_EQ(before.actual_file_size, 144u);
+  EXPECT_FALSE(before.closed);
+  ASSERT_TRUE(s->close().has_value());
+  const blfx::file_info after = s->statistics();
+  EXPECT_TRUE(after.closed);
+  EXPECT_EQ(after.file_length, 344u);
+  EXPECT_EQ(after.uncompressed_size, 344u);
+  EXPECT_EQ(after.actual_file_size, 344u);
+  EXPECT_EQ(after.object_count, 3u);
+}
+
+// A file created by path: an older, longer file there is emptied first, the
+// options are applied, and close() closes the file (on Windows it can then
+// be deleted while the writer object still exists).
+TEST(Writer, CreateFileAndReadBack) {
+  const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+  const std::filesystem::path path =
+      std::filesystem::temp_directory_path() / ("blfx_writer_test_" + std::to_string(stamp) + ".bin");
+  {
+    std::ofstream old(path, std::ios::binary);
+    old << std::string(5000, 'x');
+  }
+  const auto a = make_object(86, 56, 1);
+  const auto b = make_object(8, 55, 2);
+  writer_options o;
+  o.compression_level = 0;
+  o.application_id = 5;
+  auto made = writer::create(path, o);
+  ASSERT_TRUE(made.has_value()) << made.error().message;
+  ASSERT_TRUE(write_bytes(made.value(), a).has_value());
+  ASSERT_TRUE(write_bytes(made.value(), b).has_value());
+  ASSERT_TRUE(made.value().close().has_value());
+  EXPECT_TRUE(made.value().statistics().closed);
+  std::vector<std::byte> file;
+  {
+    std::ifstream in(path, std::ios::binary);
+    const std::string all((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    for (const char c : all) {
+      file.push_back(static_cast<std::byte>(c));
+    }
+  }
+  std::error_code ec;
+  const bool removed = std::filesystem::remove(path, ec);
+  EXPECT_TRUE(removed) << ec.message();
+  ASSERT_EQ(file.size(), 144u + 146u + 2u);  // stream 56 + 55 + 3 (inner pad), osz 146, pad 2
+  EXPECT_EQ(read_le(file, 0x0C, 1), 5u);
+  EXPECT_EQ(read_le(file, 0x0D, 1), 0u);
+  const auto out = blfx::test::read_all(file);
+  ASSERT_TRUE(out.ended);
+  ASSERT_EQ(out.objects(), 2u);
+  EXPECT_EQ(out.events[0].bytes, a);
+  EXPECT_EQ(out.events[1].bytes, b);
+}
+
+// create(path) with options it refuses returns errc::invalid_argument
+// without touching an existing file there: its 5000 bytes stay as they were.
+TEST(Writer, CreateRefusedLeavesExistingFile) {
+  const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+  const std::filesystem::path path =
+      std::filesystem::temp_directory_path() / ("blfx_writer_refused_" + std::to_string(stamp) + ".bin");
+  std::string old;
+  for (int i = 0; i < 5000; ++i) {
+    old.push_back(static_cast<char>('a' + i % 26));
+  }
+  {
+    std::ofstream out(path, std::ios::binary);
+    out << old;
+  }
+  writer_options negative_level;
+  negative_level.compression_level = -1;
+  writer_options width_3;
+  width_3.wide_char_width = 3;
+  for (const writer_options& o : {negative_level, width_3}) {
+    auto made = writer::create(path, o);
+    ASSERT_FALSE(made.has_value());
+    EXPECT_EQ(made.error().code, errc::invalid_argument);
+    std::ifstream in(path, std::ios::binary);
+    const std::string now((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    EXPECT_TRUE(now == old) << "the file now holds " << now.size() << " bytes";
+  }
+  std::error_code ec;
+  EXPECT_TRUE(std::filesystem::remove(path, ec)) << ec.message();
+}
+
+// An object larger than the reader's default object cap (64 MiB) is refused
+// with errc::invalid_argument and nothing written, as blfx's own reader would
+// refuse it by default; one of exactly that size is written (format-notes §8).
+// Memory: the refused object's bytes past its 32-byte header are never
+// written by the test (the writer refuses it from its header), the sink is
+// reserved once, the object of the cap is compared by an FNV-1a digest so
+// it is freed before the file is read, and the file moves into the reader's
+// source instead of being copied.
+TEST(Writer, RefusesObjectAboveReaderCap) {
+  const std::size_t cap = blfx::reader_options{}.max_object_size;
+  const auto fnv1a = [](std::span<const std::byte> b) {
+    std::uint64_t h = 14695981039346656037u;
+    const std::byte* const p = b.data();
+    for (std::size_t i = 0; i < b.size(); ++i) {
+      h = (h ^ std::to_integer<std::uint64_t>(p[i])) * 1099511628211u;
+    }
+    return h;
+  };
+  {
+    auto s = make_sink_writer();
+    blfx::test::object_options big;
+    big.object_size = static_cast<std::uint32_t>(cap + 1);
+    const auto head = make_object(200, 32, 5, big);
+    // Default-initialised: the bytes past the header are never written by
+    // the test.
+    const std::unique_ptr<std::byte[]> over(new std::byte[cap + 1]);
+    std::copy(head.begin(), head.end(), over.get());
+    auto view = blfx::object_view::from_bytes(std::span<const std::byte>(over.get(), cap + 1));
+    ASSERT_TRUE(view.has_value()) << view.error().message;
+    auto r = s->write(view.value());
+    ASSERT_FALSE(r.has_value());
+    EXPECT_EQ(r.error().code, errc::invalid_argument);
+    EXPECT_EQ(s->statistics().object_count, 0u);
+    EXPECT_EQ(s->statistics().uncompressed_size, 144u);
+    ASSERT_TRUE(s->close().has_value());
+    EXPECT_EQ(s.bytes().size(), 144u);
+  }
+
+  writer_options o;
+  o.compression_level = 0;
+  auto t = make_sink_writer(o);
+  // Level 0 adds a few dozen bytes per 128 KiB container.
+  t.state->bytes.reserve(cap + cap / 1024 + 4096);
+  std::uint64_t digest = 0;
+  {
+    const auto at = make_object(200, static_cast<std::uint32_t>(cap), 6);
+    digest = fnv1a(at);
+    ASSERT_TRUE(write_bytes(*t, at).has_value());
+  }
+  ASSERT_TRUE(t->close().has_value());
+  EXPECT_EQ(read_le(t.bytes(), 0x20, 4), 1u);
+  t.w.reset();
+  auto opened = blfx::reader::open(blfx::make_memory_source(std::move(t.state->bytes)));
+  ASSERT_TRUE(opened.has_value()) << opened.error().message;
+  blfx::reader& rd = opened.value();
+  {
+    auto first = rd.next();
+    ASSERT_TRUE(first.has_value()) << first.error().message;
+    ASSERT_TRUE(first.value().has_value());
+    const auto got = first.value()->bytes();
+    ASSERT_EQ(got.size(), cap);
+    EXPECT_EQ(fnv1a(got), digest);
+  }
+  auto end = rd.next();
+  ASSERT_TRUE(end.has_value()) << end.error().message;
+  EXPECT_FALSE(end.value().has_value());
+}
+
+TEST(Writer, CommentAttributesNotSupported) {
+  auto s = make_sink_writer();
+  auto r = s->set_comment_attribute(u"N", u"V");
+  ASSERT_FALSE(r.has_value());
+  EXPECT_EQ(r.error().code, errc::not_supported);
+}
