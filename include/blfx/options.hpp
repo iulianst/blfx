@@ -37,6 +37,13 @@ enum class flush_mode : unsigned { container = 1, file = 2, both = 3 };
 // block in full, or the compact form without it).
 enum class fd64_form { full, compact };
 
+// How a typed struct is encoded (its encoded_size() and encode_to());
+// writer::write(const T&) takes both values from its writer_options.
+struct encode_options {
+  int wide_char_width = 2;                  // bytes per wide character written: 2 or 4
+  fd64_form can_fd_form = fd64_form::full;  // the CAN FD 64 form written
+};
+
 struct writer_options {
   // 0 stores the containers' payloads; 1 to 9 compress them with zlib at
   // that level; a higher level acts as 9. A negative level is refused.

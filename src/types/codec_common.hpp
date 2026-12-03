@@ -1,0 +1,132 @@
+// The typed-decode framework (internal): what every typed struct's decode(),
+// encoded_size() and encode_to() are built from (docs/format-notes.md §9,
+// §11).
+//
+// Decoding never reads a byte at or past the object's size (osz). A member
+// lying wholly inside the object is present; one lying wholly or partly
+// past osz is absent. Variable parts are taken only when the object holds
+// its whole fixed part; their lengths are summed in 64 bits and checked
+// against osz before any part is sliced. Bytes past the last member or part
+// are the object's trailing bytes, kept for the re-encode.
+#ifndef BLFX_SRC_TYPES_CODEC_COMMON_HPP
+#define BLFX_SRC_TYPES_CODEC_COMMON_HPP
+
+#include "layout.hpp"
+#include "type_table.hpp"
+
+#include <blfx/endian.hpp>
+#include <blfx/error.hpp>
+#include <blfx/object.hpp>
+#include <blfx/object_header.hpp>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <span>
+
+namespace blfx::detail {
+
+inline constexpr std::uint64_t max_encoded_object = 0xFFFFFFFFu;  // osz is 32 bits
+inline constexpr std::size_t max_variable_parts = 4;
+
+// An object as the typed layer sees it: its osz bytes and its header decoded
+// with the header its type's objects carry.
+struct typed_object {
+  std::span<const std::byte> bytes;
+  object_header header;
+  std::uint32_t header_size = 0;  // the type's header: 32 or 40
+  object_flags anomalies = object_flags::none;  // header_mismatch
+};
+
+// The first step of a typed decode by `row`: errc::invalid_argument when the
+// view's type is not row.number, errc::corrupt_object when the object is
+// shorter than the type's header (it has no typed form: blfx::visit() passes
+// it on opaque, flagged typed_unavailable). Otherwise the header decoded as
+// row.header_version names, and header_mismatch when the object's own
+// header version differs.
+[[nodiscard]] result<typed_object> begin_decode(const object_view& view, const type_row& row);
+
+// The member of type T at `offset`, or empty unless all sizeof(T) bytes lie
+// inside the object.
+template <le_value T>
+[[nodiscard]] std::optional<T> member(const typed_object& object, std::uint64_t offset) noexcept {
+  if (!le_range_fits(object.bytes.size(), offset, sizeof(T))) {
+    return std::nullopt;
+  }
+  return load_le<T>(object.bytes, offset);
+}
+
+// The `size` bytes at `offset`, or empty unless they all lie inside the object.
+[[nodiscard]] std::optional<std::span<const std::byte>> member_bytes(const typed_object& object, std::uint64_t offset,
+                                                                     std::uint64_t size) noexcept;
+
+// The bytes from `end` to osz (empty when the object ends at or before `end`).
+[[nodiscard]] std::span<const std::byte> trailing_after(const typed_object& object, std::uint64_t end) noexcept;
+
+// The variable parts of an object, in disk order.
+struct variable_parts {
+  std::array<std::optional<std::span<const std::byte>>, max_variable_parts> parts{};
+  std::span<const std::byte> trailing;  // past the last part
+  object_flags anomalies = object_flags::none;  // fixed_part_short
+};
+
+// True when the object holds its whole fixed part, which ends at `start`.
+[[nodiscard]] constexpr bool holds_fixed_part(const typed_object& object, std::uint64_t start) noexcept {
+  return object.bytes.size() >= start;
+}
+
+// The parts after a fixed part ending at `start`, of the byte lengths given.
+// An object shorter than its fixed part gives every part absent and
+// fixed_part_short, without looking at the lengths. Otherwise start plus
+// the lengths (summed in 64 bits) must not pass osz, else
+// errc::corrupt_object; what is left after the last part is trailing.
+[[nodiscard]] result<variable_parts> take_parts(const typed_object& object, std::uint64_t start,
+                                                std::span<const std::uint64_t> byte_lengths);
+
+// The same, with each part's length read from its length member (`rows`;
+// one in units of `unit` bytes is multiplied out in 64 bits). The rows are
+// blfx's own: a row whose length member is not 2 or 4 bytes wide, counts
+// units of 0 bytes or lies outside the fixed part aborts the process (an
+// internal error, checked before the object is looked at).
+[[nodiscard]] result<variable_parts> take_parts(const typed_object& object, std::uint64_t start,
+                                                std::span<const variable_part_row> rows);
+
+// The size of an object whose fixed part ends at `start`, followed by parts
+// of these byte sizes (trailing bytes included as one more size), summed in
+// 64 bits: errc::invalid_object when it passes 2^32 - 1, the largest size
+// an object's size field holds.
+[[nodiscard]] result<std::uint64_t> encoded_object_size(std::uint64_t start, std::span<const std::uint64_t> sizes);
+
+// errc::invalid_object unless each part's size, in units of its row's unit,
+// fits its length member's width (2 bytes: 65535; 4 bytes: 2^32 - 1). A
+// row of width other than 2 or 4, or of unit 0, aborts (internal error).
+[[nodiscard]] result<void> check_length_widths(std::span<const variable_part_row> rows,
+                                               std::span<const std::span<const std::byte>> parts);
+
+// errc::invalid_argument when `out` is smaller than `size`.
+[[nodiscard]] result<void> check_output(std::span<const std::byte> out, std::uint64_t size);
+
+// Writes the header of an object of `size` bytes and type `type` at the
+// front of `out` (which holds at least row.header_size bytes): the base
+// header with row's header size and version, then the flags, the client
+// index (version 3: the static size), the object version and the
+// timestamp; for version 2 the timestamp status and the original timestamp
+// (zero when empty) instead of the client index. Zeroes `out` first, so
+// gaps and pointer slots are zero.
+void write_header(std::span<std::byte> out, const type_row& row, std::uint32_t type, std::uint32_t size,
+                  const object_header& header) noexcept;
+
+// Writes each part's length member (from the part's size, never from the
+// struct's length member) and copies the parts back to back from `start`.
+// `out` must hold start plus every part (check_output first). The rows are
+// checked as take_parts() checks them (abort on a bad row).
+void write_parts(std::span<std::byte> out, std::uint64_t start, std::span<const variable_part_row> rows,
+                 std::span<const std::span<const std::byte>> parts) noexcept;
+
+// Copies `bytes` to `out` at `offset` (inside `out`, checked by the caller).
+void put_bytes(std::span<std::byte> out, std::uint64_t offset, std::span<const std::byte> bytes) noexcept;
+
+}  // namespace blfx::detail
+
+#endif

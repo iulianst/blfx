@@ -55,15 +55,22 @@ inline constexpr std::size_t max_common_header = 40;  // the version-2 header
 
 // The header of an object whose first bytes are `first` (at least
 // min(osz, 40) of them, osz the object's size field): the base header, and
-// the common header of version 1 or 3 when osz >= 32, of version 2 when
-// osz >= 40 (docs/format-notes.md §6). `body_offset` is where the bytes
-// after the decoded header start: 32, 40, or 16 when only the base header
-// was decoded. Nothing at or past osz is read.
+// when osz >= 32 the common header of version 1 or 3, or of version 2
+// without its original timestamp, which needs osz >= 40 (docs/format-notes.md
+// §6, §9). `body_offset` is where the bytes after the whole decoded header
+// start: 32 (versions 1 and 3), 40 (version 2 from 40 bytes), or 16 (a
+// version-2 object of 32 to 39 bytes, another version, or osz < 32).
+// Nothing at or past osz is read.
 struct decoded_header {
   object_header header;
   std::size_t body_offset = object_base_header_size;
 };
 [[nodiscard]] decoded_header decode_common_header(std::span<const std::byte> first, std::uint32_t object_size) noexcept;
+// The same, but the common header is decoded as header version `version`
+// says (the typed layer passes its type's version, docs/format-notes.md §9);
+// header.header_version still reports the object's own field.
+[[nodiscard]] decoded_header decode_header_as(std::span<const std::byte> first, std::uint32_t object_size,
+                                              std::uint16_t version) noexcept;
 
 // The object the stream has framed.
 struct framed_object {

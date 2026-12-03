@@ -7,6 +7,7 @@
 
 #include "../format/object_stream.hpp"
 #include "../result_util.hpp"
+#include "../types/type_table.hpp"
 
 #include <cstdint>
 #include <string>
@@ -90,7 +91,8 @@ result<object_view> object_view::from_bytes(std::span<const std::byte> bytes) {
                                                   std::to_string(bytes.size()) + " bytes given");
   }
   const detail::decoded_header d = detail::decode_common_header(bytes, size);
-  return object_view(d.header, bytes, d.body_offset, object_flags::none, nullptr, 0);
+  return object_view(d.header, bytes, d.body_offset,
+                     detail::header_version_flags(d.header.object_type_raw, d.header.header_version), nullptr, 0);
 }
 
 object::object(object_view view) : header_(view.header()), body_offset_(0), anomalies_(view.anomalies()) {

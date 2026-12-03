@@ -16,6 +16,12 @@ struct view_access {
                           object_flags anomalies, const std::uint64_t* generation, std::uint64_t stamp) noexcept {
     return object_view(header, bytes, body_offset, anomalies, generation, stamp);
   }
+  // A copy of `view` (its stamp included) with these anomalies.
+  static object_view with_anomalies(const object_view& view, object_flags anomalies) noexcept {
+    object_view copy = view;
+    copy.anomalies_ = anomalies;
+    return copy;
+  }
 };
 
 }  // namespace blfx::detail

@@ -36,17 +36,37 @@
 
 namespace blfx {
 
-// What the reader noticed about an object while framing it. Each
-// enumerator is added by the part of blfx that first raises it.
+// What blfx noticed about an object: the reader while framing it (an
+// object_view's anomalies()), or a typed decode (a typed struct's
+// anomalies). Each enumerator is added by the part of blfx that first
+// raises it.
 enum class object_flags : std::uint32_t {
   none = 0,
+  // The object's header version field differs from the one its type's
+  // objects carry (docs/format-notes.md §9, §10). Set on an object_view by
+  // the reader and by from_bytes() for every type with a known header, and
+  // in a typed struct's anomalies, whose decode used its type's header.
+  header_mismatch = 1u << 0,
   // The bytes after the object did not match the inner padding its type
   // number calls for, and the next object was found by the padding tolerance
   // (docs/format-notes.md §7).
   padding_anomaly = 1u << 1,
+  // The object is shorter than its type's header, so it has no typed form:
+  // blfx::visit() passes it on as an opaque object_view carrying this flag
+  // (docs/format-notes.md §11).
+  typed_unavailable = 1u << 2,
+  // A typed decode of a variable-length object shorter than its fixed part:
+  // its variable parts are absent and no length member was used
+  // (docs/format-notes.md §11). Set in a typed struct's anomalies.
+  fixed_part_short = 1u << 3,
   // The object starts in a stored container whose declared length differs
   // from its stored byte count (docs/format-notes.md §4).
-  container_length_mismatch = 1u << 8
+  container_length_mismatch = 1u << 8,
+  // A typed decode of the object failed (an object shorter than its type's
+  // header, or variable parts whose lengths run past the object):
+  // blfx::visit() passes it on as an opaque object_view carrying this flag,
+  // and decode<T>() returns the error (docs/format-notes.md §11).
+  typed_decode_failed = 1u << 9
 };
 
 constexpr object_flags operator|(object_flags a, object_flags b) noexcept {
@@ -67,14 +87,16 @@ struct view_access;
 
 class BLFX_API object_view {
 public:
-  // The decoded header: the base header, and the common header of header
-  // versions 1 and 3 (32 bytes) or 2 (40 bytes) when the object is long
-  // enough to hold it (docs/format-notes.md §6).
+  // The decoded header: the base header, and from 32 bytes on the common
+  // header of header versions 1 and 3 (32 bytes) or 2 (40 bytes; its
+  // original timestamp only when the object holds all 40)
+  // (docs/format-notes.md §6, §9).
   const object_header& header() const noexcept;
   // The whole object, osz bytes; its padding is not included.
   std::span<const std::byte> bytes() const noexcept;
-  // The bytes after the decoded header: from +32 or +40, or from +16 when
-  // only the base header was decoded.
+  // The bytes after the whole decoded header: from +32 (versions 1 and 3) or
+  // +40 (version 2), else from +16 (another version, an object shorter than
+  // 32 bytes, or a version-2 object of 32 to 39 bytes).
   std::span<const std::byte> body() const noexcept;
   // The object type number (+12).
   std::uint32_t type() const noexcept;
@@ -83,7 +105,8 @@ public:
   // A view of the object in `bytes`, which must hold exactly one object: at
   // least 16 bytes, the signature "LOBJ", and a size field (+8) of at least
   // 16 that equals bytes.size(); else errc::invalid_object. The header is
-  // decoded as for any object read (by its header version). Type 10 is not
+  // decoded as for any object read (by its header version), and the view
+  // flagged header_mismatch as the reader flags it. Type 10 is not
   // refused here (writer::write() decides). The view points into `bytes` and
   // is valid exactly as long as that memory is; it carries no reader stamp.
   static result<object_view> from_bytes(std::span<const std::byte> bytes);

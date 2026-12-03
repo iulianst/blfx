@@ -322,9 +322,10 @@ TEST(ObjectFlags, HasAndOperators) {
   EXPECT_FALSE(blfx::has(object_flags::none, object_flags::padding_anomaly));
 }
 
-// The opaque header decode: versions 1 and 3 as 32 bytes, 2 as 40, any
-// other version, or an object too short for its header, as the base header
-// only with the body from +16.
+// The opaque header decode: versions 1 and 3 as 32 bytes, 2 as 40; a
+// version-2 object of 32 to 39 bytes up to its timestamp, with the body
+// from +16; any other version, or an object shorter than 32 bytes, as the
+// base header only with the body from +16.
 TEST(Reader, OpaqueHeaderDecode) {
   struct row {
     std::uint16_t version;
@@ -333,7 +334,7 @@ TEST(Reader, OpaqueHeaderDecode) {
   };
   for (const row& x : {row{1, 56, 32}, row{3, 52, 32}, row{2, 72, 40}, row{0, 56, 16}, row{4, 56, 16},
                        row{7, 56, 16}, row{0xFFFF, 56, 16}, row{1, 24, 16}, row{1, 31, 16}, row{1, 32, 32},
-                       row{2, 36, 16}, row{2, 39, 16}, row{2, 40, 40}, row{3, 16, 16}}) {
+                       row{2, 32, 16}, row{2, 36, 16}, row{2, 39, 16}, row{2, 40, 40}, row{3, 16, 16}}) {
     SCOPED_TRACE(testing::Message() << "version " << x.version << " size " << x.size);
     object_options o;
     o.header_version = x.version;
@@ -358,7 +359,16 @@ TEST(Reader, OpaqueHeaderDecode) {
     EXPECT_EQ(h.object_size, x.size);
     EXPECT_EQ(h.object_type_raw, 300u);
     EXPECT_EQ(v.value()->body().size(), x.size - x.body_offset);
-    if (x.body_offset == 16) {
+    if (x.version == 2 && x.size >= 32 && x.size < 40) {
+      // Version 2 from 32 bytes: every field up to the timestamp, no
+      // original timestamp, and the body still after the base header.
+      EXPECT_EQ(h.flags, 0x80000002u);
+      EXPECT_EQ(h.client_index_or_static_size, 0u);
+      EXPECT_EQ(h.timestamp_status, 0x0Bu);
+      EXPECT_EQ(h.object_version, 0x0C0Du);
+      EXPECT_EQ(h.timestamp, 0x1122334455667788ull);
+      EXPECT_FALSE(h.original_timestamp.has_value());
+    } else if (x.body_offset == 16) {
       EXPECT_EQ(h.flags, 0u);
       EXPECT_EQ(h.client_index_or_static_size, 0u);
       EXPECT_EQ(h.timestamp_status, 0u);

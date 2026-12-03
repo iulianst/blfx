@@ -116,7 +116,10 @@ target_sources(blfx PRIVATE
   src/format/object_writer.cpp
   src/format/zlib_codec.cpp
   src/io/memory_sink.cpp
-  src/io/memory_source.cpp)
+  src/io/memory_source.cpp
+  src/types/codec_common.cpp
+  src/types/timestamp.cpp
+  src/types/type_table.cpp)
 if(WIN32)
   target_sources(blfx PRIVATE src/io/file_source_win32.cpp)
 else()

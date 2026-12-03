@@ -55,9 +55,12 @@
 #include <blfx/options.hpp>
 #include <blfx/system_time.hpp>
 
+#include <concepts>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <span>
 #include <string_view>
 
 #ifdef _MSC_VER
@@ -73,6 +76,14 @@ class reader;
 namespace detail {
 class closing_sink;
 struct writer_access;
+
+// A typed struct (blfx/objects/*.hpp): it can say its encoded size and
+// encode itself.
+template <class T>
+concept encodable_object = requires(const T& typed, const encode_options& options, std::span<std::byte> out) {
+  { typed.encoded_size(options) } -> std::same_as<result<std::uint64_t>>;
+  { typed.encode_to(out, options) } -> std::same_as<result<void>>;
+};
 }  // namespace detail
 
 class BLFX_API writer {
@@ -105,6 +116,35 @@ public:
   // default max_object_size (64 MiB), which blfx's reader refuses by
   // default. The writer keeps no pointer to the object after the call.
   result<void> write(object_view object);
+
+  // Encodes a typed struct with this writer's wide character width and CAN
+  // FD 64 form, then writes it as write(object_view) does. The writer's
+  // state is checked first (a closed, closing, failed or moved-from writer
+  // refuses as above), then the struct's encoded size (errc::invalid_object
+  // above 2^32 - 1 bytes, errc::invalid_argument above 64 MiB as above);
+  // the struct is encoded into a buffer the writer keeps for the next typed
+  // write, so a typed write allocates only when an object is larger than
+  // every one before it. The struct's spans are read during the call only.
+  template <detail::encodable_object T>
+  result<void> write(const T& typed) {
+    auto options = typed_write_options();
+    if (!options) {
+      return detail::error_result<void>(std::move(options).error());
+    }
+    auto size = typed.encoded_size(options.value());
+    if (!size) {
+      return detail::error_result<void>(std::move(size).error());
+    }
+    auto buffer = typed_write_buffer(size.value());
+    if (!buffer) {
+      return detail::error_result<void>(std::move(buffer).error());
+    }
+    auto encoded = typed.encode_to(buffer.value(), options.value());
+    if (!encoded) {
+      return detail::error_result<void>(std::move(encoded).error());
+    }
+    return write_encoded(buffer.value());
+  }
 
   // The header values; they take effect at close(), also after objects were
   // written. A negative level is errc::invalid_argument. A new level takes
@@ -141,6 +181,12 @@ private:
   friend struct detail::writer_access;
   struct impl;
   explicit writer(std::unique_ptr<impl> state) noexcept;
+  // The typed write's steps: the state checks and the options to encode
+  // with; a buffer of exactly `size` bytes (the size checks first); writing
+  // the encoded object.
+  result<encode_options> typed_write_options() const;
+  result<std::span<std::byte>> typed_write_buffer(std::uint64_t size);
+  result<void> write_encoded(std::span<const std::byte> object);
   // `file` is the sink itself when it is a file the writer opened (closed by
   // close()), else null.
   static result<writer> make(std::unique_ptr<byte_sink> sink, const writer_options& options,

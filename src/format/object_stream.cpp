@@ -32,6 +32,11 @@ std::string hex(std::uint64_t v) {
 }  // namespace
 
 decoded_header decode_common_header(std::span<const std::byte> first, std::uint32_t object_size) noexcept {
+  return decode_header_as(first, object_size, load_le<std::uint16_t>(first, 6).value_or(0));
+}
+
+decoded_header decode_header_as(std::span<const std::byte> first, std::uint32_t object_size,
+                                 std::uint16_t version) noexcept {
   decoded_header d;
   object_header& h = d.header;
   // The base header (CAN_and_General §3.1.3): signature, header size, header
@@ -41,7 +46,6 @@ decoded_header decode_common_header(std::span<const std::byte> first, std::uint3
   h.header_version = load_le<std::uint16_t>(first, 6).value_or(0);
   h.object_size = load_le<std::uint32_t>(first, 8).value_or(0);
   h.object_type_raw = load_le<std::uint32_t>(first, 12).value_or(0);
-  const std::uint16_t version = h.header_version;
   if ((version == 1 || version == 3) && object_size >= header_v1_size && first.size() >= header_v1_size) {
     // Versions 1 and 3: flags, client index (version 3: static part size),
     // object version, 64-bit timestamp.
@@ -50,15 +54,21 @@ decoded_header decode_common_header(std::span<const std::byte> first, std::uint3
     h.object_version = load_le<std::uint16_t>(first, 22).value_or(0);
     h.timestamp = load_le<std::uint64_t>(first, 24).value_or(0);
     d.body_offset = header_v1_size;
-  } else if (version == 2 && object_size >= header_v2_size && first.size() >= header_v2_size) {
+  } else if (version == 2 && object_size >= header_v1_size && first.size() >= header_v1_size) {
     // Version 2: flags, timestamp status, a reserved byte, object version,
-    // timestamp, original timestamp.
+    // timestamp, all inside the first 32 bytes, so decoded from 32 bytes on
+    // (the reference library reads the flags and the timestamp of any
+    // object of 32 bytes or more, format-notes §9); the original timestamp
+    // only when the whole 40-byte header is there. The body follows the
+    // whole header; an object of 32 to 39 bytes keeps its body from +16.
     h.flags = load_le<std::uint32_t>(first, 16).value_or(0);
     h.timestamp_status = load_le<std::uint8_t>(first, 20).value_or(0);
     h.object_version = load_le<std::uint16_t>(first, 22).value_or(0);
     h.timestamp = load_le<std::uint64_t>(first, 24).value_or(0);
-    h.original_timestamp = load_le<std::uint64_t>(first, 32).value_or(0);
-    d.body_offset = header_v2_size;
+    if (object_size >= header_v2_size && first.size() >= header_v2_size) {
+      h.original_timestamp = load_le<std::uint64_t>(first, 32).value_or(0);
+      d.body_offset = header_v2_size;
+    }
   }
   return d;
 }

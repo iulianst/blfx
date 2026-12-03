@@ -16,11 +16,13 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <new>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -94,6 +96,39 @@ TEST(WriterAlloc, NoAllocationAfterCreate) {
   const cn::stats s = cn::snapshot();
   EXPECT_EQ(s.count, 0u);
   EXPECT_GT(w.statistics().uncompressed_size, 3u * 131072u);  // several containers were written
+}
+
+namespace {
+// A typed struct that encodes as the bytes of `image`.
+struct image_struct {
+  const std::vector<std::byte>* image = nullptr;
+  blfx::result<std::uint64_t> encoded_size(const blfx::encode_options&) const {
+    return std::uint64_t{image->size()};
+  }
+  blfx::result<void> encode_to(std::span<std::byte> out, const blfx::encode_options&) const {
+    std::copy(image->begin(), image->end(), out.begin());
+    return {};
+  }
+};
+}  // namespace
+
+// The typed write's encode buffer is kept: once it has grown to the largest
+// object, further typed writes of that size or smaller allocate nothing.
+TEST(WriterAlloc, TypedWriteNoAllocationOnceGrown) {
+  auto made = blfx::writer::create(std::make_unique<counting_sink>(), writer_options{});
+  ASSERT_TRUE(made.has_value());
+  blfx::writer& w = made.value();
+  const auto large = make_object(86, 300, 1);
+  const auto small = make_object(72, 120, 2);
+  ASSERT_TRUE(w.write(image_struct{&large}).has_value());  // the buffer grows to 300 bytes
+  cn::reset();
+  for (int round = 0; round < 200; ++round) {
+    ASSERT_TRUE(w.write(image_struct{&small}).has_value());
+    ASSERT_TRUE(w.write(image_struct{&large}).has_value());
+  }
+  const cn::stats s = cn::snapshot();
+  EXPECT_EQ(s.count, 0u);
+  ASSERT_TRUE(w.close().has_value());
 }
 
 // Every allocation in turn is made to fail, from create() to close(). After
