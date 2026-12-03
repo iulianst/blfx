@@ -21,6 +21,15 @@ function(blfx_add_skipped_test name reason)
   set_tests_properties(${name} PROPERTIES SKIP_REGULAR_EXPRESSION "blfx-skip:")
 endfunction()
 
+# The test-side BLF hand assembler. It calls zlib itself (compress2), so it
+# links the same zlib blfx does (with the vendored one, its Z_PREFIX names).
+add_library(blfx_test_support STATIC support/blf_builder.cpp)
+target_include_directories(blfx_test_support PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/support)
+target_link_libraries(blfx_test_support PUBLIC ${BLFX_ZLIB_TARGET})
+target_compile_features(blfx_test_support PUBLIC cxx_std_${BLFX_CXX_STANDARD})
+blfx_set_warnings(blfx_test_support)
+blfx_enable_sanitizers(blfx_test_support)
+
 blfx_add_test_executable(blfx_unit_tests
   unit/skeleton_test.cpp
   unit/bytes_test.cpp
@@ -40,27 +49,34 @@ endif()
 # hides its internal symbols, so they are built against a static blfx only.
 if(NOT BLFX_BUILD_SHARED)
   target_sources(blfx_unit_tests PRIVATE unit/checked_test.cpp unit/append_bytes_test.cpp
-    unit/file_header_test.cpp unit/last_object_time_test.cpp)
+    unit/file_header_test.cpp unit/last_object_time_test.cpp unit/container_test.cpp)
   if(WIN32)
     target_sources(blfx_unit_tests PRIVATE unit/file_kind_win32_test.cpp)
   endif()
   target_include_directories(blfx_unit_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+  target_link_libraries(blfx_unit_tests PRIVATE blfx_test_support)
 endif()
 
 blfx_add_test_executable(blfx_hostile_tests hostile/io_hostile_test.cpp)
 if(NOT BLFX_BUILD_SHARED)
-  target_sources(blfx_hostile_tests PRIVATE hostile/file_header_hostile_test.cpp)
+  target_sources(blfx_hostile_tests PRIVATE hostile/file_header_hostile_test.cpp
+    hostile/container_hostile_test.cpp)
   target_include_directories(blfx_hostile_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+  target_link_libraries(blfx_hostile_tests PRIVATE blfx_test_support)
 endif()
 
-# Replaces the global operator new to fail chosen allocations. blfx's own
-# allocations reach the replacement only when blfx is linked statically, and a
-# sanitizer runtime brings its own operator new, so it is built only then.
+# Replaces the global operator new (support/counting_new) to record and to
+# fail chosen allocations. blfx's own allocations reach the replacement only
+# when blfx is linked statically, and a sanitizer runtime brings its own
+# operator new, so it is built only then.
 if(NOT BLFX_BUILD_SHARED AND "${BLFX_SANITIZE}" STREQUAL "")
-  blfx_add_test_executable(blfx_alloc_tests hostile/io_alloc_test.cpp)
+  blfx_add_test_executable(blfx_alloc_tests support/counting_new.cpp hostile/io_alloc_test.cpp
+    alloc/container_alloc_test.cpp)
+  target_include_directories(blfx_alloc_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+  target_link_libraries(blfx_alloc_tests PRIVATE blfx_test_support)
 else()
   blfx_add_skipped_test(blfx_alloc_tests
-    "the allocation-failure tests need a static blfx without sanitizers")
+    "the allocation tests need a static blfx without sanitizers")
 endif()
 
 # Defines fsync to inject EINTR; it reaches blfx's call only when blfx is

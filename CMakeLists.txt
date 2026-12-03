@@ -103,8 +103,10 @@ add_library(blfx::blfx ALIAS blfx)
 target_sources(blfx PRIVATE
   src/config_check.cpp
   src/error.cpp
+  src/format/container_reader.cpp
   src/format/file_header.cpp
   src/format/last_object_time.cpp
+  src/format/zlib_codec.cpp
   src/io/memory_sink.cpp
   src/io/memory_source.cpp)
 if(WIN32)

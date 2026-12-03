@@ -1,0 +1,168 @@
+// The top-level scan of a BLF file's log containers (internal).
+//
+// After the file header, a BLF file is a sequence of log containers (object
+// type 10), each followed by osz mod 4 pad bytes. A container's payload is
+// stored or one zlib stream. The payloads, concatenated in file order, form
+// the object stream (docs/format-notes.md §4). This reader yields one
+// container at a time and keeps at most one compressed and one payload
+// buffer, each no larger than the caps allow.
+//
+// Every size it reads from the file is checked before it is used: the
+// container size against the data end, the stored and compressed sizes and
+// the declared length against the caps, all in 64-bit arithmetic, before any
+// buffer is sized from them.
+#ifndef BLFX_SRC_FORMAT_CONTAINER_READER_HPP
+#define BLFX_SRC_FORMAT_CONTAINER_READER_HPP
+
+#include <blfx/error.hpp>
+#include <blfx/io.hpp>
+#include <blfx/options.hpp>
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <span>
+
+namespace blfx::detail {
+
+inline constexpr std::uint32_t container_type = 10;
+inline constexpr std::uint32_t container_header_size = 32;  // base header + method, length fields
+inline constexpr std::uint16_t method_stored = 0;
+inline constexpr std::uint16_t method_zlib = 2;
+
+// True when `bytes` starts with a container's base header
+// (CAN_and_General §3.1.3): "LOBJ", header size 16 and type 10 (the header
+// version is not looked at). Fewer than 16 bytes is never a container.
+[[nodiscard]] bool is_container_header(std::span<const std::byte> bytes) noexcept;
+
+// The compressed-input cap for a payload cap: 2 x cap + 1024, saturating at
+// 2^64 - 1 when that does not fit (a cap near the largest size_t then bounds
+// nothing tighter than the container size itself).
+[[nodiscard]] std::uint64_t compressed_cap(std::uint64_t payload_cap) noexcept;
+
+// Where a container's pad ends: end + osz mod 4, or empty when the pad would
+// reach past data_end (a pad that is missing or only partly written). `end`
+// is the container's end, offset + osz; empty too when it lies past data_end.
+// Nothing is added before it is checked, so a data end near 2^64 never wraps.
+[[nodiscard]] std::optional<std::uint64_t> pad_end(std::uint64_t end, std::uint32_t osz,
+                                                   std::uint64_t data_end) noexcept;
+
+// A byte buffer that keeps its largest allocation and hands out a prefix of
+// it. Growing replaces the allocation with one of exactly the size asked
+// for, never geometrically more; nothing is zero-filled, so sizing it costs
+// the same whatever the size. Its bytes are indeterminate until written:
+// the reader hands a prefix out only after a read or an inflate filled all
+// of it.
+class scratch_buffer {
+public:
+  scratch_buffer() = default;
+  scratch_buffer(scratch_buffer&& other) noexcept;
+  scratch_buffer& operator=(scratch_buffer&& other) noexcept;
+  scratch_buffer(const scratch_buffer&) = delete;
+  scratch_buffer& operator=(const scratch_buffer&) = delete;
+  ~scratch_buffer() = default;
+
+  // The first n bytes, allocated (exactly n) when the buffer holds fewer.
+  // Throws std::bad_alloc when that allocation fails.
+  std::span<std::byte> prepare(std::size_t n);
+  // The prefix the last prepare() returned.
+  [[nodiscard]] std::span<const std::byte> view() const noexcept { return {data_.get(), size_}; }
+
+private:
+  std::unique_ptr<std::byte[]> data_;
+  std::size_t capacity_ = 0;
+  std::size_t size_ = 0;
+};
+
+struct container_info {
+  std::uint64_t file_offset = 0;     // where the container's base header starts
+  std::uint32_t object_size = 0;     // osz: 32 + the stored or compressed bytes, pad excluded
+  std::uint16_t method = 0;          // 0 stored, 2 zlib
+  std::uint32_t declared_length = 0; // the uncompressed length its header declares
+  // A stored container whose declared length differs from its stored byte
+  // count. Not an error: the stored bytes are the payload. The objects that
+  // start in it are flagged by the object stream.
+  bool length_mismatch = false;
+  // The payload; valid until the next call of next() or the reader's end.
+  std::span<const std::byte> payload;
+};
+
+class container_reader {
+public:
+  // A reader of the containers in [header_length, data_end) of `source`,
+  // which must outlive it. data_end is the end of the data region: the file
+  // size, or the tail container's offset once a tail is recognised. A header
+  // length above 144 is accepted only when a container header starts there
+  // (else errc::bad_header); below 144 is errc::bad_header too. A data end
+  // before the header's end or beyond the source is errc::invalid_argument.
+  [[nodiscard]] static result<container_reader> open(byte_source& source, std::uint32_t header_length,
+                                                     std::uint64_t data_end, const reader_options& options);
+
+  container_reader(container_reader&&) noexcept = default;
+  container_reader& operator=(container_reader&&) noexcept = default;
+  container_reader(const container_reader&) = delete;
+  container_reader& operator=(const container_reader&) = delete;
+  ~container_reader() = default;
+
+  // The next container, or empty at the end of the sequence. An error names
+  // the container's file offset. In strict mode every error ends the scan
+  // (later calls return empty). In recovery mode a damaged container is
+  // reported once and the next call continues after it, except errc::truncated
+  // and an I/O error, which end the scan in both modes.
+  [[nodiscard]] result<std::optional<container_info>> next();
+
+  // How many distinct file positions were examined as a possible container
+  // start, by the scan and by the recovery search together: a position that
+  // a retry after a throw examines again is not counted again. The count
+  // only reports the work done; the scan ends because every call that
+  // returns either ends the scan or moves it strictly forward (past a
+  // container, or to a search hit after the damaged position), not because
+  // of the count.
+  [[nodiscard]] std::uint64_t positions_examined() const noexcept { return positions_; }
+
+private:
+  container_reader(byte_source& source, std::uint64_t start, std::uint64_t data_end,
+                   const reader_options& options) noexcept;
+
+  // Where the container after the one at `offset` of size `osz` starts: after
+  // its pad, or at its end when the pad is missing between containers; the
+  // data end when the pad reaches past it (docs/format-notes.md §4).
+  result<std::uint64_t> next_position(std::uint64_t offset, std::uint32_t osz);
+  // Whether "LOBJ" starts at `offset` (fewer than 4 bytes before the data end: no).
+  result<bool> signature_at(std::uint64_t offset);
+  // The first container header at or after `from`, or empty when none is left.
+  result<std::optional<std::uint64_t>> search(std::uint64_t from);
+  // Counts the positions in [from, to) at or after counted_to_ and moves the
+  // mark to `to`. The scan's positions only grow, so a position below the
+  // mark that is examined again was counted when it was first examined
+  // (before a throw); positions the scan stepped over are below the mark too,
+  // but are never examined.
+  void count_positions(std::uint64_t from, std::uint64_t to) noexcept;
+  // Fills payload_ for the container at `offset`, or returns the payload error.
+  result<void> extract(std::uint64_t offset, std::uint32_t osz, std::uint16_t method,
+                       std::uint32_t declared_length);
+
+  byte_source* source_;
+  std::uint64_t pos_;
+  std::uint64_t data_end_;
+  std::uint64_t payload_cap_;
+  bool recover_;
+  bool done_ = false;
+  std::uint64_t positions_ = 0;
+  // The count's high-water mark: no position below it is counted again. Not
+  // every position below it was counted: a stepped-over container's span and
+  // pad lie below it and are never examined.
+  std::uint64_t counted_to_ = 0;
+  scratch_buffer compressed_;
+  scratch_buffer payload_;
+  // The recovery search's window: scan_.view() holds the file's bytes from
+  // window_start_ (no window when it is empty, as in a moved-from reader). A
+  // search that resumes inside it reads nothing again.
+  scratch_buffer scan_;
+  std::uint64_t window_start_ = 0;
+};
+
+}  // namespace blfx::detail
+
+#endif

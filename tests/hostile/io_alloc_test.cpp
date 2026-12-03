@@ -1,16 +1,17 @@
 // Opening a file source or sink when an allocation fails: std::bad_alloc
 // propagates and the file handle the open obtained is closed, never leaked.
 //
-// This executable replaces the global operator new so a chosen allocation
-// fails. It is built only against a static, unsanitized blfx, where blfx's
-// allocations go through this replacement.
+// The executable's replaced global operator new (tests/support/counting_new)
+// makes a chosen allocation fail. It is built only against a static,
+// unsanitized blfx, where blfx's allocations go through that replacement.
 #include <blfx/io.hpp>
+
+#include "counting_new.hpp"
 
 #include <gtest/gtest.h>
 
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <filesystem>
 #include <new>
 #include <random>
@@ -28,54 +29,6 @@
 #else
 #include <dirent.h>
 #endif
-
-namespace {
-
-// The number of allocations still allowed before one fails; -1: none fails.
-int allocations_before_failure = -1;
-// The number of allocations made to fail so far.
-int injected_failures = 0;
-
-void* allocate(std::size_t n) {
-  if (allocations_before_failure == 0) {
-    allocations_before_failure = -1;
-    ++injected_failures;
-    throw std::bad_alloc();
-  }
-  if (allocations_before_failure > 0) {
-    --allocations_before_failure;
-  }
-  void* const p = std::malloc(n == 0 ? 1 : n);
-  if (p == nullptr) {
-    throw std::bad_alloc();
-  }
-  return p;
-}
-
-}  // namespace
-
-void* operator new(std::size_t n) { return allocate(n); }
-void* operator new[](std::size_t n) { return allocate(n); }
-void* operator new(std::size_t n, const std::nothrow_t&) noexcept {
-  try {
-    return allocate(n);
-  } catch (...) {
-    return nullptr;
-  }
-}
-void* operator new[](std::size_t n, const std::nothrow_t&) noexcept {
-  try {
-    return allocate(n);
-  } catch (...) {
-    return nullptr;
-  }
-}
-void operator delete(void* p) noexcept { std::free(p); }
-void operator delete[](void* p) noexcept { std::free(p); }
-void operator delete(void* p, std::size_t) noexcept { std::free(p); }
-void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
-void operator delete(void* p, const std::nothrow_t&) noexcept { std::free(p); }
-void operator delete[](void* p, const std::nothrow_t&) noexcept { std::free(p); }
 
 namespace {
 
@@ -133,22 +86,23 @@ private:
 // reached the replaced operator new).
 template <class Open>
 void expect_no_handle_leak(Open open) {
-  const int failures_before = injected_failures;
+  namespace cn = blfx::test::counting_new;
+  const int failures_before = cn::injected_failures();
   for (int k = 0; k < 64; ++k) {
     const std::uint64_t before = open_handles();
     bool failed = false;
     try {
-      allocations_before_failure = k;
+      cn::fail_after(k);
       auto made = open();
-      allocations_before_failure = -1;
+      cn::fail_after(-1);
       EXPECT_TRUE(made.has_value()) << "allocation " << k;
     } catch (const std::bad_alloc&) {
-      allocations_before_failure = -1;
+      cn::fail_after(-1);
       failed = true;
     }
     EXPECT_EQ(open_handles(), before) << "a handle leaked when allocation " << k << " failed";
     if (!failed) {
-      if (injected_failures == failures_before) {
+      if (cn::injected_failures() == failures_before) {
         ADD_FAILURE() << "no allocation was made to fail: the check is vacuous";
       }
       return;
