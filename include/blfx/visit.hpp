@@ -120,7 +120,8 @@ using typed_structs =
               can_driver_hw_sync, can_error_frame_ext, can_driver_error_ext, can_message2, can_settings_changed,
               gps_event, wlan_statistic, afdx_statistic, afdx_status, afdx_bus_statistic, afdx_error_event,
               a429_error_event, a429_status, a429_bus_statistic, a429_message, data_lost_begin, data_lost_end,
-              water_mark_event>;
+              water_mark_event, environment_variable, app_text, system_variable, event_comment, wlan_frame,
+              global_marker, afdx_frame, trigger_condition>;
 
 // visit() over the typed structs Ts only.
 template <class... Ts, class F>

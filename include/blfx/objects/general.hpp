@@ -384,6 +384,298 @@ struct water_mark_event {
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
 };
 
+// ---------------------------------------------------------------------------
+// The variable-length general objects (types 6 to 9, 65, 72, 92, 93, 96, 97
+// and 128). On disk each is a fixed part (the 32-bit C structure, its
+// pointer slots zero; for type 128 the structure up to its first pointer)
+// followed directly by the variable parts in the order the document lists
+// them, without terminators (docs/format-notes.md §11, §12.1). Each struct
+// holds the header, the fixed members (each present only when the object
+// holds all its bytes, length members included), each part as an optional
+// span into the decoded bytes, `trailing` and `anomalies`.
+//
+// Decoding: an object shorter than its fixed part has no parts, is flagged
+// fixed_part_short, its length members are not used, and its trailing bytes
+// run from the last present member's end. Otherwise each part is taken from
+// its length member, in order from the end of the fixed part; lengths that
+// together run past the object's end make the decode fail with
+// errc::corrupt_object (the object itself stays readable). The bytes after
+// the last part are `trailing`. Text parts are bytes as found: the
+// documents name no character encoding, and no terminator is stored.
+//
+// Encoding: each length member is written from its part's size, never from
+// the struct's length member (an absent part is empty); a part too long for
+// its length member (65535 bytes for a 2-byte one) or an object above
+// 2^32 - 1 bytes is errc::invalid_object. The fixed part is written whole,
+// gaps, pointer slots and absent members zero, then the parts, then
+// `trailing`. A decode then encode gives the input back byte for byte when
+// its gap and pointer-slot bytes were zero; other bytes there come back as
+// zero, and type 128's word at +20 comes back as 12 whatever was read
+// (docs/format-notes.md §11). A struct still flagged fixed_part_short is
+// written as it was decoded (header, present members, trailing), and holding
+// a part then is errc::invalid_object. The trailing bytes may lie in the
+// output buffer (an in-place re-encode); a part lying there is
+// errc::invalid_argument.
+
+// Types 6 to 9 (CAN_and_General §3.14); layout: format-notes §12.1. One
+// struct for the four type numbers; `kind` is the number the object carries
+// (env_integer, env_double, env_string or env_data: the type of the data)
+// and the number written.
+struct environment_variable {
+  static constexpr object_type type = object_type::env_integer;
+  static constexpr std::uint32_t disk_fixed_size = 48;
+  static constexpr bool accepts_type(std::uint32_t number) noexcept { return number >= 6 && number <= 9; }
+
+  object_header header;
+  object_type kind = object_type::env_integer;
+  std::optional<std::uint32_t> name_length;  // +32; decoded as found, written from `name`
+  std::optional<std::uint32_t> data_length;  // +36; decoded as found, written from `data`
+  std::optional<std::span<const std::byte>> name;  // first part
+  std::optional<std::span<const std::byte>> data;  // second part
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  BLFX_API static result<environment_variable> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+};
+
+// Type 65 (CAN_and_General §3.21); layout: format-notes §12.1. The text is
+// 8-bit characters of an unnamed encoding, held as bytes. For the source
+// db_channel_info the reserved member holds the channel information; the
+// accessors below read it (empty for any other source).
+struct app_text {
+  static constexpr object_type type = object_type::app_text;
+  static constexpr std::uint32_t disk_fixed_size = 48;
+  static constexpr std::uint32_t source_measurement_comment = 0;
+  static constexpr std::uint32_t source_db_channel_info = 1;
+  static constexpr std::uint32_t source_metadata = 2;
+  static constexpr std::uint32_t source_attachment = 3;
+  static constexpr std::uint32_t source_trace_line = 4;
+
+  object_header header;
+  std::optional<std::uint32_t> source;       // +32
+  std::optional<std::uint32_t> reserved;     // +36, its meaning depends on `source`
+  std::optional<std::uint32_t> text_length;  // +40; decoded as found, written from `text`
+  std::optional<std::span<const std::byte>> text;
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  // The channel information of a db_channel_info text: bits 0..7 the version
+  // of the data, 8..15 the channel number, 16..23 the bus type (the document
+  // prints "15-23", which overlaps the channel number), bit 24 set for a CAN
+  // FD channel (format-notes §12.1). Empty unless `source` is
+  // db_channel_info and `reserved` is present.
+  constexpr std::optional<std::uint8_t> db_channel_version() const noexcept { return db_byte(0); }
+  constexpr std::optional<std::uint8_t> db_channel_number() const noexcept { return db_byte(8); }
+  constexpr std::optional<std::uint8_t> db_bus_type() const noexcept { return db_byte(16); }
+  constexpr std::optional<bool> db_channel_is_can_fd() const noexcept {
+    if (!db_channel_info()) {
+      return std::nullopt;
+    }
+    return ((*reserved >> 24) & 1u) != 0;
+  }
+
+  BLFX_API static result<app_text> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+
+private:
+  constexpr bool db_channel_info() const noexcept {
+    return source == source_db_channel_info && reserved.has_value();
+  }
+  constexpr std::optional<std::uint8_t> db_byte(unsigned shift) const noexcept {
+    if (!db_channel_info()) {
+      return std::nullopt;
+    }
+    return static_cast<std::uint8_t>((*reserved >> shift) & 0xFFu);
+  }
+};
+
+// Type 72 (CAN_and_General §3.15); layout: format-notes §12.1. The data is
+// held as bytes. Its elements, by `variable_type`: double (1) and LONGLONG
+// (6) 8 bytes, LONG (2) 4 bytes, the arrays of those (4, 5) multiples of
+// them, the string (3) and byte array (7) single bytes. A decode flags the
+// struct malformed when the data's length is not a whole number of its
+// elements; the bytes are kept either way. `representation` says whether a
+// LONG or LONGLONG is signed (0) or unsigned (1).
+struct system_variable {
+  static constexpr object_type type = object_type::system_variable;
+  static constexpr std::uint32_t disk_fixed_size = 64;
+  static constexpr std::uint32_t type_double = 1;
+  static constexpr std::uint32_t type_long = 2;
+  static constexpr std::uint32_t type_string = 3;
+  static constexpr std::uint32_t type_double_array = 4;
+  static constexpr std::uint32_t type_long_array = 5;
+  static constexpr std::uint32_t type_longlong = 6;
+  static constexpr std::uint32_t type_byte_array = 7;
+
+  object_header header;
+  std::optional<std::uint32_t> variable_type;                 // +32 (the document's mType)
+  std::optional<std::uint32_t> representation;                // +36
+  std::optional<std::array<std::uint32_t, 2>> reserved;       // +40, present when all 8 bytes are
+  std::optional<std::uint32_t> name_length;                   // +48; decoded as found, written from `name`
+  std::optional<std::uint32_t> data_length;                   // +52; decoded as found, written from `data`
+  std::optional<std::span<const std::byte>> name;
+  std::optional<std::span<const std::byte>> data;
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  // The width in bytes of one element of a variable of type `variable_type`
+  // (above); 0 for a number the document does not define.
+  static constexpr std::uint32_t element_width(std::uint32_t variable_type) noexcept {
+    switch (variable_type) {
+      case type_double:
+      case type_double_array:
+      case type_longlong:
+        return 8;
+      case type_long:
+      case type_long_array:
+        return 4;
+      case type_string:
+      case type_byte_array:
+        return 1;
+      default:
+        return 0;
+    }
+  }
+  // How many elements the data holds; empty without a type of known width,
+  // without data, or when the data is not a whole number of elements.
+  BLFX_API std::optional<std::uint64_t> element_count() const noexcept;
+  // Element `index` as a double (types 1 and 4); empty otherwise or out of
+  // range.
+  BLFX_API std::optional<double> double_element(std::uint64_t index) const noexcept;
+  // Element `index` of a LONG (2, 5: 4 bytes) or LONGLONG (6: 8 bytes)
+  // variable, sign-extended (signed_element) or zero-extended
+  // (unsigned_element); `representation` says which applies. Empty for
+  // other types or out of range.
+  BLFX_API std::optional<std::int64_t> signed_element(std::uint64_t index) const noexcept;
+  BLFX_API std::optional<std::uint64_t> unsigned_element(std::uint64_t index) const noexcept;
+
+  BLFX_API static result<system_variable> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+};
+
+// Type 92 (CAN_and_General §3.22); layout: format-notes §12.1.
+struct event_comment {
+  static constexpr object_type type = object_type::event_comment;
+  static constexpr std::uint32_t disk_fixed_size = 48;
+
+  object_header header;
+  std::optional<std::uint32_t> commented_event_type;  // +32
+  std::optional<std::uint32_t> text_length;           // +36; decoded as found, written from `text`
+  std::optional<std::span<const std::byte>> text;
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  BLFX_API static result<event_comment> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+};
+
+// Type 93 (CAN_and_General §3.17); layout: format-notes §12.1. The document
+// states at most 2342 frame bytes: a decode of a longer frame flags the struct
+// exceeds_documented_max, and such a struct is still written.
+struct wlan_frame {
+  static constexpr object_type type = object_type::wlan_frame;
+  static constexpr std::uint32_t disk_fixed_size = 48;
+  static constexpr std::uint32_t documented_max_frame = 2342;
+
+  object_header header;
+  std::optional<std::uint16_t> channel;          // +32
+  std::optional<std::uint16_t> flags;            // +34: bit 0 genuine MAC header, bit 1 correct frame control
+  std::optional<std::uint8_t> dir;               // +36: 0 Rx, 1 Tx, 2 TxRq
+  std::optional<std::uint8_t> radio_channel;     // +37
+  std::optional<std::int16_t> signal_strength;   // +38, dBm
+  std::optional<std::uint16_t> signal_quality;   // +40
+  std::optional<std::uint16_t> frame_length;     // +42; decoded as found, written from `frame_data`
+  std::optional<std::span<const std::byte>> frame_data;
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  BLFX_API static result<wlan_frame> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+};
+
+// Type 96 (CAN_and_General §3.23); layout: format-notes §12.1.
+struct global_marker {
+  static constexpr object_type type = object_type::global_marker;
+  static constexpr std::uint32_t disk_fixed_size = 72;
+
+  object_header header;
+  std::optional<std::uint32_t> commented_event_type;  // +32
+  std::optional<std::uint32_t> foreground_color;      // +36
+  std::optional<std::uint32_t> background_color;      // +40
+  std::optional<std::uint8_t> is_relocatable;         // +44
+  std::optional<std::uint32_t> group_name_length;     // +48; decoded as found, written from `group_name`
+  std::optional<std::uint32_t> marker_name_length;    // +52; decoded as found, written from `marker_name`
+  std::optional<std::uint32_t> description_length;    // +56; decoded as found, written from `description`
+  std::optional<std::span<const std::byte>> group_name;
+  std::optional<std::span<const std::byte>> marker_name;
+  std::optional<std::span<const std::byte>> description;
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  BLFX_API static result<global_marker> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+};
+
+// Type 97 (CAN_and_General §3.24); layout: format-notes §12.1. The document
+// states at most 1500 payload bytes for AFDX and 1582 for raw Ethernet: a
+// decode of a longer payload than 1582 flags the struct
+// exceeds_documented_max, and such a struct is still written.
+struct afdx_frame {
+  static constexpr object_type type = object_type::afdx_frame;
+  static constexpr std::uint32_t disk_fixed_size = 72;
+  static constexpr std::uint32_t documented_max_payload = 1582;
+
+  object_header header;
+  std::optional<std::array<std::byte, 6>> source_address;       // +32, network byte order
+  std::optional<std::uint16_t> channel;                         // +38
+  std::optional<std::array<std::byte, 6>> destination_address;  // +40, network byte order
+  std::optional<std::uint16_t> dir;                             // +46: 0 Rx, 1 Tx, 2 TxRq
+  std::optional<std::uint16_t> ether_type;                      // +48 (the document's mType)
+  std::optional<std::uint16_t> tpid;                            // +50
+  std::optional<std::uint16_t> tci;                             // +52
+  std::optional<std::uint8_t> eth_channel;                      // +54
+  std::optional<std::uint16_t> afdx_flags;                      // +56
+  std::optional<std::uint32_t> bag_usec;                        // +60
+  std::optional<std::uint16_t> payload_length;                  // +64; decoded as found, written from `payload`
+  std::optional<std::span<const std::byte>> payload;
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  BLFX_API static result<afdx_frame> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+};
+
+// Type 128 (CAN_and_General §3.19); layout: format-notes §12.1. Its header is
+// version 3, whose field at +20 (header.client_index_or_static_size) is the
+// size of the static part: decoded as found, always written as
+// static_part_size (12).
+struct trigger_condition {
+  static constexpr object_type type = object_type::trigger_condition;
+  static constexpr std::uint32_t disk_fixed_size = 44;
+  static constexpr std::uint16_t static_part_size = 12;
+
+  object_header header;
+  std::optional<std::uint32_t> state;                        // +32
+  std::optional<std::uint32_t> trigger_block_name_length;    // +36; written from `trigger_block_name`
+  std::optional<std::uint32_t> trigger_condition_length;     // +40; written from `trigger_condition_text`
+  std::optional<std::span<const std::byte>> trigger_block_name;
+  std::optional<std::span<const std::byte>> trigger_condition_text;  // the document's mTriggerCondition
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  BLFX_API static result<trigger_condition> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+};
+
 }  // namespace blfx
 
 #endif

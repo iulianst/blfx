@@ -1,5 +1,5 @@
-// The layout rows of the fixed-size general, AFDX and A429 objects
-// (src/types/layouts/can_general.inc) against a table written here by hand
+// The layout rows of the general, AFDX and A429 objects, fixed-size and
+// variable-length (src/types/layouts/can_general.inc) against a table written here by hand
 // from the measured C structure layouts (docs/format-notes.md §11, §12.1):
 // every row's name (the document's member name, reserved_<offset> for an
 // unlisted member), disk offset, size, kind, 64-bit offset and 32-bit
@@ -204,6 +204,123 @@ TEST(GeneralLayoutRows, MatchMeasuredLayouts) {
               "type 126");
   expect_rows(L::water_mark_event, {{"mHeader", 0, 32, bytes, 0, 0}, {"mQueueState", 32, 4, u32, 32, 32}},
               "type 127");
+}
+
+
+struct hand_part {
+  std::string_view name;
+  std::uint32_t length_disk;
+  std::uint8_t width;
+  std::uint32_t p64, p32;
+};
+
+void expect_parts(std::span<const blfx::detail::variable_part_row> parts, const std::vector<hand_part>& hand,
+                  std::string_view what) {
+  ASSERT_EQ(parts.size(), hand.size()) << what;
+  for (std::size_t i = 0; i < hand.size(); ++i) {
+    EXPECT_EQ(parts[i].name, hand[i].name) << what << " part " << i;
+    EXPECT_EQ(parts[i].length_disk_offset, hand[i].length_disk) << what << " part " << i;
+    EXPECT_EQ(parts[i].length_width, hand[i].width) << what << " part " << i;
+    EXPECT_EQ(parts[i].unit, 1u) << what << " part " << i;
+    EXPECT_EQ(parts[i].pointer_mem64_offset, hand[i].p64) << what << " part " << i;
+    EXPECT_EQ(parts[i].pointer_mem32_offset, hand[i].p32) << what << " part " << i;
+  }
+}
+
+constexpr member_kind i16 = member_kind::i16;
+constexpr member_kind pointer = member_kind::pointer;
+
+// The variable-length objects: disk offsets are the 32-bit structure's; a
+// pointer row is the 32-bit 4-byte slot with the 64-bit pointer's offset.
+TEST(GeneralVarLayoutRows, MatchMeasuredLayouts) {
+  expect_rows(L::environment_variable,
+              {{"mHeader", 0, 32, bytes, 0, 0},
+               {"mNameLength", 32, 4, u32, 32, 32},
+               {"mDataLength", 36, 4, u32, 36, 36},
+               {"mName", 40, 4, pointer, 40, 40},
+               {"mData", 44, 4, pointer, 48, 44}},
+              "types 6-9");
+  expect_parts(L::environment_variable_parts, {{"mName", 32, 4, 40, 40}, {"mData", 36, 4, 48, 44}}, "types 6-9");
+  expect_rows(L::app_text,
+              {{"mHeader", 0, 32, bytes, 0, 0},
+               {"mSource", 32, 4, u32, 32, 32},
+               {"mReserved", 36, 4, u32, 36, 36},
+               {"mTextLength", 40, 4, u32, 40, 40},
+               {"mText", 44, 4, pointer, 48, 44}},
+              "type 65");
+  expect_parts(L::app_text_parts, {{"mText", 40, 4, 48, 44}}, "type 65");
+  expect_rows(L::system_variable,
+              {{"mHeader", 0, 32, bytes, 0, 0},
+               {"mType", 32, 4, u32, 32, 32},
+               {"mRepresentation", 36, 4, u32, 36, 36},
+               {"mReserved", 40, 8, bytes, 40, 40},
+               {"mNameLength", 48, 4, u32, 48, 48},
+               {"mDataLength", 52, 4, u32, 52, 52},
+               {"mName", 56, 4, pointer, 56, 56},
+               {"mData", 60, 4, pointer, 64, 60}},
+              "type 72");
+  expect_parts(L::system_variable_parts, {{"mName", 48, 4, 56, 56}, {"mData", 52, 4, 64, 60}}, "type 72");
+  expect_rows(L::event_comment,
+              {{"mHeader", 0, 32, bytes, 0, 0},
+               {"mCommentedEventType", 32, 4, u32, 32, 32},
+               {"mTextLength", 36, 4, u32, 36, 36},
+               {"mText", 40, 4, pointer, 40, 40}},
+              "type 92");
+  expect_parts(L::event_comment_parts, {{"mText", 36, 4, 40, 40}}, "type 92");
+  expect_rows(L::wlan_frame,
+              {{"mHeader", 0, 32, bytes, 0, 0},
+               {"mChannel", 32, 2, u16, 32, 32},
+               {"mFlags", 34, 2, u16, 34, 34},
+               {"mDir", 36, 1, u8, 36, 36},
+               {"mRadioChannel", 37, 1, u8, 37, 37},
+               {"mSignalStrength", 38, 2, i16, 38, 38},
+               {"mSignalQuality", 40, 2, u16, 40, 40},
+               {"mFrameLength", 42, 2, u16, 42, 42},
+               {"mFrameData", 44, 4, pointer, 48, 44}},
+              "type 93");
+  expect_parts(L::wlan_frame_parts, {{"mFrameData", 42, 2, 48, 44}}, "type 93");
+  expect_rows(L::global_marker,
+              {{"mHeader", 0, 32, bytes, 0, 0},
+               {"mCommentedEventType", 32, 4, u32, 32, 32},
+               {"mForegroundColor", 36, 4, u32, 36, 36},
+               {"mBackgroundColor", 40, 4, u32, 40, 40},
+               {"mIsRelocatable", 44, 1, u8, 44, 44},
+               {"mGroupNameLength", 48, 4, u32, 48, 48},
+               {"mMarkerNameLength", 52, 4, u32, 52, 52},
+               {"mDescriptionLength", 56, 4, u32, 56, 56},
+               {"mGroupName", 60, 4, pointer, 64, 60},
+               {"mMarkerName", 64, 4, pointer, 72, 64},
+               {"mDescription", 68, 4, pointer, 80, 68}},
+              "type 96");
+  expect_parts(L::global_marker_parts,
+               {{"mGroupName", 48, 4, 64, 60}, {"mMarkerName", 52, 4, 72, 64}, {"mDescription", 56, 4, 80, 68}},
+               "type 96");
+  expect_rows(L::afdx_frame,
+              {{"mHeader", 0, 32, bytes, 0, 0},
+               {"mSourceAddress", 32, 6, bytes, 32, 32},
+               {"mChannel", 38, 2, u16, 38, 38},
+               {"mDestinationAddress", 40, 6, bytes, 40, 40},
+               {"mDir", 46, 2, u16, 46, 46},
+               {"mType", 48, 2, u16, 48, 48},
+               {"mTPID", 50, 2, u16, 50, 50},
+               {"mTCI", 52, 2, u16, 52, 52},
+               {"mEthChannel", 54, 1, u8, 54, 54},
+               {"mAfdxFlags", 56, 2, u16, 56, 56},
+               {"mBAGusec", 60, 4, u32, 60, 60},
+               {"mPayLoadLength", 64, 2, u16, 64, 64},
+               {"mPayLoad", 68, 4, pointer, 72, 68}},
+              "type 97");
+  expect_parts(L::afdx_frame_parts, {{"mPayLoad", 64, 2, 72, 68}}, "type 97");
+  expect_rows(L::trigger_condition,
+              {{"mHeader", 0, 32, bytes, 0, 0},
+               {"mState", 32, 4, u32, 32, 32},
+               {"mTriggerBlockNameLength", 36, 4, u32, 36, 36},
+               {"mTriggerConditionLength", 40, 4, u32, 40, 40},
+               {"mTriggerBlockName", 44, 4, pointer, 48, 44},
+               {"mTriggerCondition", 48, 4, pointer, 56, 48}},
+              "type 128");
+  expect_parts(L::trigger_condition_parts,
+               {{"mTriggerBlockName", 36, 4, 48, 44}, {"mTriggerCondition", 40, 4, 56, 48}}, "type 128");
 }
 
 }  // namespace

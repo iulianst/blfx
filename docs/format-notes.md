@@ -1053,6 +1053,33 @@ byte +21 or an interior gap byte was not zero, comes back with those bytes
 changed. For the fixed-size types the encoder may write into the very
 buffer the decoded struct's trailing bytes point into (it moves them first).
 
+**What a variable-length typed decode and encode do.** A variable-length
+object is decoded and encoded through the same member rule as a fixed-size
+one, plus its parts:
+
+- Its members (length members included) are present when the object holds
+  them whole. An object shorter than its fixed part is flagged
+  fixed_part_short, has no parts, and its trailing bytes run from the last
+  present member's end, as for a fixed-size object; whatever its length
+  members hold is not used.
+- Otherwise the parts follow the fixed part, and the trailing bytes are
+  those after the last part.
+- The encoder writes a struct flagged fixed_part_short as it was decoded:
+  the header, the present members (length members as the struct holds them)
+  and the trailing bytes; a decode then encode of such an object gives it
+  back byte for byte, except a gap between two present members (written as
+  zero) and type 128's word at +20 (written as 12, as below). Such a struct holding a part is refused (invalid_object): the flag
+  must be cleared to write parts.
+- Any other struct is written as its whole fixed part, gaps, pointer slots
+  and absent members zero, each length member from its part's size (an
+  absent part is written as empty), the parts back to back, then the
+  trailing bytes. Non-zero bytes in a gap or pointer slot therefore come
+  back as zero, and type 128's word at +20 (the static size, §12.1) is
+  written as 12 whatever was read; everything else comes back as it was.
+- The trailing bytes may lie in the output buffer (they are moved first, as
+  for the fixed-size types); a part lying in the output buffer is refused
+  (invalid_argument) before anything is written.
+
 Versioned layouts (LIN, Ethernet status): to be filled by T11c.
 
 ## 12. Per-type notes
@@ -1191,8 +1218,87 @@ byte of type 113 included); objects of each type written through the
 documented interface came back with those sizes; real logs held types 125,
 126 and 127 at 40, 56 and 40 bytes in every occurrence (§11).
 
-Variable-length general objects and the test structure: to be filled by
-T8a, T8b.
+**Variable-length general objects** (types 6 to 9, 65, 72, 92, 93, 96, 97
+and 128). On disk each is its fixed part, the 32-bit C structure with its
+4-byte pointer slots zero (for type 128 that structure up to its first
+pointer), then the parts back to back in the order the document lists the
+pointer members, without terminators (§11). Members of the fixed part, in
+order, with offset and width in bytes after the 32-byte header (version 1;
+version 3 for type 128):
+
+| Type | Object (CAN_and_General §) | Members | Fixed part | Bytes that are not members | Parts (length member) |
+|---|---|---|---|---|---|
+| 6 to 9 | environment variable (§3.14) | name length 32/4, data length 36/4 | 48 | 40..47 pointer slots | name (32), data (36) |
+| 65 | application text (§3.21) | source 32/4, reserved 36/4, text length 40/4 | 48 | 44..47 pointer slot | text (40) |
+| 72 | system variable (§3.15) | type 32/4, representation 36/4, reserved 40/8 (two 4-byte values), name length 48/4, data length 52/4 | 64 | 56..63 pointer slots | name (48), data (52) |
+| 92 | event comment (§3.22) | commented event type 32/4, text length 36/4 | 48 | 40..43 pointer slot, 44..47 the 32-bit structure's tail padding | text (36) |
+| 93 | WLAN frame (§3.17) | channel 32/2, flags 34/2, direction 36/1, radio channel 37/1, signal strength 38/2 (signed), signal quality 40/2, frame length 42/**2** | 48 | 44..47 pointer slot | frame data (42) |
+| 96 | global marker (§3.23) | commented event type 32/4, foreground colour 36/4, background colour 40/4, relocatable 44/1, group name length 48/4, marker name length 52/4, description length 56/4 | 72 | 45..47 alignment gap, 60..71 pointer slots | group name (48), marker name (52), description (56) |
+| 97 | AFDX frame (§3.24) | source address 32/6, channel 38/2, destination address 40/6, direction 46/2, EtherType 48/2, TPID 50/2, TCI 52/2, Ethernet channel 54/1, AFDX flags 56/2, BAG 60/4, payload length 64/**2** | 72 | 55, 58..59 and 66..67 alignment gaps, 68..71 pointer slot | payload (64) |
+| 128 | trigger condition (§3.19) | state 32/4, trigger block name length 36/4, trigger condition length 40/4 | 44 | none | trigger block name (36), trigger condition (40) |
+
+On 64-bit targets the C structures are 56, 56, 72, 48, 56, 88, 80 and 64
+bytes (type 92's stays 48: its pointer takes the place of the 32-bit
+structure's tail padding); their pointers are 8 bytes at 40 and 48 (6 to 9), 48 (65),
+56 and 64 (72), 40 (92), 48 (93), 64, 72 and 80 (96), 72 (97), 48 and 56
+(128). The disk form follows the 32-bit structure. Every length counts
+bytes; the WLAN frame's and the AFDX payload's are 2 bytes wide (at most
+65535), the others 4 bytes.
+
+Further facts blfx relies on:
+
+- Types 6, 7, 8 and 9 are one structure; the number says the type of the
+  data (integer, double, string, bytes). blfx decodes all four into one
+  struct and keeps the number as its kind, which is also the number it
+  writes.
+- Object sizes: with 3- and 5-byte parts a string environment variable is 56
+  bytes and a system variable 72; with 3-, 5- and 7-byte parts a global
+  marker is 87. The documents' size notes add the parts to the size of the
+  (64-bit) C structure, which would give 64, 80 and 103; files hold the
+  fixed part above plus the parts.
+- Type 128's header is version 3; its word at +20 is the size of the static
+  part (state and the two lengths), 12. blfx reads the field as found and
+  always writes 12.
+- Type 72's data is held as bytes. Its elements, by the type member: double
+  (1) 8 bytes, LONG (2) 4 bytes, LONGLONG (6) 8 bytes, arrays of double
+  (4) and LONG (5) multiples of those, string (3) and byte array (7) single
+  bytes. "LONG" is 4 bytes on every platform, as its data length shows; a
+  data length that is not a whole number of the type's elements is flagged
+  malformed, and the bytes are kept. A type the document does not define
+  (0, or above 7) is not judged.
+- Type 65's reserved member, for the source "database channel information"
+  (1), holds the version of the data in bits 0 to 7, the channel number in
+  8 to 15, the bus type in 16 to 23 and a CAN FD flag in bit 24. The
+  document prints the bus type's bits as "15-23", which overlaps the channel
+  number; bits 16 to 23 is the reading that does not. The raw value is kept
+  as well.
+- Text parts (types 65, 92, 96, 128, and the names of 6 to 9 and 72) are 8-bit
+  characters of an encoding the documents do not name; blfx keeps them as
+  bytes. No terminator is stored: a length is "without terminating 0".
+- Stated maxima: the WLAN frame holds at most 2342 bytes (§3.17), the AFDX
+  payload at most 1500 bytes "as per AFDX-spec", raw Ethernet 1582 (§3.24).
+  A longer frame, or a payload longer than 1582, is decoded as it is and
+  flagged exceeds_documented_max; such a struct is still written.
+- Type 65 objects that the reference library writes itself as comment
+  attributes (§15) may hold other bytes than zero in the pointer slot at
+  44..47; a typed decode then encode writes them as zero (§11).
+- Type numbers: 6 to 9, 92, 93, 96, 97 and 128 are class W and R (§10); 65
+  and 72 also class L.
+
+Established by: the C structures' sizes and member offsets were measured on
+Windows x64, Linux x86-64 and 32-bit Windows (natural alignment over the
+documented member types; the 32-bit structures hold 4-byte pointers); each
+type was written through the documented interface with parts of 3, 5 and 7
+bytes (3 and 5 for two parts) of distinct byte patterns and the files
+inspected: the parts follow the fixed part directly, the fixed part has the
+size above, its pointer slots are zero, the object size is the fixed part
+plus the parts (the library rewrote a larger size given by the caller for
+6 to 9, 65, 72, 92, 93, 96 and 97, and checked it for 128), and type 128's
+header held version 3 with 12 at +20. Real logs held system variables with
+(type, data length) pairs (1, 8), (2, 4), (6, 8) and byte arrays of 7 to
+1000 bytes.
+
+The test structure (type 118): to be filled by T8b.
 
 ### 12.2 Ethernet
 
