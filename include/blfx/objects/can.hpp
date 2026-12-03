@@ -1,7 +1,336 @@
 // Typed structs for the CAN and CAN FD objects of the CAN_and_General document
 // (docs/format-notes.md §12). Each struct is filled in by the change that
 // adds its type; until then the type is read as an opaque object.
+//
+// The fixed-size CAN objects (types 1 to 5, 31, 44, 73, 74, 86 and 129): each
+// struct holds the object's header and its members in the measured order and
+// width (docs/format-notes.md §11, §12.1), named after the document's
+// members. A member is present only when the object holds all its bytes; an
+// object shorter than its structure has the later members absent and is
+// flagged fixed_part_short in `anomalies`. `trailing` holds the bytes from
+// the end of the last present member (the header's end when none is
+// present) to the object's end: the structure's tail padding, a partial last
+// member of a short object, and anything past the structure
+// (docs/format-notes.md §11).
+//
+// Encoding writes the type's header, the present members, zero in the
+// alignment gaps before the last present member (and in an absent member
+// that comes before a present one), then `trailing` right after the last
+// present member. The object is that long, except that a struct with every
+// member present and no fixed_part_short is widened with zeros to the whole
+// structure. So a decode then encode gives the input back byte for byte,
+// short and long objects included, except for non-zero bytes in an
+// alignment gap between two present members (type 129's byte 35), which
+// come back as zero. A struct built in code with its last members left
+// absent encodes only up to its last present member. The header's
+// signature, sizes, version and type are the type's own, never the decoded
+// ones. `out` may overlap the bytes `trailing` points into.
+//
+// `trailing` always starts at the end of the last present member, also in a
+// struct built or changed in code, so two cases do not read back as written
+// (the object stays well-formed in both):
+// - Last members absent and `trailing` long enough to cover one of them
+//   whole: the trailing bytes are written where those members belong, and a
+//   reader reads them back as members (a 40-byte type 86 given 16 trailing
+//   bytes encodes as 56 bytes and reads back with every member present and
+//   no trailing bytes). A decoded short object never does this: its
+//   trailing bytes end before its first absent member does.
+// - Every member present, no fixed_part_short, and `trailing` shorter than
+//   the structure's tail padding: the trailing bytes are written at the last
+//   member's end, not at the structure's end, then the object is widened
+//   with zeros, and the reader takes the whole tail as trailing (a type 2,
+//   whose members end at 36, given 2 trailing bytes encodes as 40 bytes and
+//   reads back with 4 trailing bytes, the last two zero).
+//
+// `trailing` points into the bytes the struct was decoded from and is valid
+// exactly as long as those are (blfx/object.hpp). Every other member is a
+// copy held by the struct, and valid_data() points into the struct's own
+// `data` array: it is valid only as long as the struct is.
 #ifndef BLFX_OBJECTS_CAN_HPP
 #define BLFX_OBJECTS_CAN_HPP
+
+#include <blfx/error.hpp>
+#include <blfx/export.hpp>
+#include <blfx/object.hpp>
+#include <blfx/object_header.hpp>
+#include <blfx/object_type.hpp>
+#include <blfx/options.hpp>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <span>
+
+namespace blfx {
+
+// The flags byte of the CAN message objects (types 1 and 86;
+// CAN_and_General §3.1.1): bit 7 remote frame (RTR), bit 6 wake-up (WU),
+// bit 5 single-wire operation (NERR), bits 0 to 3 the direction (0 received,
+// 1 sent). The document's extraction lines for WU and NERR mask 0x80, which
+// contradicts its own bit table and its composing line; blfx follows the
+// table (docs/format-notes.md §12.1).
+constexpr bool can_flag_rtr(std::uint8_t flags) noexcept { return (flags & 0x80u) != 0; }
+constexpr bool can_flag_wu(std::uint8_t flags) noexcept { return (flags & 0x40u) != 0; }
+constexpr bool can_flag_nerr(std::uint8_t flags) noexcept { return (flags & 0x20u) != 0; }
+constexpr std::uint8_t can_flag_dir(std::uint8_t flags) noexcept { return static_cast<std::uint8_t>(flags & 0x0Fu); }
+// The flags byte from its parts; bits of `dir` above bit 3 are dropped.
+constexpr std::uint8_t can_flags(std::uint8_t dir, bool rtr, bool wu = false, bool nerr = false) noexcept {
+  return static_cast<std::uint8_t>((rtr ? 0x80u : 0u) | (wu ? 0x40u : 0u) | (nerr ? 0x20u : 0u) | (dir & 0x0Fu));
+}
+
+// The extended bit timings of a CAN FD channel (CAN_and_General §3.4, the
+// text after the member table): arbitration phase, then data phase.
+struct can_fd_ext_frame_data {
+  std::uint32_t btr_ext_arb = 0;   // +0
+  std::uint32_t btr_ext_data = 0;  // +4
+
+  friend constexpr bool operator==(const can_fd_ext_frame_data&, const can_fd_ext_frame_data&) = default;
+};
+
+namespace detail {
+// The first min(dlc, 8) bytes of a CAN message's 8 data bytes: the DLC is a
+// file value and may say more than the 8 bytes the object holds.
+inline std::span<const std::byte> can_valid_data(const std::optional<std::array<std::byte, 8>>& data,
+                                                 const std::optional<std::uint8_t>& dlc) noexcept {
+  if (!data || !dlc) {
+    return {};
+  }
+  const std::size_t n = *dlc < 8 ? *dlc : 8;
+  return std::span<const std::byte>(*data).first(n);
+}
+}  // namespace detail
+
+// Type 1 (CAN_and_General §3.2.1); layout: format-notes §12.1.
+struct can_message {
+  static constexpr object_type type = object_type::can_message;
+  static constexpr std::uint32_t disk_fixed_size = 48;
+
+  object_header header;
+  std::optional<std::uint16_t> channel;          // +32
+  std::optional<std::uint8_t> flags;             // +34, see can_flag_rtr()
+  std::optional<std::uint8_t> dlc;               // +35, as stored (may exceed 8)
+  std::optional<std::uint32_t> id;               // +36
+  std::optional<std::array<std::byte, 8>> data;  // +40, always 8 bytes
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  // The data bytes the DLC names, at most 8. The span points into this
+  // struct's `data` array, not into the object's bytes: it dangles once the
+  // struct is gone, so it is not offered on a temporary, and a blfx::visit()
+  // visitor must not return it (blfx/visit.hpp).
+  std::span<const std::byte> valid_data() const& noexcept { return detail::can_valid_data(data, dlc); }
+  std::span<const std::byte> valid_data() const&& = delete;
+
+  BLFX_API static result<can_message> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+};
+
+// Type 2 (CAN_and_General §3.5); layout: format-notes §12.1.
+struct can_error_frame {
+  static constexpr object_type type = object_type::can_error_frame;
+  static constexpr std::uint32_t disk_fixed_size = 40;
+
+  object_header header;
+  std::optional<std::uint16_t> channel;  // +32
+  std::optional<std::uint16_t> length;   // +34
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  BLFX_API static result<can_error_frame> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+};
+
+// Type 3 (CAN_and_General §3.8); layout: format-notes §12.1.
+struct can_overload_frame {
+  static constexpr object_type type = object_type::can_overload_frame;
+  static constexpr std::uint32_t disk_fixed_size = 40;
+
+  object_header header;
+  std::optional<std::uint16_t> channel;  // +32
+  std::optional<std::uint16_t> dummy;    // +34
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  BLFX_API static result<can_overload_frame> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+};
+
+// Type 4 (CAN_and_General §3.9); layout: format-notes §12.1.
+struct can_driver_statistic {
+  static constexpr object_type type = object_type::can_driver_statistic;
+  static constexpr std::uint32_t disk_fixed_size = 64;
+
+  object_header header;
+  std::optional<std::uint16_t> channel;                 // +32
+  std::optional<std::uint16_t> bus_load;                // +34
+  std::optional<std::uint32_t> standard_data_frames;    // +36
+  std::optional<std::uint32_t> extended_data_frames;    // +40
+  std::optional<std::uint32_t> standard_remote_frames;  // +44
+  std::optional<std::uint32_t> extended_remote_frames;  // +48
+  std::optional<std::uint32_t> error_frames;            // +52
+  std::optional<std::uint32_t> overload_frames;         // +56
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  BLFX_API static result<can_driver_statistic> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+};
+
+// Type 5 (CAN_and_General §3.20); layout: format-notes §12.1 (the trigger
+// times are 8 bytes wide, not the 4 the document prints).
+struct app_trigger {
+  static constexpr object_type type = object_type::app_trigger;
+  static constexpr std::uint32_t disk_fixed_size = 56;
+
+  object_header header;
+  std::optional<std::uint64_t> pre_trigger_time;   // +32
+  std::optional<std::uint64_t> post_trigger_time;  // +40
+  std::optional<std::uint16_t> channel;            // +48
+  std::optional<std::uint16_t> flags;              // +50: 0 single, 1 start, 2 stop logging
+  std::optional<std::uint32_t> app_secific2;       // +52, spelled as the document spells it
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  BLFX_API static result<app_trigger> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+};
+
+// Type 31 (CAN_and_General §3.10); layout: format-notes §12.1.
+struct can_driver_error {
+  static constexpr object_type type = object_type::can_driver_error;
+  static constexpr std::uint32_t disk_fixed_size = 40;
+
+  object_header header;
+  std::optional<std::uint16_t> channel;     // +32
+  std::optional<std::uint8_t> tx_errors;    // +34
+  std::optional<std::uint8_t> rx_errors;    // +35
+  std::optional<std::uint32_t> error_code;  // +36 (CAN_and_General §3.1.2)
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  BLFX_API static result<can_driver_error> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+};
+
+// Type 44 (CAN_and_General §3.12); layout: format-notes §12.1.
+struct can_driver_hw_sync {
+  static constexpr object_type type = object_type::can_driver_hw_sync;
+  static constexpr std::uint32_t disk_fixed_size = 40;
+
+  object_header header;
+  std::optional<std::uint16_t> channel;  // +32
+  std::optional<std::uint8_t> flags;     // +34: 1 sent, 2 received, 4 received from this hardware
+  std::optional<std::uint8_t> dummy;     // +35
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  BLFX_API static result<can_driver_hw_sync> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+};
+
+// Type 73 (CAN_and_General §3.6); layout: format-notes §12.1.
+struct can_error_frame_ext {
+  static constexpr object_type type = object_type::can_error_frame_ext;
+  static constexpr std::uint32_t disk_fixed_size = 64;
+
+  object_header header;
+  std::optional<std::uint16_t> channel;             // +32
+  std::optional<std::uint16_t> length;              // +34
+  std::optional<std::uint32_t> flags;               // +36
+  std::optional<std::uint8_t> ecc;                  // +40
+  std::optional<std::uint8_t> position;             // +41
+  std::optional<std::uint8_t> dlc;                  // +42
+  std::optional<std::uint8_t> reserved1;            // +43
+  std::optional<std::uint32_t> frame_length_in_ns;  // +44
+  std::optional<std::uint32_t> id;                  // +48
+  std::optional<std::uint16_t> flags_ext;           // +52
+  std::optional<std::uint16_t> reserved2;           // +54
+  std::optional<std::array<std::byte, 8>> data;     // +56
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  BLFX_API static result<can_error_frame_ext> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+};
+
+// Type 74 (CAN_and_General §3.11); layout: format-notes §12.1.
+struct can_driver_error_ext {
+  static constexpr object_type type = object_type::can_driver_error_ext;
+  static constexpr std::uint32_t disk_fixed_size = 64;
+
+  object_header header;
+  std::optional<std::uint16_t> channel;                   // +32
+  std::optional<std::uint8_t> tx_errors;                  // +34
+  std::optional<std::uint8_t> rx_errors;                  // +35
+  std::optional<std::uint32_t> error_code;                // +36
+  std::optional<std::uint32_t> flags;                     // +40
+  std::optional<std::uint8_t> state;                      // +44
+  std::optional<std::uint8_t> reserved1;                  // +45
+  std::optional<std::uint16_t> reserved2;                 // +46
+  std::optional<std::array<std::uint32_t, 4>> reserved3;  // +48, present when all 16 bytes are
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  BLFX_API static result<can_driver_error_ext> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+};
+
+// Type 86 (CAN_and_General §3.3); layout: format-notes §12.1.
+struct can_message2 {
+  static constexpr object_type type = object_type::can_message2;
+  static constexpr std::uint32_t disk_fixed_size = 56;
+
+  object_header header;
+  std::optional<std::uint16_t> channel;          // +32
+  std::optional<std::uint8_t> flags;             // +34, see can_flag_rtr()
+  std::optional<std::uint8_t> dlc;               // +35, as stored (may exceed 8)
+  std::optional<std::uint32_t> id;               // +36
+  std::optional<std::array<std::byte, 8>> data;  // +40, always 8 bytes
+  std::optional<std::uint32_t> frame_length;     // +48, ns
+  std::optional<std::uint8_t> bit_count;         // +52
+  std::optional<std::uint8_t> reserved1;         // +53
+  std::optional<std::uint16_t> reserved2;        // +54
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  // The data bytes the DLC names, at most 8 (see can_message::valid_data()).
+  std::span<const std::byte> valid_data() const& noexcept { return detail::can_valid_data(data, dlc); }
+  std::span<const std::byte> valid_data() const&& = delete;
+
+  BLFX_API static result<can_message2> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+};
+
+// Type 129 (CAN_and_General §3.13); layout: format-notes §12.1.
+struct can_settings_changed {
+  static constexpr object_type type = object_type::can_settings_changed;
+  static constexpr std::uint32_t disk_fixed_size = 48;
+  // The change type the document lists as -1, "invalid", in its 8-bit member.
+  static constexpr std::uint8_t change_type_invalid = 0xFF;
+
+  object_header header;
+  std::optional<std::uint16_t> channel;              // +32
+  std::optional<std::uint8_t> change_type;           // +34: 0 reset, 1 bit timing changed, 0xFF invalid
+  std::optional<can_fd_ext_frame_data> bit_timings;  // +36, present when all 8 bytes are
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  BLFX_API static result<can_settings_changed> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+};
+
+}  // namespace blfx
 
 #endif

@@ -1,8 +1,11 @@
 // Typed access to objects: blfx::decode<T>() and blfx::visit().
 //
 // decode<T>(view) decodes an object into the typed struct T of its type
-// (blfx/objects/*.hpp). The struct's spans point into the view's bytes, so
-// they are valid exactly as long as the view is (blfx/object.hpp). It
+// (blfx/objects/*.hpp). Its span members (`trailing`, and a variable-length
+// type's parts) point into the view's bytes and are valid exactly as long as
+// they are (blfx/object.hpp); its other members are copies, and a span a
+// member function returns over them (valid_data()) lives only as long as the
+// struct. It
 // fails with errc::invalid_argument for an object of another type, with
 // errc::corrupt_object for an object shorter than its type's header (it has
 // no typed form) or whose variable parts' lengths run past its size; the
@@ -21,10 +24,14 @@
 // Every overload of f must return the same type, ignoring references and
 // cv-qualifiers, and visit returns that type BY VALUE: the typed struct f
 // is given is visit's own temporary, so a reference f returns into it is
-// copied (or moved) out before the struct is destroyed. A pointer to the
-// struct or to one of its members must not be returned: it would dangle.
-// The struct's spans point into the view's bytes, not into the struct, and
-// stay valid as long as the view does.
+// copied (or moved) out before the struct is destroyed. Nothing that points
+// into the struct may be returned, since it would dangle: a pointer or
+// reference wrapper to the struct or one of its members, or a span over a
+// member, valid_data() of the CAN messages included (it points into the
+// struct's own `data` array). Only a struct's span members (`trailing`,
+// variable parts) point into the view's bytes; they may be returned and stay
+// valid as long as those bytes do. visit() cannot tell the two kinds of span apart, so it does not
+// check the visitor's return type.
 #ifndef BLFX_VISIT_HPP
 #define BLFX_VISIT_HPP
 
@@ -107,7 +114,9 @@ R visit_list(type_list<T, Rest...>, const object_view& view, F&& f) {
 }
 
 // The typed structs visit() dispatches to.
-using typed_structs = type_list<>;
+using typed_structs =
+    type_list<can_message, can_error_frame, can_overload_frame, can_driver_statistic, app_trigger, can_driver_error,
+              can_driver_hw_sync, can_error_frame_ext, can_driver_error_ext, can_message2, can_settings_changed>;
 
 // visit() over the typed structs Ts only.
 template <class... Ts, class F>
