@@ -1032,8 +1032,11 @@ structure size:
   bytes, the last two zero.
 - An alignment gap between two present members (type 129's byte 35, §12.1)
   is not a member and not trailing: it is written as zero, and a non-zero
-  byte there does not survive a decode then encode. (A byte-for-byte copy of
-  any object is the untyped write, which keeps every byte.)
+  byte there does not survive a decode then encode. The same holds for an
+  alignment gap inside a present member that is itself a structure (the
+  AFDX line status of type 106, §12.1): that member is decoded as its
+  members, and its gap is written as zero. (A byte-for-byte copy of any
+  object is the untyped write, which keeps every byte.)
 
 **What a typed encode writes.** The encoder writes each length member from
 the size of its part, never from the struct's own length member, and
@@ -1118,7 +1121,78 @@ helper bit 7, the direction helper bits 0 to 3; the composing helper gives
 0xE1 for direction 1 with all three bits set and 0xEF with every argument
 0xFF).
 
-General objects of this document: to be filled by T7b-T8b.
+**Fixed-size general, AFDX and A429 objects** (types 46, 94, 98, 106, 107,
+109 to 113, 125 to 127). As for the CAN objects, each is on disk its 64-bit C
+structure (§11), the same on 32-bit Windows (no pointers). Members, in
+order, with offset and width in bytes after the 32-byte version-1 header:
+
+| Type | Object (CAN_and_General §) | Members | Size | Bytes that are not members |
+|---|---|---|---|---|
+| 46 | GPS event (§3.16) | flags 32/4, channel 36/2, reserved 38/2, then five 8-byte doubles at 40, 48, 56, 64, 72 (latitude, longitude, altitude, speed, course) | 80 | none |
+| 94 | WLAN statistic (§3.18) | channel 32/2, flags 34/2, then six 4-byte counters at 36 to 56 | 64 | 60..63 tail padding |
+| 98 | AFDX statistic (§3.25) | channel 32/2, flags 34/2, then thirteen 4-byte values at 36 to 84 (six counters, three redundancy and integrity counters, average period, average jitter, virtual link ID, duration) | 88 | none |
+| 106 | AFDX status (§3.28) | channel 32/2, line A status 36/16, line B status 52/16 | 72 | 34..35 alignment gap, inside each line status its bytes 10..11 (46..47, 62..63), 68..71 tail padding |
+| 107 | AFDX bus statistic (§3.26) | channel 32/2, flags 34/2, then twelve 4-byte values at 36 to 80 (duration and counters), line 84/1, link status 85/1, link speed 86/2, link losses 88/2 | 96 | 90..95 tail padding |
+| 109 | AFDX error event (§3.29) | channel 32/2, error level 34/2, source identifier 36/4, error text 40/512, error attributes 552/512 | 1064 | none |
+| 110 | A429 error event (§3.31) | channel 32/2, error type 34/2, source identifier 36/4, error reason 40/4, error text 44/512, error attributes 556/512 | 1072 | 1068..1071 tail padding |
+| 111 | A429 status (§3.32) | channel 32/2, direction 34/1, parity 36/2, minimum gap 40/4, bitrate 44/4, minimum bitrate 48/4, maximum bitrate 52/4 | 56 | 35 and 38..39 alignment gaps |
+| 112 | A429 bus statistic (§3.33) | channel 32/2, direction 34/1, bus load 36/4, valid words 40/4, invalid words 44/4, bitrate 48/4, ten 2-byte error counters at 52 to 70, label counts 72/512 (256 2-byte counters, index = label) | 584 | 35 alignment gap |
+| 113 | A429 message (§3.30) | A429 data 32/4, channel 36/2, direction 38/1, **unlisted byte 39/1**, bitrate 40/4, error reason 44/4 (**signed**), error position 48/2, frame gap **56/8**, frame length 64/4, message control 68/2, cycle time 72/4, error 76/4, length of the last bit 80/4 | **88** | 50..55 and 70..71 alignment gaps, 84..87 tail padding |
+| 125 | data lost, begin (§3.35) | queue identifier 32/4 | 40 | 36..39 tail padding |
+| 126 | data lost, end (§3.36) | queue identifier 32/4, first lost object's time stamp **40/8**, number of lost events 48/4 | **56** | 36..39 alignment gap, 52..55 tail padding |
+| 127 | water mark event (§3.37) | queue state 32/4 | 40 | 36..39 tail padding |
+
+The AFDX line status (§3.27), held twice by type 106, is a 16-byte structure
+of its own: flags 0/2, then link status, Ethernet PHY, duplex, MDI,
+connector, clock mode, pairs and a reserved byte at 2 to 9 (one byte each),
+an alignment gap at 10..11, and the bitrate at 12/4.
+
+Every offset is the natural alignment of the documented member types except
+where the measured structures differ from the documents' tables:
+
+- Type 113: the document lists no member between the direction (38) and the
+  bitrate, prints the error reason as unsigned and the frame gap as a 4-byte
+  member (a natural reading gives an 80-byte object with the frame gap at
+  52). Measured, the structure holds an unlisted byte at 39 (a real member,
+  not padding; blfx names it reserved_39 and keeps it), the error reason is
+  a signed 4-byte value, the frame gap an 8-byte value at 56, and the
+  object is 88 bytes.
+- Type 126: the document prints the first lost object's time stamp as a
+  4-byte member (a 48-byte object); it is 8 bytes wide, at 40, and the
+  object is 56 bytes, which real logs confirm.
+
+Further facts blfx relies on:
+
+- Type 46's latitude and longitude ranges are printed the other way round
+  from the usual convention (latitude -180 to 180, longitude -90 to 90).
+  blfx stores both values as found and checks no range; a double's bit
+  pattern (a NaN's included) is kept through a decode then encode.
+- The char[512] text members of types 109 and 110 are kept as their 512 raw
+  bytes. Their text is the bytes up to the first NUL, never past the
+  member's 512 bytes; files store no terminator beyond the member, so a
+  member holding no NUL is all text. The documents name no character
+  encoding.
+- Type 98's three redundancy and integrity counters (at 60, 64, 68) carry
+  the names the document prints; the reference library's interface spells
+  two of them differently (§17).
+- Type numbers: all thirteen are class C (§10); 125, 126 and 127 are also
+  class L.
+- As for the CAN objects, the reference library does not check these
+  objects' sizes on read: shorter objects decode with the later members
+  absent, and every byte after the last present member is kept as trailing
+  (§11). The alignment gaps above are written as zero once the members
+  around them are present (§11); for type 106 that includes each line
+  status's bytes 10..11 whenever that line status is present.
+
+Established by: the C structures' sizes, member offsets and alignment were
+measured on Windows x64, Linux x86-64 and 32-bit Windows (identical for
+these types, natural alignment over the measured member types, the unlisted
+byte of type 113 included); objects of each type written through the
+documented interface came back with those sizes; real logs held types 125,
+126 and 127 at 40, 56 and 40 bytes in every occurrence (§11).
+
+Variable-length general objects and the test structure: to be filled by
+T8a, T8b.
 
 ### 12.2 Ethernet
 

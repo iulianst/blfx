@@ -4,13 +4,15 @@
 // byte. A row breaking that is a bug in blfx's own tables, not a property
 // of the file, so the framework aborts rather than report corrupt_object;
 // it checks the rows before it looks at the object, so even an object
-// shorter than its fixed part aborts. Built on Linux (gtest death tests)
-// against a static blfx.
+// shorter than its fixed part aborts. Likewise a typed struct whose type has
+// no row in the type table. Built on Linux (gtest death tests) against a
+// static blfx.
 #include "blf_builder.hpp"
 
 #include "types/codec_common.hpp"
 
 #include <blfx/object.hpp>
+#include <blfx/object_type.hpp>
 
 #include <gtest/gtest.h>
 
@@ -80,6 +82,13 @@ TEST(CodecInvariantDeathTest, LengthWidthNotTwoOrFour) {
 TEST(CodecInvariantDeathTest, LengthMemberOutsideFixedPart) {
   EXPECT_DEATH(decode_with(past_fixed_part, 64), "internal error");
   EXPECT_DEATH(decode_with(past_fixed_part, 40), "internal error");
+}
+
+// The type-table row of a typed struct's type: a type blfx has no row for
+// (300) is an internal error; a typed type (129) has its row.
+TEST(CodecInvariantDeathTest, TypedTypeWithoutTableRow) {
+  EXPECT_DEATH((void)d::typed_row_of(static_cast<blfx::object_type>(300)), "internal error");
+  EXPECT_EQ(d::typed_row_of(blfx::object_type::can_settings_changed).number, 129u);
 }
 
 // A valid row decodes and encodes without dying.

@@ -4,8 +4,8 @@
 // (blfx/objects/*.hpp). Its span members (`trailing`, and a variable-length
 // type's parts) point into the view's bytes and are valid exactly as long as
 // they are (blfx/object.hpp); its other members are copies, and a span a
-// member function returns over them (valid_data()) lives only as long as the
-// struct. It
+// member function returns over them (valid_data(), error_text_view())
+// lives only as long as the struct. It
 // fails with errc::invalid_argument for an object of another type, with
 // errc::corrupt_object for an object shorter than its type's header (it has
 // no typed form) or whose variable parts' lengths run past its size; the
@@ -27,8 +27,9 @@
 // copied (or moved) out before the struct is destroyed. Nothing that points
 // into the struct may be returned, since it would dangle: a pointer or
 // reference wrapper to the struct or one of its members, or a span over a
-// member, valid_data() of the CAN messages included (it points into the
-// struct's own `data` array). Only a struct's span members (`trailing`,
+// member, valid_data() of the CAN messages and the *_view() texts of the
+// AFDX and A429 error events included (they point into the struct's own
+// arrays). Only a struct's span members (`trailing`,
 // variable parts) point into the view's bytes; they may be returned and stay
 // valid as long as those bytes do. visit() cannot tell the two kinds of span apart, so it does not
 // check the visitor's return type.
@@ -116,7 +117,10 @@ R visit_list(type_list<T, Rest...>, const object_view& view, F&& f) {
 // The typed structs visit() dispatches to.
 using typed_structs =
     type_list<can_message, can_error_frame, can_overload_frame, can_driver_statistic, app_trigger, can_driver_error,
-              can_driver_hw_sync, can_error_frame_ext, can_driver_error_ext, can_message2, can_settings_changed>;
+              can_driver_hw_sync, can_error_frame_ext, can_driver_error_ext, can_message2, can_settings_changed,
+              gps_event, wlan_statistic, afdx_statistic, afdx_status, afdx_bus_statistic, afdx_error_event,
+              a429_error_event, a429_status, a429_bus_statistic, a429_message, data_lost_begin, data_lost_end,
+              water_mark_event>;
 
 // visit() over the typed structs Ts only.
 template <class... Ts, class F>
