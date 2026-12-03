@@ -121,8 +121,10 @@ target_sources(blfx PRIVATE
   src/types/codec_common.cpp
   src/types/codec_general.cpp
   src/types/codec_general_var.cpp
+  src/types/codec_test_structure.cpp
   src/types/timestamp.cpp
-  src/types/type_table.cpp)
+  src/types/type_table.cpp
+  src/types/wide.cpp)
 if(WIN32)
   target_sources(blfx PRIVATE src/io/file_source_win32.cpp)
 else()

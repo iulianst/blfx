@@ -1063,13 +1063,24 @@ one, plus its parts:
   present member's end, as for a fixed-size object; whatever its length
   members hold is not used.
 - Otherwise the parts follow the fixed part, and the trailing bytes are
-  those after the last part.
+  those after the last part. Type 118 is the exception: its lengths count wide
+  characters of a width its size decides, and its texts must end exactly
+  at the object's end (§14).
 - The encoder writes a struct flagged fixed_part_short as it was decoded:
   the header, the present members (length members as the struct holds them)
   and the trailing bytes; a decode then encode of such an object gives it
   back byte for byte, except a gap between two present members (written as
   zero) and type 128's word at +20 (written as 12, as below). Such a struct holding a part is refused (invalid_object): the flag
-  must be cleared to write parts.
+  must be cleared to write parts. So is one whose extent (last present
+  member's end plus trailing bytes) reaches the fixed part's size: a reader
+  would take it as a whole fixed part and read its length members as parts
+  (an event comment, type 92, with both members, a text length of 100 and
+  20 trailing bytes would be a 60-byte object whose text runs past its
+  end). A decoded short object ends below the fixed part (at fixed part - 1
+  at most), so it always re-encodes; one cut at fixed part - 1 and given
+  one more trailing byte is refused. (A fixed-size type has no such
+  refusal: every object from 32 bytes decodes, so a short struct written
+  past its structure reads back well-formed, as above.)
 - Any other struct is written as its whole fixed part, gaps, pointer slots
   and absent members zero, each length member from its part's size (an
   absent part is written as empty), the parts back to back, then the
@@ -1298,7 +1309,44 @@ header held version 3 with 12 at +20. Real logs held system variables with
 (type, data length) pairs (1, 8), (2, 4), (6, 8) and byte arrays of 7 to
 1000 bytes.
 
-The test structure (type 118): to be filled by T8b.
+**The test structure** (type 118, CAN_and_General §3.34). Its fixed part is
+the 32-bit C structure up to its first pointer, 60 bytes, followed by three
+wide-character texts (§14) back to back: the executing object's name, the
+element's name and the text, without terminators.
+
+| Member | Offset/width | Note |
+|---|---|---|
+| executing object identity | 32/4 | |
+| type (of the structure element) | 36/2 | 38..39 alignment gap |
+| unique number | 40/4 | |
+| action | 44/2 | |
+| result (verdict) | 46/2 | |
+| executing object name length | 48/4 | characters |
+| name length | 52/4 | characters |
+| text length | 56/4 | characters |
+
+The C structure is 88 bytes on 64-bit targets (its three pointers 8 bytes at
+64, 72 and 80) and 72 bytes on 32-bit Windows (4-byte pointers at 60, 64
+and 68). blfx names the type member `element_type` and the result member
+`verdict` (a member named after the document's "result" would hide blfx's
+result type inside the struct).
+
+- The lengths count characters (code units of the writing library's wide
+  characters), not bytes; the document's size note multiplies each by the
+  size of the wide character. The object size is the fixed part plus the
+  characters times their width, with nothing after the last text: 90 bytes
+  for 15 characters from the Windows library, 120 from the Linux one (§14).
+- The alignment gap 38..39 is written as zero (§11).
+- The type number is class W and R (§10).
+
+Established by: the C structure's size and member offsets were measured on
+Windows x64, Linux x86-64 and 32-bit Windows; an object with texts of 3, 5
+and 7 characters of distinct patterns was written through the documented
+interface on Windows and on Linux: the texts followed the 60-byte fixed part
+directly, in the document's order, and the object was 90 bytes on Windows
+(60 + 15 x 2) and 120 bytes on Linux (60 + 15 x 4); the library replaced a
+larger size given by the caller with that size, and reading the object
+back returned the texts through the library's own memory.
 
 ### 12.2 Ethernet
 
@@ -1331,7 +1379,81 @@ forms.
 
 ## 14. Wide characters
 
-To be filled by T8b: widths, length units, attribute text detection.
+Wide text appears in two places: the three texts of type 118 (§12.1) and
+the text of the comment attributes the reference library stores in the
+closing tail (§15). Neither carries a width field.
+
+**Width.** The reference library writes its platform's wide characters: 2
+bytes (UTF-16, little-endian) from the Windows library, 4 bytes (UTF-32,
+little-endian) from the Linux one. The same object written on the two
+platforms therefore differs: a type-118 object with 15 characters is 90
+bytes (60 + 15 x 2) from Windows and 120 bytes (60 + 15 x 4) from Linux.
+
+**Type 118 on read.** The width is read from the size: the object must be
+exactly 60 bytes plus 2 or 4 times the sum of its three lengths. blfx
+computes each product and the sum in 64 bits (the lengths are 32-bit file
+fields, so a 32-bit product or sum could wrap to exactly the room the
+object has), tries 2 first, then 4; a sum of 0 is width 2. For a sum above
+0 at most one width fits. A size that fits neither is a damaged object
+(corrupt_object: the typed decode fails, the object itself stays readable
+and is written back as it is). The size check comes after the fixed-part
+check: an object shorter than 60 bytes has no texts and is flagged
+fixed_part_short, its lengths unused (the room, osz - 60, is never
+formed). Since the size decides the width, no trailing bytes can follow
+the texts.
+
+**Lengths.** Each type-118 length counts code units of the width it
+describes. A character above U+FFFF is two UTF-16 units and one UTF-32
+unit, so converting a text changes its length: U+1F600 has length 2 at
+width 2 and length 1 at width 4.
+
+**Converting.** blfx has one converter, used by the text helpers and by the
+writer. It reads units left to right. In UTF-16 a high surrogate
+(D800..DBFF) immediately followed, in the same text, by a low surrogate
+(DC00..DFFF) is one character, 0x10000 + ((high - 0xD800) << 10) + (low -
+0xDC00); any other surrogate is invalid, and the scan goes on at the next
+unit (D800 D800 DC00 is one invalid unit, then U+10000). In UTF-32 a
+surrogate value or a value above 0x10FFFF is invalid. A pair split across
+two texts is two invalid units. The helpers (to UTF-16, UTF-32 and UTF-8)
+replace each invalid unit with one U+FFFD.
+
+**Type 118 on write.** blfx writes 2-byte units by default and 4-byte units
+when the writer is set to (for files meant for the Linux library). A text
+already at the width written is copied unit for unit, invalid units
+included, so a text read from a file is written back byte for byte. A text
+of the other width is converted, and one holding an invalid unit is
+refused (invalid_object, nothing written): a conversion never invents a
+U+FFFD. Each length member is written from the units actually written,
+after conversion, so the size check above holds by construction. A struct
+that holds trailing bytes after its texts is refused for the same reason
+(a reader would count them into the texts' size). A struct flagged
+fixed_part_short is written without texts and must end below the 60-byte
+fixed part (§11): with every member present it already ends at 60 and is
+refused (lengths 7, 0 and 0 with 10 trailing bytes would be a 70-byte
+object whose first text runs past its end); members to 56 (the text
+length absent) with 3 trailing bytes are written as a 59-byte short
+object, with 4 refused.
+
+**Comment attributes.** The attribute text is `name NUL value NUL` in the
+library's wide characters, its length a byte count (§15). Its width is
+decided from its content: 4 when the byte count is a whole, non-zero number
+of 4-byte units, every unit at most 0x10FFFF and not a surrogate value, of
+which exactly two are zero and the last unit is one of them; otherwise 2
+under the same terminator test with 2-byte units; otherwise the attribute
+is malformed and its raw bytes are kept. Text in 2-byte units never passes
+the 4-byte test: two non-zero 2-byte characters read as one 4-byte unit
+give a value above 0x10FFFF, and two zero 4-byte units would take four zero
+2-byte units, more than its two terminators.
+
+Established by: type-118 objects and comment attributes were written
+through the documented interface on Windows x64 and Linux x86-64 with the
+same texts, and the files compared: the units were 2 bytes on Windows and 4
+on Linux (a type-118 object with 15 characters 90 and 120 bytes), and an
+attribute's length counted the bytes of name, NUL, value and NUL (24 bytes
+for a 2-character name and a 2-character value on Linux). That a type-118
+length counts characters is the document's (CAN_and_General §3.34). The conversion rule
+and the writer's refusal are blfx's own; the reference library's handling
+of invalid units was not used.
 
 ## 15. Tail container, seek index and comment attributes
 

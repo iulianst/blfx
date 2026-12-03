@@ -2,8 +2,9 @@
 // the tests): byte images built by hand from a case's member table and part
 // sizes, the encode and decode of those images, truncation at every member
 // boundary, byte identity of a decode then encode at every object size
-// around the fixed part (docs/format-notes.md §11), visit() dispatch, the
-// header_mismatch flag and a round trip through the writer and the reader.
+// around the fixed part (docs/format-notes.md §11), the refusal of a short
+// struct reaching the fixed part, visit() dispatch, the header_mismatch
+// flag and a round trip through the writer and the reader.
 //
 // A case C names its struct (`type`), its type `number`, where its fixed
 // part ends (`start`), its members' offsets and widths in order
@@ -12,7 +13,10 @@
 // holding each member's pattern and the given parts (`value(parts)`), its
 // members as a tuple (`tie()`) and its parts as a tuple (`parts()`). A case
 // may give the word at +20 of its header (`word20`, the static size of a
-// version-3 header) and its header version (`header_version`).
+// version-3 header) and its header version (`header_version`). A wide-text
+// case gives `unit` (bytes per code unit: its length members count units,
+// its default parts are 3, 5 and 7 units) and `exact_fit` (its parts end
+// exactly at the object's end, never followed by trailing bytes).
 //
 // In every image member k (1 = the first member after the header) holds the
 // bytes pattern_byte(k, i) of fixed_object_checks.hpp, except a length
@@ -22,6 +26,8 @@
 #define BLFX_TESTS_UNIT_VARIABLE_OBJECT_CHECKS_HPP
 
 #include "fixed_object_checks.hpp"
+
+#include <blfx/wide_text.hpp>
 
 #include <gtest/gtest.h>
 
@@ -102,6 +108,44 @@ constexpr std::uint16_t word20_of() {
   }
 }
 
+// Bytes per length unit: 1, or a wide-text case's `unit` (its length
+// members count code units of that many bytes).
+template <class C>
+constexpr std::size_t unit_of() {
+  if constexpr (requires { C::unit; }) {
+    return C::unit;
+  } else {
+    return 1;
+  }
+}
+
+// A case whose parts must end exactly at the object's end (wide text: the
+// width is read from the size), so a decoded object never has trailing
+// bytes after its parts.
+template <class C>
+constexpr bool exact_fit_of() {
+  if constexpr (requires { C::exact_fit; }) {
+    return C::exact_fit;
+  } else {
+    return false;
+  }
+}
+
+// The default parts: 3, 5 and 7 units (bytes, or code units of the case's
+// unit), as many as the type has parts, each with its pattern.
+template <class C>
+part_bytes default_parts() {
+  auto sizes = default_sizes(C::part_count);
+  for (auto& s : sizes) {
+    s *= unit_of<C>();
+  }
+  return make_parts(sizes);
+}
+
+// A part's bytes: a byte part's span, a wide part's units.
+inline std::vector<std::byte> part_bytes_of(std::span<const std::byte> p) { return bytes_of(p); }
+inline std::vector<std::byte> part_bytes_of(const blfx::wide_text& p) { return bytes_of(p.bytes()); }
+
 template <class C>
 blfx::object_header header_value() {
   blfx::object_header h;
@@ -113,7 +157,7 @@ blfx::object_header header_value() {
 }
 
 // The object: header, member patterns, length members holding the parts'
-// lengths, zero gaps, the parts back to back from `start`, then `trailing`.
+// lengths (in the case's units), zero gaps, the parts back to back from `start`, then `trailing`.
 template <class C>
 std::vector<std::byte> var_image(const part_bytes& parts, const std::vector<std::byte>& trailing = {},
                                  std::uint32_t number = C::number) {
@@ -136,7 +180,7 @@ std::vector<std::byte> var_image(const part_bytes& parts, const std::vector<std:
   for (std::size_t k = 1; k <= ms.size(); ++k) {
     const var_member& m = ms[k - 1];
     if (m.part >= 0) {
-      put(v, m.offset, parts.at(static_cast<std::size_t>(m.part)).size(), m.width);
+      put(v, m.offset, parts.at(static_cast<std::size_t>(m.part)).size() / unit_of<C>(), m.width);
     } else {
       for (std::size_t i = 0; i < m.width; ++i) {
         v.at(m.offset + i) = pattern_byte(k, i);
@@ -157,7 +201,7 @@ std::vector<std::byte> var_image(const part_bytes& parts, const std::vector<std:
 
 template <class C>
 std::vector<std::byte> default_image() {
-  return var_image<C>(make_parts(default_sizes(C::part_count)));
+  return var_image<C>(default_parts<C>());
 }
 
 // `v` cut to `n` bytes, its size field saying n.
@@ -182,7 +226,7 @@ std::vector<std::optional<std::vector<std::byte>>> parts_of(const S& s) {
   return std::apply(
       [](const auto&... p) {
         return std::vector<std::optional<std::vector<std::byte>>>{
-            (p ? std::optional<std::vector<std::byte>>{bytes_of(*p)} : std::nullopt)...};
+            (p ? std::optional<std::vector<std::byte>>{part_bytes_of(*p)} : std::nullopt)...};
       },
       C::parts(s));
 }
@@ -206,7 +250,7 @@ std::vector<std::optional<std::vector<std::byte>>> no_parts() {
 template <class C>
 void check_encode() {
   EXPECT_EQ(C::type::disk_fixed_size, C::start);
-  const auto parts = make_parts(default_sizes(C::part_count));
+  const auto parts = default_parts<C>();
   EXPECT_EQ(encode(C::value(parts)), var_image<C>(parts));
 }
 
@@ -214,7 +258,7 @@ void check_encode() {
 // trailing bytes, no anomaly, and re-encodes to itself.
 template <class C>
 void check_decode() {
-  const auto parts = make_parts(default_sizes(C::part_count));
+  const auto parts = default_parts<C>();
   const auto bytes = var_image<C>(parts);
   const auto s = decode_ok<typename C::type>(bytes);
   EXPECT_EQ(s.header.object_size, bytes.size());
@@ -281,8 +325,10 @@ void check_truncation() {
 // fixed part's end the length members hold whatever the fill gives (they
 // are not used): the decode then encode gives the input back, except that a
 // byte in no member before a present member comes back as zero. From the
-// fixed part's end on, the length members say parts of 1, 2, 3, ... bytes
-// while they fit (the rest of the object is trailing, non-zero): the gap and
+// fixed part's end on, the length members say parts of 1, 2, 3, ... units
+// while they fit (the rest of the object is trailing, non-zero; an
+// exact-fit case's last part takes the rest, and a size no whole number of
+// units fills is corrupt_object): the gap and
 // pointer-slot bytes of the fixed part come back as zero, everything else as
 // it was.
 template <class C>
@@ -301,17 +347,30 @@ void check_every_size() {
     if constexpr (requires { C::word20; }) {
       put(in, 20, C::word20, 2);
     }
+    // Lengths in units; `lengths` in bytes.
+    constexpr std::size_t unit = unit_of<C>();
     std::vector<std::size_t> lengths(C::part_count, 0);
     if (osz >= C::start) {
-      std::size_t room = osz - C::start;
+      if (exact_fit_of<C>() && (osz - C::start) % unit != 0) {
+        // No whole number of units fills the object: no width fits.
+        auto bad = blfx::decode<typename C::type>(view_of(in));
+        ASSERT_FALSE(bad.has_value()) << osz;
+        EXPECT_EQ(bad.error().code, blfx::errc::corrupt_object) << osz;
+        continue;
+      }
+      std::size_t room = (osz - C::start) / unit;
       for (std::size_t j = 0; j < lengths.size(); ++j) {
-        lengths[j] = std::min(room, j + 1);
+        // An exact-fit case's last part takes the rest: no trailing bytes.
+        lengths[j] = exact_fit_of<C>() && j + 1 == lengths.size() ? room : std::min(room, j + 1);
         room -= lengths[j];
       }
       for (const var_member& m : ms) {
         if (m.part >= 0) {
           put(in, m.offset, lengths[static_cast<std::size_t>(m.part)], m.width);
         }
+      }
+      for (auto& l : lengths) {
+        l *= unit;
       }
     }
     auto d = blfx::decode<typename C::type>(view_of(in));
@@ -369,7 +428,7 @@ void check_every_size() {
 // struct's values and parts.
 template <class C>
 void check_roundtrip() {
-  const auto parts = make_parts(default_sizes(C::part_count));
+  const auto parts = default_parts<C>();
   const auto expected_bytes = var_image<C>(parts);
   for (int level : {0, 6}) {
     blfx::writer_options o;
@@ -414,7 +473,7 @@ void check_visit() {
 // (format-notes §9). The encoder writes the type's version back.
 template <class C>
 void check_header_mismatch() {
-  const auto parts = make_parts(default_sizes(C::part_count));
+  const auto parts = default_parts<C>();
   const auto canonical = var_image<C>(parts);
   auto in = canonical;
   put(in, 6, 2, 2);
@@ -434,7 +493,7 @@ void check_header_mismatch() {
 // from its part's size.
 template <class C>
 void check_lengths_from_parts() {
-  const auto parts = make_parts(default_sizes(C::part_count));
+  const auto parts = default_parts<C>();
   auto s = C::value(parts);
   std::apply([](auto&... m) { ((m = static_cast<typename std::remove_cvref_t<decltype(m)>::value_type>(0x1234)), ...); },
              C::lengths(s));
@@ -446,7 +505,7 @@ void check_lengths_from_parts() {
 // refused.
 template <class C>
 void check_absent_parts() {
-  const auto parts = make_parts(default_sizes(C::part_count));
+  const auto parts = default_parts<C>();
   auto s = C::value(parts);
   std::apply([](auto&... p) { (p.reset(), ...); }, C::parts(s));
   EXPECT_EQ(encode(s), var_image<C>(make_parts(std::vector<std::size_t>(C::part_count, 0))));
@@ -457,11 +516,39 @@ void check_absent_parts() {
   EXPECT_EQ(size.error().code, blfx::errc::invalid_object);
 }
 
+// A struct flagged fixed_part_short is written short, so it must end below
+// the fixed part (format-notes §11). The boundary pair: the image cut one
+// byte short of the fixed part decodes short (last present member's end
+// plus trailing bytes = fixed part - 1) and re-encodes to itself; with one
+// more trailing byte it would reach the fixed part (a reader would take its
+// length members as parts), so encoded_size() and encode_to() refuse it
+// with invalid_object and nothing is written.
+template <class C>
+void check_short_reaching_fixed_part() {
+  const auto almost = cut(default_image<C>(), C::start - 1);
+  const auto s = decode_ok<typename C::type>(almost);
+  ASSERT_TRUE(blfx::has(s.anomalies, object_flags::fixed_part_short));
+  EXPECT_EQ(encode(s), almost);
+  auto tail = bytes_of(s.trailing);
+  tail.push_back(std::byte{0x5A});
+  auto over = s;
+  over.trailing = tail;
+  auto size = over.encoded_size(blfx::encode_options{});
+  ASSERT_FALSE(size.has_value());
+  EXPECT_EQ(size.error().code, blfx::errc::invalid_object);
+  std::vector<std::byte> out(C::start + 16, std::byte{0xEE});
+  const auto before = out;
+  auto e = over.encode_to(out, blfx::encode_options{});
+  ASSERT_FALSE(e.has_value());
+  EXPECT_EQ(e.error().code, blfx::errc::invalid_object);
+  EXPECT_EQ(out, before);
+}
+
 // Non-zero gap and pointer-slot bytes decode as usual and re-encode as zero
 // (format-notes §11: the canonical form).
 template <class C>
 void check_nonzero_gaps() {
-  const auto parts = make_parts(default_sizes(C::part_count));
+  const auto parts = default_parts<C>();
   const auto canonical = var_image<C>(parts);
   auto dirty = canonical;
   const auto ms = C::members();
@@ -493,6 +580,7 @@ void check_nonzero_gaps() {
   TEST(Suite, LengthMembersWrittenFromParts) { check_lengths_from_parts<Case>(); } \
   TEST(Suite, AbsentPartsWrittenEmpty) { check_absent_parts<Case>(); }        \
   TEST(Suite, HeaderVersionMismatchFlagged) { check_header_mismatch<Case>(); } \
+  TEST(Suite, ShortStructReachingFixedPartRefused) { check_short_reaching_fixed_part<Case>(); } \
   TEST(RoundTrip, Suite) { check_roundtrip<Case>(); }
 
 // For a type whose fixed part holds gap or pointer-slot bytes.

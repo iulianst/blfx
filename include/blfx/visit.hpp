@@ -29,10 +29,10 @@
 // reference wrapper to the struct or one of its members, or a span over a
 // member, valid_data() of the CAN messages and the *_view() texts of the
 // AFDX and A429 error events included (they point into the struct's own
-// arrays). Only a struct's span members (`trailing`,
-// variable parts) point into the view's bytes; they may be returned and stay
-// valid as long as those bytes do. visit() cannot tell the two kinds of span apart, so it does not
-// check the visitor's return type.
+// arrays). Only a struct's span members (`trailing`, variable parts) and
+// the wide_text of a type-118 text point into the view's bytes; they may be
+// returned and stay valid as long as those bytes do. visit() cannot tell the
+// two kinds of span apart, so it does not check the visitor's return type.
 #ifndef BLFX_VISIT_HPP
 #define BLFX_VISIT_HPP
 
@@ -121,7 +121,7 @@ using typed_structs =
               gps_event, wlan_statistic, afdx_statistic, afdx_status, afdx_bus_statistic, afdx_error_event,
               a429_error_event, a429_status, a429_bus_statistic, a429_message, data_lost_begin, data_lost_end,
               water_mark_event, environment_variable, app_text, system_variable, event_comment, wlan_frame,
-              global_marker, afdx_frame, trigger_condition>;
+              global_marker, afdx_frame, trigger_condition, test_structure>;
 
 // visit() over the typed structs Ts only.
 template <class... Ts, class F>

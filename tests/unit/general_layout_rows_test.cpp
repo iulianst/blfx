@@ -323,4 +323,26 @@ TEST(GeneralVarLayoutRows, MatchMeasuredLayouts) {
                {{"mTriggerBlockName", 36, 4, 48, 44}, {"mTriggerCondition", 40, 4, 56, 48}}, "type 128");
 }
 
+// Type 118: the 32-bit structure up to its first pointer (60 bytes) on disk;
+// its lengths count wide characters, and the part rows' unit is still 1.
+TEST(GeneralVarLayoutRows, TestStructureMatchesMeasuredLayout) {
+  expect_rows(L::test_structure,
+              {{"mHeader", 0, 32, bytes, 0, 0},
+               {"mExecutingObjectIdentity", 32, 4, u32, 32, 32},
+               {"mType", 36, 2, u16, 36, 36},
+               {"mUniqueNo", 40, 4, u32, 40, 40},
+               {"mAction", 44, 2, u16, 44, 44},
+               {"mResult", 46, 2, u16, 46, 46},
+               {"mExecutingObjectNameLength", 48, 4, u32, 48, 48},
+               {"mNameLength", 52, 4, u32, 52, 52},
+               {"mTextLength", 56, 4, u32, 56, 56},
+               {"mExecutingObjectName", 60, 4, pointer, 64, 60},
+               {"mName", 64, 4, pointer, 72, 64},
+               {"mText", 68, 4, pointer, 80, 68}},
+              "type 118");
+  expect_parts(L::test_structure_parts,
+               {{"mExecutingObjectName", 48, 4, 64, 60}, {"mName", 52, 4, 72, 64}, {"mText", 56, 4, 80, 68}},
+               "type 118");
+}
+
 }  // namespace

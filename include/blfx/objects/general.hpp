@@ -1,7 +1,5 @@
 // Typed structs for the general, AFDX, A429 and test objects of the
-// CAN_and_General document (docs/format-notes.md §12). Each struct is filled
-// in by the change that adds its type; until then the type is read as an
-// opaque object.
+// CAN_and_General document (docs/format-notes.md §12).
 //
 // The fixed-size general, AFDX and A429 objects (types 46, 94, 98, 106, 107,
 // 109 to 113 and 125 to 127) follow the rules of the fixed-size CAN objects
@@ -36,6 +34,7 @@
 #include <blfx/object_header.hpp>
 #include <blfx/object_type.hpp>
 #include <blfx/options.hpp>
+#include <blfx/wide_text.hpp>
 
 #include <array>
 #include <cstddef>
@@ -392,7 +391,8 @@ struct water_mark_event {
 // them, without terminators (docs/format-notes.md §11, §12.1). Each struct
 // holds the header, the fixed members (each present only when the object
 // holds all its bytes, length members included), each part as an optional
-// span into the decoded bytes, `trailing` and `anomalies`.
+// span into the decoded bytes, `trailing` and `anomalies`. Type 118 (at the
+// end) holds wide texts instead, with its own rules for widths and lengths.
 //
 // Decoding: an object shorter than its fixed part has no parts, is flagged
 // fixed_part_short, its length members are not used, and its trailing bytes
@@ -412,8 +412,9 @@ struct water_mark_event {
 // its gap and pointer-slot bytes were zero; other bytes there come back as
 // zero, and type 128's word at +20 comes back as 12 whatever was read
 // (docs/format-notes.md §11). A struct still flagged fixed_part_short is
-// written as it was decoded (header, present members, trailing), and holding
-// a part then is errc::invalid_object. The trailing bytes may lie in the
+// written as it was decoded (header, present members, trailing); holding a
+// part then is errc::invalid_object, as is reaching the fixed part's size
+// with its last present member's end plus its trailing bytes. The trailing bytes may lie in the
 // output buffer (an in-place re-encode); a part lying there is
 // errc::invalid_argument.
 
@@ -672,6 +673,57 @@ struct trigger_condition {
   object_flags anomalies = object_flags::none;
 
   BLFX_API static result<trigger_condition> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+};
+
+// Type 118 (CAN_and_General §3.34); layout: format-notes §12.1, wide
+// characters: format-notes §14. Its three texts are wide characters of the
+// writing library: 2-byte UTF-16 from the Windows library, 4-byte UTF-32
+// from the Linux one; each length counts characters (code units), not
+// bytes, and the object holds no terminator.
+//
+// Decoding: the width is read from the size, which must be exactly the
+// fixed part (60) plus 2 or 4 times the sum of the three lengths (sums and
+// products in 64 bits; a sum of 0 is width 2); any other size makes the
+// decode fail with errc::corrupt_object, so a decoded object has no
+// trailing bytes unless it is shorter than its fixed part (then it has no
+// parts and is flagged fixed_part_short, as for the other variable-length
+// types). Each part is a blfx::wide_text over the object's bytes, the units
+// as found.
+//
+// Encoding: the texts are written at encode_options::wide_char_width (the
+// writer's: 2 by default, 4 for files meant for the Linux library). A text
+// already at that width is copied unit for unit, invalid units included; a
+// text of the other width is converted, and one holding a unit that is not
+// a valid character (an unpaired surrogate; in UTF-32 a surrogate value or
+// a value above 0x10FFFF) is errc::invalid_object, nothing written. Each
+// length member is the number of units written, counted after the
+// conversion (a character above 0xFFFF is 2 UTF-16 units, 1 UTF-32 unit). A
+// width other than 2 or 4 is errc::invalid_argument. A struct that is not
+// flagged fixed_part_short and holds trailing bytes is errc::invalid_object:
+// a reader would take them as part of the texts' size. A flagged one must
+// end below 60 bytes, trailing bytes included.
+struct test_structure {
+  static constexpr object_type type = object_type::test_structure;
+  static constexpr std::uint32_t disk_fixed_size = 60;
+
+  object_header header;
+  std::optional<std::uint32_t> executing_object_identity;     // +32
+  std::optional<std::uint16_t> element_type;                  // +36, the document's mType
+  std::optional<std::uint32_t> unique_no;                     // +40
+  std::optional<std::uint16_t> action;                        // +44
+  std::optional<std::uint16_t> verdict;                       // +46, the document's mResult
+  std::optional<std::uint32_t> executing_object_name_length;  // +48, characters; written from the text
+  std::optional<std::uint32_t> name_length;                   // +52, characters; written from the text
+  std::optional<std::uint32_t> text_length;                   // +56, characters; written from the text
+  std::optional<wide_text> executing_object_name;
+  std::optional<wide_text> name;
+  std::optional<wide_text> text;
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  BLFX_API static result<test_structure> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
 };
