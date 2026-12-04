@@ -134,7 +134,10 @@ using typed_structs =
               lin_short_or_slow_response, lin_short_or_slow_response2, lin_scheduler_mode_change, lin_message2,
               lin_send_error2, lin_crc_error2, lin_receive_error2, most_spy, most_ctrl, most_light_lock,
               most_statistic, most_hw_mode, most_reg, most_gen_reg, most_net_state, most_data_lost, most_trigger,
-              most_statistic_ex, most_tx_light, most_stress, most_system_event, most_ecl>;
+              most_statistic_ex, most_tx_light, most_stress, most_system_event, most_ecl, most_pkt2,
+              most_alloc_tab, most150_message, most150_pkt, most_ethernet_pkt, most150_message_fragment,
+              most150_pkt_fragment, most_ethernet_pkt_fragment, most150_alloc_tab, most50_message, most50_pkt,
+              diag_request_interpretation>;
 
 // visit() over the typed structs Ts only.
 template <class... Ts, class F>

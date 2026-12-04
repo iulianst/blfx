@@ -126,7 +126,9 @@ target_sources(blfx PRIVATE
   src/types/codec_general_var.cpp
   src/types/codec_lin.cpp
   src/types/codec_most.cpp
+  src/types/codec_most_var.cpp
   src/types/codec_test_structure.cpp
+  src/types/codec_tpdiag.cpp
   src/types/timestamp.cpp
   src/types/type_table.cpp
   src/types/wide.cpp)

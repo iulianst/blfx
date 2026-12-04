@@ -13,7 +13,12 @@
 // holding each member's pattern and the given parts (`value(parts)`), its
 // members as a tuple (`tie()`) and its parts as a tuple (`parts()`). A case
 // may give the word at +20 of its header (`word20`, the static size of a
-// version-3 header) and its header version (`header_version`). A wide-text
+// version-3 header) and its header version (`header_version`: 2 is the
+// 40-byte header of the MOST objects, with fixed_object_checks.hpp's
+// timestamp status, zero reserved byte at +21 and original timestamp, and
+// members from 40; format-notes §6, §9). A case may give its own part sizes
+// (`part_sizes()`, else 3, 5 and 7) for a type whose parts have a form of
+// their own. A wide-text
 // case gives `unit` (bytes per code unit: its length members count units,
 // its default parts are 3, 5 and 7 units) and `exact_fit` (its parts end
 // exactly at the object's end, never followed by trailing bytes).
@@ -55,6 +60,9 @@ using blfx_fixed_checks::hdr_client;
 using blfx_fixed_checks::hdr_flags;
 using blfx_fixed_checks::hdr_timestamp;
 using blfx_fixed_checks::hdr_version;
+using blfx_fixed_checks::hdr2_original;
+using blfx_fixed_checks::hdr2_status;
+using blfx_fixed_checks::header_size_of_version;
 using blfx_fixed_checks::pattern_byte;
 using blfx_fixed_checks::presence;
 using blfx_fixed_checks::put;
@@ -104,6 +112,12 @@ constexpr std::uint16_t header_version_of() {
   }
 }
 
+// The header's size: 40 for version 2, else 32.
+template <class C>
+constexpr std::size_t header_size_of() {
+  return header_size_of_version(header_version_of<C>());
+}
+
 template <class C>
 constexpr std::uint16_t word20_of() {
   if constexpr (requires { C::word20; }) {
@@ -136,15 +150,20 @@ constexpr bool exact_fit_of() {
   }
 }
 
-// The default parts: 3, 5 and 7 units (bytes, or code units of the case's
-// unit), as many as the type has parts, each with its pattern.
+// The default parts: the case's part_sizes(), else 3, 5 and 7 units (bytes,
+// or code units of the case's unit), as many as the type has parts, each
+// with its pattern.
 template <class C>
 part_bytes default_parts() {
-  auto sizes = default_sizes(C::part_count);
-  for (auto& s : sizes) {
-    s *= unit_of<C>();
+  if constexpr (requires { C::part_sizes(); }) {
+    return make_parts(C::part_sizes());
+  } else {
+    auto sizes = default_sizes(C::part_count);
+    for (auto& s : sizes) {
+      s *= unit_of<C>();
+    }
+    return make_parts(sizes);
   }
-  return make_parts(sizes);
 }
 
 // A part's bytes: a byte part's span, a wide part's units.
@@ -155,14 +174,20 @@ template <class C>
 blfx::object_header header_value() {
   blfx::object_header h;
   h.flags = hdr_flags;
-  h.client_index_or_static_size = word20_of<C>();
+  if constexpr (header_version_of<C>() == 2) {
+    h.timestamp_status = hdr2_status;
+    h.original_timestamp = hdr2_original;
+  } else {
+    h.client_index_or_static_size = word20_of<C>();
+  }
   h.object_version = hdr_version;
   h.timestamp = hdr_timestamp;
   return h;
 }
 
 // The object: header, member patterns, length members holding the parts'
-// lengths (in the case's units), zero gaps, the parts back to back from `start`, then `trailing`.
+// lengths (in the case's units), zero gaps, the parts back to back from
+// `start`, then `trailing`.
 template <class C>
 std::vector<std::byte> var_image(const part_bytes& parts, const std::vector<std::byte>& trailing = {},
                                  std::uint32_t number = C::number) {
@@ -173,14 +198,21 @@ std::vector<std::byte> var_image(const part_bytes& parts, const std::vector<std:
   size += trailing.size();
   std::vector<std::byte> v(size, std::byte{0});
   put(v, 0, 0x4A424F4C, 4);  // "LOBJ"
-  put(v, 4, 32, 2);
+  put(v, 4, header_size_of<C>(), 2);
   put(v, 6, header_version_of<C>(), 2);
   put(v, 8, size, 4);
   put(v, 12, number, 4);
   put(v, 16, hdr_flags, 4);
-  put(v, 20, word20_of<C>(), 2);
+  if (header_version_of<C>() == 2) {
+    put(v, 20, hdr2_status, 1);  // +21, the reserved byte, stays zero
+  } else {
+    put(v, 20, word20_of<C>(), 2);
+  }
   put(v, 22, hdr_version, 2);
   put(v, 24, hdr_timestamp, 8);
+  if (header_version_of<C>() == 2) {
+    put(v, 32, hdr2_original, 8);
+  }
   const auto ms = C::members();
   for (std::size_t k = 1; k <= ms.size(); ++k) {
     const var_member& m = ms[k - 1];
@@ -221,7 +253,7 @@ inline std::vector<std::byte> cut(std::vector<std::byte> v, std::size_t n) {
 template <class C>
 std::size_t end_of(std::size_t k) {
   if (k == 0) {
-    return 32;
+    return header_size_of<C>();
   }
   const var_member m = C::members()[k - 1];
   return m.offset + m.width;
@@ -270,9 +302,18 @@ void check_decode() {
   const auto s = decode_ok<typename C::type>(bytes);
   EXPECT_EQ(s.header.object_size, bytes.size());
   EXPECT_EQ(s.header.object_type_raw, C::number);
+  EXPECT_EQ(s.header.header_size, header_size_of<C>());
   EXPECT_EQ(s.header.header_version, header_version_of<C>());
   EXPECT_EQ(s.header.flags, hdr_flags);
-  EXPECT_EQ(s.header.client_index_or_static_size, word20_of<C>());
+  if (header_version_of<C>() == 2) {
+    EXPECT_EQ(s.header.timestamp_status, hdr2_status);
+    EXPECT_EQ(s.header.client_index_or_static_size, 0u);
+    EXPECT_EQ(s.header.original_timestamp, std::optional<std::uint64_t>{hdr2_original});
+  } else {
+    EXPECT_EQ(s.header.client_index_or_static_size, word20_of<C>());
+    EXPECT_EQ(s.header.timestamp_status, 0u);
+    EXPECT_EQ(s.header.original_timestamp, std::nullopt);
+  }
   EXPECT_EQ(s.header.object_version, hdr_version);
   EXPECT_EQ(s.header.timestamp, hdr_timestamp);
   const auto expected = C::value(parts);
@@ -329,6 +370,10 @@ void check_truncation() {
 
 // (d) Byte identity at every size from 32 to the fixed part's end plus 12,
 // every byte after the base header non-zero except where noted. Below the
+// header's size (40 for version 2) there is no typed form (corrupt_object);
+// a version-2 header's reserved byte (+21) is never zero here, so the struct
+// is flagged header_mismatch and the byte comes back as zero (a version-1 or
+// version-3 struct is never flagged). Below the
 // fixed part's end the length members hold whatever the fill gives (they
 // are not used): the decode then encode gives the input back, except that a
 // byte in no member before a present member comes back as zero. From the
@@ -349,12 +394,18 @@ void check_every_size() {
       in[i] = static_cast<std::byte>(0x80 | ((i * 37 + 11) & 0x7F));
     }
     put(in, 0, 0x4A424F4C, 4);
-    put(in, 4, 32, 2);
+    put(in, 4, header_size_of<C>(), 2);
     put(in, 6, header_version_of<C>(), 2);
     put(in, 8, osz, 4);
     put(in, 12, C::number, 4);
     if constexpr (requires { C::word20; }) {
       put(in, 20, C::word20, 2);
+    }
+    if (osz < header_size_of<C>()) {
+      auto none = blfx::decode<typename C::type>(view_of(in));
+      ASSERT_FALSE(none.has_value()) << osz;
+      EXPECT_EQ(none.error().code, blfx::errc::corrupt_object) << osz;
+      continue;
     }
     // Lengths in units; `lengths` in bytes.
     constexpr std::size_t unit = unit_of<C>();
@@ -385,8 +436,10 @@ void check_every_size() {
     auto d = blfx::decode<typename C::type>(view_of(in));
     ASSERT_TRUE(d.has_value()) << osz << ": " << d.error().message;
     const auto& s = d.value();
+    const bool v2 = header_version_of<C>() == 2;
+    EXPECT_EQ(blfx::has(s.anomalies, object_flags::header_mismatch), v2) << osz;
     std::vector<bool> want_present;
-    std::size_t last_end = 32;
+    std::size_t last_end = header_size_of<C>();
     for (const var_member& m : ms) {
       const bool held = m.offset + m.width <= osz;
       want_present.push_back(held);
@@ -397,10 +450,13 @@ void check_every_size() {
     EXPECT_EQ(presence(C::tie(s)), want_present) << osz;
     EXPECT_EQ(blfx::has(s.anomalies, object_flags::fixed_part_short), osz < C::start) << osz;
     auto want = in;
+    if (v2) {
+      want[21] = std::byte{0};
+    }
     // Zeroed: bytes in no member before the last present member's end, and
     // from the fixed part's end on every non-member byte of the fixed part.
     const std::size_t zero_to = osz >= C::start ? C::start : last_end;
-    for (std::size_t g = 32; g < zero_to; ++g) {
+    for (std::size_t g = header_size_of<C>(); g < zero_to; ++g) {
       bool in_member = false;
       for (const var_member& m : ms) {
         in_member = in_member || (g >= m.offset && g < m.offset + m.width);
@@ -480,27 +536,48 @@ void check_visit() {
   EXPECT_TRUE(typed);
 }
 
-// An object whose header-version field (+6) says 2, which no variable-length
-// type carries (they carry 1, or 3 for type 128): the type's header is
-// decoded anyway, the field is reported as found, the members and parts are
-// as usual, and the object is flagged header_mismatch and nothing else
-// (format-notes §9). The encoder writes the type's version back.
+// An object whose header-version field (+6) names another header than its
+// type's (2 for a version-1 or version-3 type, 1 for a version-2 type): the
+// type's header is decoded anyway, the field is reported as found, the
+// members and parts are as usual, and the object is flagged header_mismatch
+// and nothing else (format-notes §9). The encoder writes the type's version
+// back. A version-2 type's object whose reserved byte (+21) is not zero is
+// flagged header_mismatch too, and the encoder writes the byte as zero.
 template <class C>
 void check_header_mismatch() {
   const auto parts = default_parts<C>();
   const auto canonical = var_image<C>(parts);
+  const bool v2 = header_version_of<C>() == 2;
   auto in = canonical;
-  put(in, 6, 2, 2);
+  const std::uint16_t other = v2 ? 1 : 2;
+  put(in, 6, other, 2);
   const auto s = decode_ok<typename C::type>(in);
   EXPECT_EQ(s.anomalies, object_flags::header_mismatch);
-  EXPECT_EQ(s.header.header_version, 2u);
-  EXPECT_EQ(s.header.client_index_or_static_size, word20_of<C>());
+  EXPECT_EQ(s.header.header_version, other);
+  if (v2) {
+    EXPECT_EQ(s.header.timestamp_status, hdr2_status);
+    EXPECT_EQ(s.header.original_timestamp, std::optional<std::uint64_t>{hdr2_original});
+  } else {
+    EXPECT_EQ(s.header.client_index_or_static_size, word20_of<C>());
+  }
   EXPECT_EQ(s.header.timestamp, hdr_timestamp);
   const auto expected = C::value(parts);
   EXPECT_TRUE(C::tie(s) == C::tie(expected));
   EXPECT_EQ(parts_of<C>(s), want_parts<C>(parts));
   EXPECT_TRUE(s.trailing.empty());
   EXPECT_EQ(encode(s), canonical);
+  if (v2) {
+    for (const std::uint8_t reserved : {std::uint8_t{1}, std::uint8_t{0x80}, std::uint8_t{0xFF}}) {
+      auto dirty = canonical;
+      put(dirty, 21, reserved, 1);
+      const auto r = decode_ok<typename C::type>(dirty);
+      EXPECT_EQ(r.anomalies, object_flags::header_mismatch) << int{reserved};
+      EXPECT_EQ(r.header.header_version, 2u);
+      EXPECT_TRUE(C::tie(r) == C::tie(expected)) << int{reserved};
+      EXPECT_EQ(parts_of<C>(r), want_parts<C>(parts)) << int{reserved};
+      EXPECT_EQ(encode(r), canonical) << int{reserved};
+    }
+  }
 }
 
 // The struct's own length members are ignored on encode: each is written
@@ -575,7 +652,7 @@ void check_nonzero_gaps() {
   auto dirty = canonical;
   const auto ms = C::members();
   std::size_t dirtied = 0;
-  for (std::size_t g = 32; g < C::start; ++g) {
+  for (std::size_t g = header_size_of<C>(); g < C::start; ++g) {
     bool in_member = false;
     for (const var_member& m : ms) {
       in_member = in_member || (g >= m.offset && g < m.offset + m.width);
