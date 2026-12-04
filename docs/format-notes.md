@@ -1534,7 +1534,106 @@ accepted each of these types at that size.
 
 ### 12.4 LIN
 
-To be filled by T11b and T11c.
+**Common LIN event structures** (LIN §3.1.4 to §3.1.7). Four structures
+that no object carries alone; the objects hold them as one member. Each
+nests the one before it at its start, all naturally aligned with no gap
+(offset/width in bytes, relative to the structure):
+
+| Structure (LIN §) | Members | Size |
+|---|---|---|
+| bus event (§3.1.4) | start of frame 0/8, baud rate 8/4, channel 12/2, reserved 14/2 | 16 |
+| synch field event (§3.1.5) | bus event 0/16, break length 16/8, delimiter length 24/8 | 32 |
+| message descriptor (§3.1.6) | synch field event 0/32, supplier ID 32/2, message ID 34/2, NAD 36/1, ID 37/1, frame length 38/1, checksum model 39/1 | 40 |
+| databyte timestamp event (§3.1.7) | message descriptor 0/40, data byte timestamps 40/72 (nine 8-byte values) | 112 |
+
+The document says of the timestamps "Index 0 corresponds to last header
+byte" and "Indexes 1-9 correspond to response data bytes D1-D8": nine
+indexes for eight data bytes, after index 0, in a nine-element array. blfx
+reads index 0 as the last header byte and 1 to 8 as D1 to D8, and holds the
+array raw; the array's size (nine elements, 72 bytes) is the measured one.
+A member holding one of these structures is present only when the object
+holds all of it.
+
+**LIN objects without versioned layouts** (types 11 to 16, 18 to 21, 42,
+43, 54, 62 to 64, 75, 87, 89). All are fixed-size: on disk each is its
+64-bit C structure (§11), and the structures hold no pointers, so the
+32-bit Windows structures have the same offsets and sizes. Members, in
+order, with offset and width in bytes after the 32-byte version-1 header:
+
+| Type | Object (LIN §) | Members | Size | Bytes that are not members |
+|---|---|---|---|---|
+| 11 | message (§3.2.1) | channel 32/2, ID 34/1, frame length 35/1, data 36/8, FSM ID 44/1, FSM state 45/1, header time 46/1, full time 47/1, CRC 48/2, direction 50/1, reserved 51/1 | 56 | 52..55 tail padding |
+| 12 | CRC error (§3.2.2) | as 11 | 56 | 52..55 tail padding |
+| 14 | receive error (§3.2.3) | channel 32/2, ID 34/1, frame length 35/1, FSM ID 36/1, FSM state 37/1, header time 38/1, full time 39/1, state and reason 40/1, offending byte 41/1, short error 42/1, timeout during frame length detection 43/1 | 48 | 44..47 tail padding |
+| 15 | send error (§3.2.4) | channel 32/2, ID 34/1, frame length 35/1, FSM ID 36/1, FSM state 37/1, header time 38/1, full time 39/1 | 40 | none |
+| 18 | sync error (§3.2.5) | channel 32/2, dummy 34/2, time differences 36/8 (four 2-byte values) | 48 | 44..47 tail padding |
+| 21 | wake-up event (§3.2.6) | channel 32/2, signal 34/1, external 35/1 | 40 | 36..39 tail padding |
+| 43 | spike event (§3.2.7) | channel 32/2, width 36/4 | 40 | 34..35 alignment gap |
+| 64 | long dominant signal event (§3.2.8) | bus event 32/16, type 48/1, reserved 49/3 | 56 | 52..55 tail padding |
+| 54 | statistic event (§3.2.9) | channel 32/2, bus load 40/8 (a double), bursts total 48/4, bursts overrun 52/4, frames sent 56/4, frames received 60/4, frames unanswered 64/4 | 72 | 34..39 alignment gap, 68..71 tail padding |
+| 62 | wake-up event 2 (§3.8) | bus event 32/16, length info 48/1, signal 49/1, external 50/1, reserved 51/1 | 56 | 52..55 tail padding |
+| 63 | spike event 2 (§3.9) | bus event 32/16, width 48/4, internal 52/1, reserved 53/3 | 56 | none |
+| 75 | long dominant signal event 2 (§3.10) | bus event 32/16, type 48/1, reserved 49/7, length 56/8 | 64 | none |
+| 13 | DLC info (§3.11) | channel 32/2, ID 34/1, frame length 35/1 | 40 | 36..39 tail padding |
+| 42 | checksum info (§3.12) | channel 32/2, ID 34/1, checksum model 35/1 | 40 | 36..39 tail padding |
+| 16 | slave timeout (§3.13) | channel 32/2, slave ID 34/1, state ID 35/1, follow state ID 36/4 | 40 | none |
+| 19 | baud rate event (§3.15) | channel 32/2, dummy 34/2, baud rate 36/4 (signed) | 40 | none |
+| 20 | sleep mode event (§3.16) | channel 32/2, reason 34/1, flags 35/1 | 40 | 36..39 tail padding |
+| 87 | unexpected wake-up (§3.17) | bus event 32/16, width 48/8, signal 56/1, reserved 57/7 | 64 | none |
+| 89 | disturbance event (§3.19) | channel 32/2, ID 34/1, disturbing frame ID 35/1, disturbance type 36/4, byte index 40/4, bit index 44/4, bit offset in sixteenth bits 48/4, disturbance length in sixteenth bits 52/4 | 56 | none |
+
+Every offset is the natural alignment of the documented member types; the
+document lists every member of these structures, none is unnamed. The
+document's table for type 89 wraps its last two names over two lines; read
+whole they are mBitOffsetInSixteenthBits and
+mDisturbanceLengthInSixteenthBits.
+
+Further facts blfx relies on:
+
+- Stated maxima. Each count-like member was read against the document:
+  - types 11 and 12: the frame length ("mDLC", "Frame length") sits beside
+    the 8-byte data array ("mData[8]", "Databyte values"). A frame length
+    above 8 is beyond the array, so it flags the decoded struct
+    `exceeds_documented_max`; the array is held whole and the frame length
+    is kept as found, and such a struct is still written. A short object
+    that holds the frame length is judged by it.
+  - types 13, 14 and 15: the same "Frame length" member has no data array
+    beside it and the document states no maximum for it (§3.2.3's "value 12
+    for FrameLength=8" is an example of the state value, not a bound), so
+    it is not flagged.
+  - type 89: the byte index ("9 is the checksum in case of a dlc 8 frame")
+    and the bit index ("9 is the first bit in interbyte space") are
+    positions with examples, not bounded counts; neither is flagged.
+  - The message descriptor's frame length (§3.1.6) and the response byte
+    count of the objects built on the larger structures are judged with
+    those objects (the versioned LIN objects, still to come).
+  The CAN message's frame length (§12.1) is a data length code, whose
+  values 9 to 15 are valid codes for 8 bytes; LIN's frame length is a byte
+  count with no such codes.
+- Enumerated and bit-field members are held raw: the direction (§3.1.8: 0
+  Rx, 1 Tx, 2 Tx request), type 14's state and reason (lower 4 bits the
+  state, upper 4 the reason), type 20's reason and flags (bit 0 awake
+  before, bit 1 awake now, bit 2 external), type 42's checksum model (0
+  classic, 1 enhanced, 0xFF unknown), type 89's disturbance type, and the
+  "type" of 64 and 75 (the event's place in its sequence: 0 detected, 1
+  continuation, 2 finished).
+- Alignment gaps between two present members (34..35 of type 43, 34..39 of
+  type 54) are written as zero (§11). Tail padding is part of the trailing
+  bytes and written back as found.
+- Type numbers: all nineteen are class C (§10). The document prints the
+  checksum-info identifier for the spike event (§3.2.7) as well as for the
+  checksum info (§3.12); the library uses 43 for the spike event and 42
+  for the checksum info.
+- The objects with versioned layouts (17, 57, 58, 60, 61) and those built
+  on the synch field, message descriptor or databyte timestamp structures
+  (59, 88, 105) are read as opaque objects until their own change.
+
+Established by: the C structures' sizes, member offsets and alignment were
+measured on Windows x64, Linux x86-64 and 32-bit Windows (identical for
+these types and structures, natural alignment throughout); the library
+writes a fixed-size object as the caller's structure bytes, unchanged, at
+the structure's size, tail padding included (§11), and accepted each of
+these types at that size.
 
 ### 12.5 MOST
 
