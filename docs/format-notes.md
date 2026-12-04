@@ -1374,8 +1374,124 @@ To be filled by T14b, T14c and T14d.
 
 ## 13. CAN FD 64
 
-To be filled by T9: data length, extension block offset, full and compact
-forms.
+Types 101 (CAN FD message, CAN_and_General §3.4) and 104 (CAN FD error
+frame, §3.7) carry up to 64 data bytes and an 8-byte extension block (the
+extended bit timings: arbitration phase, then data phase, two 4-byte values;
+§3.4, the text after the member table). Neither is a fixed-size object nor a
+variable-length object of §11: the data is as long as one member says, and
+the extension block lies where another member points.
+
+**Structures.** The C structures hold no pointers and are the same on
+64-bit targets and on 32-bit Windows. Members, with offset and width in
+bytes after the 32-byte version-1 header:
+
+| Type | Fixed part (where the data starts) | Members | Data array | Extension block | Structure |
+|---|---|---|---|---|---|
+| 101 | 72 | channel 32/1, DLC 33/1, valid data bytes 34/1, transmission count 35/1, ID 36/4, frame length 40/4, flags 44/4, arbitration bit timing 48/4, data bit timing 52/4, BRS time offset 56/4, CRC delimiter time offset 60/4, bit count 64/2, direction 66/1, extension data offset 67/1, CRC 68/4 | 72/64 | 136/8 | 144, no padding |
+| 104 | 76 | channel 32/1, DLC 33/1, valid data bytes 34/1, ECC 35/1, flags 36/**2**, extended error code 38/2, extended flags 40/2, extension data offset 42/1, reserved 43/1, ID 44/4, frame length 48/4, arbitration bit timing 52/4, data bit timing 56/4, BRS time offset 60/4, CRC delimiter time offset 64/4, CRC 68/4, error position 72/2, reserved 74/2 | 76/64 | 140/8 | 152, 148..151 tail padding |
+
+Every offset is the natural alignment of the documented member types; the
+documents list every member. Type 104's flags member is 2 bytes wide: the
+low 16 bits of type 73's flags (§3.6), to which §3.7 refers.
+
+**On disk.** The fixed part is as in the structure. The extension data
+offset is measured from the object's start, and the reference library does
+not interpret it: it neither moves the extension block nor checks the
+offset, on write or on read. A type-101 object written with 8 data bytes,
+its extension block at 80 and the offset 80 (88 bytes) came back with the
+block at 80, the offset 80 and the structure's own block (at 136) empty; a
+full 144-byte object came back with its block at 136. Objects written with
+the offset 0 came back unchanged, with or without bytes where a block would
+be: an 80-byte object (8 data bytes, no block) and a 144-byte one with
+non-zero bytes at 136. Whether an offset of 0 means "no block" is the
+caller's decision; the API's helper for the block is true exactly when
+the offset is not 0 and the object's size field is at least the offset
+plus 8.
+
+In real logs every type-101 and type-104 object holds its data, exactly as
+many bytes as the valid data bytes member says, then its extension block
+right after the data, the offset naming it, and nothing else (the compact
+form below); flags bit 12 (FDF) was set and no object had the offset 0.
+Sizes seen, as (object size, DLC, valid data bytes, offset): type 101 (84,
+4, 4, 76), (88, 8, 8, 80), (92, 9, 12, 84), (96, 10, 16, 88), (104, 12, 24,
+96), (144, 15, 64, 136); type 104 (84, 0, 0, 76), (92, 8, 8, 84), (96, 9,
+12, 88), (108, 12, 24, 100), (148, 15, 64, 140). The largest type-104
+object is 148 bytes, not the structure's 152.
+
+**Reading (blfx).** Bounded by the object's size (osz) alone:
+
+- An object shorter than its fixed part has no data and no extension
+  block, whatever its valid data bytes and offset members hold (they are not
+  used), and is flagged fixed_part_short; its members and trailing bytes
+  follow the member rule of §11.
+- The data is the bytes from the fixed part's end for min(valid data bytes,
+  64) bytes, cut at osz. A cut flags data_truncated; a valid data bytes
+  member above 64 (the documents' maximum) flags exceeds_documented_max and
+  the data is the first 64 bytes.
+- The extension block is present when the offset is not 0 and the object
+  holds the 8 bytes at it (offset + 8 at most osz), the helper's criterion.
+  A block starting before the data's end (the fixed part's end plus
+  min(valid data bytes, 64)), the fixed part and the header included, is
+  read there all the same and flagged ext_overlaps. The data's end here is
+  min(valid data bytes, 64), not the raw member: with 200 valid data bytes
+  a block right after 64 data bytes (at the fixed part's end plus 64) does
+  not overlap.
+- The trailing bytes run from the data's end or, when present, the block's
+  end, whichever is later, to osz.
+- Bytes between the data's end and a block starting after it are the data
+  gap, kept as a view (in the full form they are the structure's unused
+  data bytes). The full form writes the gap back only when the block sits
+  at the fixed part's end plus 64; a gap holding a non-zero byte before a
+  block anywhere else is flagged data_gap_dropped, since no form keeps it.
+
+**Writing (blfx).** The valid data bytes member is written from the data's
+size, which must be at most 64 bytes (invalid_object above), and the offset
+from the form written; the struct's own two members are not used. The DLC
+is the struct's. The form is the writer's choice:
+
+- **Full** (the default): the whole C structure, 144 or 152 bytes, as a
+  program using the reference library's API writes it: the data, then, with
+  an extension block, the data gap when it fills the rest of the 64 bytes
+  exactly (else zeros to 64 bytes), the block at 136 or 140 and the offset
+  naming it, the trailing bytes after the block; without one, the offset 0
+  and the trailing bytes right after the data. The object is widened with
+  zeros to the structure's size when shorter.
+- **Compact** (the real logs' form): the data, the block right after it
+  (zeros when the struct has none: the form always holds one), the offset
+  naming it, the trailing bytes, and nothing else (never the data gap);
+  these types are not padded (§7).
+
+A decode then encode gives back byte for byte a full-form object (offset
+0 included: everything after its data is trailing; with a block, its data
+gap included) under full, and a compact object with its block under
+compact. The full form is the lossless one for an object with a data gap.
+Any other object is written in the form asked for: an object without a
+block gains a zero block under compact, a block inside the fixed part or
+the data moves to its form's place, a data gap that does not end at the
+fixed part's end plus 64 is written as zeros or left out (flagged
+data_gap_dropped on read when it held a non-zero byte), an object whose
+data was cut is written with the data it holds, and an object whose offset
+dangles (not 0, but the block would end past the object, so it is read
+with no block, nothing flagged and everything after the data trailing) is
+written with the offset 0 under full and with a zero block right after the
+data under compact. A struct flagged
+fixed_part_short is written as decoded and must hold no data, no data gap
+and no block, and must end below the fixed part (as for the variable-length
+types, §11). The data may not lie in the output buffer of an encode, in
+either form; the data gap may not lie there when the encode writes it back
+(the full form, with a block, the gap filling the rest of the 64 bytes),
+and may when it is not written (the compact form, a gap of any other size,
+or no block). The trailing bytes may lie there (they are moved first).
+
+Established by: the C structures' sizes and member offsets were measured on
+Windows x64, Linux x86-64 and 32-bit Windows; type-101 objects were written
+through the documented API with 8 data bytes and the block at 80 (88 bytes),
+in full (144 bytes) and with the offset 0 (80 bytes, and 144 bytes with
+non-zero bytes at 136), and read back; the helper was evaluated on structs
+with the offset 0 and not 0 and size fields on either side of the offset
+plus 8 (offset 76 with size 80 and 84, 136 with 88 and 144, 144 with 152);
+real logs were scanned for the size, DLC, valid data bytes
+and offset of every type-101 and type-104 object (counts and sizes only).
 
 ## 14. Wide characters
 

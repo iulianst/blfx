@@ -143,4 +143,54 @@ TEST(CanLayoutRows, MatchMeasuredLayouts) {
               "type 129");
 }
 
+// The CAN FD 64 objects (format-notes §13): the fixed part's members, then
+// the structure's data array and extension block, and the structure's size.
+TEST(CanLayoutRows, CanFd64MatchMeasuredLayouts) {
+  expect_rows(L::can_fd_message64,
+              {{"mHeader", 0, 32, bytes, 0, 0},
+               {"mChannel", 32, 1, u8, 32, 32},
+               {"mDLC", 33, 1, u8, 33, 33},
+               {"mValidDataBytes", 34, 1, u8, 34, 34},
+               {"mTxCount", 35, 1, u8, 35, 35},
+               {"mID", 36, 4, u32, 36, 36},
+               {"mFrameLength", 40, 4, u32, 40, 40},
+               {"mFlags", 44, 4, u32, 44, 44},
+               {"mBtrCfgArb", 48, 4, u32, 48, 48},
+               {"mBtrCfgData", 52, 4, u32, 52, 52},
+               {"mTimeOffsetBrsNs", 56, 4, u32, 56, 56},
+               {"mTimeOffsetCRCDelNs", 60, 4, u32, 60, 60},
+               {"mBitCount", 64, 2, u16, 64, 64},
+               {"mDir", 66, 1, u8, 66, 66},
+               {"mExtDataOffset", 67, 1, u8, 67, 67},
+               {"mCRC", 68, 4, u32, 68, 68},
+               {"mData", 72, 64, bytes, 72, 72},
+               {"mExtFrameData", 136, 8, bytes, 136, 136}},
+              "type 101");
+  EXPECT_EQ(L::can_fd_message64_size, 144u);
+  expect_rows(L::can_fd_error_frame64,
+              {{"mHeader", 0, 32, bytes, 0, 0},
+               {"mChannel", 32, 1, u8, 32, 32},
+               {"mDLC", 33, 1, u8, 33, 33},
+               {"mValidDataBytes", 34, 1, u8, 34, 34},
+               {"mECC", 35, 1, u8, 35, 35},
+               {"mFlags", 36, 2, u16, 36, 36},
+               {"mErrorCodeExt", 38, 2, u16, 38, 38},
+               {"mExtFlags", 40, 2, u16, 40, 40},
+               {"mExtDataOffset", 42, 1, u8, 42, 42},
+               {"reserved1", 43, 1, u8, 43, 43},
+               {"mID", 44, 4, u32, 44, 44},
+               {"mFrameLength", 48, 4, u32, 48, 48},
+               {"mBtrCfgArb", 52, 4, u32, 52, 52},
+               {"mBtrCfgData", 56, 4, u32, 56, 56},
+               {"mTimeOffsetBrsNs", 60, 4, u32, 60, 60},
+               {"mTimeOffsetCRCDelNs", 64, 4, u32, 64, 64},
+               {"mCRC", 68, 4, u32, 68, 68},
+               {"mErrorPosition", 72, 2, u16, 72, 72},
+               {"mReserved2", 74, 2, u16, 74, 74},
+               {"mData", 76, 64, bytes, 76, 76},
+               {"mExtFrameData", 140, 8, bytes, 140, 140}},
+              "type 104");
+  EXPECT_EQ(L::can_fd_error_frame64_size, 152u);
+}
+
 }  // namespace

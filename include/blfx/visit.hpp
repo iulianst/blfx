@@ -29,7 +29,8 @@
 // reference wrapper to the struct or one of its members, or a span over a
 // member, valid_data() of the CAN messages and the *_view() texts of the
 // AFDX and A429 error events included (they point into the struct's own
-// arrays). Only a struct's span members (`trailing`, variable parts) and
+// arrays). Only a struct's span members (`trailing`, variable parts, the
+// CAN FD 64 data) and
 // the wide_text of a type-118 text point into the view's bytes; they may be
 // returned and stay valid as long as those bytes do. visit() cannot tell the
 // two kinds of span apart, so it does not check the visitor's return type.
@@ -118,6 +119,7 @@ R visit_list(type_list<T, Rest...>, const object_view& view, F&& f) {
 using typed_structs =
     type_list<can_message, can_error_frame, can_overload_frame, can_driver_statistic, app_trigger, can_driver_error,
               can_driver_hw_sync, can_error_frame_ext, can_driver_error_ext, can_message2, can_settings_changed,
+              can_fd_message64, can_fd_error_frame64,
               gps_event, wlan_statistic, afdx_statistic, afdx_status, afdx_bus_statistic, afdx_error_event,
               a429_error_event, a429_status, a429_bus_statistic, a429_message, data_lost_begin, data_lost_end,
               water_mark_event, environment_variable, app_text, system_variable, event_comment, wlan_frame,

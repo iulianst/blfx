@@ -37,6 +37,7 @@ blfx_add_test_executable(blfx_unit_tests
   unit/io_test.cpp
   unit/object_type_test.cpp
   unit/objects_can_test.cpp
+  unit/objects_canfd64_test.cpp
   unit/objects_general_test.cpp
   unit/objects_general_var_test.cpp
   unit/objects_test_structure_test.cpp
@@ -70,7 +71,8 @@ if(NOT BLFX_BUILD_SHARED)
 endif()
 
 blfx_add_test_executable(blfx_hostile_tests hostile/io_hostile_test.cpp hostile/writer_hostile_test.cpp
-  hostile/objects_general_var_hostile_test.cpp hostile/wide_hostile_test.cpp)
+  hostile/objects_general_var_hostile_test.cpp hostile/wide_hostile_test.cpp
+  hostile/canfd64_hostile_test.cpp)
 target_link_libraries(blfx_hostile_tests PRIVATE blfx_test_support)
 if(NOT BLFX_BUILD_SHARED)
   target_sources(blfx_hostile_tests PRIVATE hostile/file_header_hostile_test.cpp

@@ -1,6 +1,6 @@
 // Typed structs for the CAN and CAN FD objects of the CAN_and_General document
-// (docs/format-notes.md §12). Each struct is filled in by the change that
-// adds its type; until then the type is read as an opaque object.
+// (docs/format-notes.md §12, §13): the fixed-size CAN objects first, then the
+// CAN FD 64 objects (types 101 and 104), which have rules of their own.
 //
 // The fixed-size CAN objects (types 1 to 5, 31, 44, 73, 74, 86 and 129): each
 // struct holds the object's header and its members in the measured order and
@@ -327,6 +327,137 @@ struct can_settings_changed {
   object_flags anomalies = object_flags::none;
 
   BLFX_API static result<can_settings_changed> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+};
+
+// The CAN FD 64 objects (types 101 and 104; docs/format-notes.md §13). Their
+// fixed part (72 / 76 bytes) is read by the member rule above; after it the
+// object holds its data, as many bytes as the valid data bytes member says
+// (at most 64), and an 8-byte extension block wherever the extension data
+// offset member points, measured from the object's start.
+//
+// Decoding, bounded by the object's size (osz) alone:
+// - Below the fixed part: no data, no extension block, fixed_part_short;
+//   the valid data bytes and the offset are not used, and `trailing` runs
+//   from the last present member's end, as for the fixed-size objects.
+// - `data` is the bytes [F, F + min(valid data bytes, 64)), F the fixed
+//   part's size, cut at osz; a cut flags data_truncated, and a valid data
+//   bytes member above 64 flags exceeds_documented_max.
+// - `ext_frame_data` is present when the offset is not 0 and the object
+//   holds the 8 bytes at it; one starting before the data's end
+//   (F + min(valid data bytes, 64)), in the fixed part included, is read
+//   there all the same and flags ext_overlaps.
+// - `trailing` is the bytes after the data and after the extension block
+//   (when present), whichever ends later.
+// - `data_gap` is the bytes between the data's end and an extension block
+//   starting after it (in the full form below, the structure's unused data
+//   bytes); absent when there is no block or it starts at or before the
+//   data's end. Non-zero gap bytes that no form writes back (the block not
+//   at F + 64) flag data_gap_dropped.
+//
+// Encoding writes the form encode_options::can_fd_form names; the valid data
+// bytes member is written from `data` (at most 64 bytes, else
+// invalid_object; an absent `data` is empty) and the offset from the form,
+// never from the struct's own two members; the DLC is the struct's.
+// - full (the default): the whole C structure (144 / 152 bytes): the data,
+//   then, when `ext_frame_data` is present, `data_gap` when it fills the
+//   rest of the 64 bytes exactly (else zeros to 64 bytes), the block at
+//   F + 64 with the offset F + 64 and `trailing` right after the block;
+//   without a block, the offset 0 and `trailing` right after the data. The
+//   object is widened with zeros to the structure's size when shorter.
+// - compact (the form real logs hold): the data, then the block right after
+//   it (zeros when `ext_frame_data` is absent) with the offset F + the data's
+//   size, then `trailing`; nothing else (`data_gap` is never written).
+// So a decode then encode gives a full-form object (with or without its
+// block, its gap included) back byte for byte under full, and a compact one
+// under compact; the full form is the lossless one for an object with a
+// gap. Any other object is written in the form asked for, its gap written
+// as zeros or left out (flagged data_gap_dropped on decode when non-zero);
+// that includes an object whose offset dangles (not 0, its block past the
+// object's end: no block on decode, nothing flagged, everything after the
+// data trailing), written with the offset 0 under full and with a zero
+// block at F + the data's size under compact.
+// A struct flagged fixed_part_short is written as it was decoded (header,
+// present members, `trailing`); holding `data`, `data_gap` or
+// `ext_frame_data`, or reaching the fixed part's size with its last present
+// member's end plus `trailing`, it is invalid_object. `trailing` may lie in
+// `out` (it is moved first); `data` lying in `out` is invalid_argument in
+// either form, and `data_gap` lying in `out` is invalid_argument when the
+// full form writes it back (the block present and the gap filling the rest
+// of the 64 bytes), both refused before anything is written; a gap the
+// encode does not write may lie in `out`.
+//
+// `data`, `data_gap` and `trailing` point into the bytes the struct was
+// decoded from and are valid exactly as long as those are
+// (blfx/object.hpp); every other member is a copy held by the struct.
+
+// Type 101 (CAN_and_General §3.4); layout: format-notes §13.
+struct can_fd_message64 {
+  static constexpr object_type type = object_type::can_fd_message64;
+  static constexpr std::uint32_t disk_fixed_size = 72;
+  static constexpr std::uint32_t documented_max_data = 64;
+
+  object_header header;
+  std::optional<std::uint8_t> channel;                  // +32
+  std::optional<std::uint8_t> dlc;                      // +33, as stored
+  std::optional<std::uint8_t> valid_data_bytes;         // +34; decoded as found, written from `data`
+  std::optional<std::uint8_t> tx_count;                 // +35: bits 0-3 attempts needed, 4-7 maximum
+  std::optional<std::uint32_t> id;                      // +36
+  std::optional<std::uint32_t> frame_length;            // +40, ns
+  std::optional<std::uint32_t> flags;                   // +44 (bit 12 FDF, 13 BRS, 14 ESI, ...)
+  std::optional<std::uint32_t> btr_cfg_arb;             // +48
+  std::optional<std::uint32_t> btr_cfg_data;            // +52
+  std::optional<std::uint32_t> time_offset_brs_ns;      // +56
+  std::optional<std::uint32_t> time_offset_crc_del_ns;  // +60
+  std::optional<std::uint16_t> bit_count;               // +64
+  std::optional<std::uint8_t> dir;                      // +66
+  std::optional<std::uint8_t> ext_data_offset;          // +67; decoded as found, written from the form
+  std::optional<std::uint32_t> crc;                     // +68
+  std::optional<std::span<const std::byte>> data;       // at +72
+  std::optional<std::span<const std::byte>> data_gap;   // between the data and the block
+  std::optional<can_fd_ext_frame_data> ext_frame_data;  // at the offset
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  BLFX_API static result<can_fd_message64> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+};
+
+// Type 104 (CAN_and_General §3.7); layout: format-notes §13. `flags` is 2
+// bytes wide: the low 16 bits of type 73's flags (§3.6).
+struct can_fd_error_frame64 {
+  static constexpr object_type type = object_type::can_fd_error_frame64;
+  static constexpr std::uint32_t disk_fixed_size = 76;
+  static constexpr std::uint32_t documented_max_data = 64;
+
+  object_header header;
+  std::optional<std::uint8_t> channel;                  // +32
+  std::optional<std::uint8_t> dlc;                      // +33, as stored
+  std::optional<std::uint8_t> valid_data_bytes;         // +34; decoded as found, written from `data`
+  std::optional<std::uint8_t> ecc;                      // +35
+  std::optional<std::uint16_t> flags;                   // +36
+  std::optional<std::uint16_t> error_code_ext;          // +38
+  std::optional<std::uint16_t> ext_flags;               // +40: bit 0 FDF, 1 BRS, 2 ESI, 3 data phase, 4 FD channel
+  std::optional<std::uint8_t> ext_data_offset;          // +42; decoded as found, written from the form
+  std::optional<std::uint8_t> reserved1;                // +43
+  std::optional<std::uint32_t> id;                      // +44
+  std::optional<std::uint32_t> frame_length;            // +48, ns
+  std::optional<std::uint32_t> btr_cfg_arb;             // +52
+  std::optional<std::uint32_t> btr_cfg_data;            // +56
+  std::optional<std::uint32_t> time_offset_brs_ns;      // +60
+  std::optional<std::uint32_t> time_offset_crc_del_ns;  // +64
+  std::optional<std::uint32_t> crc;                     // +68
+  std::optional<std::uint16_t> error_position;          // +72
+  std::optional<std::uint16_t> reserved2;               // +74
+  std::optional<std::span<const std::byte>> data;       // at +76
+  std::optional<std::span<const std::byte>> data_gap;   // between the data and the block
+  std::optional<can_fd_ext_frame_data> ext_frame_data;  // at the offset
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  BLFX_API static result<can_fd_error_frame64> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
 };
