@@ -1455,7 +1455,82 @@ in every occurrence (§11).
 
 ### 12.3 FlexRay
 
-To be filled by T11a.
+**FlexRay objects** (types 40, 41, 47, 48, 49, 50, 66). All seven are
+fixed-size: on disk each is its 64-bit C structure (§11), and the structures
+hold no pointers, so the 32-bit Windows structures have the same offsets and
+sizes. Members, in order, with offset and width in bytes after the 32-byte
+version-1 header:
+
+| Type | Object (FlexRay §) | Members | Size | Bytes that are not members |
+|---|---|---|---|---|
+| 40 | V6 start cycle event (§3.5) | channel 32/2, direction 34/1, low time 35/1, FPGA tick 36/4, FPGA tick overflow 40/4, client index 44/4, cluster time 48/4, data bytes 52/2, reserved 54/2 | 56 | none |
+| 41 | V6 message (§3.6) | channel 32/2, direction 34/1, low time 35/1, FPGA tick 36/4, FPGA tick overflow 40/4, client index 44/4, cluster time 48/4, frame ID 52/2, header CRC 54/2, frame state 56/2, length 58/1, cycle 59/1, header bit mask 60/1, reserved 61/1, reserved 62/2, data bytes 64/64 | 128 | none |
+| 50 | VFr receive message (§3.7) | channel 32/2, version 34/2, channel mask 36/2, direction 38/**1**, client index 40/4, cluster number 44/4, frame ID 48/2, header CRC A 50/2, header CRC B 52/2, byte count 54/2, data count 56/2, cycle 58/**1**, tag 60/4, data 64/4, frame flags 68/4, application parameter 72/4, data bytes 76/254 | 336 | 39 and 59 alignment gaps, 330..335 tail padding |
+| 66 | VFr receive message ex (§3.8) | as 50 to the application parameter, but direction 38/**2** and cycle 58/**2**; then frame CRC 76/4, frame length in ns 80/4, frame ID of the frame 84/2, PDU offset 86/2, log mask 88/2, reserved 90/2, reserved 92/24 (six 4-byte values), data bytes 116/254 | 376 | 370..375 tail padding |
+| 49 | VFr start cycle (§3.9) | channel 32/2, version 34/2, channel mask 36/2, direction 38/1, cycle 39/1, client index 40/4, cluster number 44/4, NM size 48/2, data bytes 50/12, tag 64/4, data 68/20 (five 4-byte values), reserved 88/2 | 96 | 62..63 alignment gap, 90..95 tail padding |
+| 48 | VFr status (§3.10) | channel 32/2, version 34/2, channel mask 36/2, cycle 38/1, client index 40/4, cluster number 44/4, wake-up state 48/4, sync state 52/4, tag 56/4, data 60/8 (two 4-byte values), reserved **68/32** (sixteen 2-byte values) | 104 | 39 alignment gap, 100..103 tail padding |
+| 47 | VFr error (§3.11) | channel 32/2, version 34/2, channel mask 36/2, cycle 38/1, client index 40/4, cluster number 44/4, tag 48/4, data 52/16 (four 4-byte values), reserved 68/2 | 72 | 39 alignment gap, 70..71 tail padding |
+
+Every offset is the natural alignment of the documented member types; the
+document lists every member of these structures, none is unnamed.
+
+Further facts blfx relies on:
+
+- Type 48's reserved member: the document's table prints two rows,
+  "mReserved[0]" (which says whether the event carries a symbol, and which)
+  and "mReserved[15]", which could be read as one array of sixteen 2-byte
+  values (32 bytes), as one value followed by fifteen (also 32), or as
+  fifteen values after a first one that is not counted (30). The measured
+  structure holds one array of sixteen 2-byte values at 68, 32 bytes, ending
+  at 100; with the 4 bytes of tail padding the structure is 104 bytes, the
+  size the reference library writes. Element 0 is the symbol value; blfx
+  holds the whole array as one member, present only when the object holds
+  all 32 bytes.
+- Direction and cycle are one byte wide in type 50 and two bytes wide in type
+  66, as the document's tables print them (its revisions 1.5 and 1.7.3
+  corrected only §3.8's widths); the measured structures agree, which gives
+  type 50 its alignment gaps at 39 and 59.
+- The byte count, data count, type 41's length and type 49's NM size are
+  reported as found. The payload arrays (254, 64 and 12 bytes) are always
+  held whole: the counts never cut them. Bytes past a count are part of the
+  array and written back as found.
+- Stated maxima. A count above the maximum below flags the decoded struct
+  `exceeds_documented_max`; the array and the count are kept as found and
+  such a struct is still written:
+  - type 49's NM size above 12: the document calls the 12-byte array the
+    "NM vector max. length" (§3.9.2);
+  - the data count of types 50 and 66 above 254: it is the "number of bytes
+    of the payload stored in" the 254-byte array (§3.7, §3.8);
+  - type 41's length above 64. The document says only "Payload length",
+    with no unit, beside a 64-byte array (§3.6). Whether it counts bytes or
+    2-byte words, a length above 64 is beyond the array, so only that is
+    flagged; a length of 33 to 64 is not, though in words it would be.
+  The byte count of types 50 and 66 is not flagged: the document calls it
+  the payload length in bytes, ties only the data count to the array, and
+  says the data count is smaller when the controller's buffer could not
+  take the whole payload, so the byte count may exceed what the array
+  holds.
+- The controller-specific words (`data` of types 47 to 50 and 66), the frame
+  state and flag words and the header bit mask are held raw. Their meaning
+  depends on the controller type in `tag` (§3.3.3, §3.3.4, §3.3.5, §3.9.1,
+  §3.10.1, §3.11.1); blfx decodes none of their bit fields.
+- Alignment gaps between two present members (byte 39 of types 47, 48 and
+  50, byte 59 of type 50, bytes 62..63 of type 49) are written as zero
+  (§11). Tail padding is part of the trailing bytes and written back as
+  found.
+- The obsolete types 29, 30 and 45 (§3.4) have no member table in the
+  document. blfx reads and writes them as opaque objects (§12.7, still to
+  be filled); their measured positional layouts serve the C interface
+  only.
+- Type numbers: all seven are class C (§10). The document prints no type
+  numbers or BL_OBJ_TYPE_* identifiers for its objects.
+
+Established by: the C structures' sizes, member offsets and alignment were
+measured on Windows x64, Linux x86-64 and 32-bit Windows (identical for
+these types, natural alignment throughout, type 48's reserved array 32 bytes
+at 68); the library writes a fixed-size object as the caller's structure
+bytes, unchanged, at the structure's size, tail padding included (§11), and
+accepted each of these types at that size.
 
 ### 12.4 LIN
 

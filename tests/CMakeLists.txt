@@ -39,6 +39,7 @@ blfx_add_test_executable(blfx_unit_tests
   unit/objects_can_test.cpp
   unit/objects_canfd64_test.cpp
   unit/objects_ethernet_test.cpp
+  unit/objects_flexray_test.cpp
   unit/objects_general_test.cpp
   unit/objects_general_var_test.cpp
   unit/objects_test_structure_test.cpp
@@ -64,7 +65,8 @@ if(NOT BLFX_BUILD_SHARED)
     unit/file_header_test.cpp unit/last_object_time_test.cpp unit/container_test.cpp
     unit/object_stream_test.cpp unit/writer_internal_test.cpp unit/type_table_test.cpp
     unit/codec_framework_test.cpp unit/can_layout_rows_test.cpp
-    unit/general_layout_rows_test.cpp unit/ethernet_layout_rows_test.cpp unit/wide_internal_test.cpp)
+    unit/general_layout_rows_test.cpp unit/ethernet_layout_rows_test.cpp unit/flexray_layout_rows_test.cpp
+    unit/wide_internal_test.cpp)
   if(WIN32)
     target_sources(blfx_unit_tests PRIVATE unit/file_kind_win32_test.cpp)
   endif()

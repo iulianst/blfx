@@ -259,8 +259,20 @@ void check_encode() {
   EXPECT_EQ(encode(C::value()), case_image<C>());
 }
 
+// The anomalies the hand image decodes with: none, unless the case names
+// them in `hand_image_anomalies` (a member pattern above a stated maximum).
+template <class C>
+constexpr object_flags hand_image_anomalies() {
+  if constexpr (requires { C::hand_image_anomalies; }) {
+    return C::hand_image_anomalies;
+  } else {
+    return object_flags::none;
+  }
+}
+
 // (b) The hand image decodes to every member's value, its tail padding (zero
-// in the image) as trailing, no anomaly, and re-encodes to itself.
+// in the image) as trailing, no anomaly but the case's own, and re-encodes to
+// itself.
 template <class C>
 void check_decode() {
   const auto bytes = case_image<C>();
@@ -272,7 +284,7 @@ void check_decode() {
   const std::size_t last_end = end_of<C>(C::members().size());
   EXPECT_EQ(s.trailing.size(), C::size - last_end);
   EXPECT_EQ(bytes_of(s.trailing), std::vector<std::byte>(C::size - last_end, std::byte{0}));
-  EXPECT_EQ(s.anomalies, object_flags::none);
+  EXPECT_EQ(s.anomalies, hand_image_anomalies<C>());
   EXPECT_EQ(encode(s), bytes);
 }
 
