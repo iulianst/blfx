@@ -1,7 +1,278 @@
-// Typed structs for the objects of the Ethernet document
-// (docs/format-notes.md §12). Each struct is filled in by the change that
-// adds its type; until then the type is read as an opaque object.
+// Typed structs for the objects of the Ethernet document (docs/format-notes.md
+// §12.2).
+//
+// The fixed-size objects (types 103, 114 and 133) follow the rules of the
+// fixed-size CAN objects (blfx/objects/can.hpp): the object's header and its
+// members in the measured order and width, named after the document's
+// members; a member present only when the object holds all its bytes;
+// fixed_part_short on an object shorter than its structure; `trailing` from
+// the end of the last present member to the object's end; and on encode the
+// type's header, the present members, zero in the alignment gaps before the
+// last present member, then `trailing`, widened with zeros to the whole
+// structure only when every member is present and the struct is not
+// fixed_part_short (docs/format-notes.md §11).
+//
+// The variable-length objects (types 71, 102 and 120 to 123) follow the rules
+// of the variable-length general objects (blfx/objects/general.hpp): a fixed
+// part (the 32-bit C structure, its pointer slot zero, for type 71; that
+// structure up to its pointer for 102 and 120 to 123), then the frame bytes
+// directly after it. The frame's length member is decoded as found and
+// written from the frame span; it is 2 bytes wide, so a frame above 65535
+// bytes is errc::invalid_object. A length running past the object's end makes
+// the decode fail with errc::corrupt_object (the object itself stays
+// readable). An object shorter than its fixed part has no frame and is
+// flagged fixed_part_short; a struct still flagged fixed_part_short is
+// written as it was decoded, and holding a frame then, or reaching the fixed
+// part's size with its last present member's end plus its trailing bytes,
+// is errc::invalid_object. The trailing bytes may lie in the output buffer
+// (an in-place re-encode); a frame lying there is errc::invalid_argument.
+// `trailing` and the frame span point into the bytes the struct was decoded
+// from and are valid exactly as long as those are (blfx/object.hpp).
+//
+// The structure-length member at +32 of types 102 and 120 to 123 is reported
+// as found and never used to locate anything. For 120 to 123 the encoder
+// writes 30 there, whatever the struct holds, in a whole fixed part, and in
+// a struct flagged fixed_part_short when the struct holds the member (one
+// that does not hold it has it written as zero, as any absent member before
+// a present one, or not at all when no member follows). So a decoded object
+// holding another value comes back with 30 there: with type 71's pointer
+// slot and tail padding (written as zero), the only bytes a decode then
+// encode of an object of these types changes besides those the header rules
+// of docs/format-notes.md §11 change (the header of an object flagged
+// header_mismatch, a nonzero byte +21). For 102 the encoder writes the
+// struct's value, 18 unless set (docs/format-notes.md §12.2).
 #ifndef BLFX_OBJECTS_ETHERNET_HPP
 #define BLFX_OBJECTS_ETHERNET_HPP
+
+#include <blfx/error.hpp>
+#include <blfx/export.hpp>
+#include <blfx/object.hpp>
+#include <blfx/object_header.hpp>
+#include <blfx/object_type.hpp>
+#include <blfx/options.hpp>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <span>
+
+namespace blfx {
+
+// ---------------------------------------------------------------------------
+// The fixed-size Ethernet objects.
+
+// Type 103 (Ethernet §3.2); layout: format-notes §12.2. The link-up duration
+// arrived with revision 1.5 of the document: an older 48-byte object decodes
+// with it absent (and, being shorter than the 56-byte structure, flagged
+// fixed_part_short) and re-encodes as the same 48 bytes. A struct with
+// link_up_duration left empty encodes as the older 48-byte form.
+struct ethernet_status {
+  static constexpr object_type type = object_type::ethernet_status;
+  static constexpr std::uint32_t disk_fixed_size = 56;
+
+  object_header header;
+  std::optional<std::uint16_t> channel;           // +32
+  // +34, which members are valid (Ethernet §3.2): bit 0 link status, 1 bit
+  // rate, 2 Ethernet PHY, 3 duplex, 4 MDI type, 5 connector, 6 clock mode,
+  // 7 pairs, 8 hardware channel, 9 link-up duration.
+  std::optional<std::uint16_t> flags;
+  std::optional<std::uint8_t> link_status;        // +36
+  std::optional<std::uint8_t> ethernet_phy;       // +37
+  std::optional<std::uint8_t> duplex;             // +38
+  std::optional<std::uint8_t> mdi;                // +39
+  std::optional<std::uint8_t> connector;          // +40
+  std::optional<std::uint8_t> clock_mode;         // +41
+  std::optional<std::uint8_t> pairs;              // +42
+  std::optional<std::uint8_t> hardware_channel;   // +43
+  std::optional<std::uint32_t> bitrate;           // +44, kbit/s
+  std::optional<std::uint64_t> link_up_duration;  // +48, ns; absent in 48-byte objects
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  BLFX_API static result<ethernet_status> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+};
+
+// Type 133 (Ethernet §3.3); layout: format-notes §12.2. Byte 39 is tail
+// padding (trailing).
+struct ethernet_phy_state {
+  static constexpr object_type type = object_type::ethernet_phy_state;
+  static constexpr std::uint32_t disk_fixed_size = 40;
+
+  object_header header;
+  std::optional<std::uint16_t> channel;          // +32
+  std::optional<std::uint16_t> flags;            // +34: bit 0 PHY state, 1 PHY event, 2 hardware channel valid
+  std::optional<std::uint8_t> phy_state;         // +36
+  std::optional<std::uint8_t> phy_event;         // +37
+  std::optional<std::uint8_t> hardware_channel;  // +38
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  BLFX_API static result<ethernet_phy_state> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+};
+
+// Type 114 (Ethernet §3.4); layout: format-notes §12.2. Bytes 34..39 are an
+// alignment gap (written as zero), 100..103 tail padding (trailing).
+struct ethernet_statistic {
+  static constexpr object_type type = object_type::ethernet_statistic;
+  static constexpr std::uint32_t disk_fixed_size = 104;
+
+  object_header header;
+  std::optional<std::uint16_t> channel;           // +32
+  std::optional<std::uint64_t> rcv_ok_hw;         // +40
+  std::optional<std::uint64_t> xmit_ok_hw;        // +48
+  std::optional<std::uint64_t> rcv_error_hw;      // +56
+  std::optional<std::uint64_t> xmit_error_hw;     // +64
+  std::optional<std::uint64_t> rcv_bytes_hw;      // +72
+  std::optional<std::uint64_t> xmit_bytes_hw;     // +80 (the document prints mtXmitBytes_HW)
+  std::optional<std::uint64_t> rcv_no_buffer_hw;  // +88
+  std::optional<std::int16_t> sqi;                // +96
+  std::optional<std::uint16_t> hardware_channel;  // +98
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  BLFX_API static result<ethernet_statistic> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+};
+
+// ---------------------------------------------------------------------------
+// The variable-length Ethernet objects.
+
+// Type 71 (Ethernet §3.1); layout: format-notes §12.2. Fixed part 64 bytes
+// (56..59 the pointer slot, 60..63 the 32-bit structure's tail padding, both
+// written as zero). The document states at most 1582 payload bytes: a decode
+// of a longer payload flags the struct exceeds_documented_max, and such a
+// struct is still written.
+struct ethernet_frame {
+  static constexpr object_type type = object_type::ethernet_frame;
+  static constexpr std::uint32_t disk_fixed_size = 64;
+  static constexpr std::uint32_t documented_max_payload = 1582;
+
+  object_header header;
+  std::optional<std::array<std::byte, 6>> source_address;       // +32, network byte order
+  std::optional<std::uint16_t> channel;                         // +38
+  std::optional<std::array<std::byte, 6>> destination_address;  // +40, network byte order
+  std::optional<std::uint16_t> dir;                             // +46: 0 Rx, 1 Tx, 2 TxRq
+  std::optional<std::uint16_t> ether_type;                      // +48 (the document's mType)
+  std::optional<std::uint16_t> tpid;                            // +50
+  std::optional<std::uint16_t> tci;                             // +52
+  std::optional<std::uint16_t> payload_length;                  // +54; decoded as found, written from `payload`
+  std::optional<std::span<const std::byte>> payload;
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  BLFX_API static result<ethernet_frame> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+};
+
+// Type 102 (Ethernet §3.5); layout: format-notes §12.2. Fixed part 52 bytes,
+// no gap. The 2-byte member at +46 is not in the document (reserved_46, kept
+// as found). The structure length at +32 is written as the struct holds it:
+// 18 unless set (the fixed part after the header less the member itself,
+// 52 - 32 - 2; a choice between 18 and 22, format-notes §12.2); empty, as any absent member, it is written as zero. A
+// code-built struct flagged fixed_part_short that holds only trailing bytes
+// is written with its struct_length (18 unless set) at +32 and the trailing
+// bytes after it, unless the caller resets struct_length; a type-120 struct
+// built the same way gets its trailing bytes at +32. The document states no
+// maximum for the frame.
+struct ethernet_rx_error {
+  static constexpr object_type type = object_type::ethernet_rx_error;
+  static constexpr std::uint32_t disk_fixed_size = 52;
+  static constexpr std::uint16_t default_struct_length = 18;
+
+  object_header header;
+  std::optional<std::uint16_t> struct_length = default_struct_length;  // +32; written as held
+  std::optional<std::uint16_t> channel;                                // +34
+  std::optional<std::uint16_t> dir;                                    // +36: 0 Rx
+  std::optional<std::uint16_t> hardware_channel;                       // +38
+  std::optional<std::uint32_t> fcs;                                    // +40
+  std::optional<std::uint16_t> frame_data_length;  // +44; decoded as found, written from `frame_data`
+  std::optional<std::uint16_t> reserved_46;        // +46, not in the document
+  std::optional<std::uint32_t> error;              // +48: 1 data length, 2 CRC, 3 invalid data, 4 collision
+  std::optional<std::span<const std::byte>> frame_data;
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  BLFX_API static result<ethernet_rx_error> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+};
+
+// Types 120 and 121 (Ethernet §3.6, §3.7: the extended-logging frame and the
+// forwarded frame, one structure); layout: format-notes §12.2. Fixed part 64
+// bytes, no gap. `kind` is the number the object carries and the number
+// written (ethernet_frame_ex or ethernet_frame_forwarded). The structure
+// length at +32 is decoded as found and written as written_struct_length
+// (30): always in a whole fixed part, in a short struct when it holds the
+// member (see the top of this file). The document states at most
+// 1612 frame bytes: a decode of a longer frame flags the struct
+// exceeds_documented_max, and such a struct is still written.
+struct ethernet_frame_ex {
+  static constexpr object_type type = object_type::ethernet_frame_ex;
+  static constexpr std::uint32_t disk_fixed_size = 64;
+  static constexpr std::uint32_t documented_max_frame = 1612;
+  static constexpr std::uint16_t written_struct_length = 30;
+  static constexpr bool accepts_type(std::uint32_t number) noexcept { return number == 120 || number == 121; }
+
+  object_header header;
+  object_type kind = object_type::ethernet_frame_ex;
+  std::optional<std::uint16_t> struct_length;     // +32; decoded as found, written as 30
+  std::optional<std::uint16_t> flags;             // +34: bits 1 to 4 say which members are valid
+  std::optional<std::uint16_t> channel;           // +36
+  std::optional<std::uint16_t> hardware_channel;  // +38
+  std::optional<std::uint64_t> frame_duration;    // +40, ns
+  std::optional<std::uint32_t> frame_checksum;    // +48
+  std::optional<std::uint16_t> dir;               // +52: 0 Rx, 1 Tx, 2 TxRq
+  std::optional<std::uint16_t> frame_length;      // +54; decoded as found, written from `frame_data`
+  std::optional<std::uint32_t> frame_handle;      // +56
+  std::optional<std::uint32_t> reserved;          // +60
+  std::optional<std::span<const std::byte>> frame_data;
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  BLFX_API static result<ethernet_frame_ex> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+};
+
+// Types 122 and 123 (Ethernet §3.8, §3.9: the extended-logging error and the
+// forwarded error, one structure); layout: format-notes §12.2. As
+// ethernet_frame_ex (`kind` ethernet_error_ex or ethernet_error_forwarded),
+// with the error code at +60.
+struct ethernet_error_ex {
+  static constexpr object_type type = object_type::ethernet_error_ex;
+  static constexpr std::uint32_t disk_fixed_size = 64;
+  static constexpr std::uint32_t documented_max_frame = 1612;
+  static constexpr std::uint16_t written_struct_length = 30;
+  static constexpr bool accepts_type(std::uint32_t number) noexcept { return number == 122 || number == 123; }
+
+  object_header header;
+  object_type kind = object_type::ethernet_error_ex;
+  std::optional<std::uint16_t> struct_length;     // +32; decoded as found, written as 30
+  std::optional<std::uint16_t> flags;             // +34: bits 1 to 4 say which members are valid
+  std::optional<std::uint16_t> channel;           // +36
+  std::optional<std::uint16_t> hardware_channel;  // +38
+  std::optional<std::uint64_t> frame_duration;    // +40, ns
+  std::optional<std::uint32_t> frame_checksum;    // +48
+  std::optional<std::uint16_t> dir;               // +52: 0 Rx, 1 Tx, 2 TxRq
+  std::optional<std::uint16_t> frame_length;      // +54; decoded as found, written from `frame_data`
+  std::optional<std::uint32_t> frame_handle;      // +56
+  std::optional<std::uint32_t> error;             // +60: 1 data length, 2 CRC, 3 invalid data, 4 collision
+  std::optional<std::span<const std::byte>> frame_data;
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  BLFX_API static result<ethernet_error_ex> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+};
+
+}  // namespace blfx
 
 #endif

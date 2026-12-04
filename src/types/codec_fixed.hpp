@@ -536,7 +536,14 @@ inline constexpr bool variable_rows_ok =
 
 // Per-type additions to a variable-length codec, specialised by a codec
 // source: flags a decode raises from the decoded values (a stated maximum
-// exceeded, a part of the wrong form).
+// exceeded, a part of the wrong form). A specialisation may also define
+//   static void encode_fixed_values(const S&, std::span<std::byte> out, bool short_form) noexcept;
+// which encode_variable() calls after the members are written (before the
+// parts), for a member the type always writes with one value whatever the
+// struct holds (the Ethernet structure length, format-notes §12.2). It may
+// write only inside the bytes of a member the encode writes: in the short
+// form (short_form true) only a present member's, since the trailing bytes
+// follow the last present member.
 template <class S>
 struct variable_hooks {
   static object_flags decode_flags(const S&) noexcept { return object_flags::none; }
@@ -795,6 +802,9 @@ result<void> encode_variable(const S& s, std::span<std::byte> out, const encode_
       write_value(o, r.disk_offset, *m);
     }
   });
+  if constexpr (requires { variable_hooks<S>::encode_fixed_values(s, o, short_form); }) {
+    variable_hooks<S>::encode_fixed_values(s, o, short_form);
+  }
   if (!short_form) {
     write_parts(o, start, std::span<const variable_part_row>{binding<S>::parts}, plans);
   }

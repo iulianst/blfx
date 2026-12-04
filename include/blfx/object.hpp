@@ -71,11 +71,13 @@ enum class object_flags : std::uint32_t {
   // anomalies.
   ext_overlaps = 1u << 5,
   // A typed decode found a length above the maximum the document states for
-  // it (a WLAN frame above 2342 bytes, an AFDX payload above 1582, CAN FD 64
-  // valid data bytes above 64). The object is decoded as it is (CAN FD 64:
-  // with its first 64 data bytes), and such a struct is still written,
-  // except a CAN FD 64 one holding more than 64 data bytes
-  // (docs/format-notes.md §12.1, §13). Set in a typed struct's anomalies.
+  // it (a WLAN frame above 2342 bytes, an AFDX payload above 1582, an
+  // Ethernet frame (type 71) payload above 1582, an Ethernet frame or error
+  // of types 120 to 123 above 1612 frame bytes, CAN FD 64 valid data bytes
+  // above 64). The object is decoded as it is (CAN FD 64: with its first 64
+  // data bytes), and such a struct is still written, except a CAN FD 64 one
+  // holding more than 64 data bytes (docs/format-notes.md §12.1, §12.2,
+  // §13). Set in a typed struct's anomalies.
   exceeds_documented_max = 1u << 6,
   // A typed decode found a part whose length does not fit its declared
   // form (a system variable's data that is not a whole number of its

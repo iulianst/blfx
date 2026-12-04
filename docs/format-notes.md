@@ -1070,7 +1070,9 @@ one, plus its parts:
   the header, the present members (length members as the struct holds them)
   and the trailing bytes; a decode then encode of such an object gives it
   back byte for byte, except a gap between two present members (written as
-  zero) and type 128's word at +20 (written as 12, as below). Such a struct holding a part is refused (invalid_object): the flag
+  zero), type 128's word at +20 (written as 12, as below) and, when the
+  object holds it, the structure length of types 120 to 123 (written as
+  30, §12.2). Such a struct holding a part is refused (invalid_object): the flag
   must be cleared to write parts. So is one whose extent (last present
   member's end plus trailing bytes) reaches the fixed part's size: a reader
   would take it as a whole fixed part and read its length members as parts
@@ -1085,13 +1087,14 @@ one, plus its parts:
   and absent members zero, each length member from its part's size (an
   absent part is written as empty), the parts back to back, then the
   trailing bytes. Non-zero bytes in a gap or pointer slot therefore come
-  back as zero, and type 128's word at +20 (the static size, §12.1) is
-  written as 12 whatever was read; everything else comes back as it was.
+  back as zero, type 128's word at +20 (the static size, §12.1) is
+  written as 12 and the structure length of types 120 to 123 (§12.2) as 30
+  whatever was read; everything else comes back as it was.
 - The trailing bytes may lie in the output buffer (they are moved first, as
   for the fixed-size types); a part lying in the output buffer is refused
   (invalid_argument) before anything is written.
 
-Versioned layouts (LIN, Ethernet status): to be filled by T11c.
+Versioned layouts: the Ethernet status, §12.2; LIN: to be filled by T11c.
 
 ## 12. Per-type notes
 
@@ -1350,7 +1353,105 @@ back returned the texts through the library's own memory.
 
 ### 12.2 Ethernet
 
-To be filled by T10.
+**Fixed-size Ethernet objects** (types 103, 114, 133). On disk each is its
+64-bit C structure (§11); the structures hold no pointers, so the 32-bit
+Windows structures have the same offsets and sizes. Members, in order, with
+offset and width in bytes after the 32-byte version-1 header:
+
+| Type | Object (Ethernet §) | Members | Size | Bytes that are not members |
+|---|---|---|---|---|
+| 103 | Ethernet status (§3.2) | channel 32/2, flags 34/2, link status 36/1, Ethernet PHY 37/1, duplex 38/1, MDI 39/1, connector 40/1, clock mode 41/1, pairs 42/1, hardware channel 43/1, bit rate 44/4, link-up duration 48/8 | 56 (48 before §3.2's revision 1.5) | none |
+| 114 | Ethernet statistic (§3.4) | channel 32/2, then seven 8-byte counters at 40, 48, 56, 64, 72, 80, 88, SQI 96/2 (signed), hardware channel 98/2 | 104 | 34..39 alignment gap, 100..103 tail padding |
+| 133 | Ethernet PHY state (§3.3) | channel 32/2, flags 34/2, PHY state 36/1, PHY event 37/1, hardware channel 38/1 | 40 | 39 tail padding |
+
+Every offset is the natural alignment of the documented member types. The
+document spells the statistic's Tx byte counter "mtXmitBytes_HW"; blfx keeps
+that spelling as the member's name in its layout table and calls the struct
+member xmit_bytes_hw.
+
+The link-up duration of type 103 came with revision 1.5 of the Ethernet
+document; an object written before it holds every member up to the bit
+rate, 48 bytes by natural alignment over that member list (no such object
+was observed). The 48-byte form is a byte prefix of the 56-byte one, so one
+struct serves both: a 48-byte object decodes with the duration absent and,
+being shorter than the structure, is flagged fixed_part_short like any short
+object; it re-encodes as the same 48 bytes, and a struct built without the
+duration is written in that form.
+
+**Variable-length Ethernet objects** (types 71, 102, 120 to 123). On disk
+each is its fixed part, then the frame bytes directly after it (§11):
+
+| Type | Object (Ethernet §) | Members | Fixed part | Bytes that are not members | Part (length member) |
+|---|---|---|---|---|---|
+| 71 | Ethernet frame (§3.1) | source address 32/6, channel 38/2, destination address 40/6, direction 46/2, EtherType 48/2, TPID 50/2, TCI 52/2, payload length 54/**2** | 64 | 56..59 pointer slot, 60..63 the 32-bit structure's tail padding | payload (54) |
+| 102 | Ethernet Rx error (§3.5) | structure length 32/2, channel 34/2, direction 36/2, hardware channel 38/2, FCS 40/4, frame data length 44/**2**, **unlisted 46/2**, error 48/4 | 52 | none | frame data (44) |
+| 120, 121 | Ethernet frame ex, frame forwarded (§3.6, §3.7) | structure length 32/2, flags 34/2, channel 36/2, hardware channel 38/2, frame duration 40/8, checksum 48/4, direction 52/2, frame length 54/**2**, frame handle 56/4, reserved 60/4 | 64 | none | frame data (54) |
+| 122, 123 | Ethernet error ex, error forwarded (§3.8, §3.9) | as 120, the error code 60/4 in place of the reserved member | 64 | none | frame data (54) |
+
+Type 71's fixed part is its whole 32-bit structure; that of 102 and of 120
+to 123 is the structure up to its pointer member, which on 32-bit Windows is
+at 52 (102) and 64 (120 to 123). On 64-bit targets the C structures are 64
+bytes (71, 102) and 72 (120 to 123), their pointers 8 bytes at 56 (71, 102)
+and 64 (120 to 123). Every length counts bytes and is 2 bytes wide (at most
+65535).
+
+Further facts blfx relies on:
+
+- Type 102 has a 2-byte member at 46 that the document does not list, between
+  the frame data length and the error code; it is a member of the structure
+  (it has its own offset), not alignment. blfx calls it reserved_46, reads it
+  as found and writes it back.
+- Types 121 and 123 use the structures of 120 and 122; blfx decodes 120 and
+  121 into one struct and 122 and 123 into another, keeping the number as
+  its kind, which is also the number it writes.
+- The structure length at +32 (§3.5 to §3.9: "length of this structure"
+  without the header and the data). The reference library writes 30 there
+  for types 120 to 123 whatever the caller gave (0 and 99 both came out as
+  30), and the caller's value for type 102 (0 stayed 0, 99 stayed 99). The
+  observed 30 fits three formulas: the pointer's offset in the 32-bit
+  structure less 34 (64 - 34), its offset in the 64-bit structure less 34
+  (64 - 34), and the 64-bit structure's size less the header, the pointer
+  and the member itself (72 - 32 - 8 - 2). For types 120 to 123 the pointer
+  is at 64 in both structures, so the observation cannot tell these readings
+  apart: neither 32-bit from 64-bit offsets, nor an offset from the size
+  less the pointer. For type 102 they differ: its pointer is at 52 on 32-bit
+  Windows and 56 on 64-bit targets (structure 64), so they give 18, 22 and
+  22. No type-102 value chosen by the library was observed (none occurs in
+  the real logs scanned, and the library writes the caller's value), so the
+  default is a choice between 18 and 22; blfx uses 18 (the first formula,
+  equal to its fixed part after the header less the member, 52 - 32 - 2).
+  blfx reports the
+  field as found and never uses it to find anything. For 120 to 123 it
+  writes 30 in a whole fixed part, and in a short object (flagged
+  fixed_part_short) when the struct holds the member; a short struct
+  without it gets zero there, as any absent member before a present one,
+  or nothing when no member follows (its trailing bytes may start at +32).
+  So a decoded object holding another value comes back with 30 there,
+  unflagged, as type 128's static size does. For 102 it writes the
+  struct's value, 18 unless set.
+- Object sizes: with a 5-byte payload a type-71 object is 69 bytes (then one
+  pad byte, §7), and with a 5-byte frame a type-120 object is 69 bytes (no
+  pad). The documents' size notes add the data to the size of the C
+  structure, which for type 120 would give 77 (72 + 5); files hold the fixed
+  part above plus the data. The library rewrote a larger size given by the
+  caller for type 71 and checked it for 102 and 120 to 123 (§11).
+- Stated maxima: the Ethernet frame's payload holds at most 1582 bytes
+  (§3.1), the frame of 120 to 123 at most 1612 (§3.6 to §3.9). A longer one
+  is decoded as it is and flagged exceeds_documented_max; such a struct is
+  still written. The document states no maximum for type 102's frame data.
+- Type numbers: 71 is class W, R and L; 102, 121, 122 and 123 W and R; 120
+  W, R and L; 103, 114 and 133 C and L (§10).
+
+Established by: the C structures' sizes and member offsets were measured on
+Windows x64, Linux x86-64 and 32-bit Windows (natural alignment over the
+measured member types, the unlisted member of type 102 included); each
+variable-length type was written through the documented interface with a
+frame of distinct byte patterns and the files inspected: the frame follows
+the fixed part directly, the fixed part has the size above, type 71's
+pointer slot and tail padding are zero; the structure length was written
+with caller values 0 and 99 for types 102 and 120 (and with zero bodies for
+120 to 123); real logs held types 103, 114 and 133 at 56, 104 and 40 bytes
+in every occurrence (§11).
 
 ### 12.3 FlexRay
 
