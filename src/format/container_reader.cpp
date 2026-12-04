@@ -164,8 +164,11 @@ result<container_reader> container_reader::open(byte_source& source, std::uint32
   if (header_length > min_header_length) {
     // A longer header is accepted only when a container starts at its end;
     // the observed library read garbage after one (docs/format-notes.md §5).
+    // The container may lie past the data end: a valid closing tail right
+    // after the header leaves an empty data region (docs/format-notes.md
+    // §15). header_length <= data_end <= the source's size.
     std::array<std::byte, base_header_size> head{};
-    if (data_end - header_length < base_header_size) {
+    if (source.size() - header_length < base_header_size) {
       return fail(errc::bad_header,
                   "header length " + std::to_string(header_length) + " is not followed by a container", 4);
     }
@@ -179,6 +182,67 @@ result<container_reader> container_reader::open(byte_source& source, std::uint32
     }
   }
   return container_reader(source, header_length, data_end, options);
+}
+
+result<container_reader> container_reader::open_region(byte_source& source, std::uint64_t start,
+                                                       std::uint64_t data_end, const reader_options& options) {
+  if (start > data_end || data_end > source.size()) {
+    return fail(errc::invalid_argument, "the region lies outside the file");
+  }
+  if (data_end >= (std::uint64_t{1} << 63)) {
+    return fail(errc::invalid_argument, "the data end is at or beyond 2^63");
+  }
+  return container_reader(source, start, data_end, options);
+}
+
+result<walk_stop> container_reader::walk_to(std::uint64_t target) {
+  if (target < pos_ || target > data_end_) {
+    return fail(errc::invalid_argument, "the walk's target lies outside the region");
+  }
+  // Each step moves forward by at least 32 bytes (a container's smallest
+  // size), so the walk ends; it allocates nothing on its way (an error
+  // message only when it fails).
+  while (pos_ < target) {
+    const std::uint64_t offset = pos_;
+    std::array<std::byte, base_header_size> head{};
+    if (data_end_ - offset < base_header_size) {
+      return walk_stop{walk_stop::kind::damaged, offset};
+    }
+    auto read = source_->read_at(offset, head);
+    if (!read) {
+      return fail(std::move(read).error());
+    }
+    const std::uint32_t osz = load_le<std::uint32_t>(head, off_object_size).value_or(0);
+    if (!is_container_header(head) || osz < container_header_size) {
+      return walk_stop{walk_stop::kind::damaged, offset};
+    }
+    // offset < target <= data end, so neither sum below wraps.
+    if (osz > target - offset) {
+      return walk_stop{walk_stop::kind::passed, offset};
+    }
+    auto next_pos = next_position(offset, osz);
+    if (!next_pos) {
+      return fail(std::move(next_pos).error());
+    }
+    if (next_pos.value() > target) {
+      return walk_stop{walk_stop::kind::passed, offset};
+    }
+    pos_ = next_pos.value();
+  }
+  return walk_stop{walk_stop::kind::landed, target};
+}
+
+bool container_reader::extend_to(std::uint64_t end) noexcept {
+  // pos_ is at the data end only after a container's step landed there (in
+  // recovery mode possibly one whose payload failed, which a scan of the
+  // larger region steps over the same way); an error that ends the scan
+  // leaves pos_ elsewhere.
+  if (pos_ != data_end_ || end <= data_end_ || end > source_->size() || end >= (std::uint64_t{1} << 63)) {
+    return false;
+  }
+  data_end_ = end;
+  done_ = false;  // set by the clean end at the old data end
+  return true;
 }
 
 result<bool> container_reader::signature_at(std::uint64_t offset) {

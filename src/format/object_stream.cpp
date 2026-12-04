@@ -29,6 +29,14 @@ std::string hex(std::uint64_t v) {
   return "0x" + s;
 }
 
+std::uint32_t u16_at(const std::array<std::byte, 16>& b, std::size_t i) noexcept {
+  return std::to_integer<std::uint32_t>(b[i]) | (std::to_integer<std::uint32_t>(b[i + 1]) << 8);
+}
+
+std::uint32_t u32_at(const std::array<std::byte, 16>& b, std::size_t i) noexcept {
+  return u16_at(b, i) | (u16_at(b, i + 2) << 16);
+}
+
 }  // namespace
 
 decoded_header decode_common_header(std::span<const std::byte> first, std::uint32_t object_size) noexcept {
@@ -136,13 +144,26 @@ std::size_t object_stream::ensure(std::size_t n) {
       carry_end_ = held;
     }
     const std::span<const std::byte> rest = cur_.subspan(cur_pos_);
-    // A replay is never the front here: while it is, a container error or
-    // the stream's end is pending, and take_barrier() drops it.
+    // A replay is the front here only after a tail claim's move
+    // (allow_extension()): it ends at 0x48, and its last bytes go into the
+    // carry with their own origins; it is dropped, since the stream goes on
+    // after it. Otherwise a container error or the stream's end is pending
+    // while a replay is the front, and take_barrier() drops it.
+    const bool from_replay = replay_ && cur_.data() == replay_.get();
     std::copy(rest.begin(), rest.end(), carry_.begin() + static_cast<std::ptrdiff_t>(held));
-    std::fill_n(carry_origin_.begin() + static_cast<std::ptrdiff_t>(held), rest.size(), cur_origin_);
+    if (from_replay) {
+      for (std::size_t i = 0; i < rest.size(); ++i) {
+        carry_origin_[held + i] = origin_at(held + i);
+      }
+    } else {
+      std::fill_n(carry_origin_.begin() + static_cast<std::ptrdiff_t>(held), rest.size(), cur_origin_);
+    }
     carry_end_ = held + rest.size();
     cur_ = {};
     cur_pos_ = 0;
+    if (from_replay) {
+      drop_replay();
+    }
 
     auto next = containers_.next();
     if (!next) {
@@ -154,6 +175,10 @@ std::size_t object_stream::ensure(std::size_t n) {
       stream_end_ = true;
       break;
     }
+    // Every byte before this payload is held in the carry or was consumed.
+    if (claim_.tail_offset != 0 && !claim_stream_offset_ && got->file_offset >= claim_.tail_offset) {
+      claim_stream_offset_ = stream_pos_ + buffered();
+    }
     cur_ = got->payload;
     cur_origin_ = origin{got->file_offset, got->length_mismatch};
     compressed_seen_ = compressed_seen_ || got->method != method_stored;
@@ -162,7 +187,7 @@ std::size_t object_stream::ensure(std::size_t n) {
 }
 
 bool object_stream::barrier_recoverable() const noexcept {
-  return barrier_ && recover_ &&
+  return barrier_ && recover_ && !fenced() &&
          (barrier_->code == errc::corrupt_container || barrier_->code == errc::unsupported_compression);
 }
 
@@ -172,7 +197,115 @@ bool object_stream::final_bytes() const noexcept {
     // stream; any other ends the stream after the bytes held.
     return !barrier_recoverable();
   }
+  // A data end that a tail claim may still move past (allow_extension()) is
+  // final here: the decisions that could differ over the whole file ask
+  // whole_past() first.
   return stream_end_ || containers_.exhausted();
+}
+
+bool object_stream::extendable() const noexcept {
+  return extend_to_ != 0 && !barrier_ && containers_.at_data_end();
+}
+
+bool object_stream::extend() noexcept {
+  if (!extendable() || !containers_.extend_to(extend_to_)) {
+    return false;
+  }
+  fence_ = stream_pos_ + buffered();  // the bytes held end at 0x48
+  extend_to_ = 0;
+  stream_end_ = false;  // the claim falls when the object it was made for is framed or read (note_crossing())
+  return true;
+}
+
+bool object_stream::byte_across(std::size_t i, std::byte& out) const noexcept {
+  const std::size_t held = buffered();
+  if (i < held) {
+    out = at(i);
+    return true;
+  }
+  if (i - held < claim_.after_head_size) {
+    out = claim_.after_head[i - held];
+    return true;
+  }
+  return false;
+}
+
+bool object_stream::lobj_across(std::size_t i) const noexcept {
+  constexpr std::array<char, 4> signature{'L', 'O', 'B', 'J'};
+  for (std::size_t k = 0; k < signature.size(); ++k) {
+    std::byte b{};
+    if (!byte_across(i + k, b) || b != static_cast<std::byte>(signature[k])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool object_stream::whole_past(std::uint64_t start, std::uint64_t osz) const noexcept {
+  if (!extendable()) {
+    return false;
+  }
+  // The bytes held end at 0x48; offsets are below 2^63 and osz below 2^32.
+  const std::uint64_t end = stream_pos_ + buffered();
+  if (start >= end || osz <= end - start) {
+    return false;  // starts at or past 0x48, or ends before it
+  }
+  return osz - (end - start) <= claim_.after_size;
+}
+
+bool object_stream::whole_across(std::size_t i, bool searched) const noexcept {
+  if (!extendable() || i >= buffered()) {
+    return false;
+  }
+  std::array<std::byte, 16> b{};
+  for (std::size_t k = 0; k < b.size(); ++k) {
+    if (!byte_across(i + k, b[k])) {
+      return false;  // too few bytes for a header in the whole file
+    }
+  }
+  const std::uint32_t header_size = u16_at(b, 4);
+  const std::uint32_t version = u16_at(b, 6);
+  const std::uint32_t osz = u32_at(b, 8);
+  if (!lobj_across(i) || osz < object_base_header_size || osz > max_object_size_) {
+    return false;
+  }
+  if (searched && ((header_size != 16 && header_size != 32 && header_size != 40) || version < 1 || version > 3 ||
+                   osz < header_size)) {
+    return false;
+  }
+  return whole_past(stream_pos_ + i, osz);
+}
+
+bool object_stream::whole_across_from(std::size_t from, bool searched) const noexcept {
+  for (std::size_t i = from; i < buffered(); ++i) {
+    if (whole_across(i, searched || i != from)) {
+      return true;
+    }
+    if (!recover_) {
+      return false;  // strict mode frames at `from` only
+    }
+  }
+  return false;
+}
+
+void object_stream::note_crossing(bool whole) noexcept {
+  if (refuted_ || !claim_stream_offset_) {
+    return;
+  }
+  // The object's size is below 2^32 and its offset below 2^63: no wrap.
+  const std::uint64_t at_claim = *claim_stream_offset_;
+  const std::uint64_t end = framed_.stream_offset + framed_.object_size;
+  if (framed_.stream_offset < at_claim && end > at_claim && (whole || end - at_claim <= claim_.after_size)) {
+    refuted_ = true;
+  }
+}
+
+result<bool> object_stream::end_at_fence() {
+  if (barrier_) {
+    return fail(take_barrier());  // not recoverable while fenced(): the stream ends
+  }
+  state_ = state::ended;
+  return false;
 }
 
 bool object_stream::bounded() const noexcept { return final_bytes() || barrier_recoverable(); }
@@ -223,18 +356,6 @@ bool object_stream::lobj_at(std::size_t i) const noexcept {
          at(i + 3) == std::byte{'J'};
 }
 
-namespace {
-
-std::uint32_t u16_at(const std::array<std::byte, 16>& b, std::size_t i) noexcept {
-  return std::to_integer<std::uint32_t>(b[i]) | (std::to_integer<std::uint32_t>(b[i + 1]) << 8);
-}
-
-std::uint32_t u32_at(const std::array<std::byte, 16>& b, std::size_t i) noexcept {
-  return u16_at(b, i) | (u16_at(b, i + 2) << 16);
-}
-
-}  // namespace
-
 bool object_stream::plausible() const noexcept {
   // A header the recovery search may resume at: "LOBJ", header size 16, 32
   // or 40, header version 1, 2 or 3, a size that holds that header and is
@@ -260,16 +381,23 @@ bool object_stream::plausible() const noexcept {
     return false;
   }
   const bool fits = osz <= buffered();
-  const bool more = !stream_end_ && !barrier_ && !containers_.exhausted();
+  // Or it runs past a claimed tail's 0x48 and comes back whole there.
+  const bool more = (!stream_end_ && !barrier_ && !containers_.exhausted()) || whole_past(stream_pos_, osz);
   return fits || more;
 }
 
 result<bool> object_stream::search() {
   for (;;) {
+    if (past_fence(0)) {
+      return end_at_fence();
+    }
     const std::size_t held = ensure(object_base_header_size);
     if (held < object_base_header_size) {
       if (barrier_) {
         return fail(take_barrier());
+      }
+      if (whole_across_from(0, true) && extend()) {
+        continue;  // an object cut by a claimed tail's 0x48 that comes back whole past it
       }
       return false;  // the stream ends with no object after the damage
     }
@@ -296,13 +424,26 @@ error object_stream::search_after_cut(error err) noexcept {
   discarding_ = false;
   zero_copy_ = false;
   out_ = {};
-  while (buffered() >= object_base_header_size) {
+  // Positions at or past 0x48 while fenced() start no object of the data
+  // region: the search stops before them.
+  while (buffered() >= object_base_header_size && !past_fence(0)) {
     ++search_positions_;
     if (plausible()) {
       err.code = errc::corrupt_object;  // the object's size was wrong: a later object follows
       return err;
     }
     consume(1);
+  }
+  // The last positions before a claimed tail's 0x48 (fewer than 16 bytes):
+  // a header there that comes back whole past 0x48 is found, as a search of
+  // the whole file finds it (frame() then reads on past 0x48).
+  for (std::size_t i = 0; extendable() && i < buffered(); ++i) {
+    ++search_positions_;
+    if (whole_across(i, true)) {
+      consume(i);
+      err.code = errc::corrupt_object;
+      return err;
+    }
   }
   if (barrier_) {
     // The container error: it ends the stream, or (recovery mode steps over
@@ -353,6 +494,14 @@ void object_stream::note_origins(std::size_t n) {
     for (std::size_t i = 0; i < n && i < held; ++i) {
       note(stream_pos_ + i, carry_origin_[carry_begin_ + i]);
     }
+  } else if (n != 0 && replay_ && cur_.data() == replay_.get()) {
+    // A replay at the front: its bytes keep the runs it recorded (origin_at()).
+    note(stream_pos_, origin_at(0));
+    for (const origin_run& run : replay_runs_) {
+      if (run.start > stream_pos_ && run.start - stream_pos_ < n) {
+        note(run.start, run.where());
+      }
+    }
   } else if (n != 0) {
     note(stream_pos_, cur_origin_);
   }
@@ -371,7 +520,32 @@ void object_stream::decide_gap() {
   const std::size_t held = ensure(lookahead);
   std::size_t next = pad;
   bool anomaly = false;
-  if (!lobj_at(pad) && held >= lookahead) {
+  if (held < lookahead && extendable()) {
+    // The data region ends `held` bytes on, at a claimed tail's 0x48. The
+    // positions before it are tried as over the whole file (the bytes after
+    // 0x48 are after_head); one at or past it never starts this region's
+    // next object (format-notes §15). A start chosen there whose object
+    // comes back whole past 0x48 makes the move now.
+    if (held + claim_.after_head_size >= lookahead && !(pad < held && lobj_across(pad))) {
+      for (std::size_t k = 0; k < 4 && k < held; ++k) {
+        if (k == pad || !lobj_across(k)) {
+          continue;
+        }
+        bool zeros = true;
+        for (std::size_t i = 0; i < k; ++i) {
+          zeros = zeros && at(i) == std::byte{0};
+        }
+        if (zeros) {
+          next = k;
+          anomaly = true;
+          break;
+        }
+      }
+    }
+    if (anomaly && whole_across(next, false) && extend()) {
+      ensure(lookahead);  // the payload at 0x48 replaces the current one: no view into it is out (take())
+    }
+  } else if (!lobj_at(pad) && held >= lookahead) {
     for (std::size_t k = 0; k < 4; ++k) {
       if (k == pad || !lobj_at(k)) {
         continue;
@@ -386,6 +560,13 @@ void object_stream::decide_gap() {
         break;
       }
     }
+  }
+  // A start at or past 0x48 while fenced() (the data end moved, the claim
+  // standing) is not a padding anomaly here: a read of the data region
+  // alone ends cleanly before it (format-notes §15), and the next frame
+  // ends the read there. The bytes before it are zero (above).
+  if (anomaly && past_fence(next)) {
+    anomaly = false;
   }
   gap_skip_ = next;
   if (anomaly) {
@@ -453,9 +634,22 @@ result<bool> object_stream::frame() {
     }
   }
 
+  // While fenced(), a frame position at or past 0x48 is the data region's
+  // end (allow_extension()).
+  if (past_fence(gap_skip_)) {
+    auto end = end_at_fence();
+    if (!end) {
+      return fail(std::move(end).error());
+    }
+    return false;
+  }
+
   // Step 1: 16 bytes at the frame position, else the end of the stream.
   const std::size_t skip = gap_skip_;
-  const std::size_t held = ensure(skip + object_base_header_size);
+  std::size_t held = ensure(skip + object_base_header_size);
+  if (held < skip + object_base_header_size && whole_across_from(skip, false) && extend()) {
+    held = ensure(skip + object_base_header_size);  // an object cut by 0x48 that comes back whole past it
+  }
   if (held < skip + object_base_header_size) {
     if (barrier_) {
       return fail(take_barrier());
@@ -499,6 +693,11 @@ result<bool> object_stream::frame() {
     }
     return fail(std::move(err));
   }
+  // An object cut by a claimed tail's 0x48 that comes back whole past it:
+  // the stream reads on (allow_extension()).
+  if (recover_ && osz > buffered() - skip && whole_past(stream_pos_ + skip, osz)) {
+    (void)extend();
+  }
   // Recovery mode, the stream's end or a damaged container known: an object
   // that cannot fit in the bytes held runs past the end or into the damage.
   // It is searched past here, before any of its bytes are copied, so no byte
@@ -523,6 +722,7 @@ result<bool> object_stream::frame() {
   zero_copy_ = false;
   out_ = {};
   state_ = state::framed;
+  note_crossing(false);
   return true;
 }
 
@@ -539,7 +739,10 @@ result<std::span<const std::byte>> object_stream::header_bytes() {
     std::copy_n(src, have, head_.begin());
   }
   if (have < want) {
-    const std::size_t held = ensure(want - have);
+    std::size_t held = ensure(want - have);
+    if (held < want - have && whole_past(framed_.stream_offset, framed_.object_size) && extend()) {
+      held = ensure(want - have);  // an object cut by 0x48 that comes back whole past it
+    }
     if (held < want - have) {
       if (recover_ && bounded()) {
         // The object runs past the end of the stream or into a damaged
@@ -565,6 +768,7 @@ result<std::span<const std::byte>> object_stream::header_bytes() {
       head_[have + i] = at(i);
     }
   }
+  note_crossing(false);
   return std::span<const std::byte>{head_.data(), want};
 }
 
@@ -580,8 +784,11 @@ result<std::span<const std::byte>> object_stream::take() {
     const std::size_t rest = cur_.size() - cur_pos_;
     // The object lies in the current payload, and looking at the bytes after
     // it cannot replace that payload: handed out where it lies.
-    const bool in_place = carry_begin_ == carry_end_ && rest >= osz &&
-                          (rest - osz >= lookahead || stream_end_ || barrier_ || containers_.exhausted());
+    // A containers' end that may still move is no end here: decide_gap()
+    // could load the next payload over this one.
+    const bool in_place =
+        carry_begin_ == carry_end_ && rest >= osz &&
+        (rest - osz >= lookahead || ((stream_end_ || barrier_ || containers_.exhausted()) && !extendable()));
     taken_ = 0;
     discarding_ = false;
     zero_copy_ = in_place;
@@ -596,6 +803,9 @@ result<std::span<const std::byte>> object_stream::take() {
     while (taken_ < osz) {
       if (buffered() == 0) {
         ensure(1);
+        if (buffered() == 0 && whole_past(framed_.stream_offset, osz) && extend()) {
+          ensure(1);  // an object cut by 0x48 that comes back whole past it
+        }
         if (buffered() == 0) {
           if (recover_ && bounded()) {
             return fail(replay_cut());
@@ -622,6 +832,7 @@ result<std::span<const std::byte>> object_stream::take() {
     }
     out_ = std::span<const std::byte>{buf_.get(), osz};
   }
+  note_crossing(true);
   decide_gap();
   state_ = state::taken;
   return out_;
@@ -653,6 +864,9 @@ result<void> object_stream::discard() {
   while (taken_ < osz) {
     if (buffered() == 0) {
       ensure(1);
+      if (buffered() == 0 && whole_past(framed_.stream_offset, osz) && extend()) {
+        ensure(1);  // an object cut by 0x48 that comes back whole past it
+      }
       if (buffered() == 0) {
         if (barrier_) {
           return fail(take_barrier());
@@ -668,6 +882,7 @@ result<void> object_stream::discard() {
     consume(n);
     taken_ += n;
   }
+  note_crossing(true);
   decide_gap();
   state_ = state::taken;
   return {};

@@ -72,6 +72,18 @@ struct decoded_header {
 [[nodiscard]] decoded_header decode_header_as(std::span<const std::byte> first, std::uint32_t object_size,
                                               std::uint16_t version) noexcept;
 
+// A closing tail that open() found valid (docs/format-notes.md §15), as the
+// object stream needs it: where it lies, and what a read of the whole file
+// finds after 0x48 (the tail container's payload, then the final
+// container's), known from open()'s reading of those containers.
+struct claimed_tail {
+  std::uint64_t tail_offset = 0;   // 0x48
+  std::uint64_t file_end = 0;      // the file's size
+  std::uint64_t after_size = 0;    // the payload bytes from 0x48 to the file's end
+  std::array<std::byte, 16> after_head{};
+  std::size_t after_head_size = 0;  // min(16, after_size): the first of them held
+};
+
 // The object the stream has framed.
 struct framed_object {
   std::uint32_t object_size = 0;
@@ -120,6 +132,32 @@ public:
   // Positions the recovery search examined so far.
   [[nodiscard]] std::uint64_t search_positions() const noexcept { return search_positions_; }
 
+  // The tail claim (docs/format-notes.md §15). It falls only when an object
+  // that starts before 0x48 and runs past it comes back whole when read on
+  // past 0x48, as in a read of the whole file: the object is framed once the
+  // stream holds the payload at 0x48, and its end lies within the payload
+  // bytes after 0x48 (claimed_tail::after_size), or it was read whole.
+  //
+  // allow_extension(): the containers' data end is 0x48. The stream reads
+  // the data region as a stream over it alone would, except where an object
+  // starting before 0x48 would come back whole past it (its size and, for a
+  // header cut by 0x48, its first bytes judged over the bytes held and
+  // after_head): there it moves the containers' end to the file's end and
+  // reads on as a stream over the whole file does. Positions at or past 0x48
+  // never start an object of the data region: until the claim falls (for
+  // instance when the source fails past 0x48 before the object that made
+  // the move is read whole), the read ends at 0x48 (with the pending
+  // container or source error, which then ends the stream in both modes),
+  // and a padding decision does not flag a start at or past it, as a read
+  // of the region alone would not. Nothing past 0x48 is read until the move
+  // is made, so no view handed out depends on it.
+  void allow_extension(const claimed_tail& claim) noexcept {
+    claim_ = claim;
+    extend_to_ = claim.file_end;
+  }
+  // The claim fell (see above); stays true.
+  [[nodiscard]] bool claim_refuted() const noexcept { return refuted_; }
+
 private:
   static constexpr std::size_t carry_capacity = 64;
   // The bytes after an object looked at to decide where the next one
@@ -150,6 +188,41 @@ private:
   };
   static_assert(sizeof(origin_run) == 16);
 
+  // allow_extension()'s move is still possible and the containers ended at
+  // their data end with no container error pending: every byte of the data
+  // region still ahead is held, and the bytes held end at 0x48.
+  [[nodiscard]] bool extendable() const noexcept;
+  // Makes allow_extension()'s move when extendable(); true when made.
+  bool extend() noexcept;
+  // extendable(): the byte `i` positions from the front, over the bytes held
+  // and then after_head; false when neither holds it.
+  [[nodiscard]] bool byte_across(std::size_t i, std::byte& out) const noexcept;
+  // extendable(): "LOBJ" at `i` over the bytes held and after_head.
+  [[nodiscard]] bool lobj_across(std::size_t i) const noexcept;
+  // extendable(): an object of `osz` bytes starting at stream offset
+  // `start` runs past 0x48 and ends within the payload after it.
+  [[nodiscard]] bool whole_past(std::uint64_t start, std::uint64_t osz) const noexcept;
+  // extendable(): the header at `i` (< buffered()), over the bytes held and
+  // after_head, passes the frame's checks (signature, size within [16, cap])
+  // or, when `searched`, plausible()'s, and its object is whole_past().
+  [[nodiscard]] bool whole_across(std::size_t i, bool searched) const noexcept;
+  // extendable(): whole_across() at `from` (the frame's checks unless
+  // `searched`), or in recovery mode, whose search tries each position, at
+  // a position after it with plausible()'s checks.
+  [[nodiscard]] bool whole_across_from(std::size_t from, bool searched) const noexcept;
+  // The framed object starts before the payload at 0x48, which the stream
+  // has loaded, and runs past it: the claim falls when the object was read
+  // whole (`whole`) or ends within the payload after 0x48.
+  void note_crossing(bool whole) noexcept;
+  // The move was made and the claim has not fallen: the stream offset of
+  // 0x48 is the data region's end for every object start.
+  [[nodiscard]] bool fenced() const noexcept { return fence_.has_value() && !refuted_; }
+  // fenced(), and the byte `i` positions from the front lies at or past 0x48.
+  [[nodiscard]] bool past_fence(std::size_t i) const noexcept { return fenced() && stream_pos_ + i >= *fence_; }
+  // The read meets 0x48 while fenced(): the pending container or source
+  // error (which then ends the stream), else the end of the stream.
+  [[nodiscard]] result<bool> end_at_fence();
+
   // Bytes from the front of the stream that are held: the carry, then the
   // rest of the current payload.
   [[nodiscard]] std::size_t buffered() const noexcept;
@@ -167,7 +240,8 @@ private:
   // ran into it was searched first) and the replay, and the search restarts
   // at the next payload; else the end.
   [[nodiscard]] error take_barrier();
-  // A container error held in barrier_ that recovery mode steps over.
+  // A container error held in barrier_ that recovery mode steps over (none
+  // while fenced(): the containers after 0x48 are not the data region's).
   [[nodiscard]] bool barrier_recoverable() const noexcept;
   // True when the bytes held are all the stream will give before its end
   // or before an error that ends it: no container can be loaded any more.
@@ -198,7 +272,8 @@ private:
   [[nodiscard]] error replay_cut();
   // Recovery mode: records the origin of the n bytes at the front, which
   // the object being taken is about to copy, so that a replay of them
-  // knows their containers.
+  // knows their containers (origin_at(): a replay at the front keeps its
+  // own runs).
   void note_origins(std::size_t n);
   // Moves the front to the next plausible object header (true) or to the
   // end of the stream (false).
@@ -259,6 +334,13 @@ private:
   std::array<std::byte, max_common_header> head_{};
 
   std::uint64_t search_positions_ = 0;
+
+  // The closing tail claim (allow_extension()).
+  claimed_tail claim_;                 // tail_offset 0: no claim
+  std::uint64_t extend_to_ = 0;        // the file's end while the move is allowed; 0 otherwise
+  std::optional<std::uint64_t> fence_;  // 0x48's stream offset, once the move is made
+  std::optional<std::uint64_t> claim_stream_offset_;  // where the payload at 0x48 starts, once loaded
+  bool refuted_ = false;
 };
 
 }  // namespace blfx::detail

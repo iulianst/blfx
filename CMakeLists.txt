@@ -114,6 +114,7 @@ target_sources(blfx PRIVATE
   src/format/last_object_time.cpp
   src/format/object_stream.cpp
   src/format/object_writer.cpp
+  src/format/tail.cpp
   src/format/zlib_codec.cpp
   src/io/memory_sink.cpp
   src/io/memory_source.cpp
