@@ -25,7 +25,17 @@ struct reader_options {
   std::size_t max_object_size = 64u << 20;         // largest object read, in bytes
   std::size_t max_container_payload = 16u << 20;   // largest container payload, in bytes
   recovery_mode recovery = recovery_mode::strict;  // what a damaged container or object does
-  bool return_tail_objects = false;                // true: tail objects returned by next() too
+  // true: a valid closing tail's objects (the tail container's type-115
+  // objects, then the final container's attribute objects) are returned by
+  // next() too, after the data. The data region is read exactly as without
+  // the option: the same objects, flags and errors, and the claim falls by
+  // the same rule (blfx/file_info.hpp, tail_status). Once that read has
+  // ended, cleanly or with the error that ends it, next(), peek() and
+  // skip() go on with those objects in file order, as tail() holds them
+  // (docs/format-notes.md §15); objects_read does not count them, and
+  // rewind() returns them again after the data. A claim that falls returns
+  // them as data instead.
+  bool return_tail_objects = false;
 };
 
 // What writer::flush() does, as bits (the C interface's flush flags): bit 0

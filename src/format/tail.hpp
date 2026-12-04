@@ -1,0 +1,104 @@
+// The closing tail of a BLF file (internal; docs/format-notes.md §15).
+//
+// A file closed by the reference library ends with two containers after
+// its data: the tail container (header 0x48 its offset, 0x50 its length
+// with its pad) holding type-115 objects, and the final container (0x54 its
+// length with its pad) holding one type-65 object per comment attribute.
+// The header's three fields are a claim. check_tail() verifies all of it
+// before the reader uses it, and never makes the reader drop data: a claim
+// that fails any check leaves the whole file as the data region and only
+// reports which check failed (blfx/file_info.hpp, tail_status).
+//
+// The check walks the container headers from the header length to 0x48
+// (16 bytes read per container, no payload, nothing stored per container),
+// then reads the tail and final containers under the reader's caps, in
+// strict mode whatever the reader's recovery mode.
+#ifndef BLFX_SRC_FORMAT_TAIL_HPP
+#define BLFX_SRC_FORMAT_TAIL_HPP
+
+#include "file_header.hpp"
+
+#include <blfx/error.hpp>
+#include <blfx/file_info.hpp>
+#include <blfx/io.hpp>
+#include <blfx/object.hpp>
+#include <blfx/options.hpp>
+#include <blfx/reader.hpp>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <utility>
+#include <vector>
+
+namespace blfx::detail {
+
+// The version field (0x08) from which the reference reader uses 0x48.
+inline constexpr std::uint32_t min_tail_version = 4010600;
+inline constexpr std::uint32_t tail_object_type = 115;
+inline constexpr std::uint32_t attribute_object_type = 65;
+
+// What each copy a tail keeps costs against the payload cap beyond the
+// bytes it holds: fixed figures, the same in every build, so that the same
+// file and options give the same tail_status everywhere (blfx/file_info.hpp).
+// Each is at least the size of the structure it stands for in any build.
+inline constexpr std::uint64_t object_copy_cost = 128;
+inline constexpr std::uint64_t attribute_copy_cost = 128;
+static_assert(sizeof(object) <= object_copy_cost);
+static_assert(sizeof(comment_attribute) <= attribute_copy_cost);
+
+struct tail_check {
+  tail_status status = tail_status::none;
+  std::uint64_t check_offset = 0;
+  // Where the data region ends: 0x48 for a valid tail (both valid
+  // statuses), else the file's size.
+  std::uint64_t data_end = 0;
+  std::vector<object> objects;               // the tail container's, in file order
+  std::vector<comment_attribute> attributes;  // the final container's, in file order
+  // With return_tail_objects: the final container's objects (copies, as
+  // `objects`), in file order, which next() returns after the tail's.
+  std::vector<object> final_objects;
+  // Both valid statuses: the payload bytes from 0x48 to the file's end (the
+  // tail container's, then the final container's), which a read of the
+  // whole file gives after the data region; and the first
+  // min(16, after_size) of them.
+  std::uint64_t after_size = 0;
+  std::array<std::byte, 16> after_head{};
+  std::size_t after_head_size = 0;
+};
+
+// Checks the tail claimed by `header` in `source`, a file of `file_size`
+// bytes whose header `header` was parsed from (so its header length is at
+// least 144 and within the file). Every failed check is a status, never an
+// error; an error is one the source reported while the tail was checked,
+// returned as the source gave it (or a file size at or beyond 2^63, which
+// no reader can scan).
+[[nodiscard]] result<tail_check> check_tail(byte_source& source, const raw_header& header, std::uint64_t file_size,
+                                            const reader_options& options);
+
+// One comment attribute from a type-65 object's bytes (`object` is the
+// whole object, osz bytes): source +32, reserved +36, text length +40, four
+// unspecified bytes +44, text from +48 (CAN_and_General §3.21;
+// docs/format-notes.md §15). The text's width is detected
+// (docs/format-notes.md §14); an object too short for its text length
+// field, a text length past the object, or a text that fails the width
+// test is malformed.
+[[nodiscard]] comment_attribute parse_attribute(std::span<const std::byte> object);
+
+// Fills a reader's tail_info (its members are private to blfx).
+struct tail_access {
+  static void fill(tail_info& info, std::vector<object> objects, std::vector<comment_attribute> attributes) noexcept {
+    info.objects_ = std::move(objects);
+    info.attributes_ = std::move(attributes);
+    info.index_decoded_ = false;
+    info.dropped_ = false;
+  }
+  // A claim refuted after open(): the tail reports nothing from now on, its
+  // storage kept until the reader's destruction.
+  static void drop(tail_info& info) noexcept { info.dropped_ = true; }
+};
+
+}  // namespace blfx::detail
+
+#endif

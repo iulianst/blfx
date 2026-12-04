@@ -2,7 +2,9 @@
 // section 2), and what the reader derived. Every header field is reported as
 // the file holds it. The file length, the uncompressed size and the object
 // count are the writer's claims and are not trusted for reading; the start
-// and last object times are not validated.
+// and last object times are not validated. The tail fields (0x48, 0x50 and
+// 0x54) are a claim the reader checks before it uses it (tail_status,
+// docs/format-notes.md §15).
 #ifndef BLFX_FILE_INFO_HPP
 #define BLFX_FILE_INFO_HPP
 
@@ -11,6 +13,84 @@
 #include <cstdint>
 
 namespace blfx {
+
+// What the reader made of the header's closing-tail claim: 0x48 the tail
+// container's offset, 0x50 its length and 0x54 the final container's
+// length, each with its pad (docs/format-notes.md §15). The checks run in
+// this order; the first that fails is reported, and
+// file_info::tail_check_offset names the file offset concerned:
+// - none: 0x48 is zero, no tail is claimed. Offset 0.
+// - version_too_old: the version field (0x08) is below 4010600, the value
+//   from which the reference reader uses 0x48. Offset 8, the field's own.
+// - offset_out_of_range: 0x48 is below the header length or past the end
+//   of the file, or 0x48 + 0x50 is past it (or beyond 64 bits). Offset:
+//   the value of 0x48.
+// - walk_failed: walking the container headers from the header length
+//   towards 0x48 met bytes that are not a container header (or too few
+//   for one, or a size below 32). Offset: where that header was looked for.
+// - not_a_boundary: the walk stepped past 0x48 without landing on it.
+//   Offset: the container whose size and pad step past it.
+// - bad_tail_container: 0x50 is below 32, or the container at 0x48 does not
+//   take exactly 0x50 bytes with its pad, or its payload cannot be read
+//   under the reader's caps, or it holds anything but whole objects of
+//   type 115 (none at all is accepted), or the copies of its objects would
+//   need more than the payload cap, each costing its size plus 128 bytes.
+//   Offset: the value of 0x48.
+// - size_mismatch: 0x48 + 0x50 + 0x54 is not the file's size, and neither
+//   is 0x48 + 0x50 with 0x54 above 0. Offset: 0x48 + 0x50.
+// - bad_final_container: the container at 0x48 + 0x50 does not take
+//   exactly 0x54 bytes with its pad, cannot be read, holds anything but
+//   whole objects of type 65, or its copies and attributes would need more
+//   than the payload cap, each attribute costing its object's size plus
+//   128 + 128 bytes plus its text (its size minus 48, when above 48).
+//   Offset: 0x48 + 0x50.
+// The costs are the same in every build, so a file and its options give
+// the same status everywhere. An error the source reports while the tail is
+// checked is not a status: open() fails with it.
+// When every check passes: valid, or final_container_missing when 0x54 is
+// above 0 and the file ends at 0x48 + 0x50 (then there are no comment
+// attributes). Offset: the value of 0x48. Then the reader's next() reads
+// the data region before 0x48, and the objects from 0x48 on are kept in its
+// tail() (reader_options::return_tail_objects returns them from next() as
+// well, once the data region's read has ended). In every other case nothing
+// is dropped: the whole file is read, and the objects of a claimed tail
+// come back from next() as ordinary objects.
+// A claim open() accepted falls only when an object that starts before
+// 0x48 and runs past it comes back whole when read on past 0x48: its end
+// lies within the payload bytes of the tail and final containers, which
+// open() read. The rule is the same with return_tail_objects either way.
+// The reader then reads on to the file's end exactly as a read of the whole
+// file does, so that object comes back whole and everything after it as
+// data, the tail and final containers' objects included; rewind() reads
+// the whole file too. From then on the status is not_a_boundary with the
+// value of 0x48 as its offset, and tail() reports nothing. Anything else
+// before 0x48 (bytes that cannot start such an object, an object whose size
+// runs past those payload bytes, a source error past 0x48 before the fall
+// is recorded, which is when that object is framed with the payload at 0x48
+// loaded or read whole) leaves the claim standing: the data region's read
+// ends at 0x48 as a read of the region alone ends, with one exception. The
+// padding tolerance after the last object judges the positions before 0x48
+// over the bytes on both sides of it, where a read of the region alone sees
+// too few bytes to apply it: when fewer than seven bytes lie between the
+// last object and 0x48 and they hold the signature "LOBJ" (of a header cut
+// by 0x48) at one of the four positions after the object other than its
+// pad's end, with only zero bytes before it, that object carries
+// padding_anomaly and the read ends with errc::truncated at the signature,
+// not at the pad's end. Such a source error ends the read with that error,
+// in both recovery modes, and no position at or past 0x48 starts a data
+// object.
+enum class tail_status {
+  none,
+  valid,
+  final_container_missing,
+  version_too_old,
+  offset_out_of_range,
+  not_a_boundary,
+  bad_tail_container,
+  bad_final_container,
+  size_mismatch,
+  walk_failed
+};
 
 struct file_info {
   std::uint32_t header_length, version_field;
@@ -22,12 +102,14 @@ struct file_info {
   std::uint64_t tail_offset;
   std::uint32_t tail_length, final_length;
   // Derived by the reader, not read from the header.
-  std::uint64_t actual_file_size;  // the file's size when it was opened
-  bool closed;                     // the file length field (0x10) is not zero
-  // The tail's status and check offset come here, between closed and
-  // objects_read, once the reader reads the closing tail; objects_read
-  // stays the last member.
-  std::uint64_t objects_read;      // objects next() and skip() have passed so far
+  std::uint64_t actual_file_size;   // the file's size when it was opened
+  bool closed;                      // the file length field (0x10) is not zero
+  tail_status tail;                 // what the reader made of the tail claim
+  std::uint64_t tail_check_offset;  // the file offset `tail` names
+  // Objects next() and skip() have passed so far, a valid tail's objects
+  // (the tail and final containers', which return_tail_objects returns)
+  // excluded; once the claim is refuted they are data and count.
+  std::uint64_t objects_read;
 };
 
 }  // namespace blfx

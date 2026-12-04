@@ -59,11 +59,26 @@ public:
   std::vector<std::uint64_t> split(std::span<const std::byte> stream, const std::vector<std::size_t>& pieces,
                                    const container_options& options = {});
 
+  // The closing tail: append the tail container (type-115 objects) and the
+  // final container (comment attributes) as container() does, recording
+  // each one's offset and its length with its pad; return the offset.
+  std::uint64_t add_tail_container(std::span<const std::byte> payload, const container_options& options = {});
+  std::uint64_t add_final_container(std::span<const std::byte> payload, const container_options& options = {});
+  // Writes the header's tail fields from what was recorded: 0x48 the tail
+  // container's offset, 0x50 its length, 0x54 the final container's length
+  // (0 for one not added); and 0x10, the file length, as the size now.
+  void set_tail_pointers();
+  // Writes the three tail fields as given (0x10 untouched).
+  void set_tail_pointers(std::uint64_t offset, std::uint32_t tail_length, std::uint32_t final_length);
+
   std::uint64_t size() const noexcept { return bytes_.size(); }
   const std::vector<std::byte>& bytes() const noexcept { return bytes_; }
 
 private:
   std::vector<std::byte> bytes_;
+  std::uint64_t tail_offset_ = 0;
+  std::uint32_t tail_length_ = 0;
+  std::uint32_t final_length_ = 0;
 };
 
 // The fields of a synthetic object (blfx::test::make_object).

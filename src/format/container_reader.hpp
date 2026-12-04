@@ -88,6 +88,19 @@ struct container_info {
   std::span<const std::byte> payload;
 };
 
+// Where a walk over container headers stopped (container_reader::walk_to).
+struct walk_stop {
+  enum class kind {
+    landed,   // a container boundary at the target itself
+    passed,   // a container's size and pad step past the target
+    damaged,  // bytes that are not a container header, too few for one, or a size below 32
+  };
+  kind what = kind::landed;
+  // landed: the target; passed: the container that steps past it; damaged:
+  // where the header was looked for.
+  std::uint64_t offset = 0;
+};
+
 class container_reader {
 public:
   // A reader of the containers in [header_length, data_end) of `source`,
@@ -100,6 +113,12 @@ public:
   // errc::invalid_argument.
   [[nodiscard]] static result<container_reader> open(byte_source& source, std::uint32_t header_length,
                                                      std::uint64_t data_end, const reader_options& options);
+  // A reader of the containers in [start, data_end) of `source`, with no
+  // header-length rule: for the closing tail's containers, and for the
+  // walk. A start past the data end, or a data end beyond the source or at
+  // or beyond 2^63, is errc::invalid_argument.
+  [[nodiscard]] static result<container_reader> open_region(byte_source& source, std::uint64_t start,
+                                                            std::uint64_t data_end, const reader_options& options);
 
   container_reader(container_reader&&) noexcept = default;
   container_reader& operator=(container_reader&&) noexcept = default;
@@ -133,6 +152,27 @@ public:
   // still to come lies in them, so a stored payload still to come is never
   // longer than this; a compressed one can be.
   [[nodiscard]] std::uint64_t remaining_bytes() const noexcept { return exhausted() ? 0 : data_end_ - pos_; }
+
+  // True when the scan stepped exactly onto the data end: every container
+  // before it was returned or reported, and nothing is left. An error that
+  // ends the scan leaves it elsewhere.
+  [[nodiscard]] bool at_data_end() const noexcept { return pos_ == data_end_; }
+  // Moves the data end to `end` (after it, within the source, below 2^63)
+  // when at_data_end(): the scan then goes on from the old data end as a
+  // scan of the larger region would, since every step so far stayed within
+  // the old one (a closing tail that proved not to be one,
+  // docs/format-notes.md §15). False, changing nothing, otherwise.
+  [[nodiscard]] bool extend_to(std::uint64_t end) noexcept;
+
+  // Walks the container headers from the current position towards
+  // `target` (at least that position, at most the data end), reading each
+  // container's first 16 bytes and no payload, and stepping to the next
+  // container by the same rules as next() (its pad, or a missing pad;
+  // docs/format-notes.md §4). Strict in every recovery mode, and nothing is
+  // kept per container: memory is the same for any number of containers.
+  // Only an error the source reports is an error (a target outside the
+  // region aside). Leaves the reader where the walk stopped.
+  [[nodiscard]] result<walk_stop> walk_to(std::uint64_t target);
 
 private:
   container_reader(byte_source& source, std::uint64_t start, std::uint64_t data_end,

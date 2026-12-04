@@ -2212,7 +2212,166 @@ of invalid units was not used.
 
 ## 15. Tail container, seek index and comment attributes
 
-To be filled by T13a and T13b.
+**What the reference library writes at close.** After the data containers
+it appends two more containers, compressed at the same level as the data:
+
+1. The **tail container**. Its file offset goes to header field 0x48 and its
+   length, the pad after it included, to 0x50. It holds type-115 objects
+   only: one or more with object version 0 (a seek index), then one with
+   object version 1. Each copies the flags and the time stamp of the last
+   object the caller wrote.
+2. The **final container**. Its length, pad included, goes to 0x54. It holds
+   one type-65 object per comment attribute the caller set, or nothing when
+   none was set.
+
+In every closed file 0x48 + 0x50 + 0x54 equalled the file's length (§2).
+Type-115 objects are followed by no inner pad, type-65 objects by osz mod 4
+pad bytes (§7). The contents of the type-115 objects are described with the
+seek index once blfx reads it; blfx keeps them as they are.
+
+**Comment attributes.** A comment attribute is a type-65 object (the
+application text of CAN_and_General §3.21) with flags 0, time stamp 0,
+source 0 (+32), reserved 0 (+36), the text length (+40), four bytes that
+are not specified (+44: not zero in the one sample of the library's own
+attribute objects examined for them), then the text from +48. The text is `name NUL value NUL` in the
+library's wide characters (2-byte units from the Windows library, 4-byte
+units from the Linux one; §14), and the text length is its byte count. Both
+libraries store the attributes in the reverse of the order in which they
+were set, and their read interface lists them by index in that same, file,
+order. The library listed the attributes only when the tail was used (below):
+with 0x48 zeroed, it listed none and returned the attribute objects as
+ordinary objects.
+
+**How the reference reader uses the tail.** With a version field (0x08) of
+4010600 or more the reader uses 0x48:
+- 0x48 at the valid tail container: it returns the data objects and hides
+  the tail's objects (two type-115 objects fewer than the stream holds).
+- 0x48 zero: it reads every container to the end of the file and returns the
+  type-115 and type-65 objects as ordinary objects.
+- 0x48 at the first data container, inside a container or past the end of
+  the file: no object at all. 0x48 at the second data container: the objects
+  before it and the object split across it.
+- Tail and final container cut off, header unchanged: no object. The same
+  with 0x48..0x57 zeroed: every data object. The final container alone cut
+  off: every data object, the tail still hidden.
+With a version field of 4010599 or less the reader ignores 0x48 and returns
+the type-115 objects as ordinary objects.
+
+**What blfx reads.** The three fields are a claim, used only once every
+part of it has been verified, and never a reason to drop data. Before the
+first object is read, the reader checks, in this order, and reports the
+first check that fails (with the file offset concerned) in the file
+information:
+1. 0x48 is not zero (else there is no tail: none).
+2. The version field is at least 4010600 (else version_too_old).
+3. 0x48 is at least the header length, and 0x48 and 0x48 + 0x50 lie within
+   the file, the sum computed without wrapping (else offset_out_of_range).
+4. Walking the containers from the header length lands exactly on 0x48: each
+   container's first 16 bytes must be a container header with a size of at
+   least 32 (else walk_failed), and the walk steps from one container to the
+   next by the same rules as the reading scan, its pad or a missing pad (§4),
+   over the whole file; a step past 0x48 is not_a_boundary. The walk reads 16
+   bytes per container (and up to two 4-byte signatures where the pad rule
+   looks for the next container) and keeps nothing per container, so a file of many
+   small containers costs time, not memory; it is strict in every recovery
+   mode.
+5. 0x50 is at least 32, the container at 0x48 takes exactly 0x50 bytes with
+   its pad, its payload is read under the reader's caps (§4), and it holds
+   whole type-115 objects and nothing else, or nothing at all (else
+   bad_tail_container). The objects are kept as copies; their bytes plus a
+   fixed 128 bytes per copy must stay within the payload cap, so that a
+   payload of many tiny objects cannot cost several times its size (else
+   bad_tail_container too). The figure is the same in every build, so the
+   status does not depend on the build.
+6. Either 0x48 + 0x50 + 0x54 is the file's size (the complete case), or 0x54
+   is above 0 and 0x48 + 0x50 is (the final container alone missing); else
+   size_mismatch.
+7. In the complete case with 0x54 above 0, the container at 0x48 + 0x50
+   takes exactly 0x54 bytes with its pad and holds whole type-65 objects and
+   nothing else, within the same bound for its copies, each attribute
+   costing its object's bytes, 128 + 128 bytes, and its text (the object's
+   size minus 48) (else bad_final_container).
+
+An error the source reports while these checks read the file is not a
+check that fails: opening the file fails with that error.
+
+When every check passes the tail is valid (or valid with the final container
+missing, then without attributes): reading stops at 0x48, and the tail's
+objects and the comment attributes are kept, in file order, apart from the
+objects read. An option returns them as well: the data region is read
+exactly as without it, and once that read has ended, cleanly or with the
+error that ends it, the tail container's objects and then the final
+container's come back in file order, as kept, and the count of objects read
+leaves them out. When any check fails
+the whole file is read, the claimed tail's objects come back as ordinary
+objects, and a damaged or cut file loses nothing a scan can still find. A
+type-115 object among the data is data and is always returned.
+
+The checks cannot see every false claim: the last data container may end
+inside an object whose remaining bytes happen to form the tail container's
+type-115 objects. A claim open() accepted falls only when an object that
+starts before 0x48 and runs past it comes back whole when read on past
+0x48: its end lies within the payload bytes of the tail and final
+containers, which open() read (their size, and their first 16 bytes for a
+header cut by 0x48). The rule is the same with the option either way. Such
+an object is the one a read of the whole file frames at the frame position,
+at a start the padding tolerance (§7) takes, or at any position the
+recovery search tries; the reader judges it from the bytes before 0x48 and
+those payload bytes, and reads past 0x48 only once it does. Then the reader
+reads on to the file's end exactly as a read of the
+whole file does: the cut object comes back whole, everything after it as
+data, the tail and final containers' objects included. The fall is recorded
+when that object is framed with the payload at 0x48 loaded, or read whole;
+from then on the status is not_a_boundary at 0x48 and the kept tail reports
+nothing. Anything else before 0x48 leaves the claim standing: bytes that
+cannot start such an object (zero bytes are trailing padding; "L", "LO" or
+"LOB" can never become a signature, since the payload at 0x48 starts with
+"LOBJ" or is empty), or an object whose size runs past those payload bytes
+(a corrupt size field). The data region's read then ends at 0x48 as a read
+of the region alone ends (errc::truncated, or the error the region gives),
+and the tail stays kept: a read of the whole file could only report the
+bytes as damage, and the tail would be lost to the caller for nothing. An
+error the source reports past 0x48 before the fall is recorded is returned
+and leaves the claim standing; it ends the read in both recovery modes, and
+no position at or past 0x48 starts a data object (the recovery search stops
+before 0x48). rewind() then reads the data region again.
+
+While the claim stands, the padding tolerance (§7) never takes a start at
+or past 0x48 after a data object: a read of the region alone ends cleanly
+before it. Positions before 0x48 are judged over the bytes on both sides of
+it, so one case differs from a read of the region alone: when fewer than
+seven bytes lie between the last data object and 0x48 and they hold the
+signature "LOBJ" (of a header cut by 0x48) at one of the four positions
+after the object other than its pad's end, with only zero bytes before it,
+the region alone holds too few bytes to apply the tolerance (the read ends
+at the pad's end, errc::truncated), while the bytes after 0x48 let it take
+the signature's position: the object carries padding_anomaly and
+errc::truncated names that position.
+
+An attribute's text is checked against its object: its length must not
+reach past the object's end, and its width is found by the rule of §14.
+Text that fails either is kept as a malformed attribute holding the raw
+bytes the object holds; the tail stays valid. blfx does not write comment
+attributes, nor a tail (§8).
+
+Established by: files were written through the documented API with known
+objects (from a few to several thousand small objects, stored and
+compressed, with and without comment attributes, on Windows x64 and Linux
+x86-64) and their last containers decoded by hand: the tail container's offset and length and
+the final container's length matched 0x48, 0x50 and 0x54, the sum matched
+the file length, and the type-115 objects carried the last object's flags
+and time stamp. Attributes set as two short name-value pairs appeared as two
+type-65 objects in the final container, the later one first, with a text
+length of 24 for a 2-character name and value in 4-byte characters on Linux.
+The reader cases come from copies of such a file patched by hand (0x48 set to
+0, to the first data container, into a container, past the end of the file
+and to the second data container; the tail and final containers cut off with
+and without zeroing 0x48..0x57; the final container alone cut off; the
+version field bisected between values that made the reader use 0x48 and not)
+and read back through the documented API, counting the objects returned and
+the attributes listed. A structure-only check of real measurement logs
+agreed: a tail container of type-115 objects and a final container holding
+a type-65 object, 0x48 + 0x50 + 0x54 equal to the file's length.
 
 ## 16. Seeking and timestamp peeking
 

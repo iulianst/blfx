@@ -91,6 +91,29 @@ std::vector<std::uint64_t> blf_builder::split(std::span<const std::byte> stream,
   return offsets;
 }
 
+std::uint64_t blf_builder::add_tail_container(std::span<const std::byte> payload, const container_options& options) {
+  tail_offset_ = container(payload, options);
+  tail_length_ = static_cast<std::uint32_t>(bytes_.size() - tail_offset_);
+  return tail_offset_;
+}
+
+std::uint64_t blf_builder::add_final_container(std::span<const std::byte> payload, const container_options& options) {
+  const std::uint64_t at = container(payload, options);
+  final_length_ = static_cast<std::uint32_t>(bytes_.size() - at);
+  return at;
+}
+
+void blf_builder::set_tail_pointers() {
+  set_tail_pointers(tail_offset_, tail_length_, final_length_);
+  put_u64(0x10, bytes_.size());
+}
+
+void blf_builder::set_tail_pointers(std::uint64_t offset, std::uint32_t tail_length, std::uint32_t final_length) {
+  put_u64(0x48, offset);
+  put_u32(0x50, tail_length);
+  put_u32(0x54, final_length);
+}
+
 void blf_builder::raw(std::span<const std::byte> bytes) { bytes_.insert(bytes_.end(), bytes.begin(), bytes.end()); }
 
 void blf_builder::zeros(std::size_t n) { bytes_.insert(bytes_.end(), n, std::byte{0}); }

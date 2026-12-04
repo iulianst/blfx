@@ -1,0 +1,305 @@
+// The closing tail: the claim's checks, the tail and final containers, and
+// the comment attributes (docs/format-notes.md §14, §15).
+#include "tail.hpp"
+
+#include "../api/view_access.hpp"
+#include "../bytes/checked.hpp"
+#include "../result_util.hpp"
+#include "../types/type_table.hpp"
+#include "../types/wide.hpp"
+#include "container_reader.hpp"
+#include "object_stream.hpp"
+
+#include <blfx/endian.hpp>
+
+#include <algorithm>
+#include <array>
+#include <optional>
+#include <utility>
+
+namespace blfx::detail {
+
+namespace {
+
+// Offsets in a type-65 object (CAN_and_General §3.21; docs/format-notes.md
+// §12.1, §15).
+constexpr std::size_t attr_text_length = 40;
+constexpr std::size_t attr_text = 48;
+
+// The tail and final containers are read strictly, under the reader's caps.
+reader_options strict(const reader_options& options) noexcept {
+  reader_options o = options;
+  o.recovery = recovery_mode::strict;
+  return o;
+}
+
+// A source that keeps the first error its reads reported: the object
+// stream turns a source's error into its own (a source's errc::truncated
+// cannot be told from a cut object by its code), so the container read
+// asks here whether the source failed.
+class recording_source final : public byte_source {
+public:
+  explicit recording_source(byte_source& inner) noexcept : inner_(&inner) {}
+  std::uint64_t size() const noexcept override { return inner_->size(); }
+  result<void> read_at(std::uint64_t offset, std::span<std::byte> out) override {
+    auto read = inner_->read_at(offset, out);
+    if (!read && !failure_) {
+      failure_ = read.error();
+    }
+    return read;
+  }
+  [[nodiscard]] const std::optional<error>& failure() const noexcept { return failure_; }
+
+private:
+  byte_source* inner_;
+  std::optional<error> failure_;
+};
+
+// A container's payload: its size and its first min(16, size) bytes.
+struct payload_start {
+  std::uint64_t size = 0;
+  std::array<std::byte, 16> head{};
+  std::size_t head_size = 0;
+};
+
+// The objects of the one container at `at` that takes exactly `length`
+// bytes with its pad (at + length lies inside the file), each of type
+// `type` and whole, their copies within the payload cap; empty when anything
+// else is found. Any error the source reports is returned as the error.
+// `start` receives the container's payload size and first bytes.
+result<std::optional<std::vector<object>>> read_container(byte_source& source, std::uint64_t at, std::uint64_t length,
+                                                          std::uint32_t type, const reader_options& options,
+                                                          payload_start& start) {
+  using none = std::optional<std::vector<object>>;
+  if (length < container_header_size) {
+    return none{};
+  }
+  std::array<std::byte, 16> head{};
+  auto read = source.read_at(at, head);
+  if (!read) {
+    return fail(std::move(read).error());
+  }
+  const std::uint32_t osz = load_le<std::uint32_t>(head, 8).value_or(0);
+  // osz + osz mod 4 is below 2^33: no wrap in 64 bits.
+  if (!is_container_header(head) || osz < container_header_size ||
+      std::uint64_t{osz} + osz % 4 != length) {
+    return none{};
+  }
+  const reader_options o = strict(options);
+  recording_source recorded(source);
+  // A stream error is the source's when the source reported one; else the
+  // container is not what the claim says.
+  const auto refused = [&recorded]() -> result<std::optional<std::vector<object>>> {
+    if (recorded.failure()) {
+      return fail(*recorded.failure());
+    }
+    return none{};
+  };
+  {
+    // The payload as the container scan gives it (the bytes a read of the
+    // whole file finds here), read on its own first; its buffers are freed
+    // before the object stream's are made.
+    auto first = container_reader::open_region(recorded, at, at + length, o);
+    if (!first) {
+      return fail(std::move(first).error());
+    }
+    auto got = first.value().next();
+    if (!got || !got.value()) {
+      return refused();
+    }
+    const std::span<const std::byte> payload = got.value()->payload;
+    start.size = payload.size();
+    start.head_size = std::min(payload.size(), start.head.size());
+    std::copy_n(payload.begin(), start.head_size, start.head.begin());
+  }
+  auto containers = container_reader::open_region(recorded, at, at + length, o);
+  if (!containers) {
+    return fail(std::move(containers).error());
+  }
+  object_stream stream(std::move(containers).value(), o);
+  std::vector<object> objects;
+  // What the copies will hold, counted before each one is made, at most the
+  // payload cap: every object's bytes plus object_copy_cost; for an
+  // attribute also attribute_copy_cost and its name and value text, which
+  // the parsed attribute copies from the object's bytes after +48 (at most
+  // osz - 48 bytes; parse_attribute). A payload of many tiny objects would
+  // otherwise cost several times its own size; such a tail is refused, and
+  // the whole file is read instead. The array of copies grows
+  // geometrically, so its largest allocation stays below twice the cap.
+  std::uint64_t kept = 0;
+  for (;;) {
+    auto framed = stream.frame();
+    if (!framed) {
+      return refused();
+    }
+    if (!framed.value()) {
+      break;
+    }
+    if (stream.framed().type != type) {
+      return none{};
+    }
+    const std::uint64_t size = stream.framed().object_size;
+    std::uint64_t cost = size + object_copy_cost;
+    if (type == attribute_object_type) {
+      cost += attribute_copy_cost + (size > attr_text ? size - attr_text : 0);
+    }
+    kept += cost;  // below 2^34 per object: no wrap
+    if (kept > options.max_container_payload) {
+      return none{};
+    }
+    auto taken = stream.take();
+    if (!taken) {
+      return refused();
+    }
+    // As the reader hands the object out: the flags the stream set (its
+    // container's length mismatch, a padding anomaly after it) and its
+    // header version's.
+    const std::span<const std::byte> bytes = taken.value();
+    const decoded_header d = decode_common_header(bytes, stream.framed().object_size);
+    const object_flags flags =
+        stream.framed().flags | header_version_flags(stream.framed().type, d.header.header_version);
+    objects.emplace_back(view_access::make(d.header, bytes, d.body_offset, flags, nullptr, 0));
+    stream.release();
+  }
+  return std::optional<std::vector<object>>{std::move(objects)};
+}
+
+}  // namespace
+
+comment_attribute parse_attribute(std::span<const std::byte> object) {
+  comment_attribute a;
+  a.malformed = true;
+  const auto length = load_le<std::uint32_t>(object, attr_text_length);
+  if (!length || object.size() < attr_text) {
+    return a;  // too short for its text length field or for its text's start
+  }
+  // object.size() >= 48 was checked before the subtraction.
+  const std::uint64_t room = object.size() - attr_text;
+  const std::span<const std::byte> held = object.subspan(attr_text);
+  if (*length > room) {
+    a.name.assign(held.begin(), held.end());  // the text runs past the object: what it holds
+    return a;
+  }
+  const std::span<const std::byte> text = held.first(*length);
+  const int width = detect_attribute_width(text);
+  if (width == 0) {
+    a.name.assign(text.begin(), text.end());
+    return a;
+  }
+  // The width test found exactly two zero units, the last unit one of them.
+  const auto w = static_cast<std::size_t>(width);
+  std::size_t first_zero = 0;
+  for (std::size_t i = 0; i < text.size() / w; ++i) {
+    bool zero = true;
+    for (std::size_t k = 0; k < w; ++k) {
+      zero = zero && text[i * w + k] == std::byte{0};
+    }
+    if (zero) {
+      first_zero = i;
+      break;
+    }
+  }
+  const std::size_t name_end = first_zero * w;
+  const std::size_t value_end = text.size() - w;  // the last unit is the second terminator
+  a.name.assign(text.begin(), text.begin() + static_cast<std::ptrdiff_t>(name_end));
+  a.value.assign(text.begin() + static_cast<std::ptrdiff_t>(name_end + w),
+                 text.begin() + static_cast<std::ptrdiff_t>(value_end));
+  a.width = width;
+  a.malformed = false;
+  return a;
+}
+
+result<tail_check> check_tail(byte_source& source, const raw_header& header, std::uint64_t file_size,
+                              const reader_options& options) {
+  tail_check r;
+  r.data_end = file_size;
+  const auto refuse = [&r](tail_status status, std::uint64_t at) {
+    r.status = status;
+    r.check_offset = at;
+    return std::move(r);
+  };
+
+  const std::uint64_t off = header.tail_offset;
+  if (off == 0) {
+    return refuse(tail_status::none, 0);
+  }
+  if (header.version_field < min_tail_version) {
+    return refuse(tail_status::version_too_old, 8);
+  }
+  const auto tail_end = checked_add(off, header.tail_length);
+  if (off < header.header_length || off > file_size || !tail_end || *tail_end > file_size) {
+    return refuse(tail_status::offset_out_of_range, off);
+  }
+
+  // The walk: every container header from the header length up to 0x48,
+  // strictly, with the step rules of the scan that reads the data.
+  const reader_options o = strict(options);
+  auto walker = container_reader::open_region(source, header.header_length, file_size, o);
+  if (!walker) {
+    return fail(std::move(walker).error());
+  }
+  auto stop = walker.value().walk_to(off);
+  if (!stop) {
+    return fail(std::move(stop).error());
+  }
+  if (stop.value().what == walk_stop::kind::damaged) {
+    return refuse(tail_status::walk_failed, stop.value().offset);
+  }
+  if (stop.value().what == walk_stop::kind::passed) {
+    return refuse(tail_status::not_a_boundary, stop.value().offset);
+  }
+
+  payload_start tail_start;
+  auto objects = read_container(source, off, header.tail_length, tail_object_type, options, tail_start);
+  if (!objects) {
+    return fail(std::move(objects).error());
+  }
+  if (!objects.value()) {
+    return refuse(tail_status::bad_tail_container, off);
+  }
+
+  // Both sums are within the file's size or compared as checked sums.
+  const std::uint64_t final_at = *tail_end;
+  const auto whole = checked_add(final_at, header.final_length);
+  const bool complete = whole && *whole == file_size;
+  const bool final_missing = header.final_length > 0 && final_at == file_size;
+  if (!complete && !final_missing) {
+    return refuse(tail_status::size_mismatch, final_at);
+  }
+  std::vector<comment_attribute> attributes;
+  payload_start final_start;
+  const bool has_final = complete && header.final_length > 0;
+  if (has_final) {
+    auto finals = read_container(source, final_at, header.final_length, attribute_object_type, options,
+                                 final_start);
+    if (!finals) {
+      return fail(std::move(finals).error());
+    }
+    if (!finals.value()) {
+      return refuse(tail_status::bad_final_container, final_at);
+    }
+    attributes.reserve(finals.value()->size());
+    for (const object& a : *finals.value()) {
+      attributes.push_back(parse_attribute(a.view().bytes()));
+    }
+    if (options.return_tail_objects) {
+      r.final_objects = std::move(*finals.value());  // counted in the copies' bound with the attributes
+    }
+  }
+  r.status = complete ? tail_status::valid : tail_status::final_container_missing;
+  r.check_offset = off;
+  r.data_end = off;
+  r.objects = std::move(*objects.value());
+  r.attributes = std::move(attributes);
+  // Each payload is shorter than 2^32 bytes (a 32-bit size or declared
+  // length): the sum does not wrap.
+  r.after_size = tail_start.size + final_start.size;
+  r.after_head = tail_start.head;
+  r.after_head_size = tail_start.head_size;
+  for (std::size_t i = 0; i < final_start.head_size && r.after_head_size < r.after_head.size(); ++i) {
+    r.after_head[r.after_head_size++] = final_start.head[i];
+  }
+  return r;
+}
+
+}  // namespace blfx::detail
