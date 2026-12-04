@@ -61,10 +61,21 @@ enum class object_flags : std::uint32_t {
   // keeps the decoded extent instead of widening the object to the whole
   // structure (docs/format-notes.md §11). Set in a typed struct's anomalies.
   fixed_part_short = 1u << 3,
+  // A CAN FD 64 object (types 101, 104) whose valid data bytes run past the
+  // object's end: its data is the bytes the object holds
+  // (docs/format-notes.md §13). Set in a typed struct's anomalies.
+  data_truncated = 1u << 4,
+  // A CAN FD 64 object whose extension block, located by its offset member
+  // inside the object, starts inside the fixed part or the data; it is read
+  // there all the same (docs/format-notes.md §13). Set in a typed struct's
+  // anomalies.
+  ext_overlaps = 1u << 5,
   // A typed decode found a length above the maximum the document states for
-  // it (a WLAN frame above 2342 bytes, an AFDX payload above 1582). The
-  // object is decoded as it is, and such a struct is still written
-  // (docs/format-notes.md §12.1). Set in a typed struct's anomalies.
+  // it (a WLAN frame above 2342 bytes, an AFDX payload above 1582, CAN FD 64
+  // valid data bytes above 64). The object is decoded as it is (CAN FD 64:
+  // with its first 64 data bytes), and such a struct is still written,
+  // except a CAN FD 64 one holding more than 64 data bytes
+  // (docs/format-notes.md §12.1, §13). Set in a typed struct's anomalies.
   exceeds_documented_max = 1u << 6,
   // A typed decode found a part whose length does not fit its declared
   // form (a system variable's data that is not a whole number of its
@@ -78,7 +89,14 @@ enum class object_flags : std::uint32_t {
   // header, or variable parts whose lengths run past the object):
   // blfx::visit() passes it on as an opaque object_view carrying this flag,
   // and decode<T>() returns the error (docs/format-notes.md §11).
-  typed_decode_failed = 1u << 9
+  typed_decode_failed = 1u << 9,
+  // A CAN FD 64 object (types 101, 104) holding non-zero bytes between its
+  // data's end and an extension block that starts after it, where no form
+  // writes them back: the full form keeps that gap only when the block sits
+  // at the end of the 64-byte data array (fixed part + 64). The gap is still
+  // decoded (the struct's data_gap); encoding writes zeros there or drops it
+  // (docs/format-notes.md §13). Set in a typed struct's anomalies.
+  data_gap_dropped = 1u << 10
 };
 
 constexpr object_flags operator|(object_flags a, object_flags b) noexcept {

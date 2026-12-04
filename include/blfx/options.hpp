@@ -33,8 +33,10 @@ struct reader_options {
 // one; bit 1 flushes the sink (a file's buffers to the operating system).
 enum class flush_mode : unsigned { container = 1, file = 2, both = 3 };
 
-// The form a CAN FD 64 message or error frame is written in (its extension
-// block in full, or the compact form without it).
+// The form a CAN FD 64 message or error frame is written in: full, the whole
+// C structure (data zero-filled to 64 bytes, the extension block at the
+// structure's place when there is one); compact, the data followed directly
+// by the extension block, as real logs hold them (docs/format-notes.md §13).
 enum class fd64_form { full, compact };
 
 // How a typed struct is encoded (its encoded_size() and encode_to());

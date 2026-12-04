@@ -2,6 +2,7 @@
 // §3.5, §3.6, §3.8 to §3.13, §3.20): decode and encode by the layout rows of
 // layouts/can_general.inc through the shared fixed-size codec
 // (codec_fixed.hpp; docs/format-notes.md §11, §12.1).
+#include "codec_can_ext.hpp"
 #include "codec_fixed.hpp"
 #include "layouts/can_general.inc"
 
@@ -14,18 +15,8 @@ namespace blfx {
 
 namespace detail {
 
-// The CAN FD extended bit timing block (§3.4, the text after the member
-// table): two u32, at 0 and 4.
-template <>
-struct nested_binding<can_fd_ext_frame_data> {
-  static constexpr const auto& rows = layouts::can_fd_ext_frame_data;
-  static constexpr std::uint32_t size = 8;
-  template <class X>
-  static auto members(X& s) noexcept {
-    return std::tie(s.btr_ext_arb, s.btr_ext_data);
-  }
-};
-
+// Type 129's bit timings are the CAN FD extended bit timing block, bound in
+// codec_can_ext.hpp.
 BLFX_FIXED_BINDING(can_message, can_message, s.channel, s.flags, s.dlc, s.id, s.data);
 BLFX_FIXED_BINDING(can_error_frame, can_error_frame, s.channel, s.length);
 BLFX_FIXED_BINDING(can_overload_frame, can_overload_frame, s.channel, s.dummy);
