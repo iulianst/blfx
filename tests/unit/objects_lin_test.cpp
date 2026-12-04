@@ -9,7 +9,8 @@
 // event (LIN §3.1.4) at its measured offsets inside each object holding it,
 // the frame length of types 11 and 12 kept as found and flagged above the
 // 8-byte data array, type 54's double and its gaps, an in-place encode, and
-// the LIN objects left to their own change, which stay opaque.
+// every LIN object of the document dispatched to a typed struct (the
+// versioned ones are tested in objects_lin_versioned_test.cpp).
 #include "fixed_object_checks.hpp"
 
 #include <blfx/objects/lin.hpp>
@@ -652,41 +653,35 @@ TEST(LinLongDomSignalEvent2, InPlaceEncode) {
 }
 
 // ---------------------------------------------------------------------------
-// The LIN objects with versioned layouts or built on the larger event
-// structures (17, 57 to 61, 88, 105) are left to their own change: no typed
-// struct accepts them yet, and visit() hands each to the visitor as the
-// object_view itself, without typed_decode_failed.
+// Every LIN object type the document defines (LIN §3.2 to §3.20) has a typed
+// struct, and visit() hands an object of each to the visitor as a typed
+// struct, never as the object_view itself.
 
 namespace {
 
 template <class... Ts>
-bool any_struct_accepts(blfx::detail::type_list<Ts...>, std::uint32_t n) {
-  return (blfx::detail::accepts_type<Ts>(n) || ...);
+int structs_accepting(blfx::detail::type_list<Ts...>, std::uint32_t n) {
+  return (int{blfx::detail::accepts_type<Ts>(n)} + ...);
 }
 
 }  // namespace
 
-TEST(LinOpaque, LaterTypesStayOpaque) {
-  struct later {
+TEST(LinTypes, EveryDocumentedTypeTyped) {
+  struct lin_type {
     std::uint32_t number;
     std::uint32_t size;
   };
-  for (const later o : {later{17, 40}, later{57, 184}, later{58, 104}, later{59, 72}, later{60, 184}, later{61, 184},
-                        later{88, 160}, later{105, 176}}) {
-    EXPECT_FALSE(any_struct_accepts(blfx::detail::typed_structs{}, o.number)) << o.number;
+  for (const lin_type o :
+       {lin_type{11, 56}, lin_type{12, 56}, lin_type{13, 40}, lin_type{14, 48}, lin_type{15, 40}, lin_type{16, 40},
+        lin_type{17, 40}, lin_type{18, 48}, lin_type{19, 40}, lin_type{20, 40}, lin_type{21, 40}, lin_type{42, 40},
+        lin_type{43, 40}, lin_type{54, 72}, lin_type{57, 184}, lin_type{58, 104}, lin_type{59, 72},
+        lin_type{60, 184}, lin_type{61, 184}, lin_type{62, 56}, lin_type{63, 56}, lin_type{64, 56},
+        lin_type{75, 64}, lin_type{87, 64}, lin_type{88, 160}, lin_type{89, 56}, lin_type{105, 176}}) {
+    EXPECT_EQ(structs_accepting(blfx::detail::typed_structs{}, o.number), 1) << o.number;
     const auto bytes = blfx::test::make_object(o.number, o.size, o.number);
-    const bool opaque = blfx::visit(view_of(bytes), [](const auto& x) -> bool {
-      if constexpr (std::is_same_v<std::decay_t<decltype(x)>, blfx::object_view>) {
-        return !blfx::has(x.anomalies(), object_flags::typed_decode_failed);
-      } else {
-        return false;
-      }
+    const bool typed = blfx::visit(view_of(bytes), [](const auto& x) -> bool {
+      return !std::is_same_v<std::decay_t<decltype(x)>, blfx::object_view>;
     });
-    EXPECT_TRUE(opaque) << o.number;
-  }
-  // The nineteen types of this change are all typed.
-  for (const std::uint32_t n : {11u, 12u, 13u, 14u, 15u, 16u, 18u, 19u, 20u, 21u, 42u, 43u, 54u, 62u, 63u, 64u, 75u,
-                                87u, 89u}) {
-    EXPECT_TRUE(any_struct_accepts(blfx::detail::typed_structs{}, n)) << n;
+    EXPECT_TRUE(typed) << o.number;
   }
 }

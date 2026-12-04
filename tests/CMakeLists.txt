@@ -43,6 +43,7 @@ blfx_add_test_executable(blfx_unit_tests
   unit/objects_general_test.cpp
   unit/objects_general_var_test.cpp
   unit/objects_lin_test.cpp
+  unit/objects_lin_versioned_test.cpp
   unit/objects_test_structure_test.cpp
   unit/wide_text_test.cpp
   unit/reader_test.cpp

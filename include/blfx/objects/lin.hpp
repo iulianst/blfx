@@ -1,11 +1,11 @@
 // Typed structs for the objects of the LIN document (docs/format-notes.md
-// §12.4): types 11 to 16, 18 to 21, 42, 43, 54, 62 to 64, 75, 87 and 89, and
+// §12.4): types 11 to 21, 42, 43, 54, 57 to 64, 75, 87 to 89 and 105, and
 // the four common LIN event structures (LIN §3.1.4 to §3.1.7) the objects
-// hold as one member each. The objects with versioned layouts and those
-// built on the larger event structures (17, 57 to 61, 88 and 105) have no
-// typed struct yet and are read as opaque objects.
+// hold as one member each. The objects with versioned layouts (17, 57, 58,
+// 60, 61) come after the others; their own comment block says how their
+// versions are read and written.
 //
-// All nineteen are fixed-size and follow the rules of the fixed-size CAN
+// All twenty-seven are fixed-size and follow the rules of the fixed-size CAN
 // objects (blfx/objects/can.hpp): the object's header and its members in the
 // measured order and width, named after the document's members; a member
 // present only when the object holds all its bytes (a nested event
@@ -21,9 +21,12 @@
 // §11, §12.4).
 //
 // The data arrays are held whole: the frame length (`dlc`) of types 11 and
-// 12 is reported as found and never cuts the 8-byte data array, and a frame
-// length above 8 flags the struct exceeds_documented_max (the array holds the
-// frame's data bytes, LIN §3.2.1, §3.2.2); such a struct is still written.
+// 12, and the message descriptor's frame length in types 57, 60 and 61, is
+// reported as found and never cuts the 8-byte data array, and a frame length
+// above 8 flags the struct exceeds_documented_max (the array holds the
+// frame's data bytes, LIN §3.2.1, §3.2.2, §3.3, §3.4, §3.5); so does a
+// response byte count above 9 in types 88 and 105 (the 9-byte response
+// array, LIN §3.18, §3.20). Such a struct is still written.
 // Enumerated and bit-field members (direction, LIN §3.1.8; state and reason;
 // sleep flags; checksum model; disturbance type) are held raw.
 //
@@ -483,6 +486,303 @@ struct lin_disturbance_event {
   object_flags anomalies = object_flags::none;
 
   BLFX_API static result<lin_disturbance_event> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+};
+
+// ---------------------------------------------------------------------------
+// The objects built on the larger event structures without versions (59, 88,
+// 105). The document names no object version for them; their header's
+// object version is 0 unless set.
+
+// Type 59 (LIN §3.7); layout: format-notes §12.4. No gap.
+struct lin_sync_error2 {
+  static constexpr object_type type = object_type::lin_sync_error2;
+  static constexpr std::uint32_t disk_fixed_size = 72;
+
+  object_header header;
+  std::optional<blfx::lin_synch_field_event> lin_synch_field_event;  // +32, present when all 32 bytes are
+  std::optional<std::array<std::uint16_t, 4>> time_diff;              // +64, us; present when all 8 bytes are
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  BLFX_API static result<lin_sync_error2> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+};
+
+// Type 88 (LIN §3.18); layout: format-notes §12.4. No gap. The response byte
+// count is reported as found and never cuts the 9-byte response array; a
+// count above 9 flags exceeds_documented_max. The message descriptor's frame
+// length has no array of its own here and is not flagged.
+struct lin_short_or_slow_response {
+  static constexpr object_type type = object_type::lin_short_or_slow_response;
+  static constexpr std::uint32_t disk_fixed_size = 160;
+  // A response byte count above this flags exceeds_documented_max: the
+  // 9-byte response array (LIN §3.18).
+  static constexpr std::uint32_t documented_max_resp_bytes = 9;
+
+  object_header header;
+  // +32, present when all 112 bytes are.
+  std::optional<blfx::lin_databyte_timestamp_event> lin_timestamp_event;
+  std::optional<std::uint32_t> number_or_resp_bytes;   // +144, as found; above 9 flagged
+  std::optional<std::array<std::byte, 9>> resp_bytes;  // +148, always 9 bytes (checksum included)
+  std::optional<std::uint8_t> slow_response;           // +157, non-zero: too slow
+  std::optional<std::uint8_t> interrupted_by_break;    // +158, non-zero: interrupted
+  std::optional<std::array<std::byte, 1>> reserved;    // +159
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  BLFX_API static result<lin_short_or_slow_response> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+};
+
+// Type 105 (LIN §3.20); layout: format-notes §12.4. 172..175 tail padding.
+// The rules of type 88.
+struct lin_short_or_slow_response2 {
+  static constexpr object_type type = object_type::lin_short_or_slow_response2;
+  static constexpr std::uint32_t disk_fixed_size = 176;
+  // A response byte count above this flags exceeds_documented_max: the
+  // 9-byte response array (LIN §3.20).
+  static constexpr std::uint32_t documented_max_resp_bytes = 9;
+
+  object_header header;
+  // +32, present when all 112 bytes are.
+  std::optional<blfx::lin_databyte_timestamp_event> lin_timestamp_event;
+  std::optional<std::uint32_t> number_or_resp_bytes;   // +144, as found; above 9 flagged
+  std::optional<std::array<std::byte, 9>> resp_bytes;  // +148, always 9 bytes (checksum included)
+  std::optional<std::uint8_t> slow_response;           // +157, non-zero: too slow
+  std::optional<std::uint8_t> interrupted_by_break;    // +158, non-zero: interrupted
+  std::optional<std::array<std::byte, 1>> reserved;    // +159
+  std::optional<double> exact_header_baudrate;         // +160, bit/s
+  std::optional<std::uint32_t> early_stopbit_offset;   // +168, ns
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  BLFX_API static result<lin_short_or_slow_response2> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+};
+
+// ---------------------------------------------------------------------------
+// The objects with versioned layouts (LIN §3.3 to §3.6, §3.14;
+// docs/format-notes.md §11, §12.4). Each struct is the newest layout the
+// document prints; every member of an older version sits at the same offset
+// and width in it, so an older object decodes into the same struct with the
+// newer members absent by the size rule above, and is flagged
+// fixed_part_short like any object shorter than its structure.
+//
+// Where an older version's tail padding holds a newer member, the size
+// cannot tell the versions apart and the member is present, holding the
+// older object's padding bytes (zero when its writer followed "has to be set
+// to 0"): the response baud rate of a 168-byte type 57 (versions 1 and 2 are
+// both 168 bytes, and both carry object version 0), the second reserved
+// member of a 168-byte type 60 and the reserved member of a 168-byte type 61
+// (version 3 members in version 2's padding), and the second reserved member
+// of an 88-byte type 58 (a version 2 member in version 1's padding). Type 17
+// is the exception: all three of its versions are 40 bytes, so its later
+// members are present only when the header's object version says they exist
+// (format-notes §12.4); their bytes otherwise stay in `trailing`.
+//
+// A decode then encode gives every object back byte for byte. A struct built
+// in code is written up to its last present member, then `trailing`, and
+// widened to the newest structure only when every member is present: one
+// whose newer members are left empty is written at its last present
+// member's end, which is not always an older version's size (type 57 without
+// the response baud rate is 164 bytes, not version 1's 168; type 17 without
+// its slots is 36, not 40). Set those members (zero for the padding) to
+// write an older version's exact size.
+//
+// `header.object_version` is the header's object version (+22): a decode
+// keeps the object's, and a struct built in code starts at the newest
+// version the document names (`newest_object_version`).
+
+// Type 17 (LIN §3.14); layout: format-notes §12.4. 39 tail padding. Version
+// 1 (object version 0) holds the channel and the two modes; version 2
+// (object version 1) adds the two slots; version 3 (object version 2) the
+// first-event flag. A decode reports the slots only for object version 1 and
+// up and the flag only for 2 and up, whatever the size; for a lower version
+// their bytes are trailing.
+struct lin_scheduler_mode_change {
+  static constexpr object_type type = object_type::lin_scheduler_mode_change;
+  static constexpr std::uint32_t disk_fixed_size = 40;
+  // "The current object version ... is 2" (LIN §3.14.3).
+  static constexpr std::uint16_t newest_object_version = 2;
+  // The first object version holding the slots (LIN §3.14.2) and the
+  // first-event flag (§3.14.3).
+  static constexpr std::uint16_t slots_object_version = 1;
+  static constexpr std::uint16_t first_event_object_version = 2;
+
+  object_header header = [] {
+    object_header h;
+    h.object_version = newest_object_version;
+    return h;
+  }();
+  std::optional<std::uint16_t> channel;                   // +32
+  std::optional<std::uint8_t> old_mode;                   // +34
+  std::optional<std::uint8_t> new_mode;                   // +35
+  std::optional<std::uint8_t> old_slot;                   // +36, object version 1 and up
+  std::optional<std::uint8_t> new_slot;                   // +37, object version 1 and up
+  std::optional<std::uint8_t> first_event_after_wake_up;  // +38, object version 2 and up
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  BLFX_API static result<lin_scheduler_mode_change> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+};
+
+// Type 57 (LIN §3.3); layout: format-notes §12.4. No gap. Version 1 is 168
+// bytes (its members end at 164), version 2 168, version 3 184.
+struct lin_message2 {
+  static constexpr object_type type = object_type::lin_message2;
+  static constexpr std::uint32_t disk_fixed_size = 184;
+  // "The current object version ... is 1" (LIN §3.3.3).
+  static constexpr std::uint16_t newest_object_version = 1;
+  // A message descriptor frame length above this flags
+  // exceeds_documented_max: the 8-byte data array (LIN §3.3).
+  static constexpr std::uint32_t documented_max_dlc = 8;
+
+  object_header header = [] {
+    object_header h;
+    h.object_version = newest_object_version;
+    return h;
+  }();
+  // +32, present when all 112 bytes are; its descriptor's frame length above
+  // 8 flagged.
+  std::optional<blfx::lin_databyte_timestamp_event> lin_timestamp_event;
+  std::optional<std::array<std::byte, 8>> data;            // +144, always 8 bytes
+  std::optional<std::uint16_t> crc;                        // +152
+  std::optional<std::uint8_t> dir;                         // +154 (LIN §3.1.8)
+  std::optional<std::uint8_t> simulated;                   // +155, 0 real, 1 simulated
+  std::optional<std::uint8_t> is_etf;                      // +156, 0 no, 1 event-triggered
+  std::optional<std::uint8_t> etf_assoc_index;             // +157
+  std::optional<std::uint8_t> etf_assoc_etf_id;            // +158
+  std::optional<std::uint8_t> fsm_id;                      // +159
+  std::optional<std::uint8_t> fsm_state;                   // +160
+  std::optional<std::array<std::byte, 3>> reserved;        // +161
+  std::optional<std::uint32_t> resp_baudrate;              // +164, bit/s; version 2 (any 168-byte object)
+  std::optional<double> exact_header_baudrate;             // +168, bit/s; version 3
+  std::optional<std::uint32_t> early_stopbit_offset;       // +176, ns; version 3
+  std::optional<std::uint32_t> early_stopbit_offset_response;  // +180, ns; version 3
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  BLFX_API static result<lin_message2> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+};
+
+// Type 58 (LIN §3.6); layout: format-notes §12.4. 100..103 tail padding.
+// Version 1 is 88 bytes (its members end at 84), version 2 104. The message
+// descriptor's frame length has no data array here and is not flagged.
+struct lin_send_error2 {
+  static constexpr object_type type = object_type::lin_send_error2;
+  static constexpr std::uint32_t disk_fixed_size = 104;
+  // "The current object version ... is 1" (LIN §3.6.2).
+  static constexpr std::uint16_t newest_object_version = 1;
+
+  object_header header = [] {
+    object_header h;
+    h.object_version = newest_object_version;
+    return h;
+  }();
+  // +32, present when all 40 bytes are.
+  std::optional<blfx::lin_message_descriptor> lin_msg_descr_event;
+  std::optional<std::uint64_t> eoh;                    // +72, end of header, ns
+  std::optional<std::uint8_t> is_etf;                  // +80, 0 no, 1 event-triggered
+  std::optional<std::uint8_t> fsm_id;                  // +81
+  std::optional<std::uint8_t> fsm_state;               // +82
+  std::optional<std::uint8_t> reserved;                // +83
+  std::optional<std::array<std::byte, 4>> reserved2;   // +84, the document's second mReserved; version 2
+  std::optional<double> exact_header_baudrate;         // +88, bit/s; version 2
+  std::optional<std::uint32_t> early_stopbit_offset;   // +96, ns; version 2
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  BLFX_API static result<lin_send_error2> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+};
+
+// Type 60 (LIN §3.4); layout: format-notes §12.4. No gap. Version 1 is 160
+// bytes, version 2 168 (its members end at 164), version 3 184.
+struct lin_crc_error2 {
+  static constexpr object_type type = object_type::lin_crc_error2;
+  static constexpr std::uint32_t disk_fixed_size = 184;
+  // "The current object version ... is 1" (LIN §3.4.3).
+  static constexpr std::uint16_t newest_object_version = 1;
+  // A message descriptor frame length above this flags
+  // exceeds_documented_max: the 8-byte data array (LIN §3.4).
+  static constexpr std::uint32_t documented_max_dlc = 8;
+
+  object_header header = [] {
+    object_header h;
+    h.object_version = newest_object_version;
+    return h;
+  }();
+  // +32, present when all 112 bytes are; its descriptor's frame length above
+  // 8 flagged.
+  std::optional<blfx::lin_databyte_timestamp_event> lin_timestamp_event;
+  std::optional<std::array<std::byte, 8>> data;            // +144, always 8 bytes
+  std::optional<std::uint16_t> crc;                        // +152
+  std::optional<std::uint8_t> dir;                         // +154 (LIN §3.1.8)
+  std::optional<std::uint8_t> fsm_id;                      // +155
+  std::optional<std::uint8_t> fsm_state;                   // +156
+  std::optional<std::uint8_t> simulated;                   // +157, 0 real, 1 simulated
+  std::optional<std::array<std::byte, 2>> reserved;        // +158
+  std::optional<std::uint32_t> resp_baudrate;              // +160, bit/s; version 2
+  // +164, the document's second mReserved; version 3 (any 168-byte object).
+  std::optional<std::array<std::byte, 4>> reserved2;
+  std::optional<double> exact_header_baudrate;             // +168, bit/s; version 3
+  std::optional<std::uint32_t> early_stopbit_offset;       // +176, ns; version 3
+  std::optional<std::uint32_t> early_stopbit_offset_response;  // +180, ns; version 3
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  BLFX_API static result<lin_crc_error2> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+};
+
+// Type 61 (LIN §3.5); layout: format-notes §12.4. No gap. Version 1 is 160
+// bytes, version 2 168 (its members end at 164), version 3 184.
+struct lin_receive_error2 {
+  static constexpr object_type type = object_type::lin_receive_error2;
+  static constexpr std::uint32_t disk_fixed_size = 184;
+  // "The current object version ... is 1" (LIN §3.5.3).
+  static constexpr std::uint16_t newest_object_version = 1;
+  // A message descriptor frame length above this flags
+  // exceeds_documented_max: the 8-byte data array (LIN §3.5).
+  static constexpr std::uint32_t documented_max_dlc = 8;
+
+  object_header header = [] {
+    object_header h;
+    h.object_version = newest_object_version;
+    return h;
+  }();
+  // +32, present when all 112 bytes are; its descriptor's frame length above
+  // 8 flagged.
+  std::optional<blfx::lin_databyte_timestamp_event> lin_timestamp_event;
+  std::optional<std::array<std::byte, 8>> data;                // +144, always 8 bytes
+  std::optional<std::uint8_t> fsm_id;                          // +152
+  std::optional<std::uint8_t> fsm_state;                       // +153
+  std::optional<std::uint8_t> state_reason;                    // +154, raw: state bits 0-3, reason bits 4-7
+  std::optional<std::uint8_t> offending_byte;                  // +155
+  std::optional<std::uint8_t> short_error;                     // +156, 0 short, 1 full
+  std::optional<std::uint8_t> timeout_during_dlc_detection;    // +157
+  std::optional<std::uint8_t> is_etf;                          // +158, 0 no, 1 event-triggered
+  std::optional<std::uint8_t> has_databytes;                   // +159
+  std::optional<std::uint32_t> resp_baudrate;                  // +160, bit/s; version 2
+  std::optional<std::array<std::byte, 4>> reserved;            // +164; version 3 (any 168-byte object)
+  std::optional<double> exact_header_baudrate;                 // +168, bit/s; version 3
+  std::optional<std::uint32_t> early_stopbit_offset;           // +176, ns; version 3
+  std::optional<std::uint32_t> early_stopbit_offset_response;  // +180, ns; version 3
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  BLFX_API static result<lin_receive_error2> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
 };

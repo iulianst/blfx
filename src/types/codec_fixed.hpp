@@ -319,15 +319,27 @@ std::optional<T> read_member(const typed_object& t, std::uint32_t offset) noexce
 // (a stated maximum exceeded), as variable_hooks does for the variable-length
 // codec below. Called for every decoded struct, short ones included; a
 // specialisation judges only the members that are present.
+//
+// A specialisation may also define
+//   static void members_by_version(S&) noexcept;
+// which decode_fixed() calls after reading the members and before taking the
+// trailing bytes: it empties the members the object holds but its header's
+// object version says it does not have (type 17, whose versions all have
+// one size; format-notes §12.4). Their bytes then become trailing bytes, as
+// those of any absent last member do, so the object still re-encodes byte
+// for byte. It may only empty members, never fill one, and only the last
+// members: a member it empties before one that stays present would be
+// written back as zero.
 template <class S>
 struct fixed_hooks {
   static object_flags decode_flags(const S&) noexcept { return object_flags::none; }
 };
 
 // The decode every fixed-size struct shares: the header its type carries,
-// every member the object holds whole, the bytes from the last present
-// member's end to osz as trailing, fixed_part_short when the object is
-// shorter than its structure, and the flags of the type's fixed_hooks.
+// every member the object holds whole (less those its type's fixed_hooks
+// drops by object version), the bytes from the last present member's end to
+// osz as trailing, fixed_part_short when the object is shorter than its
+// structure, and the flags of the type's fixed_hooks.
 template <class S>
 result<S> decode_fixed(const object_view& view) {
   static_assert(rows_ok<S>, "the layout rows of this struct do not match its members");
@@ -341,6 +353,9 @@ result<S> decode_fixed(const object_view& view) {
   each_member<S>(s, [&t](auto& m, const member_row& r) {
     m = read_member<typename std::remove_cvref_t<decltype(m)>::value_type>(t, r.disk_offset);
   });
+  if constexpr (requires { fixed_hooks<S>::members_by_version(s); }) {
+    fixed_hooks<S>::members_by_version(s);
+  }
   s.trailing = trailing_after(t, extent_of(s).end);
   s.anomalies = t.anomalies;
   if (t.bytes.size() < S::disk_fixed_size) {
