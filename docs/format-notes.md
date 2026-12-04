@@ -1136,7 +1136,19 @@ Further facts blfx relies on:
   line; the reference library's helpers take bit 6 and bit 5.
 - The DLC of types 1 and 86 is stored as found; the data member is always 8
   bytes, and blfx's valid_data() gives the first min(DLC, 8) of them (a DLC
-  above 8 says nothing about further bytes: the object holds none).
+  above 8 says nothing about further bytes: the object holds none). The
+  document states a maximum for it: "Data length code of frame (number of
+  valid data bytes, max. 8)", beside the 8-byte data array (§3.2.1, §3.3).
+  A DLC above 8 flags the decoded struct `exceeds_documented_max`; the data
+  array is held whole, the DLC is kept as found, and such a struct is still
+  written. A short object that holds the DLC is judged by it; one cut before
+  it is not flagged. The table of DLC codes 9 to 15 belongs to the CAN FD 64
+  message (§3.4), not to these two types.
+- Type 73's DLC is the "Data length code of the corrupted message" (§3.6),
+  with no stated maximum and a note that the DLC of a disturbed message may
+  not be valid; it is kept as found and not flagged. No other of these
+  eleven types has a count with a stated maximum (the error frame lengths of
+  types 2 and 73 "can be left 0" / "may be 0").
 - Type 129's change type is an unsigned byte; the document's "-1, invalid"
   is the value 0xFF.
 - Type numbers: all eleven are class C (§10); 4 and 31 are also class L.
@@ -1607,9 +1619,8 @@ Further facts blfx relies on:
   - The message descriptor's frame length (§3.1.6) and the response byte
     count of the objects built on the larger structures are judged with
     those objects (the versioned LIN objects, still to come).
-  The CAN message's frame length (§12.1) is a data length code, whose
-  values 9 to 15 are valid codes for 8 bytes; LIN's frame length is a byte
-  count with no such codes.
+  The CAN message's DLC (types 1 and 86) is flagged above 8 by the same
+  rule, from its own stated maximum (§12.1).
 - Enumerated and bit-field members are held raw: the direction (§3.1.8: 0
   Rx, 1 Tx, 2 Tx request), type 14's state and reason (lower 4 bits the
   state, upper 4 the reason), type 20's reason and flags (bit 0 awake
