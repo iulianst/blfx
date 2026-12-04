@@ -47,7 +47,8 @@ struct typed_object {
 // shorter than the type's header (it has no typed form: blfx::visit() passes
 // it on opaque, flagged typed_unavailable). Otherwise the header decoded as
 // row.header_version names, and header_mismatch when the object's own
-// header version differs.
+// header version differs or, for a version-2 header, its reserved byte
+// (+21) is not zero (a typed encode writes it as zero).
 [[nodiscard]] result<typed_object> begin_decode(const object_view& view, const type_row& row);
 
 // The member of type T at `offset`, or empty unless all sizeof(T) bytes lie

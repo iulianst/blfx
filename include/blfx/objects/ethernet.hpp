@@ -39,7 +39,7 @@
 // slot and tail padding (written as zero), the only bytes a decode then
 // encode of an object of these types changes besides those the header rules
 // of docs/format-notes.md §11 change (the header of an object flagged
-// header_mismatch, a nonzero byte +21). For 102 the encoder writes the
+// header_mismatch). For 102 the encoder writes the
 // struct's value, 18 unless set (docs/format-notes.md §12.2).
 #ifndef BLFX_OBJECTS_ETHERNET_HPP
 #define BLFX_OBJECTS_ETHERNET_HPP

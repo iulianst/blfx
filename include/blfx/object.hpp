@@ -45,7 +45,9 @@ enum class object_flags : std::uint32_t {
   // The object's header version field differs from the one its type's
   // objects carry (docs/format-notes.md §9, §10). Set on an object_view by
   // the reader and by from_bytes() for every type with a known header, and
-  // in a typed struct's anomalies, whose decode used its type's header.
+  // in a typed struct's anomalies, whose decode used its type's header. A
+  // typed decode also sets it when the version-2 header's reserved byte
+  // (+21) is not zero, a byte a typed encode writes as zero.
   header_mismatch = 1u << 0,
   // The bytes after the object did not match the inner padding its type
   // number calls for, and the next object was found by the padding tolerance
@@ -79,12 +81,12 @@ enum class object_flags : std::uint32_t {
   // 64, a FlexRay NM size (type 49) above 12, a LIN frame length above 8
   // beside an 8-byte data array (types 11, 12, and the message descriptor's
   // in types 57, 60, 61), a LIN response byte count (types 88, 105) above
-  // 9). The object is decoded as it is
-  // (CAN FD 64: with its first 64 data bytes; CAN message, FlexRay and LIN:
-  // the array whole, the count as found), and such a struct is still
-  // written, except a CAN FD 64 one holding more than 64 data bytes
-  // (docs/format-notes.md §12.1, §12.2, §12.3, §12.4, §13). Set in a typed
-  // struct's anomalies.
+  // 9, a MOST register data length (type 35) above 16). The object is
+  // decoded as it is (CAN FD 64: with its first 64 data bytes; CAN message,
+  // FlexRay, LIN and MOST: the array whole, the count as found), and such a
+  // struct is still written, except a CAN FD 64 one holding more than 64
+  // data bytes (docs/format-notes.md §12.1, §12.2, §12.3, §12.4, §12.5,
+  // §13). Set in a typed struct's anomalies.
   exceeds_documented_max = 1u << 6,
   // A typed decode found a part whose length does not fit its declared
   // form (a system variable's data that is not a whole number of its
