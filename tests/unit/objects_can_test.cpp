@@ -36,6 +36,9 @@ struct can_message_case {
   using type = blfx::can_message;
   static constexpr std::uint32_t number = 1;
   static constexpr std::size_t size = 48;
+  // The DLC's pattern, 0x30, is above 8 (CAN_and_General §3.2.1; format-notes
+  // §12.1).
+  static constexpr object_flags hand_image_anomalies = object_flags::exceeds_documented_max;
   static std::vector<member_spec> members() { return {{32, 2}, {34, 1}, {35, 1}, {36, 4}, {40, 8}}; }
   static type value() {
     type s;
@@ -230,6 +233,9 @@ struct can_message2_case {
   using type = blfx::can_message2;
   static constexpr std::uint32_t number = 86;
   static constexpr std::size_t size = 56;
+  // The DLC's pattern, 0x30, is above 8 (CAN_and_General §3.3; format-notes
+  // §12.1).
+  static constexpr object_flags hand_image_anomalies = object_flags::exceeds_documented_max;
   static std::vector<member_spec> members() {
     return {{32, 2}, {34, 1}, {35, 1}, {36, 4}, {40, 8}, {48, 4}, {52, 1}, {53, 1}, {54, 2}};
   }
@@ -312,6 +318,54 @@ TEST(CanMessage, Dlc15ValidData8) {
   EXPECT_EQ(m2.valid_data().size(), 8u);
   EXPECT_EQ(encode(m2), bytes2);
 }
+
+// The DLC of types 1 and 86 is "number of valid data bytes, max. 8"
+// (CAN_and_General §3.2.1, §3.3). It is reported as found and cuts nothing:
+// the 8-byte data array is held whole and the object comes back byte for
+// byte. A DLC above 8 flags exceeds_documented_max; 8 and below do not
+// (format-notes §12.1). A short object holding the DLC (36 bytes, cut before
+// the ID) is judged by it; one cut before it (35 bytes) is not.
+template <class C>
+void check_can_dlc() {
+  using S = typename C::type;
+  struct dlc_case {
+    std::uint8_t dlc;
+    bool flagged;
+  };
+  constexpr std::array<dlc_case, 6> dlcs{{{0, false}, {3, false}, {8, false}, {9, true}, {15, true}, {0xFF, true}}};
+  for (const auto& [dlc, flagged] : dlcs) {
+    auto bytes = case_image<C>();
+    put(bytes, 35, dlc, 1);
+    const auto s = decode_ok<S>(bytes);
+    EXPECT_EQ(s.dlc, std::optional<std::uint8_t>{dlc});
+    EXPECT_EQ(s.data, (std::optional<std::array<std::byte, 8>>{pat_bytes<8>(5)})) << int{dlc};
+    EXPECT_EQ(s.anomalies, flagged ? object_flags::exceeds_documented_max : object_flags::none) << int{dlc};
+    EXPECT_EQ(encode(s), bytes) << int{dlc};
+  }
+  auto bytes = case_image<C>();
+  put(bytes, 35, 9, 1);
+  const auto held = cut(bytes, 36);
+  const auto s = decode_ok<S>(held);
+  EXPECT_EQ(s.dlc, std::optional<std::uint8_t>{9});
+  EXPECT_FALSE(s.id.has_value());
+  EXPECT_FALSE(s.data.has_value());
+  EXPECT_EQ(s.anomalies, object_flags::fixed_part_short | object_flags::exceeds_documented_max);
+  EXPECT_EQ(encode(s), held);
+  const auto t = decode_ok<S>(cut(bytes, 35));
+  EXPECT_FALSE(t.dlc.has_value());
+  EXPECT_EQ(t.anomalies, object_flags::fixed_part_short);
+
+  // Accepted on write: a built struct with a DLC of 200 is written as it is.
+  auto built = C::value();
+  built.dlc = 200;
+  auto want = case_image<C>();
+  put(want, 35, 200, 1);
+  EXPECT_EQ(encode(built), want);
+}
+
+TEST(CanMessage, DlcKeptFlaggedAbove8) { check_can_dlc<can_message_case>(); }
+
+TEST(CanMessage2, DlcKeptFlaggedAbove8) { check_can_dlc<can_message2_case>(); }
 
 // valid_data() points into the struct, so it is not offered on a temporary.
 template <class T>
