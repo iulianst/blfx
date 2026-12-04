@@ -126,7 +126,11 @@ using typed_structs =
               global_marker, afdx_frame, trigger_condition, test_structure, ethernet_status, ethernet_phy_state,
               ethernet_statistic, ethernet_frame, ethernet_rx_error, ethernet_frame_ex, ethernet_error_ex,
               flexray_v6_start_cycle_event, flexray_v6_message, flexray_vfr_receive_msg,
-              flexray_vfr_receive_msg_ex, flexray_vfr_start_cycle, flexray_vfr_status, flexray_vfr_error>;
+              flexray_vfr_receive_msg_ex, flexray_vfr_start_cycle, flexray_vfr_status, flexray_vfr_error,
+              lin_message, lin_crc_error, lin_receive_error, lin_send_error, lin_sync_error, lin_wakeup_event,
+              lin_spike_event, lin_long_dom_signal_event, lin_statistic_event, lin_wakeup_event2, lin_spike_event2,
+              lin_long_dom_signal_event2, lin_dlc_info, lin_checksum_info, lin_slave_timeout, lin_baudrate_event,
+              lin_sleep_mode_event, lin_unexpected_wakeup, lin_disturbance_event>;
 
 // visit() over the typed structs Ts only.
 template <class... Ts, class F>
