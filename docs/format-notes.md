@@ -1094,7 +1094,30 @@ one, plus its parts:
   for the fixed-size types); a part lying in the output buffer is refused
   (invalid_argument) before anything is written.
 
-Versioned layouts: the Ethernet status, §12.2; LIN: to be filled by T11c.
+**Versioned layouts.** Some documents print several versions of one
+object, each adding members at the end: the Ethernet status (§12.2) and the
+LIN objects 17, 57, 58, 60 and 61 (§12.4). For each of them every member of
+every older version sits at the same offset and width in the measured
+structure of the newest version (checked member by member against the
+document's version tables, laid out by natural alignment), so an older
+object is a byte prefix of the newest one. blfx therefore has one struct
+per object, the newest layout, and reads an older object by the member
+rule above: the members it holds are present, the newer ones absent, and
+an object shorter than the newest structure is flagged fixed_part_short
+like any short object, so it re-encodes at its own size, byte for byte.
+Where an older version's tail padding holds a newer member, the size
+cannot tell the two versions apart and that member is present, holding the
+older object's padding bytes (§12.4 lists the cases). Where all versions
+have one size (LIN type 17), the header's object version decides which of
+the later members exist (§12.4); their bytes otherwise stay trailing
+bytes. A struct built in code is written by the same extent rule: its
+newest form when every member is set, else up to its last present member.
+Set to an older version's members, it is written at that version's size
+only when that version has no tail padding; otherwise it ends at its last
+member (a type-57 struct with version 1's members is 164 bytes, not 168),
+unless the newer member lying in that padding is set too (§12.4). Its
+object version (+22) is the newest the document names unless the caller
+sets another; a decoded object keeps its own.
 
 ## 12. Per-type notes
 
@@ -1618,7 +1641,7 @@ Further facts blfx relies on:
     positions with examples, not bounded counts; neither is flagged.
   - The message descriptor's frame length (§3.1.6) and the response byte
     count of the objects built on the larger structures are judged with
-    those objects (the versioned LIN objects, still to come).
+    those objects, below.
   The CAN message's DLC (types 1 and 86) is flagged above 8 by the same
   rule, from its own stated maximum (§12.1).
 - Enumerated and bit-field members are held raw: the direction (§3.1.8: 0
@@ -1637,7 +1660,7 @@ Further facts blfx relies on:
   for the checksum info.
 - The objects with versioned layouts (17, 57, 58, 60, 61) and those built
   on the synch field, message descriptor or databyte timestamp structures
-  (59, 88, 105) are read as opaque objects until their own change.
+  (59, 88, 105) follow below.
 
 Established by: the C structures' sizes, member offsets and alignment were
 measured on Windows x64, Linux x86-64 and 32-bit Windows (identical for
@@ -1645,6 +1668,111 @@ these types and structures, natural alignment throughout); the library
 writes a fixed-size object as the caller's structure bytes, unchanged, at
 the structure's size, tail padding included (§11), and accepted each of
 these types at that size.
+
+**LIN objects with versioned layouts or built on the larger event
+structures** (types 17, 57 to 61, 88, 105). All are fixed-size, hold no
+pointers, and have the same offsets on every measured target. Members of
+the newest version, in order, with offset and width in bytes after the
+32-byte version-1 header, and each version's size (natural alignment over
+the document's version table):
+
+| Type | Object (LIN §) | Members (newest version) | Size | Versions | Bytes that are not members |
+|---|---|---|---|---|---|
+| 17 | scheduler mode change (§3.14) | channel 32/2, old mode 34/1, new mode 35/1, old slot 36/1, new slot 37/1, first event after wake-up 38/1 | 40 | 1 to the new mode, 40; 2 adds the slots, 40; 3 adds the first-event flag, 40 | 39 tail padding |
+| 57 | message 2 (§3.3) | timestamp event 32/112, data 144/8, CRC 152/2, direction 154/1, simulated 155/1, ETF 156/1, ETF associated index 157/1, ETF associated ID 158/1, FSM ID 159/1, FSM state 160/1, reserved 161/3, response baud rate 164/4, exact header baud rate 168/8 (a double), early stop bit offset 176/4, early stop bit offset response 180/4 | 184 | 1 to the reserved bytes, 168; 2 adds the response baud rate, 168; 3 all, 184 | none |
+| 58 | send error 2 (§3.6) | message descriptor 32/40, end of header 72/8, ETF 80/1, FSM ID 81/1, FSM state 82/1, reserved 83/1, reserved 84/4, exact header baud rate 88/8, early stop bit offset 96/4 | 104 | 1 to the reserved byte at 83, 88; 2 all, 104 | 100..103 tail padding |
+| 59 | sync error 2 (§3.7) | synch field event 32/32, time differences 64/8 (four 2-byte values) | 72 | one | none |
+| 60 | CRC error 2 (§3.4) | timestamp event 32/112, data 144/8, CRC 152/2, direction 154/1, FSM ID 155/1, FSM state 156/1, simulated 157/1, reserved 158/2, response baud rate 160/4, reserved 164/4, exact header baud rate 168/8, early stop bit offset 176/4, early stop bit offset response 180/4 | 184 | 1 to the reserved bytes at 158, 160; 2 adds the response baud rate, 168; 3 all, 184 | none |
+| 61 | receive error 2 (§3.5) | timestamp event 32/112, data 144/8, FSM ID 152/1, FSM state 153/1, state and reason 154/1, offending byte 155/1, short error 156/1, timeout during frame length detection 157/1, ETF 158/1, has data bytes 159/1, response baud rate 160/4, reserved 164/4, exact header baud rate 168/8, early stop bit offset 176/4, early stop bit offset response 180/4 | 184 | 1 to the has-data-bytes flag, 160; 2 adds the response baud rate, 168; 3 all, 184 | none |
+| 88 | short or slow response (§3.18) | timestamp event 32/112, response byte count 144/4, response bytes 148/9, slow response 157/1, interrupted by break 158/1, reserved 159/1 | 160 | one | none |
+| 105 | short or slow response 2 (§3.20) | as 88, then exact header baud rate 160/8, early stop bit offset 168/4 | 176 | one | 172..175 tail padding |
+
+The timestamp event is the databyte timestamp event structure (§3.1.7;
+the document prints its type as "VLBLINDatabyteTimestampEvent" for 88 and
+105), the message descriptor that of §3.1.6, the synch field event that of
+§3.1.5; each is one member, present only when the object holds all of it.
+The document's tables wrap some names over two lines; read whole they are
+mEarlyStopbitOffsetResponse, mTimeoutDuringDlcDetection and
+mExactHeaderBaudrate. They print mReserved twice in types 58 and 60; blfx's
+layout table keeps that name for both and calls the second struct member
+reserved2.
+
+Further facts blfx relies on:
+
+- Every older version is a byte prefix of the newest: each member of each
+  older version's table, laid out by natural alignment, sits at the same
+  offset and width in the measured newest structure (checked member by
+  member for the nine older tables of 17, 57, 58, 60 and 61). One struct
+  per object reads every version (§11).
+- Object versions. The document gives "The current object version
+  (VBLObjectHeader::mObjectVersion) is 1" for the newest version of 57,
+  58, 60 and 61 (§3.3.3, §3.4.3, §3.5.3, §3.6.2), and 1 for type 17's
+  version 2 and 2 for its version 3 (§3.14.2, §3.14.3). It names none for
+  the earlier versions, which blfx reads as object version 0, nor for 59,
+  88 and 105.
+- Older objects by size. A member is present when the object holds it
+  whole; an object shorter than the newest structure is flagged
+  fixed_part_short (as the 48-byte Ethernet status, §12.2) and re-encodes
+  at its own size, byte for byte. Where an older version's tail padding
+  holds a newer member, the size cannot tell the versions apart and the
+  member is present, holding the older object's padding bytes (zero when
+  its writer followed "has to be set to 0"):
+  - type 57 at 168 bytes: versions 1 and 2 are both 168 bytes and both
+    carry object version 0, so the response baud rate (164) is present for
+    either; for a version-1 object it holds that version's padding;
+  - types 60 and 61 at 168 bytes (version 2): the reserved member at 164
+    (a version-3 member) holds version 2's padding;
+  - type 58 at 88 bytes (version 1): the second reserved member at 84 (a
+    version-2 member) holds version 1's padding.
+- Type 17's three versions are all 40 bytes: the slots and the first-event
+  flag lie in version 1's tail padding. So the object version decides: the
+  slots are present only for object version 1 and up, the flag only for 2
+  and up (and each only when the object holds it); for a lower version
+  their bytes are trailing bytes, written back as found. An object version
+  above 2 holds all three.
+- Writing. A struct built in code carries the newest object version the
+  document names (2 for type 17, 1 for 57, 58, 60 and 61; 0 for 59, 88
+  and 105, for which it names none; §3.1.6 says the descriptor's checksum
+  model is "Only valid if mObjectVersion >= 1", a value a caller writing
+  58, 88 or 105 may set). It is written by the extent rule of §11: the
+  newest form when every member is set; with the newer members empty it
+  ends at its last present member, so a type-57 struct with version 1's
+  members is 164 bytes (version 1 is 168 with its padding) and a type-17
+  struct with version 1's members 36 (version 1 is 40). A type-17 struct of
+  a lower object version holding its later members writes them; a reader
+  of that version takes them as trailing bytes.
+- Stated maxima. A count above its maximum flags the decoded struct
+  `exceeds_documented_max`; the array and the count are kept as found and
+  such a struct is still written:
+  - types 57, 60 and 61: the timestamp event's message descriptor holds the
+    frame length ("mDLC", "Frame length [in bytes]", §3.1.6) beside the
+    object's 8-byte data array ("mData[8]", "Databyte values" in §3.3,
+    "Data byte values" in §3.4 and §3.5). Above 8 it is beyond the array
+    and is flagged. It is judged only when the object holds the whole
+    112-byte timestamp event.
+  - type 58: the descriptor's frame length has no data array beside it
+    (the object holds no data bytes); not flagged, as types 13 to 15.
+  - types 88 and 105: the response byte count ("mNumberOrRespBytes", "The
+    number of response bytes.") sits beside the 9-byte response array
+    ("mRespBytes[9]", "The response bytes (can include the checksum).").
+    Above 9 it is flagged; a short object holding the count is judged by
+    it. The descriptor's frame length is not flagged here: the response
+    bytes have their own count.
+- Enumerated, flag and bit-field members are held raw: direction (§3.1.8),
+  type 61's state and reason (as type 14's), the simulated, ETF, short
+  error, timeout, has-data-bytes, slow response and interrupted flags.
+  Byte arrays (data, response bytes, reserved members) are held whole.
+- Type numbers: all eight are class C (§10).
+
+Established by: the C structures' sizes, member offsets and alignment were
+measured on Windows x64, Linux x86-64 and 32-bit Windows for the newest
+version of each object (identical on every target, natural alignment
+throughout, no gap); the older versions' sizes and offsets come from
+natural alignment over the document's version tables, which were checked
+to be prefixes of the measured structures. No object of an older version
+was observed and no real-log size is recorded for these types; that
+version-1 and version-2 objects carry object version 0 is read from the
+document, not observed.
 
 ### 12.5 MOST
 

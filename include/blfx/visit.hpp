@@ -130,7 +130,9 @@ using typed_structs =
               lin_message, lin_crc_error, lin_receive_error, lin_send_error, lin_sync_error, lin_wakeup_event,
               lin_spike_event, lin_long_dom_signal_event, lin_statistic_event, lin_wakeup_event2, lin_spike_event2,
               lin_long_dom_signal_event2, lin_dlc_info, lin_checksum_info, lin_slave_timeout, lin_baudrate_event,
-              lin_sleep_mode_event, lin_unexpected_wakeup, lin_disturbance_event>;
+              lin_sleep_mode_event, lin_unexpected_wakeup, lin_disturbance_event, lin_sync_error2,
+              lin_short_or_slow_response, lin_short_or_slow_response2, lin_scheduler_mode_change, lin_message2,
+              lin_send_error2, lin_crc_error2, lin_receive_error2>;
 
 // visit() over the typed structs Ts only.
 template <class... Ts, class F>

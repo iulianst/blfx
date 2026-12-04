@@ -7,10 +7,16 @@
 // objects' disk offsets through the codec; the names, kinds and memory
 // offsets, which the C interface will use, are checked only here.
 //
-// The three event structures no object of this change holds (the synch
-// field event, message descriptor and databyte timestamp event, LIN §3.1.5
-// to §3.1.7) are also read and written here through the shared codec's
-// nested-structure path, against a hand image at their measured offsets.
+// The three larger event structures (the synch field event, message
+// descriptor and databyte timestamp event, LIN §3.1.5 to §3.1.7) are also
+// read and written here through the shared codec's nested-structure path,
+// against a hand image at their measured offsets.
+//
+// For the versioned objects (17, 57, 58, 60, 61), each older version's
+// member table, written here from the document (LIN §3.3.1, §3.3.2, §3.4.1,
+// §3.4.2, §3.5.1, §3.5.2, §3.6.1, §3.14.1, §3.14.2) with the offsets natural
+// alignment gives it, is checked to be a prefix of the newest layout's rows:
+// each of its members at the same place, offset and width.
 #include "types/codec_lin_helpers.hpp"
 #include "types/layouts/lin.inc"
 
@@ -197,6 +203,179 @@ TEST(LinLayoutRows, ObjectsMatchMeasuredLayouts) {
                {"mBitOffsetInSixteenthBits", 48, 4, u32},
                {"mDisturbanceLengthInSixteenthBits", 52, 4, u32}},
               "type 89");
+}
+
+TEST(LinLayoutRows, VersionedAndLargerObjectsMatchMeasuredLayouts) {
+  expect_rows(L::lin_scheduler_mode_change,
+              {{"mHeader", 0, 32, bytes},
+               {"mChannel", 32, 2, u16},
+               {"mOldMode", 34, 1, u8},
+               {"mNewMode", 35, 1, u8},
+               {"mOldSlot", 36, 1, u8},
+               {"mNewSlot", 37, 1, u8},
+               {"mFirstEventAfterWakeUp", 38, 1, u8}},
+              "type 17");
+  expect_rows(L::lin_message2,
+              {{"mHeader", 0, 32, bytes},
+               {"mLinTimestampEvent", 32, 112, bytes},
+               {"mData", 144, 8, bytes},
+               {"mCRC", 152, 2, u16},
+               {"mDir", 154, 1, u8},
+               {"mSimulated", 155, 1, u8},
+               {"mIsETF", 156, 1, u8},
+               {"mETFAssocIndex", 157, 1, u8},
+               {"mETFAssocETFId", 158, 1, u8},
+               {"mFSMId", 159, 1, u8},
+               {"mFSMState", 160, 1, u8},
+               {"mReserved", 161, 3, bytes},
+               {"mRespBaudrate", 164, 4, u32},
+               {"mExactHeaderBaudrate", 168, 8, f64},
+               {"mEarlyStopbitOffset", 176, 4, u32},
+               {"mEarlyStopbitOffsetResponse", 180, 4, u32}},
+              "type 57");
+  expect_rows(L::lin_send_error2,
+              {{"mHeader", 0, 32, bytes},
+               {"mLinMsgDescrEvent", 32, 40, bytes},
+               {"mEOH", 72, 8, u64},
+               {"mIsETF", 80, 1, u8},
+               {"mFSMId", 81, 1, u8},
+               {"mFSMState", 82, 1, u8},
+               {"mReserved", 83, 1, u8},
+               {"mReserved", 84, 4, bytes},
+               {"mExactHeaderBaudrate", 88, 8, f64},
+               {"mEarlyStopbitOffset", 96, 4, u32}},
+              "type 58");
+  expect_rows(L::lin_sync_error2,
+              {{"mHeader", 0, 32, bytes}, {"mLinSynchFieldEvent", 32, 32, bytes}, {"mTimeDiff", 64, 8, bytes}},
+              "type 59");
+  expect_rows(L::lin_crc_error2,
+              {{"mHeader", 0, 32, bytes},
+               {"mLinTimestampEvent", 32, 112, bytes},
+               {"mData", 144, 8, bytes},
+               {"mCRC", 152, 2, u16},
+               {"mDir", 154, 1, u8},
+               {"mFSMId", 155, 1, u8},
+               {"mFSMState", 156, 1, u8},
+               {"mSimulated", 157, 1, u8},
+               {"mReserved", 158, 2, bytes},
+               {"mRespBaudrate", 160, 4, u32},
+               {"mReserved", 164, 4, bytes},
+               {"mExactHeaderBaudrate", 168, 8, f64},
+               {"mEarlyStopbitOffset", 176, 4, u32},
+               {"mEarlyStopbitOffsetResponse", 180, 4, u32}},
+              "type 60");
+  expect_rows(L::lin_receive_error2,
+              {{"mHeader", 0, 32, bytes},
+               {"mLinTimestampEvent", 32, 112, bytes},
+               {"mData", 144, 8, bytes},
+               {"mFSMId", 152, 1, u8},
+               {"mFSMState", 153, 1, u8},
+               {"mStateReason", 154, 1, u8},
+               {"mOffendingByte", 155, 1, u8},
+               {"mShortError", 156, 1, u8},
+               {"mTimeoutDuringDlcDetection", 157, 1, u8},
+               {"mIsETF", 158, 1, u8},
+               {"mHasDatabytes", 159, 1, u8},
+               {"mRespBaudrate", 160, 4, u32},
+               {"mReserved", 164, 4, bytes},
+               {"mExactHeaderBaudrate", 168, 8, f64},
+               {"mEarlyStopbitOffset", 176, 4, u32},
+               {"mEarlyStopbitOffsetResponse", 180, 4, u32}},
+              "type 61");
+  const std::vector<hand_row> short_or_slow = {{"mHeader", 0, 32, bytes},
+                                               {"mLinTimestampEvent", 32, 112, bytes},
+                                               {"mNumberOrRespBytes", 144, 4, u32},
+                                               {"mRespBytes", 148, 9, bytes},
+                                               {"mSlowResponse", 157, 1, u8},
+                                               {"mInterruptedByBreak", 158, 1, u8},
+                                               {"mReserved", 159, 1, bytes}};
+  expect_rows(L::lin_short_or_slow_response, short_or_slow, "type 88");
+  auto short_or_slow2 = short_or_slow;
+  short_or_slow2.push_back({"mExactHeaderBaudrate", 160, 8, f64});
+  short_or_slow2.push_back({"mEarlyStopbitOffset", 168, 4, u32});
+  expect_rows(L::lin_short_or_slow_response2, short_or_slow2, "type 105");
+}
+
+// ---------------------------------------------------------------------------
+// The prefix property of the versioned layouts.
+
+namespace {
+
+// An older version's member table, by name and width in the document's order
+// after the 32-byte header (LIN §3.1.2), and the size the version has.
+struct version_member {
+  std::string_view name;
+  std::uint32_t width;
+  std::uint32_t align;
+};
+
+// Lays the members out by natural alignment from 32 (each at the next
+// multiple of its alignment; a nested event structure aligns to 8, as its
+// first member is 8 bytes wide), then checks each against row i + 1 of the
+// newest layout: same name, offset and width. Returns the version's size: the
+// last member's end, padded to 8 (the header's alignment).
+std::uint32_t expect_prefix(std::span<const member_row> newest, const std::vector<version_member>& older,
+                            std::string_view what) {
+  std::uint32_t at = 32;
+  EXPECT_LE(older.size() + 1, newest.size()) << what;
+  for (std::size_t i = 0; i < older.size() && i + 1 < newest.size(); ++i) {
+    const version_member& m = older[i];
+    at = (at + m.align - 1) / m.align * m.align;
+    const member_row& r = newest[i + 1];
+    EXPECT_EQ(r.name, m.name) << what << " member " << i;
+    EXPECT_EQ(r.disk_offset, at) << what << " " << m.name;
+    EXPECT_EQ(r.size, m.width) << what << " " << m.name;
+    at += m.width;
+  }
+  return (at + 7) / 8 * 8;
+}
+
+}  // namespace
+
+TEST(LinVersioned, PrefixProperty) {
+  // Type 57, versions 1 and 2 (LIN §3.3.1, §3.3.2).
+  std::vector<version_member> m1 = {
+      {"mLinTimestampEvent", 112, 8}, {"mData", 8, 1},         {"mCRC", 2, 2},           {"mDir", 1, 1},
+      {"mSimulated", 1, 1},           {"mIsETF", 1, 1},        {"mETFAssocIndex", 1, 1}, {"mETFAssocETFId", 1, 1},
+      {"mFSMId", 1, 1},               {"mFSMState", 1, 1},     {"mReserved", 3, 1}};
+  EXPECT_EQ(expect_prefix(L::lin_message2, m1, "57 v1"), 168u);
+  auto m2 = m1;
+  m2.push_back({"mRespBaudrate", 4, 4});
+  EXPECT_EQ(expect_prefix(L::lin_message2, m2, "57 v2"), 168u);
+
+  // Type 60, versions 1 and 2 (LIN §3.4.1, §3.4.2).
+  std::vector<version_member> c1 = {{"mLinTimestampEvent", 112, 8}, {"mData", 8, 1}, {"mCRC", 2, 2},
+                                    {"mDir", 1, 1},  {"mFSMId", 1, 1},     {"mFSMState", 1, 1},
+                                    {"mSimulated", 1, 1},           {"mReserved", 2, 1}};
+  EXPECT_EQ(expect_prefix(L::lin_crc_error2, c1, "60 v1"), 160u);
+  auto c2 = c1;
+  c2.push_back({"mRespBaudrate", 4, 4});
+  EXPECT_EQ(expect_prefix(L::lin_crc_error2, c2, "60 v2"), 168u);
+
+  // Type 61, versions 1 and 2 (LIN §3.5.1, §3.5.2; the wrapped name read
+  // whole).
+  std::vector<version_member> r1 = {
+      {"mLinTimestampEvent", 112, 8}, {"mData", 8, 1},       {"mFSMId", 1, 1},
+      {"mFSMState", 1, 1},            {"mStateReason", 1, 1}, {"mOffendingByte", 1, 1},
+      {"mShortError", 1, 1},          {"mTimeoutDuringDlcDetection", 1, 1},
+      {"mIsETF", 1, 1},               {"mHasDatabytes", 1, 1}};
+  EXPECT_EQ(expect_prefix(L::lin_receive_error2, r1, "61 v1"), 160u);
+  auto r2 = r1;
+  r2.push_back({"mRespBaudrate", 4, 4});
+  EXPECT_EQ(expect_prefix(L::lin_receive_error2, r2, "61 v2"), 168u);
+
+  // Type 58, version 1 (LIN §3.6.1).
+  const std::vector<version_member> s1 = {{"mLinMsgDescrEvent", 40, 8}, {"mEOH", 8, 8}, {"mIsETF", 1, 1},
+                                          {"mFSMId", 1, 1},            {"mFSMState", 1, 1}, {"mReserved", 1, 1}};
+  EXPECT_EQ(expect_prefix(L::lin_send_error2, s1, "58 v1"), 88u);
+
+  // Type 17, versions 1 and 2 (LIN §3.14.1, §3.14.2).
+  std::vector<version_member> h1 = {{"mChannel", 2, 2}, {"mOldMode", 1, 1}, {"mNewMode", 1, 1}};
+  EXPECT_EQ(expect_prefix(L::lin_scheduler_mode_change, h1, "17 v1"), 40u);
+  auto h2 = h1;
+  h2.push_back({"mOldSlot", 1, 1});
+  h2.push_back({"mNewSlot", 1, 1});
+  EXPECT_EQ(expect_prefix(L::lin_scheduler_mode_change, h2, "17 v2"), 40u);
 }
 
 // ---------------------------------------------------------------------------

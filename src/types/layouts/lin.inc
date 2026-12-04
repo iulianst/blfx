@@ -257,6 +257,138 @@ inline constexpr member_row lin_disturbance_event[] = {
     {"mDisturbanceLengthInSixteenthBits", 52, 4, mk::u32, 52, 52},
 };
 
+// ---------------------------------------------------------------------------
+// The versioned objects (17, 57, 58, 60, 61) and those built on the larger
+// event structures (59, 88, 105). A versioned object's rows are its newest
+// layout; every member of each older version sits at the same offset and
+// width in it, so an older object is a byte prefix of the newest one
+// (docs/format-notes.md §11, §12.4). The document's tables wrap some names
+// over two lines; they are read whole (mEarlyStopbitOffsetResponse,
+// mTimeoutDuringDlcDetection, mExactHeaderBaudrate). Where a table prints
+// mReserved twice (58, 60), both rows keep the document's name.
+
+// Type 17, VBLLINSchedulerModeChange (LIN §3.14): 40 bytes in every version,
+// 39 tail padding. Version 1 ends at 36; the slots (version 2, object
+// version 1) and the first-event flag (version 3, object version 2) lie in
+// its tail padding.
+inline constexpr member_row lin_scheduler_mode_change[] = {
+    {"mHeader", 0, 32, mk::bytes, 0, 0},
+    {"mChannel", 32, 2, mk::u16, 32, 32},
+    {"mOldMode", 34, 1, mk::u8, 34, 34},
+    {"mNewMode", 35, 1, mk::u8, 35, 35},
+    {"mOldSlot", 36, 1, mk::u8, 36, 36},
+    {"mNewSlot", 37, 1, mk::u8, 37, 37},
+    {"mFirstEventAfterWakeUp", 38, 1, mk::u8, 38, 38},
+};
+
+// Type 57, VBLLINMessage2 (LIN §3.3): 184 bytes, no gap. Version 1 ends at
+// 164 (168 with its tail padding), version 2 at 168, version 3 at 184.
+inline constexpr member_row lin_message2[] = {
+    {"mHeader", 0, 32, mk::bytes, 0, 0},
+    {"mLinTimestampEvent", 32, 112, mk::bytes, 32, 32},  // lin_databyte_timestamp_event
+    {"mData", 144, 8, mk::bytes, 144, 144},
+    {"mCRC", 152, 2, mk::u16, 152, 152},
+    {"mDir", 154, 1, mk::u8, 154, 154},
+    {"mSimulated", 155, 1, mk::u8, 155, 155},
+    {"mIsETF", 156, 1, mk::u8, 156, 156},
+    {"mETFAssocIndex", 157, 1, mk::u8, 157, 157},
+    {"mETFAssocETFId", 158, 1, mk::u8, 158, 158},
+    {"mFSMId", 159, 1, mk::u8, 159, 159},
+    {"mFSMState", 160, 1, mk::u8, 160, 160},
+    {"mReserved", 161, 3, mk::bytes, 161, 161},
+    {"mRespBaudrate", 164, 4, mk::u32, 164, 164},
+    {"mExactHeaderBaudrate", 168, 8, mk::f64, 168, 168},
+    {"mEarlyStopbitOffset", 176, 4, mk::u32, 176, 176},
+    {"mEarlyStopbitOffsetResponse", 180, 4, mk::u32, 180, 180},
+};
+
+// Type 58, VBLLINSendError2 (LIN §3.6): 104 bytes, 100..103 tail padding.
+// Version 1 ends at 84 (88 with its tail padding), version 2 at 100.
+inline constexpr member_row lin_send_error2[] = {
+    {"mHeader", 0, 32, mk::bytes, 0, 0},
+    {"mLinMsgDescrEvent", 32, 40, mk::bytes, 32, 32},  // lin_message_descriptor
+    {"mEOH", 72, 8, mk::u64, 72, 72},
+    {"mIsETF", 80, 1, mk::u8, 80, 80},
+    {"mFSMId", 81, 1, mk::u8, 81, 81},
+    {"mFSMState", 82, 1, mk::u8, 82, 82},
+    {"mReserved", 83, 1, mk::u8, 83, 83},
+    {"mReserved", 84, 4, mk::bytes, 84, 84},  // the document's second mReserved
+    {"mExactHeaderBaudrate", 88, 8, mk::f64, 88, 88},
+    {"mEarlyStopbitOffset", 96, 4, mk::u32, 96, 96},
+};
+
+// Type 59, VBLLINSyncError2 (LIN §3.7): 72 bytes, no gap.
+inline constexpr member_row lin_sync_error2[] = {
+    {"mHeader", 0, 32, mk::bytes, 0, 0},
+    {"mLinSynchFieldEvent", 32, 32, mk::bytes, 32, 32},  // lin_synch_field_event
+    {"mTimeDiff", 64, 8, mk::bytes, 64, 64},             // four u16
+};
+
+// Type 60, VBLLINCRCError2 (LIN §3.4): 184 bytes, no gap. Version 1 ends at
+// 160, version 2 at 164 (168 with its tail padding), version 3 at 184.
+inline constexpr member_row lin_crc_error2[] = {
+    {"mHeader", 0, 32, mk::bytes, 0, 0},
+    {"mLinTimestampEvent", 32, 112, mk::bytes, 32, 32},  // lin_databyte_timestamp_event
+    {"mData", 144, 8, mk::bytes, 144, 144},
+    {"mCRC", 152, 2, mk::u16, 152, 152},
+    {"mDir", 154, 1, mk::u8, 154, 154},
+    {"mFSMId", 155, 1, mk::u8, 155, 155},
+    {"mFSMState", 156, 1, mk::u8, 156, 156},
+    {"mSimulated", 157, 1, mk::u8, 157, 157},
+    {"mReserved", 158, 2, mk::bytes, 158, 158},
+    {"mRespBaudrate", 160, 4, mk::u32, 160, 160},
+    {"mReserved", 164, 4, mk::bytes, 164, 164},  // the document's second mReserved
+    {"mExactHeaderBaudrate", 168, 8, mk::f64, 168, 168},
+    {"mEarlyStopbitOffset", 176, 4, mk::u32, 176, 176},
+    {"mEarlyStopbitOffsetResponse", 180, 4, mk::u32, 180, 180},
+};
+
+// Type 61, VBLLINReceiveError2 (LIN §3.5): 184 bytes, no gap. Version 1 ends
+// at 160, version 2 at 164 (168 with its tail padding), version 3 at 184.
+inline constexpr member_row lin_receive_error2[] = {
+    {"mHeader", 0, 32, mk::bytes, 0, 0},
+    {"mLinTimestampEvent", 32, 112, mk::bytes, 32, 32},  // lin_databyte_timestamp_event
+    {"mData", 144, 8, mk::bytes, 144, 144},
+    {"mFSMId", 152, 1, mk::u8, 152, 152},
+    {"mFSMState", 153, 1, mk::u8, 153, 153},
+    {"mStateReason", 154, 1, mk::u8, 154, 154},
+    {"mOffendingByte", 155, 1, mk::u8, 155, 155},
+    {"mShortError", 156, 1, mk::u8, 156, 156},
+    {"mTimeoutDuringDlcDetection", 157, 1, mk::u8, 157, 157},
+    {"mIsETF", 158, 1, mk::u8, 158, 158},
+    {"mHasDatabytes", 159, 1, mk::u8, 159, 159},
+    {"mRespBaudrate", 160, 4, mk::u32, 160, 160},
+    {"mReserved", 164, 4, mk::bytes, 164, 164},
+    {"mExactHeaderBaudrate", 168, 8, mk::f64, 168, 168},
+    {"mEarlyStopbitOffset", 176, 4, mk::u32, 176, 176},
+    {"mEarlyStopbitOffsetResponse", 180, 4, mk::u32, 180, 180},
+};
+
+// Type 88, VBLLINShortOrSlowResponse (LIN §3.18): 160 bytes, no gap.
+inline constexpr member_row lin_short_or_slow_response[] = {
+    {"mHeader", 0, 32, mk::bytes, 0, 0},
+    {"mLinTimestampEvent", 32, 112, mk::bytes, 32, 32},  // lin_databyte_timestamp_event
+    {"mNumberOrRespBytes", 144, 4, mk::u32, 144, 144},
+    {"mRespBytes", 148, 9, mk::bytes, 148, 148},
+    {"mSlowResponse", 157, 1, mk::u8, 157, 157},
+    {"mInterruptedByBreak", 158, 1, mk::u8, 158, 158},
+    {"mReserved", 159, 1, mk::bytes, 159, 159},
+};
+
+// Type 105, VBLLINShortOrSlowResponse2 (LIN §3.20): 176 bytes, 172..175 tail
+// padding.
+inline constexpr member_row lin_short_or_slow_response2[] = {
+    {"mHeader", 0, 32, mk::bytes, 0, 0},
+    {"mLinTimestampEvent", 32, 112, mk::bytes, 32, 32},  // lin_databyte_timestamp_event
+    {"mNumberOrRespBytes", 144, 4, mk::u32, 144, 144},
+    {"mRespBytes", 148, 9, mk::bytes, 148, 148},
+    {"mSlowResponse", 157, 1, mk::u8, 157, 157},
+    {"mInterruptedByBreak", 158, 1, mk::u8, 158, 158},
+    {"mReserved", 159, 1, mk::bytes, 159, 159},
+    {"mExactHeaderBaudrate", 160, 8, mk::f64, 160, 160},
+    {"mEarlyStopbitOffset", 168, 4, mk::u32, 168, 168},
+};
+
 }  // namespace blfx::detail::layouts
 
 #endif

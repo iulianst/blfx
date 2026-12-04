@@ -76,8 +76,10 @@ enum class object_flags : std::uint32_t {
   // of types 120 to 123 above 1612 frame bytes, a CAN message (types 1, 86)
   // DLC above 8, CAN FD 64 valid data bytes above 64, a FlexRay data count
   // (types 50, 66) above 254, a FlexRay V6 message (type 41) length above
-  // 64, a FlexRay NM size (type 49) above 12, a LIN message or CRC error
-  // (types 11, 12) frame length above 8). The object is decoded as it is
+  // 64, a FlexRay NM size (type 49) above 12, a LIN frame length above 8
+  // beside an 8-byte data array (types 11, 12, and the message descriptor's
+  // in types 57, 60, 61), a LIN response byte count (types 88, 105) above
+  // 9). The object is decoded as it is
   // (CAN FD 64: with its first 64 data bytes; CAN message, FlexRay and LIN:
   // the array whole, the count as found), and such a struct is still
   // written, except a CAN FD 64 one holding more than 64 data bytes
