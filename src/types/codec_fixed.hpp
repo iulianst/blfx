@@ -314,10 +314,20 @@ std::optional<T> read_member(const typed_object& t, std::uint32_t offset) noexce
   return read_value<T>(*b);
 }
 
+// Per-type additions to the fixed-size codec, specialised by a codec source
+// before its BLFX_FIXED_CODEC: flags a decode raises from the decoded values
+// (a stated maximum exceeded), as variable_hooks does for the variable-length
+// codec below. Called for every decoded struct, short ones included; a
+// specialisation judges only the members that are present.
+template <class S>
+struct fixed_hooks {
+  static object_flags decode_flags(const S&) noexcept { return object_flags::none; }
+};
+
 // The decode every fixed-size struct shares: the header its type carries,
 // every member the object holds whole, the bytes from the last present
-// member's end to osz as trailing, and fixed_part_short when the object is
-// shorter than its structure.
+// member's end to osz as trailing, fixed_part_short when the object is
+// shorter than its structure, and the flags of the type's fixed_hooks.
 template <class S>
 result<S> decode_fixed(const object_view& view) {
   static_assert(rows_ok<S>, "the layout rows of this struct do not match its members");
@@ -336,6 +346,7 @@ result<S> decode_fixed(const object_view& view) {
   if (t.bytes.size() < S::disk_fixed_size) {
     s.anomalies = s.anomalies | object_flags::fixed_part_short;
   }
+  s.anomalies = s.anomalies | fixed_hooks<S>::decode_flags(s);
   return s;
 }
 
