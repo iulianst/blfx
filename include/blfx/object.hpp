@@ -81,17 +81,20 @@ enum class object_flags : std::uint32_t {
   // 64, a FlexRay NM size (type 49) above 12, a LIN frame length above 8
   // beside an 8-byte data array (types 11, 12, and the message descriptor's
   // in types 57, 60, 61), a LIN response byte count (types 88, 105) above
-  // 9, a MOST register data length (type 35) above 16). The object is
-  // decoded as it is (CAN FD 64: with its first 64 data bytes; CAN message,
-  // FlexRay, LIN and MOST: the array whole, the count as found), and such a
-  // struct is still written, except a CAN FD 64 one holding more than 64
-  // data bytes (docs/format-notes.md §12.1, §12.2, §12.3, §12.4, §12.5,
-  // §13). Set in a typed struct's anomalies.
+  // 9, a MOST register data length (type 35) above 16, a MOST packet or
+  // message above its stated length: 1014 bytes for types 33 and 85, 1524
+  // for 77 and the first data of 79 to 81, 1506 for 78, 51 for 76 and 17
+  // for 84). The object is decoded as it is (CAN FD 64: with its first 64
+  // data bytes; CAN message, FlexRay, LIN and MOST: the array or part whole,
+  // the count as found), and such a struct is still written, except a CAN
+  // FD 64 one holding more than 64 data bytes (docs/format-notes.md §12.1,
+  // §12.2, §12.3, §12.4, §12.5, §13). Set in a typed struct's anomalies.
   exceeds_documented_max = 1u << 6,
   // A typed decode found a part whose length does not fit its declared
   // form (a system variable's data that is not a whole number of its
-  // elements); the raw bytes are still delivered (docs/format-notes.md
-  // §12.1). Set in a typed struct's anomalies.
+  // elements, a MOST50/150 allocation table (type 83) that is not a whole
+  // number of 4-byte records); the raw bytes are still delivered
+  // (docs/format-notes.md §12.1, §12.5). Set in a typed struct's anomalies.
   malformed = 1u << 7,
   // The object starts in a stored container whose declared length differs
   // from its stored byte count (docs/format-notes.md §4).

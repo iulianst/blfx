@@ -45,7 +45,9 @@ blfx_add_test_executable(blfx_unit_tests
   unit/objects_lin_test.cpp
   unit/objects_lin_versioned_test.cpp
   unit/objects_most_test.cpp
+  unit/objects_most_var_test.cpp
   unit/objects_test_structure_test.cpp
+  unit/objects_tpdiag_test.cpp
   unit/wide_text_test.cpp
   unit/reader_test.cpp
   unit/timestamp_test.cpp
@@ -56,10 +58,14 @@ target_compile_definitions(blfx_unit_tests PRIVATE
   BLFX_TEST_PROJECT_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
   BLFX_TEST_PROJECT_VERSION_MINOR=${PROJECT_VERSION_MINOR}
   BLFX_TEST_PROJECT_VERSION_PATCH=${PROJECT_VERSION_PATCH})
-# The LIN and MOST object tests instantiate the shared checks for nineteen
-# and fifteen types, more sections than a default MSVC object file holds.
+# The general, LIN, fixed-size MOST and variable-length MOST object tests
+# instantiate the shared checks for thirteen, nineteen, fifteen and eleven
+# types, each with a blfx::visit()
+# over every typed struct: more sections than a default MSVC object file
+# holds.
 if(MSVC)
-  set_source_files_properties(unit/objects_lin_test.cpp unit/objects_most_test.cpp PROPERTIES COMPILE_OPTIONS /bigobj)
+  set_source_files_properties(unit/objects_general_test.cpp unit/objects_lin_test.cpp unit/objects_most_test.cpp
+    unit/objects_most_var_test.cpp PROPERTIES COMPILE_OPTIONS /bigobj)
 endif()
 
 if("undefined" IN_LIST BLFX_SANITIZE)
@@ -74,7 +80,7 @@ if(NOT BLFX_BUILD_SHARED)
     unit/object_stream_test.cpp unit/writer_internal_test.cpp unit/type_table_test.cpp
     unit/codec_framework_test.cpp unit/can_layout_rows_test.cpp
     unit/general_layout_rows_test.cpp unit/ethernet_layout_rows_test.cpp unit/flexray_layout_rows_test.cpp
-    unit/lin_layout_rows_test.cpp unit/most_layout_rows_test.cpp
+    unit/lin_layout_rows_test.cpp unit/most_layout_rows_test.cpp unit/tpdiag_layout_rows_test.cpp
     unit/wide_internal_test.cpp)
   if(WIN32)
     target_sources(blfx_unit_tests PRIVATE unit/file_kind_win32_test.cpp)
@@ -84,7 +90,7 @@ endif()
 
 blfx_add_test_executable(blfx_hostile_tests hostile/io_hostile_test.cpp hostile/writer_hostile_test.cpp
   hostile/objects_general_var_hostile_test.cpp hostile/wide_hostile_test.cpp
-  hostile/canfd64_hostile_test.cpp hostile/ethernet_hostile_test.cpp)
+  hostile/canfd64_hostile_test.cpp hostile/ethernet_hostile_test.cpp hostile/most_var_hostile_test.cpp)
 target_link_libraries(blfx_hostile_tests PRIVATE blfx_test_support)
 if(NOT BLFX_BUILD_SHARED)
   target_sources(blfx_hostile_tests PRIVATE hostile/file_header_hostile_test.cpp

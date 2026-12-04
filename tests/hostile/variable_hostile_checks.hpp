@@ -9,7 +9,8 @@
 // (docs/format-notes.md §11).
 //
 // A case C names its struct (`type`), its type `number`, its header version
-// (`header_version`), where its fixed part ends (`start`), its length members
+// (`header_version`: 2 is the 40-byte header of the MOST objects, 1 and 3
+// the 32-byte ones), where its fixed part ends (`start`), its length members
 // in part order (`lengths()`: offset and width, by hand from the format
 // notes) and whether a decoded struct holds any part (`any_part(s)`).
 #ifndef BLFX_TESTS_HOSTILE_VARIABLE_HOSTILE_CHECKS_HPP
@@ -44,13 +45,20 @@ inline void put(std::vector<std::byte>& v, std::size_t at, std::uint64_t value, 
   }
 }
 
-// An object of `osz` bytes of type C::number: its header, every byte after
-// it 0x5C, then the length members given (as many as fit in osz).
+// The header's size: 40 for version 2, else 32.
+template <class C>
+constexpr std::size_t header_size() {
+  return C::header_version == 2 ? 40 : 32;
+}
+
+// An object of `osz` bytes of type C::number: its header (a version-2
+// header's reserved byte +21 zero), every byte after it 0x5C, then the
+// length members given (as many as fit in osz).
 template <class C>
 std::vector<std::byte> object(std::size_t osz, const std::vector<std::uint64_t>& lengths) {
   std::vector<std::byte> v(osz, std::byte{0x5C});
   put(v, 0, 0x4A424F4C, 4);
-  put(v, 4, 32, 2);
+  put(v, 4, header_size<C>(), 2);
   put(v, 6, C::header_version, 2);
   put(v, 8, osz, 4);
   put(v, 12, C::number, 4);
@@ -151,22 +159,22 @@ void check_sum_past_4gib() {
 }
 
 // An object whose size field puts its end inside the fixed part (from the
-// header's end to one byte short of the fixed part): no parts, flagged
-// fixed_part_short, its length members (all ones where it holds them) not
-// used, and no error.
+// header's end, 32 or 40, to one byte short of the fixed part): no parts,
+// flagged fixed_part_short, its length members (all ones where it holds
+// them) not used, and no error.
 template <class C>
 void check_osz_inside_fixed_part() {
   std::vector<std::uint64_t> lengths;
   for (std::size_t j = 0; j < C::lengths().size(); ++j) {
     lengths.push_back(all_ones<C>(j));
   }
-  for (std::size_t osz = 32; osz < C::start; ++osz) {
+  for (std::size_t osz = header_size<C>(); osz < C::start; ++osz) {
     const auto bytes = object<C>(osz, lengths);
     auto d = blfx::decode<typename C::type>(view_of(bytes));
     ASSERT_TRUE(d.has_value()) << osz << ": " << d.error().message;
     EXPECT_TRUE(blfx::has(d.value().anomalies, object_flags::fixed_part_short)) << osz;
     EXPECT_FALSE(C::any_part(d.value())) << osz;
-    EXPECT_LE(d.value().trailing.size(), osz - 32) << osz;
+    EXPECT_LE(d.value().trailing.size(), osz - header_size<C>()) << osz;
   }
 }
 

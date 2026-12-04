@@ -3,8 +3,11 @@
 // §3.5), with the 32-byte version-1 header, and 34 to 39, 67, 68, 70, 82
 // and 95 (§3.8 to §3.15, §3.17, §3.24, §3.28), with the 40-byte version-2
 // header (MOST §3.1.3; format-notes §6, §9). The variable-length objects
-// (types 32, 33, 69, 76 to 81, 83 to 85) are read as opaque objects until
-// the change that adds them.
+// follow: types 33, 69, 76 to 81 and 83 to 85 (MOST §3.7, §3.16, §3.18 to
+// §3.23, §3.25 to §3.27), all with the version-2 header. Type 32 (MOST §3.6,
+// "never and should never be used") has no typed struct: it is read and
+// written as an opaque object, its bytes only, followed by the inner pad of
+// its type number (format-notes §7, §12.5).
 //
 // The fixed-size objects follow the rules of the fixed-size CAN objects
 // (blfx/objects/can.hpp): the object's header and its members in the
@@ -33,9 +36,26 @@
 // cuts it, and above 16 flags the struct exceeds_documented_max (the 16-byte
 // array, MOST §3.9); such a struct is still written.
 //
-// `trailing` points into the bytes the struct was decoded from and is valid
-// exactly as long as those are (blfx/object.hpp). Every other member is a
-// copy held by the struct.
+// The variable-length objects follow the rules of the other variable-length
+// structs (blfx/objects/general.hpp; format-notes §11): a fixed part (the
+// 32-bit structure, its pointer slot zero and its tail padding included),
+// then one part, whose length member is decoded as found and written from
+// the part's size. Gap, pointer-slot and fixed-part tail-padding bytes are
+// written as zero; the members the document does not list are
+// reserved_<offset> members, read as found and written back (they put the
+// acknowledge code of types 79 and 81 at +43 and the priority of types 84
+// and 85 at +62). A part above
+// the length the document states for it (1014 bytes for types 33 and 85,
+// 1524 for 77 and the first data of 79 to 81, 1506 for 78, a message above
+// 51 bytes for 76 and above 17 for 84) flags the struct
+// exceeds_documented_max, and such a struct is still written. Type 83's
+// table data that is not a whole number of 4-byte records flags it
+// malformed. The MAC addresses of types 78 and 81 are held as the raw u64
+// members the structures have.
+//
+// `trailing` and the variable parts point into the bytes the struct was
+// decoded from and are valid exactly as long as those are (blfx/object.hpp).
+// Every other member is a copy held by the struct.
 #ifndef BLFX_OBJECTS_MOST_HPP
 #define BLFX_OBJECTS_MOST_HPP
 
@@ -362,6 +382,337 @@ struct most_ecl {
   object_flags anomalies = object_flags::none;
 
   BLFX_API static result<most_ecl> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+};
+
+// Type 33 (MOST §3.7); layout: format-notes §12.5. Version-2 header; an
+// unlisted member at +43; 55 and 61..63 alignment gaps, 68..71 the pointer
+// slot. The document states at most 1014 packet data bytes.
+struct most_pkt2 {
+  static constexpr object_type type = object_type::most_pkt2;
+  static constexpr std::uint32_t disk_fixed_size = 72;
+  static constexpr std::uint32_t documented_max_pkt_data = 1014;
+
+  object_header header;
+  std::optional<std::uint16_t> channel;          // +40
+  std::optional<std::uint8_t> dir;               // +42 (MOST §3.1.4)
+  std::optional<std::uint8_t> reserved_43;       // +43, not in the document
+  std::optional<std::uint32_t> source_adr;       // +44
+  std::optional<std::uint32_t> dest_adr;         // +48
+  std::optional<std::uint8_t> arbitration;       // +52
+  std::optional<std::uint8_t> time_res;          // +53, obsolete
+  std::optional<std::uint8_t> quads_to_follow;   // +54
+  std::optional<std::uint16_t> crc;              // +56
+  std::optional<std::uint8_t> priority;          // +58
+  std::optional<std::uint8_t> transfer_type;     // +59, raw (MOST §3.1.13)
+  std::optional<std::uint8_t> state;             // +60, raw
+  std::optional<std::uint32_t> pkt_data_length;  // +64; decoded as found, written from `pkt_data`
+  std::optional<std::span<const std::byte>> pkt_data;
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  BLFX_API static result<most_pkt2> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+};
+
+// Type 69 (MOST §3.16); layout: format-notes §12.5. Version-2 header;
+// 44..47 the pointer slot; the length is 2 bytes wide.
+struct most_alloc_tab {
+  static constexpr object_type type = object_type::most_alloc_tab;
+  static constexpr std::uint32_t disk_fixed_size = 48;
+
+  object_header header;
+  std::optional<std::uint16_t> channel;  // +40
+  std::optional<std::uint16_t> length;   // +42; decoded as found, written from `table_data`
+  std::optional<std::span<const std::byte>> table_data;
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  BLFX_API static result<most_alloc_tab> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+};
+
+// Type 76 (MOST §3.18); layout: format-notes §12.5. Version-2 header;
+// unlisted members at +43 and +55; 68..71 the pointer slot. The document
+// states 6 to 51 message bytes; only the maximum is flagged.
+struct most150_message {
+  static constexpr object_type type = object_type::most150_message;
+  static constexpr std::uint32_t disk_fixed_size = 72;
+  static constexpr std::uint32_t documented_max_msg = 51;
+
+  object_header header;
+  std::optional<std::uint16_t> channel;       // +40
+  std::optional<std::uint8_t> dir;            // +42 (MOST §3.1.4)
+  std::optional<std::uint8_t> reserved_43;    // +43, not in the document
+  std::optional<std::uint32_t> source_adr;    // +44
+  std::optional<std::uint32_t> dest_adr;      // +48
+  std::optional<std::uint8_t> transfer_type;  // +52, raw (MOST §3.1.13)
+  std::optional<std::uint8_t> state;          // +53, raw (MOST §3.1.8)
+  std::optional<std::uint8_t> ack_nack;       // +54, raw (MOST §3.1.9)
+  std::optional<std::uint8_t> reserved_55;    // +55, not in the document
+  std::optional<std::uint32_t> crc;           // +56
+  std::optional<std::uint8_t> p_ack;          // +60
+  std::optional<std::uint8_t> c_ack;          // +61
+  std::optional<std::uint8_t> priority;       // +62
+  std::optional<std::uint8_t> p_index;        // +63
+  std::optional<std::uint32_t> msg_len;       // +64; decoded as found, written from `msg`
+  std::optional<std::span<const std::byte>> msg;
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  BLFX_API static result<most150_message> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+};
+
+// Type 77 (MOST §3.19); layout: format-notes §12.5. Version-2 header; the
+// layout of type 76. The document states at most 1524 packet data bytes.
+struct most150_pkt {
+  static constexpr object_type type = object_type::most150_pkt;
+  static constexpr std::uint32_t disk_fixed_size = 72;
+  static constexpr std::uint32_t documented_max_pkt_data = 1524;
+
+  object_header header;
+  std::optional<std::uint16_t> channel;          // +40
+  std::optional<std::uint8_t> dir;               // +42 (MOST §3.1.4)
+  std::optional<std::uint8_t> reserved_43;       // +43, not in the document
+  std::optional<std::uint32_t> source_adr;       // +44
+  std::optional<std::uint32_t> dest_adr;         // +48
+  std::optional<std::uint8_t> transfer_type;     // +52, raw (MOST §3.1.13)
+  std::optional<std::uint8_t> state;             // +53, raw (MOST §3.1.8)
+  std::optional<std::uint8_t> ack_nack;          // +54, raw (MOST §3.1.9)
+  std::optional<std::uint8_t> reserved_55;       // +55, not in the document
+  std::optional<std::uint32_t> crc;              // +56
+  std::optional<std::uint8_t> p_ack;             // +60
+  std::optional<std::uint8_t> c_ack;             // +61
+  std::optional<std::uint8_t> priority;          // +62
+  std::optional<std::uint8_t> p_index;           // +63
+  std::optional<std::uint32_t> pkt_data_length;  // +64; decoded as found, written from `pkt_data`
+  std::optional<std::span<const std::byte>> pkt_data;
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  BLFX_API static result<most150_pkt> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+};
+
+// Type 78 (MOST §3.20); layout: format-notes §12.5. Version-2 header;
+// unlisted members at +43, +67 and +74; 44..47 an alignment gap, 80..83 the
+// pointer slot, 84..87 tail padding. The 48-bit MAC addresses are held as
+// the raw u64 members. The document states at most 1506 packet data bytes.
+struct most_ethernet_pkt {
+  static constexpr object_type type = object_type::most_ethernet_pkt;
+  static constexpr std::uint32_t disk_fixed_size = 88;
+  static constexpr std::uint32_t documented_max_pkt_data = 1506;
+
+  object_header header;
+  std::optional<std::uint16_t> channel;          // +40
+  std::optional<std::uint8_t> dir;               // +42 (MOST §3.1.4)
+  std::optional<std::uint8_t> reserved_43;       // +43, not in the document
+  std::optional<std::uint64_t> source_mac_adr;   // +48, raw
+  std::optional<std::uint64_t> dest_mac_adr;     // +56, raw
+  std::optional<std::uint8_t> transfer_type;     // +64, raw (MOST §3.1.13)
+  std::optional<std::uint8_t> state;             // +65, raw (MOST §3.1.8)
+  std::optional<std::uint8_t> ack_nack;          // +66, raw (MOST §3.1.9)
+  std::optional<std::uint8_t> reserved_67;       // +67, not in the document
+  std::optional<std::uint32_t> crc;              // +68
+  std::optional<std::uint8_t> p_ack;             // +72
+  std::optional<std::uint8_t> c_ack;             // +73
+  std::optional<std::uint16_t> reserved_74;      // +74, not in the document
+  std::optional<std::uint32_t> pkt_data_length;  // +76; decoded as found, written from `pkt_data`
+  std::optional<std::span<const std::byte>> pkt_data;
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  BLFX_API static result<most_ethernet_pkt> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+};
+
+// Type 79 (MOST §3.21); layout: format-notes §12.5. Version-2 header; an
+// unlisted member at +42, so the acknowledge code is at +43; 76..79 the
+// pointer slot. The document states at most 1524 first data bytes.
+struct most150_message_fragment {
+  static constexpr object_type type = object_type::most150_message_fragment;
+  static constexpr std::uint32_t disk_fixed_size = 80;
+  static constexpr std::uint32_t documented_max_first_data = 1524;
+
+  object_header header;
+  std::optional<std::uint16_t> channel;             // +40
+  std::optional<std::uint8_t> reserved_42;          // +42, not in the document
+  std::optional<std::uint8_t> ack_nack;             // +43, raw (MOST §3.1.9)
+  std::optional<std::uint32_t> valid_mask;          // +44, raw (MOST §3.1.12)
+  std::optional<std::uint32_t> source_adr;          // +48
+  std::optional<std::uint32_t> dest_adr;            // +52
+  std::optional<std::uint8_t> p_ack;                // +56
+  std::optional<std::uint8_t> c_ack;                // +57
+  std::optional<std::uint8_t> priority;             // +58
+  std::optional<std::uint8_t> p_index;              // +59
+  std::optional<std::uint32_t> crc;                 // +60
+  std::optional<std::uint32_t> data_len;            // +64
+  std::optional<std::uint32_t> data_len_announced;  // +68
+  std::optional<std::uint32_t> first_data_len;      // +72; decoded as found, written from `first_data`
+  std::optional<std::span<const std::byte>> first_data;
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  BLFX_API static result<most150_message_fragment> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+};
+
+// Type 80 (MOST §3.22); layout: format-notes §12.5. Version-2 header; the
+// layout of type 79. The document states at most 1524 first data bytes.
+struct most150_pkt_fragment {
+  static constexpr object_type type = object_type::most150_pkt_fragment;
+  static constexpr std::uint32_t disk_fixed_size = 80;
+  static constexpr std::uint32_t documented_max_first_data = 1524;
+
+  object_header header;
+  std::optional<std::uint16_t> channel;             // +40
+  std::optional<std::uint8_t> reserved_42;          // +42, not in the document
+  std::optional<std::uint8_t> ack_nack;             // +43, raw (MOST §3.1.9)
+  std::optional<std::uint32_t> valid_mask;          // +44, raw (MOST §3.1.12)
+  std::optional<std::uint32_t> source_adr;          // +48
+  std::optional<std::uint32_t> dest_adr;            // +52
+  std::optional<std::uint8_t> p_ack;                // +56
+  std::optional<std::uint8_t> c_ack;                // +57
+  std::optional<std::uint8_t> priority;             // +58
+  std::optional<std::uint8_t> p_index;              // +59
+  std::optional<std::uint32_t> crc;                 // +60
+  std::optional<std::uint32_t> data_len;            // +64
+  std::optional<std::uint32_t> data_len_announced;  // +68
+  std::optional<std::uint32_t> first_data_len;      // +72; decoded as found, written from `first_data`
+  std::optional<std::span<const std::byte>> first_data;
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  BLFX_API static result<most150_pkt_fragment> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+};
+
+// Type 81 (MOST §3.23); layout: format-notes §12.5. Version-2 header;
+// unlisted members at +42 and +66, so the acknowledge code is at +43; 84..87
+// the pointer slot. The 48-bit MAC addresses are held as the raw u64
+// members. The document states at most 1524 first data bytes.
+struct most_ethernet_pkt_fragment {
+  static constexpr object_type type = object_type::most_ethernet_pkt_fragment;
+  static constexpr std::uint32_t disk_fixed_size = 88;
+  static constexpr std::uint32_t documented_max_first_data = 1524;
+
+  object_header header;
+  std::optional<std::uint16_t> channel;             // +40
+  std::optional<std::uint8_t> reserved_42;          // +42, not in the document
+  std::optional<std::uint8_t> ack_nack;             // +43, raw (MOST §3.1.9)
+  std::optional<std::uint32_t> valid_mask;          // +44, raw (MOST §3.1.12)
+  std::optional<std::uint64_t> source_mac_adr;      // +48, raw
+  std::optional<std::uint64_t> dest_mac_adr;        // +56, raw
+  std::optional<std::uint8_t> p_ack;                // +64
+  std::optional<std::uint8_t> c_ack;                // +65
+  std::optional<std::uint16_t> reserved_66;         // +66, not in the document
+  std::optional<std::uint32_t> crc;                 // +68
+  std::optional<std::uint32_t> data_len;            // +72
+  std::optional<std::uint32_t> data_len_announced;  // +76
+  std::optional<std::uint32_t> first_data_len;      // +80; decoded as found, written from `first_data`
+  std::optional<std::span<const std::byte>> first_data;
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  BLFX_API static result<most_ethernet_pkt_fragment> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+};
+
+// Type 83 (MOST §3.25); layout: format-notes §12.5. Version-2 header;
+// 48..51 the pointer slot, 52..55 tail padding; the length is 2 bytes wide.
+// The document says the length "must be a multiple of 4": table data that
+// is not flags the struct malformed, and such a struct is still written.
+struct most150_alloc_tab {
+  static constexpr object_type type = object_type::most150_alloc_tab;
+  static constexpr std::uint32_t disk_fixed_size = 56;
+  static constexpr std::uint32_t table_record_size = 4;
+
+  object_header header;
+  std::optional<std::uint16_t> channel;           // +40
+  std::optional<std::uint16_t> event_mode_flags;  // +42, raw
+  std::optional<std::uint16_t> free_bytes;        // +44
+  std::optional<std::uint16_t> length;            // +46; decoded as found, written from `table_data`
+  std::optional<std::span<const std::byte>> table_data;
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  BLFX_API static result<most150_alloc_tab> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+};
+
+// Type 84 (MOST §3.26); layout: format-notes §12.5. Version-2 header;
+// unlisted members at +43, +55, +60, +61 and +63, so the priority is at
+// +62; 68..71 the pointer slot.
+// The document states 5 to 17 message bytes; only the maximum is flagged.
+struct most50_message {
+  static constexpr object_type type = object_type::most50_message;
+  static constexpr std::uint32_t disk_fixed_size = 72;
+  static constexpr std::uint32_t documented_max_msg = 17;
+
+  object_header header;
+  std::optional<std::uint16_t> channel;       // +40
+  std::optional<std::uint8_t> dir;            // +42 (MOST §3.1.4)
+  std::optional<std::uint8_t> reserved_43;    // +43, not in the document
+  std::optional<std::uint32_t> source_adr;    // +44
+  std::optional<std::uint32_t> dest_adr;      // +48
+  std::optional<std::uint8_t> transfer_type;  // +52, raw (MOST §3.1.13)
+  std::optional<std::uint8_t> state;          // +53, raw (MOST §3.1.8)
+  std::optional<std::uint8_t> ack_nack;       // +54, raw (MOST §3.1.9)
+  std::optional<std::uint8_t> reserved_55;    // +55, not in the document
+  std::optional<std::uint32_t> crc;           // +56
+  std::optional<std::uint8_t> reserved_60;    // +60, not in the document
+  std::optional<std::uint8_t> reserved_61;    // +61, not in the document
+  std::optional<std::uint8_t> priority;       // +62
+  std::optional<std::uint8_t> reserved_63;    // +63, not in the document
+  std::optional<std::uint32_t> msg_len;       // +64; decoded as found, written from `msg`
+  std::optional<std::span<const std::byte>> msg;
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  BLFX_API static result<most50_message> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+};
+
+// Type 85 (MOST §3.27); layout: format-notes §12.5. Version-2 header; the
+// layout of type 84. The document states at most 1014 packet data bytes.
+struct most50_pkt {
+  static constexpr object_type type = object_type::most50_pkt;
+  static constexpr std::uint32_t disk_fixed_size = 72;
+  static constexpr std::uint32_t documented_max_pkt_data = 1014;
+
+  object_header header;
+  std::optional<std::uint16_t> channel;          // +40
+  std::optional<std::uint8_t> dir;               // +42 (MOST §3.1.4)
+  std::optional<std::uint8_t> reserved_43;       // +43, not in the document
+  std::optional<std::uint32_t> source_adr;       // +44
+  std::optional<std::uint32_t> dest_adr;         // +48
+  std::optional<std::uint8_t> transfer_type;     // +52, raw (MOST §3.1.13)
+  std::optional<std::uint8_t> state;             // +53, raw (MOST §3.1.8)
+  std::optional<std::uint8_t> ack_nack;          // +54, raw (MOST §3.1.9)
+  std::optional<std::uint8_t> reserved_55;       // +55, not in the document
+  std::optional<std::uint32_t> crc;              // +56
+  std::optional<std::uint8_t> reserved_60;       // +60, not in the document
+  std::optional<std::uint8_t> reserved_61;       // +61, not in the document
+  std::optional<std::uint8_t> priority;          // +62
+  std::optional<std::uint8_t> reserved_63;       // +63, not in the document
+  std::optional<std::uint32_t> pkt_data_length;  // +64; decoded as found, written from `pkt_data`
+  std::optional<std::span<const std::byte>> pkt_data;
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  BLFX_API static result<most50_pkt> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
 };

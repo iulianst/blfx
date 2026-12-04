@@ -242,17 +242,18 @@ consteval bool rows_check(std::index_sequence<I...>) {
 template <class S>
 inline constexpr bool rows_ok = rows_check<S>(std::make_index_sequence<std::tuple_size_v<member_tuple<S>>>{});
 
-// The header row (row 0) is as wide as the header the type table names for
-// S's type: 32 bytes, or 40 for the version-2 header of the MOST objects
-// (docs/format-notes.md §9, §12.5). The decoder reads the table's header and
-// the members after it, and the encoder writes the table's header into the
-// bytes before the first member, so a row of another width is blfx's own
-// error: an internal error that stops the process. (The type table is a
-// run-time span, so this is not a compile-time check.)
+// The header row (row 0) of a fixed-size or variable-length struct is as
+// wide as the header the type table names for S's type: 32 bytes, or 40 for
+// the version-2 header of the MOST objects (docs/format-notes.md §9, §12.5).
+// The decoder reads the table's header and the members after it, and the
+// encoder writes the table's header into the bytes before the first member,
+// so a row of another width is blfx's own error: an internal error that
+// stops the process. (The type table is a run-time span, so this is not a
+// compile-time check.)
 template <class S>
 void check_header_row() noexcept {
   if (binding<S>::rows[0].size != typed_row_of(S::type).header_size) {
-    internal_error("a fixed-size struct's header row is not as wide as its type's header");
+    internal_error("a typed struct's header row is not as wide as its type's header");
   }
 }
 
@@ -426,7 +427,7 @@ result<void> encode_fixed(const S& s, std::span<std::byte> out) {
   }
   const auto osz = static_cast<std::uint32_t>(size.value());
   const std::span<std::byte> o = out.first(osz);
-  const auto end = static_cast<std::size_t>(extent_of(s).end);  // <= osz, and >= 32
+  const auto end = static_cast<std::size_t>(extent_of(s).end);  // <= osz, and >= the header's size
   const std::size_t tail = s.trailing.size();                    // end + tail <= osz
   if (tail != 0) {
     std::memmove(o.data() + end, s.trailing.data(), tail);
@@ -524,7 +525,9 @@ template <class S>
 inline constexpr bool wide_parts = wide_part<part_value<S, 0>>;
 
 // The compile-time checks of a variable-length struct's rows (blfx's own
-// tables, never file data): row 0 is the 32-byte header at 0; every row's
+// tables, never file data): row 0 is the header at 0, 32 bytes (versions 1
+// and 3) or 40 (version 2; check_header_row() checks it against the type
+// table at run time); every row's
 // disk offset is its 32-bit offset, the rows ascend without overlapping;
 // one member row per struct member, each as wide as the member's value type
 // and ending inside the fixed part; a member before the first pointer slot
@@ -542,7 +545,8 @@ consteval bool variable_rows_check(std::index_sequence<I...>, std::index_sequenc
   constexpr const auto& rows = binding<S>::rows;
   constexpr const auto& parts = binding<S>::parts;
   constexpr auto at = member_row_indices<S>();
-  bool ok = rows[0].disk_offset == 0 && rows[0].size == 32 && std::size(parts) == sizeof...(P) &&
+  bool ok = rows[0].disk_offset == 0 && (rows[0].size == 32 || rows[0].size == 40) &&
+            std::size(parts) == sizeof...(P) &&
             sizeof...(P) <= max_variable_parts &&
             ((rows[at[I]].kind != member_kind::pointer &&
               rows[at[I]].size == disk_width<member_value<S, I>>()) && ...) &&
@@ -700,6 +704,7 @@ result<S> decode_variable(const object_view& view) {
   if (!begun) {
     return error_result<S>(std::move(begun).error());
   }
+  check_header_row<S>();
   const typed_object& t = begun.value();
   S s;
   s.header = t.header;
@@ -747,6 +752,7 @@ result<S> decode_variable(const object_view& view) {
 template <class S>
 result<std::uint64_t> variable_size(const S& s, const encode_options& options) {
   static_assert(variable_rows_ok<S>, "the layout rows of this struct do not match its members and parts");
+  check_header_row<S>();
   auto type = encode_type(s);
   if (!type) {
     return error_result<std::uint64_t>(std::move(type).error());
@@ -826,7 +832,8 @@ result<void> encode_variable(const S& s, std::span<std::byte> out, const encode_
   }
   const object_type type = encode_type(s).value();  // checked by variable_size()
   const bool short_form = has(s.anomalies, object_flags::fixed_part_short);
-  // Short form: the decoded extent (<= osz, >= 32). Otherwise the fixed part,
+  // Short form: the decoded extent (<= osz, >= the header's 32 or 40 bytes).
+  // Otherwise the fixed part,
   // then the parts; variable_size() checked their sum fits osz.
   const std::uint64_t start = short_form ? extent_of(s).end : std::uint64_t{S::disk_fixed_size};
   std::array<part_plan, part_count<S>> plans{};

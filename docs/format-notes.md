@@ -950,9 +950,9 @@ pointer) form of the structure:
 | 69 | 48 | zero pointer slot | table data |
 | 71 | 64 | 56..63 zero | payload |
 | 72 | 64 | 56..63 zero | name, data |
-| 78, 81 | 88 | zero pointer slot | packet data, first data |
+| 78, 81 | 88 | zero pointer slot (78: and 84..87 tail padding) | packet data, first data |
 | 79, 80 | 80 | zero pointer slot | first data |
-| 83 | 56 | zero pointer slot | table data |
+| 83 | 56 | zero pointer slot and 52..55 tail padding | table data |
 | 92 | 48 | 40..47 zero | text |
 | 93 | 48 | 44..47 zero | frame data |
 | 96 | 72 | 60..71 zero | group name, marker name, description |
@@ -1878,12 +1878,134 @@ is the header its measured structure starts with (40 bytes for version 2);
 the version-2 header's layout on disk is that of §6. No MOST object from a
 real log was examined.
 
-The variable-length MOST objects (types 32, 33, 69, 76 to 81, 83 to 85) are
-read as opaque objects until the change that adds them.
+**Variable-length MOST objects** (types 33, 69, 76 to 81, 83 to 85). All
+carry the 40-byte version-2 header, so their members start at 40. On disk
+each is its 32-bit C structure (§11): the members, the 4-byte pointer slot
+(zero) and the structure's tail padding, then the one variable part. Every
+member lies before the pointer, so the 64-bit and 32-bit structures agree
+on the members' offsets. On 64-bit targets the pointer is 8 bytes wide and
+4 bytes later, and the structure 8 bytes larger, except in types 78 and 83:
+there the pointer sits at the same offset (80, 48) and the 32-bit
+structure's 4 bytes of tail padding hold its upper half, so both
+structures have the same size (88, 56).
+Members, in order, with offset and width in bytes (reserved_n as above):
+
+| Type | Object (MOST §) | Members | Part (length member) | Fixed part | Bytes that are not members |
+|---|---|---|---|---|---|
+| 33 | packet 2 (§3.7) | channel 40/2, direction 42/1, reserved_43 43/1, source address 44/4, destination address 48/4, arbitration 52/1, time resolution 53/1, quadlets to follow 54/1, CRC 56/2, priority 58/1, transfer type 59/1, state 60/1, packet data length 64/4 | packet data (64, 4 bytes) | 72 | 55, 61..63 alignment; 68..71 pointer slot |
+| 69 | allocation table (§3.16) | channel 40/2, length 42/2 | table data (42, **2** bytes) | 48 | 44..47 pointer slot |
+| 76 | MOST150 message (§3.18) | channel 40/2, direction 42/1, reserved_43 43/1, source address 44/4, destination address 48/4, transfer type 52/1, state 53/1, acknowledge code 54/1, reserved_55 55/1, CRC 56/4, PAck 60/1, CAck 61/1, priority 62/1, packet index 63/1, message length 64/4 | message (64, 4 bytes) | 72 | 68..71 pointer slot |
+| 77 | MOST150 packet (§3.19) | as 76, the packet data length in place of the message length | packet data (64, 4 bytes) | 72 | 68..71 pointer slot |
+| 78 | MOST Ethernet packet (§3.20) | channel 40/2, direction 42/1, reserved_43 43/1, source MAC 48/8, destination MAC 56/8, transfer type 64/1, state 65/1, acknowledge code 66/1, reserved_67 67/1, CRC 68/4, PAck 72/1, CAck 73/1, reserved_74 74/2, packet data length 76/4 | packet data (76, 4 bytes) | 88 | 44..47 alignment; 80..83 pointer slot; 84..87 tail padding |
+| 79 | MOST150 message fragment (§3.21) | channel 40/2, reserved_42 42/1, acknowledge code **43**/1, valid mask 44/4, source address 48/4, destination address 52/4, PAck 56/1, CAck 57/1, priority 58/1, packet index 59/1, CRC 60/4, data length 64/4, announced data length 68/4, first data length 72/4 | first data (72, 4 bytes) | 80 | 76..79 pointer slot |
+| 80 | MOST150 packet fragment (§3.22) | as 79 | first data (72, 4 bytes) | 80 | 76..79 pointer slot |
+| 81 | MOST Ethernet packet fragment (§3.23) | channel 40/2, reserved_42 42/1, acknowledge code **43**/1, valid mask 44/4, source MAC 48/8, destination MAC 56/8, PAck 64/1, CAck 65/1, reserved_66 66/2, CRC 68/4, data length 72/4, announced data length 76/4, first data length 80/4 | first data (80, 4 bytes) | 88 | 84..87 pointer slot |
+| 83 | MOST50/150 allocation table (§3.25) | channel 40/2, event mode flags 42/2, free bytes 44/2, length 46/2 | table data (46, **2** bytes) | 56 | 48..51 pointer slot; 52..55 tail padding |
+| 84 | MOST50 message (§3.26) | channel 40/2, direction 42/1, reserved_43 43/1, source address 44/4, destination address 48/4, transfer type 52/1, state 53/1, acknowledge code 54/1, reserved_55 55/1, CRC 56/4, reserved_60 60/1, reserved_61 61/1, priority 62/1, reserved_63 63/1, message length 64/4 | message (64, 4 bytes) | 72 | 68..71 pointer slot |
+| 85 | MOST50 packet (§3.27) | as 84, the packet data length in place of the message length | packet data (64, 4 bytes) | 72 | 68..71 pointer slot |
+
+Against a natural reading of the document's tables:
+
+- The unlisted members are real members of the measured structures, as for
+  the fixed-size types. In 79 and 81 the byte at 42 moves the acknowledge
+  code to 43 (natural reading 42). In types 84 and 85 the bytes at 60 and
+  61 move the priority to 62 (natural reading 60), and one more follows it
+  at 63; they sit where type 76 has PAck, CAck and the packet index, which
+  the MOST50 tables do not list. The others (43, 55, 66, 67, 74) sit where
+  a natural reading leaves alignment.
+- The lengths of types 69 and 83 are 2 bytes wide (u16, as the document
+  prints them); every other length is 4 bytes.
+- Type 33's CRC is 2 bytes wide; type 76 and the later ones have a 4-byte
+  CRC (both as printed).
+- The 48-bit MAC addresses of types 78 and 81 are u64 members ("48 bit
+  source address" in a member the document types uin64_t); the document
+  does not say which 6 of the 8 bytes hold the address, so blfx holds the
+  raw u64, all 8 bytes, and writes it back as it was.
+
+A typed decode reads the members by the member rule and the part after the
+fixed part (§11); the alignment gaps, the pointer slot and the fixed part's
+tail padding are written as zero. The reserved_n members are read as found
+and written back, so a decode then encode of an object in the canonical form
+(zero gaps, slot and padding; zero header byte +21) gives it back byte for
+byte. An object of one of these types shorter than 40 bytes has no typed
+form; one from 40 bytes up to its fixed part's end is fixed_part_short
+(§11).
+
+Stated maxima and forms (each flagged on read, accepted on write; the part
+held whole and its length member kept as found):
+
+- exceeds_documented_max above "1014 max" packet data bytes for types 33
+  (§3.7) and 85 (§3.27), "1524 max" for 77 (§3.19) and for the first data
+  of 79, 80 and 81 ("Number of bytes stored in mFirstData (1524 max)",
+  §3.21 to §3.23), "1506 max" for 78 (§3.20), and above the upper bound of
+  the stated message length ranges, "(6…51)" for 76 (§3.18) and "(5…17)"
+  for 84 (§3.26). No flag says that a part is below a stated minimum, so a
+  shorter message is not flagged.
+- malformed for type 83's table data that is not a whole number of 4-byte
+  records: its length "must be a multiple of 4" (§3.25). The table's record
+  layout (mEventModeFlags bit 0) is not decoded; the data is bytes.
+- Not checked: type 69's length ("usually 60 bytes", not a bound), type
+  83's free bytes ("Max. 116 with SBC=29 for MOST50, Max. 372 with SBC=93
+  for MOST150": bounds that depend on the bus, which the object does not
+  state), and the fragments' data length against their announced length
+  (the document says either may exceed the other).
+
+Type 32 (packet, §3.6: "This event structure was never and should never be
+used") has no typed struct in the C++ interface. It is read and written as
+an opaque object, its bytes as they are, and the inner pad of §7 follows it
+(osz mod 4 zero bytes), as for every padded type. Its measured structure
+(a 64-byte 32-bit structure with a 4-byte length at 56 and the data after
+it) is the C interface's concern (§17, §18).
+
+Established by: the C structures' sizes, member offsets and alignment were
+measured on Windows x64, Linux x86-64 and 32-bit Windows (identical member
+offsets; the 64-bit pointer at 72, 48, 72, 72, 80, 80, 80, 88, 48, 72, 72
+for 33, 69, 76 to 81, 83 to 85); each type was written through the
+documented API with a part of distinct bytes and the file inspected: the
+part follows the fixed part directly, the fixed part is the 32-bit
+structure, the library computed the object size from the fixed part and the
+length, and it rebuilt the pointer on read (§10, §11). The library padded
+types 32, 33, 69, 76 to 81 and 83 to 85 after objects of odd sizes (§7). No
+variable-length MOST object from a real log was examined.
 
 ### 12.6 TPDiag
 
-To be filled by T12b.
+**Diagnostic request interpretation** (type 119; TPDiag §3.1). The version-1
+header, then six 4-byte members and three qualifiers:
+
+| Member | Offset/width |
+|---|---|
+| description handle | 32/4 |
+| variant handle | 36/4 |
+| service handle | 40/4 |
+| ECU qualifier length | 44/4 |
+| variant qualifier length | 48/4 |
+| service qualifier length | 52/4 |
+
+On disk the fixed part is the 32-bit C structure up to its first pointer
+member, 56 bytes with no gap (the three pointers, at 56, 60 and 64 on
+32-bit Windows and 56, 64 and 72 on 64-bit targets, are not on disk). The
+three qualifiers follow directly, in the document's order (ECU, variant,
+service), with no terminator and no padding between them: each length is
+the qualifier's "Length ... without terminating null". They are 8-bit
+characters of no stated encoding, held as bytes. The object is not padded
+(§7). A typed decode then encode gives every byte back (the object has no
+gap); an object shorter than 56 bytes is fixed_part_short, and lengths
+that run past the object are corrupt_object (§11). The document states no
+maximum for the qualifiers. The document's own size note adds the
+qualifier lengths to the size of the in-memory structure and names length
+members the table does not have; neither matches the measured disk form
+above (56 bytes plus the lengths). An object written by that note's
+formula would hold the extra bytes after the last qualifier, which a decode
+keeps as trailing bytes, so none is lost.
+
+Established by: the structure measured on Windows x64, Linux x86-64 and
+32-bit Windows; objects written through the documented API with qualifiers
+of 3, 5 and 7 distinct bytes, the files inspected (the qualifiers follow
+the 56-byte fixed part back to back in that order, the size recomputed
+from the fixed part and the lengths) and read back; the library padded
+no type-119 object, and none in real logs was padded (§7). The type number
+is class W, R and L (§10).
 
 ### 12.7 Types without a documented layout
 

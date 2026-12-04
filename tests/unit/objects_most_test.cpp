@@ -639,8 +639,8 @@ TEST(MostHeaderHostile, Version2ReservedByteFlagged) {
 
 // ---------------------------------------------------------------------------
 // The fixed-size MOST numbers each have one typed struct, which visit()
-// hands over; the variable-length MOST numbers (types 32, 33, 69, 76 to 81,
-// 83 to 85) have none yet and stay opaque.
+// hands over; so do the variable-length ones (types 33, 69, 76 to 81, 83 to
+// 85), but not type 32, which stays opaque (MOST §3.6).
 
 namespace {
 
@@ -651,7 +651,7 @@ int structs_accepting(blfx::detail::type_list<Ts...>, std::uint32_t n) {
 
 }  // namespace
 
-TEST(MostTypes, FixedTypesTypedVariableOpaque) {
+TEST(MostTypes, EveryTypeTypedButType32) {
   struct most_type {
     std::uint32_t number;
     std::uint32_t size;
@@ -672,7 +672,10 @@ TEST(MostTypes, FixedTypesTypedVariableOpaque) {
     });
     EXPECT_TRUE(typed) << o.number;
   }
-  for (const std::uint32_t n : {32u, 33u, 69u, 76u, 77u, 78u, 79u, 80u, 81u, 83u, 84u, 85u}) {
-    EXPECT_EQ(structs_accepting(blfx::detail::typed_structs{}, n), 0) << n;
+  // The variable-length types have one struct each (objects_most_var_test.cpp
+  // decodes them); type 32 has none (format-notes §12.5).
+  for (const std::uint32_t n : {33u, 69u, 76u, 77u, 78u, 79u, 80u, 81u, 83u, 84u, 85u}) {
+    EXPECT_EQ(structs_accepting(blfx::detail::typed_structs{}, n), 1) << n;
   }
+  EXPECT_EQ(structs_accepting(blfx::detail::typed_structs{}, 32), 0);
 }

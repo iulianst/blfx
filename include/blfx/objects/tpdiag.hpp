@@ -1,7 +1,58 @@
-// Typed structs for the objects of the TPDiag document
-// (docs/format-notes.md §12). Each struct is filled in by the change that
-// adds its type; until then the type is read as an opaque object.
+// Typed structs for the objects of the TPDiag document (docs/format-notes.md
+// §12.6): type 119, the diagnostic request interpretation (TPDiag §3.1).
+//
+// It follows the rules of the other variable-length structs
+// (blfx/objects/general.hpp; format-notes §11): the version-1 header, the
+// members of its fixed part (the 32-bit structure up to its first pointer
+// member, 56 bytes, no gap), then its three qualifiers back to back in the
+// document's order: ECU, variant, service. Each length member counts its
+// qualifier "without terminating null"; no terminator is stored, and the
+// qualifiers are held as bytes (8-bit characters of no stated encoding). A
+// length member is decoded as found and written from its qualifier's size.
+//
+// The qualifiers and `trailing` point into the bytes the struct was decoded
+// from and are valid exactly as long as those are (blfx/object.hpp). Every
+// other member is a copy held by the struct.
 #ifndef BLFX_OBJECTS_TPDIAG_HPP
 #define BLFX_OBJECTS_TPDIAG_HPP
+
+#include <blfx/error.hpp>
+#include <blfx/export.hpp>
+#include <blfx/object.hpp>
+#include <blfx/object_header.hpp>
+#include <blfx/object_type.hpp>
+#include <blfx/options.hpp>
+
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <span>
+
+namespace blfx {
+
+// Type 119 (TPDiag §3.1); layout: format-notes §12.6.
+struct diag_request_interpretation {
+  static constexpr object_type type = object_type::diag_request_interpretation;
+  static constexpr std::uint32_t disk_fixed_size = 56;
+
+  object_header header;
+  std::optional<std::uint32_t> diag_description_handle;   // +32
+  std::optional<std::uint32_t> diag_variant_handle;       // +36
+  std::optional<std::uint32_t> diag_service_handle;       // +40
+  std::optional<std::uint32_t> ecu_qualifier_length;      // +44; decoded as found, written from `ecu_qualifier`
+  std::optional<std::uint32_t> variant_qualifier_length;  // +48; decoded as found, written from `variant_qualifier`
+  std::optional<std::uint32_t> service_qualifier_length;  // +52; decoded as found, written from `service_qualifier`
+  std::optional<std::span<const std::byte>> ecu_qualifier;
+  std::optional<std::span<const std::byte>> variant_qualifier;
+  std::optional<std::span<const std::byte>> service_qualifier;
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  BLFX_API static result<diag_request_interpretation> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+};
+
+}  // namespace blfx
 
 #endif
