@@ -120,6 +120,7 @@ target_sources(blfx PRIVATE
   src/types/codec_can.cpp
   src/types/codec_canfd64.cpp
   src/types/codec_common.cpp
+  src/types/codec_ethernet.cpp
   src/types/codec_general.cpp
   src/types/codec_general_var.cpp
   src/types/codec_test_structure.cpp

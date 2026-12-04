@@ -20,8 +20,10 @@
 //
 // In every image member k (1 = the first member after the header) holds the
 // bytes pattern_byte(k, i) of fixed_object_checks.hpp, except a length
-// member, which holds its part's length; part j holds 0xA0 + 0x10 * j + i.
-// Gap and pointer-slot bytes of the fixed part are zero.
+// member, which holds its part's length, and a member the encoder always
+// writes with one value (`written`, the Ethernet structure length), which
+// holds that value; part j holds 0xA0 + 0x10 * j + i. Gap and pointer-slot
+// bytes of the fixed part are zero.
 #ifndef BLFX_TESTS_UNIT_VARIABLE_OBJECT_CHECKS_HPP
 #define BLFX_TESTS_UNIT_VARIABLE_OBJECT_CHECKS_HPP
 
@@ -58,11 +60,14 @@ using blfx_fixed_checks::presence;
 using blfx_fixed_checks::put;
 using blfx_fixed_checks::view_of;
 
-// A fixed member: offset, width, and for a length member the part it counts.
+// A fixed member: offset, width, for a length member the part it counts,
+// and for a member the encoder writes with one value whatever the struct
+// holds, that value (else -1).
 struct var_member {
   std::size_t offset;
   std::size_t width;
   int part = -1;
+  std::int64_t written = -1;
 };
 
 using part_bytes = std::vector<std::vector<std::byte>>;
@@ -181,6 +186,8 @@ std::vector<std::byte> var_image(const part_bytes& parts, const std::vector<std:
     const var_member& m = ms[k - 1];
     if (m.part >= 0) {
       put(v, m.offset, parts.at(static_cast<std::size_t>(m.part)).size() / unit_of<C>(), m.width);
+    } else if (m.written >= 0) {
+      put(v, m.offset, static_cast<std::uint64_t>(m.written), m.width);
     } else {
       for (std::size_t i = 0; i < m.width; ++i) {
         v.at(m.offset + i) = pattern_byte(k, i);
@@ -330,7 +337,9 @@ void check_truncation() {
 // exact-fit case's last part takes the rest, and a size no whole number of
 // units fills is corrupt_object): the gap and
 // pointer-slot bytes of the fixed part come back as zero, everything else as
-// it was.
+// it was. A member the encoder writes with one value comes back with that
+// value wherever its bytes are written: always from the fixed part's end on,
+// below it when the object holds the member.
 template <class C>
 void check_every_size() {
   const auto ms = C::members();
@@ -398,6 +407,11 @@ void check_every_size() {
       }
       if (!in_member) {
         want[g] = std::byte{0};
+      }
+    }
+    for (const var_member& m : ms) {
+      if (m.written >= 0 && (osz >= C::start || m.offset + m.width <= osz)) {
+        put(want, m.offset, static_cast<std::uint64_t>(m.written), m.width);
       }
     }
     if (osz >= C::start) {
@@ -502,7 +516,8 @@ void check_lengths_from_parts() {
 
 // A struct with no parts (not flagged short) is its whole fixed part with
 // every length zero; flagged fixed_part_short and holding a part, it is
-// refused.
+// refused: a struct with every member, and a decoded short object (cut one
+// byte short of the fixed part, so it does not reach it) given the parts.
 template <class C>
 void check_absent_parts() {
   const auto parts = default_parts<C>();
@@ -514,6 +529,13 @@ void check_absent_parts() {
   auto size = flagged.encoded_size(blfx::encode_options{});
   ASSERT_FALSE(size.has_value());
   EXPECT_EQ(size.error().code, blfx::errc::invalid_object);
+  auto short_one = decode_ok<typename C::type>(cut(default_image<C>(), C::start - 1));
+  ASSERT_TRUE(blfx::has(short_one.anomalies, object_flags::fixed_part_short));
+  const auto full = C::value(parts);
+  C::parts(short_one) = C::parts(full);
+  auto short_size = short_one.encoded_size(blfx::encode_options{});
+  ASSERT_FALSE(short_size.has_value());
+  EXPECT_EQ(short_size.error().code, blfx::errc::invalid_object);
 }
 
 // A struct flagged fixed_part_short is written short, so it must end below

@@ -123,7 +123,8 @@ using typed_structs =
               gps_event, wlan_statistic, afdx_statistic, afdx_status, afdx_bus_statistic, afdx_error_event,
               a429_error_event, a429_status, a429_bus_statistic, a429_message, data_lost_begin, data_lost_end,
               water_mark_event, environment_variable, app_text, system_variable, event_comment, wlan_frame,
-              global_marker, afdx_frame, trigger_condition, test_structure>;
+              global_marker, afdx_frame, trigger_condition, test_structure, ethernet_status, ethernet_phy_state,
+              ethernet_statistic, ethernet_frame, ethernet_rx_error, ethernet_frame_ex, ethernet_error_ex>;
 
 // visit() over the typed structs Ts only.
 template <class... Ts, class F>
