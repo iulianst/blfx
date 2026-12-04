@@ -759,8 +759,12 @@ decodes the header its type's objects carry (the table in §10), whatever
 the object's own header-version field says, and flags the object
 header_mismatch when the field differs; the field itself is reported as it
 is. The reference library does not look at the field when it reads (§6).
-The reader flags the object_view header_mismatch in the same case, as
-does object_view::from_bytes(), for every type whose header the table
+A typed decode of a type with the version-2 header also flags
+header_mismatch when that header's reserved byte (+21, which the MOST
+document says must be 0) is not zero: the header has no field for it and a
+typed encode writes it as zero (§11). The reader does not look at that
+byte; it flags the object_view header_mismatch only for a differing
+version field, as does object_view::from_bytes(), for every type whose header the table
 names (not for type 90, nor for a number without a row). An object shorter
 than its type's header has no typed form: blfx::visit() passes it on as an
 object_view flagged typed_unavailable and typed_decode_failed, and
@@ -1044,13 +1048,14 @@ refuses (invalid_object) a part too long for its length member's width (2
 or 4 bytes) and an object that would pass 2^32 - 1 bytes, the largest its
 size field holds; all size arithmetic is done in 64 bits. It writes the
 header its type's objects carry (§9), zero bytes in the gaps and pointer
-slots, and the trailing bytes. The header version written is always the
-type's, not the field the decoded object carried, and version 2's reserved
-byte (+21) is written as zero. A decode then encode reproduces the input
-byte for byte when the input was in this canonical form (zero interior
-gaps and pointer slots); an object flagged header_mismatch, or one whose
-byte +21 or an interior gap byte was not zero, comes back with those bytes
-changed. For the fixed-size types the encoder may write into the very
+slots, and the trailing bytes. The header size and version written are
+always the type's, not the fields the decoded object carried, and version
+2's reserved byte (+21) is written as zero. A decode then encode reproduces
+the input byte for byte when the input was in this canonical form (zero
+interior gaps and pointer slots); an object flagged header_mismatch (a
+version field other than its type's, or a non-zero byte +21 under the
+version-2 header, §9), or one whose header size field or an interior gap
+byte was not its canonical value, comes back with those bytes changed. For the fixed-size types the encoder may write into the very
 buffer the decoded struct's trailing bytes point into (it moves them first).
 
 **What a variable-length typed decode and encode do.** A variable-length
@@ -1776,7 +1781,105 @@ document, not observed.
 
 ### 12.5 MOST
 
-To be filled by T12a and T12b.
+**Fixed-size MOST objects** (types 22 to 25, 34 to 39, 67, 68, 70, 82, 95).
+All are fixed-size: on disk each is its 64-bit C structure (§11), and the
+structures hold no pointers, so the 32-bit Windows structures have the same
+offsets and sizes. Types 22 to 25 carry the 32-byte version-1 header (MOST
+§3.1.2); the others carry the 40-byte version-2 header (§3.1.3; §6, §9), so
+their members start at 40. Members, in order, with offset and width in
+bytes; a member the document does not list is written reserved_n, n its
+offset:
+
+| Type | Object (MOST §) | Header | Members | Size | Bytes that are not members |
+|---|---|---|---|---|---|
+| 22 | spy (§3.2) | 1 | channel 32/2, direction 34/1, reserved_35 35/1, source address 36/4, destination address 40/4, message 44/17, reserved_61 61/1, RTyp 62/2, RTypAdr 64/1, state 65/1, reserved_66 66/1, acknowledge code **67**/1, CRC 68/4 | 72 | none |
+| 23 | control (§3.3) | 1 | as 22 without the CRC | 72 | 68..71 tail padding |
+| 24 | light lock (§3.4) | 1 | channel 32/2, state 34/2 (signed) | 40 | 36..39 tail padding |
+| 25 | statistic (§3.5) | 1 | channel 32/2, packet count 34/2, frame count 36/4, light count 40/4, buffer level 44/4 (the last three signed) | 48 | none |
+| 34 | HW mode (§3.8) | 2 | channel 40/2, reserved_42 42/2, HW mode **44**/2, HW mode mask **46**/2 | 48 | none |
+| 35 | register (§3.9) | 2 | channel 40/2, sub type 42/1, reserved_43 43/1, handle 44/4, offset 48/4, chip 52/2, register data length 54/2, register data 56/16 | 72 | none |
+| 36 | general register (§3.10) | 2 | channel 40/2, sub type 42/1, reserved_43 43/1, handle 44/4, register ID 48/2, reserved_50 50/2, reserved_52 52/4, register value 56/8 | 64 | none |
+| 37 | network state (§3.11) | 2 | channel 40/2, new state 42/2, old state 44/2, reserved_46 46/2 | 48 | none |
+| 38 | data lost (§3.12) | 2 | channel 40/2, reserved_42 42/2, information 44/4, lost control messages 48/4, lost asynchronous messages 52/4, last good time stamp 56/8, next good time stamp 64/8 | 72 | none |
+| 39 | trigger (§3.13) | 2 | channel 40/2, reserved_42 42/2, mode **44**/2, hardware **46**/2, previous trigger value 48/4, current trigger value 52/4 | 56 | none |
+| 67 | statistic ex (§3.14) | 2 | channel 40/2, reserved_42 42/2, coding errors 44/4, frame counter 48/4 | 56 | 52..55 tail padding |
+| 68 | Tx light (§3.15) | 2 | channel 40/2, state 42/2 | 48 | 44..47 tail padding |
+| 70 | stress (§3.17) | 2 | channel 40/2, state 42/2, mode 44/2, reserved_46 46/2 | 48 | none |
+| 82 | system event (§3.24) | 2 | channel 40/2, identifier 42/**2**, value 44/4, old value 48/4 | 56 | 52..55 tail padding |
+| 95 | ECL (§3.28) | 2 | channel 40/2, mode 42/2, ECL state 44/2, reserved_46 46/2 | 48 | none |
+
+The measured structures differ from a natural reading of the document's
+tables (each member at the next offset its type's alignment allows):
+
+- They hold members the document does not list, in types 22, 23, 34 to 39,
+  67, 70 and 95 (the reserved_n members above). Each has its own offset in
+  the structure; they are members, not alignment. Most sit where a natural
+  reading leaves alignment anyway (35 and 43 before a 4-byte member, 61
+  before a 2-byte one, 46 at the end of a 48-byte structure), but four move
+  documented members: the byte at 66 puts the acknowledge code of types 22
+  and 23 at 67 (natural reading 66), and the 2-byte member at 42 puts type
+  34's HW mode and mask at 44 and 46 (42 and 44) and type 39's mode and
+  hardware at 44 and 46 (42 and 44). Type 36's members at 50 and 52 fill
+  what a natural reading leaves as alignment before the 8-byte register
+  value at 56.
+- Type 82's identifier is 2 bytes wide; the document prints it as a 1-byte
+  value. The value after it is at 44 either way.
+- Type 24's state and type 25's frame count, light count and buffer level
+  are signed, as the document prints them.
+
+blfx reads every reserved_n member as found and writes it back, so the
+structures have no alignment gap between members and a typed decode then
+encode keeps every byte of the body. Tail padding is part of the trailing
+bytes (§11).
+
+Further facts blfx relies on:
+
+- Header. The decode reads the header the type table names (§9, §10). An
+  object of a version-2 type shorter than 40 bytes has no typed form. Its
+  header has no field for the reserved byte at +21 ("Reserved, must be 0",
+  MOST §3.1.3), which a typed encode writes as zero; a typed decode flags a
+  non-zero one header_mismatch (§9). An object of one of these types whose
+  header-version field names the other header is decoded with its type's
+  header and flagged header_mismatch: a version-2 type's object with a
+  version-1 header has its client index's high byte read as the reserved
+  byte and its first 8 body bytes as the original timestamp, and its
+  members from 40; a version-1 type's object with a version-2 header has its
+  timestamp status and reserved byte read as the client index and its
+  members from 32. The re-encode then differs only in the header size and
+  header version, and for a version-2 type also in the reserved byte (a
+  version-1 type keeps those bytes as its client index).
+- Stated maximum. Type 35's register data length is the "Number of valid
+  bytes in mRegData", the 16-byte register data array (§3.9). Above 16 it
+  flags the struct exceeds_documented_max; the array is held whole, the
+  length kept as found and never used to cut it, and such a struct is still
+  written. No other member of these types states a maximum beside an array:
+  the register ID's notes on the synchronous bandwidth (§3.1.11) bound a
+  register value, not a member of the object, and are not checked.
+- Enumerated and bit-field members (direction §3.1.4, control message sub
+  type §3.1.5, addressing mode §3.1.6, transmission state §3.1.7,
+  acknowledge code §3.1.9, register event sub type §3.1.10, register ID
+  §3.1.11, and the states, modes and masks of each object) are held raw;
+  blfx decodes none of their values or bits.
+- Object version. The document states no object version for these types
+  (the common header's "has to be set to 0 unless stated otherwise"). Type
+  23's acknowledge code is marked "since CANoe/CANalyzer 7.2"; it sits in
+  what would otherwise be tail padding, so an older object of 72 bytes has
+  it present with whatever byte it holds.
+- Type numbers: all fifteen are class C (§10). The document names the
+  BL_OBJ_TYPE_* identifier of each object but not its number.
+
+Established by: the C structures' sizes, member offsets and alignment were
+measured on Windows x64, Linux x86-64 and 32-bit Windows (identical for
+these types; the members the document does not list each have their own
+offset); the library writes a fixed-size object as the caller's structure
+bytes, unchanged, at the structure's size, tail padding included (§11),
+and accepted each of these types at that size. Which header a type carries
+is the header its measured structure starts with (40 bytes for version 2);
+the version-2 header's layout on disk is that of §6. No MOST object from a
+real log was examined.
+
+The variable-length MOST objects (types 32, 33, 69, 76 to 81, 83 to 85) are
+read as opaque objects until the change that adds them.
 
 ### 12.6 TPDiag
 

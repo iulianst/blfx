@@ -7,7 +7,9 @@
 // Every member is read at its row's disk offset, only when the object holds
 // all its bytes (codec_common's member rule). The trailing bytes run from the
 // end of the last present member (the header's end when none is present) to
-// osz, so tail padding and an object's partial last member are kept. An
+// osz, so tail padding and an object's partial last member are kept. The
+// header is the one the type table names for the type: 32 bytes, or 40 for
+// the version-2 header (row 0 is as wide). An
 // alignment gap between two present members, or inside a present nested
 // member, is not kept: it is written as zero. Encoding writes the decoded
 // extent (last present member plus trailing), widened to the whole structure
@@ -215,15 +217,18 @@ template <class S, std::size_t I>
 using member_value = typename std::remove_cvref_t<std::tuple_element_t<I, member_tuple<S>>>::value_type;
 
 // The compile-time checks of a fixed-size struct's rows (blfx's own tables,
-// never file data): row 0 is the 32-byte header at 0; one row per struct
-// member, each as wide as the member's value type; the rows ascend without
-// overlapping and end inside the structure; and, these structures holding
-// no pointers, the 64-bit and 32-bit offsets equal the disk offset.
+// never file data): row 0 is the header at 0, 32 bytes (versions 1 and 3) or
+// 40 (version 2; check_header_row() checks it against the type table at run
+// time); one row per struct member, each as wide as the member's value
+// type; the rows ascend without overlapping and end inside the structure;
+// and, these structures holding no pointers, the 64-bit and 32-bit offsets
+// equal the disk offset.
 template <class S, std::size_t... I>
 consteval bool rows_check(std::index_sequence<I...>) {
   constexpr const auto& rows = binding<S>::rows;
   // One expression, no constant `if` (MSVC's C4127).
-  bool ok = std::size(rows) == sizeof...(I) + 1 && rows[0].disk_offset == 0 && rows[0].size == 32 &&
+  bool ok = std::size(rows) == sizeof...(I) + 1 && rows[0].disk_offset == 0 &&
+            (rows[0].size == 32 || rows[0].size == 40) &&
             ((rows[I + 1].size == disk_width<member_value<S, I>>()) && ...);
   for (std::size_t i = 0; i < std::size(rows); ++i) {
     ok = ok && rows[i].size != 0 && rows[i].mem64_offset == rows[i].disk_offset &&
@@ -236,6 +241,20 @@ consteval bool rows_check(std::index_sequence<I...>) {
 
 template <class S>
 inline constexpr bool rows_ok = rows_check<S>(std::make_index_sequence<std::tuple_size_v<member_tuple<S>>>{});
+
+// The header row (row 0) is as wide as the header the type table names for
+// S's type: 32 bytes, or 40 for the version-2 header of the MOST objects
+// (docs/format-notes.md §9, §12.5). The decoder reads the table's header and
+// the members after it, and the encoder writes the table's header into the
+// bytes before the first member, so a row of another width is blfx's own
+// error: an internal error that stops the process. (The type table is a
+// run-time span, so this is not a compile-time check.)
+template <class S>
+void check_header_row() noexcept {
+  if (binding<S>::rows[0].size != typed_row_of(S::type).header_size) {
+    internal_error("a fixed-size struct's header row is not as wide as its type's header");
+  }
+}
 
 // Where member I's row is: the I-th row after the header that is not a
 // pointer slot (a fixed-size struct has none, so row I + 1).
@@ -292,9 +311,10 @@ member_extent extent_of(const S& s) noexcept {
 // parts, not the short object the flag says it is, so variable_size()
 // refuses such a struct with errc::invalid_object (format-notes §11). A
 // decoded short object always ends below `fixed`, so it is never refused.
-// (A fixed-size type has no such check: any object from 32 bytes up
-// decodes, so a short struct written past its structure's size reads back
-// well-formed, as format-notes §11 describes.)
+// (A fixed-size type has no such check: any object from its header size
+// up (32 bytes, or 40 for a version-2 header) decodes, so a short struct
+// written past its structure's size reads back well-formed, as
+// format-notes §11 describes.)
 inline bool short_reaches_fixed_part(std::uint64_t end, std::size_t trailing, std::uint32_t fixed) noexcept {
   return end >= fixed || trailing >= fixed - end;
 }
@@ -335,11 +355,12 @@ struct fixed_hooks {
   static object_flags decode_flags(const S&) noexcept { return object_flags::none; }
 };
 
-// The decode every fixed-size struct shares: the header its type carries,
-// every member the object holds whole (less those its type's fixed_hooks
-// drops by object version), the bytes from the last present member's end to
-// osz as trailing, fixed_part_short when the object is shorter than its
-// structure, and the flags of the type's fixed_hooks.
+// The decode every fixed-size struct shares: the header its type carries
+// (32 bytes, or 40 for version 2; an object shorter than it has no typed
+// form), every member the object holds whole (less those its type's
+// fixed_hooks drops by object version), the bytes from the last present
+// member's end to osz as trailing, fixed_part_short when the object is
+// shorter than its structure, and the flags of the type's fixed_hooks.
 template <class S>
 result<S> decode_fixed(const object_view& view) {
   static_assert(rows_ok<S>, "the layout rows of this struct do not match its members");
@@ -347,6 +368,7 @@ result<S> decode_fixed(const object_view& view) {
   if (!begun) {
     return error_result<S>(std::move(begun).error());
   }
+  check_header_row<S>();
   const typed_object& t = begun.value();
   S s;
   s.header = t.header;
@@ -371,6 +393,7 @@ result<S> decode_fixed(const object_view& view) {
 template <class S>
 result<std::uint64_t> fixed_size(const S& s) {
   static_assert(rows_ok<S>, "the layout rows of this struct do not match its members");
+  check_header_row<S>();
   const member_extent e = extent_of(s);
   const std::array<std::uint64_t, 1> sizes{s.trailing.size()};
   auto size = encoded_object_size(e.end, sizes);

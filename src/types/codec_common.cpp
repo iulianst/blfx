@@ -77,6 +77,13 @@ result<typed_object> begin_decode(const object_view& view, const type_row& row) 
   if (t.header.header_version != row.header_version) {
     t.anomalies = object_flags::header_mismatch;
   }
+  // The version-2 header's reserved byte (+21; "Reserved, must be 0", MOST
+  // §3.1.3) has no field in object_header and a typed encode writes it as
+  // zero, so a non-zero one is flagged too (docs/format-notes.md §9, §11).
+  // The object holds the whole 40-byte header (checked above).
+  if (row.header_version == 2 && load_le<std::uint8_t>(bytes, 21).value_or(0) != 0) {
+    t.anomalies = object_flags::header_mismatch;
+  }
   return t;
 }
 
