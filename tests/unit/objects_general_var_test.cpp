@@ -411,6 +411,17 @@ std::vector<std::byte> le_bytes(std::uint64_t v, std::size_t width) {
 
 }  // namespace
 
+// A double element holding a signalling NaN's bits (0x7FF0000000000001)
+// gives those bits, not the quiet NaN 0x7FF8000000000001 that a double
+// passed through the x87 register stack (32-bit Windows) would become.
+TEST(SysVar, DoubleElementKeepsSignallingNanBits) {
+  std::vector<std::byte> storage;
+  const auto d = sys_var_with(1, 0, le_bytes(0x7FF0000000000001u, 8), storage);
+  const auto e = d.double_element(0);
+  ASSERT_TRUE(e.has_value());
+  EXPECT_EQ(std::bit_cast<std::uint64_t>(*e), 0x7FF0000000000001u);
+}
+
 TEST(SysVar, ElementWidths) {
   using sv = blfx::system_variable;
   EXPECT_EQ(sv::element_width(1), 8u);  // double

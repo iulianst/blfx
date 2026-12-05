@@ -3,7 +3,9 @@
  * sections 3.4 to 3.11; the obsolete FlexRay types 29, 30 and 45 have no
  * member table: docs/format-notes.md sections 12.2, 12.3, 12.7 and 17),
  * written out by hand from the reference interface's compiler measurements,
- * the same on 64-bit Windows and Linux. Independent of the header and of
+ * the same on 64-bit Windows and Linux; a number the 32-bit Windows layout
+ * differs in is written BLFX_LAYOUT_W32(64-bit, 32-bit Windows)
+ * (docs/format-notes.md section 20). Independent of the header and of
  * blfx's internal layout tables: a wrong number in either makes a test fail.
  * The type column is the exact type the reference interface's compilers gave
  * each member, the same on 64-bit Windows, Linux x86-64 and 32-bit Windows,
@@ -33,7 +35,7 @@ BLFX_LAYOUT_STRUCT(VBLEthernetFrame, 64, 8,
   BLFX_LAYOUT_MEMBER(VBLEthernetFrame, mTPID, 50, 2, unsigned short)
   BLFX_LAYOUT_MEMBER(VBLEthernetFrame, mTCI, 52, 2, unsigned short)
   BLFX_LAYOUT_MEMBER(VBLEthernetFrame, mPayLoadLength, 54, 2, unsigned short)
-  BLFX_LAYOUT_MEMBER(VBLEthernetFrame, mPayLoad, 56, 8, unsigned char*))
+  BLFX_LAYOUT_MEMBER(VBLEthernetFrame, mPayLoad, 56, BLFX_LAYOUT_W32(8, 4), unsigned char*))
 
 BLFX_LAYOUT_STRUCT(VBLEthernetStatus, 56, 8,
   BLFX_LAYOUT_MEMBER(VBLEthernetStatus, mHeader, 0, 32, VBLObjectHeader)
@@ -71,7 +73,7 @@ BLFX_LAYOUT_STRUCT(VBLEthernetStatistic, 104, 8,
   BLFX_LAYOUT_MEMBER(VBLEthernetStatistic, mSQI, 96, 2, short)
   BLFX_LAYOUT_MEMBER(VBLEthernetStatistic, mHardwareChannel, 98, 2, unsigned short))
 
-BLFX_LAYOUT_STRUCT(VBLEthernetRxError, 64, 8,
+BLFX_LAYOUT_STRUCT(VBLEthernetRxError, BLFX_LAYOUT_W32(64, 56), 8,
   BLFX_LAYOUT_MEMBER(VBLEthernetRxError, mHeader, 0, 32, VBLObjectHeader)
   BLFX_LAYOUT_MEMBER(VBLEthernetRxError, mStructLength, 32, 2, unsigned short)
   BLFX_LAYOUT_MEMBER(VBLEthernetRxError, mChannel, 34, 2, unsigned short)
@@ -81,7 +83,7 @@ BLFX_LAYOUT_STRUCT(VBLEthernetRxError, 64, 8,
   BLFX_LAYOUT_MEMBER(VBLEthernetRxError, mFrameDataLength, 44, 2, unsigned short)
   BLFX_LAYOUT_MEMBER(VBLEthernetRxError, mReserved2, 46, 2, unsigned short)
   BLFX_LAYOUT_MEMBER(VBLEthernetRxError, mError, 48, 4, unsigned int)
-  BLFX_LAYOUT_MEMBER(VBLEthernetRxError, mFrameData, 56, 8, unsigned char*))
+  BLFX_LAYOUT_MEMBER(VBLEthernetRxError, mFrameData, BLFX_LAYOUT_W32(56, 52), BLFX_LAYOUT_W32(8, 4), unsigned char*))
 
 BLFX_LAYOUT_STRUCT(VBLEthernetFrameEx, 72, 8,
   BLFX_LAYOUT_MEMBER(VBLEthernetFrameEx, mHeader, 0, 32, VBLObjectHeader)
@@ -95,7 +97,7 @@ BLFX_LAYOUT_STRUCT(VBLEthernetFrameEx, 72, 8,
   BLFX_LAYOUT_MEMBER(VBLEthernetFrameEx, mFrameLength, 54, 2, unsigned short)
   BLFX_LAYOUT_MEMBER(VBLEthernetFrameEx, mFrameHandle, 56, 4, unsigned int)
   BLFX_LAYOUT_MEMBER(VBLEthernetFrameEx, mReserved, 60, 4, unsigned int)
-  BLFX_LAYOUT_MEMBER(VBLEthernetFrameEx, mFrameData, 64, 8, unsigned char*))
+  BLFX_LAYOUT_MEMBER(VBLEthernetFrameEx, mFrameData, 64, BLFX_LAYOUT_W32(8, 4), unsigned char*))
 
 BLFX_LAYOUT_SAME_TYPE(VBLEthernetFrameForwarded, VBLEthernetFrameEx)
 
@@ -111,7 +113,7 @@ BLFX_LAYOUT_STRUCT(VBLEthernetErrorEx, 72, 8,
   BLFX_LAYOUT_MEMBER(VBLEthernetErrorEx, mFrameLength, 54, 2, unsigned short)
   BLFX_LAYOUT_MEMBER(VBLEthernetErrorEx, mFrameHandle, 56, 4, unsigned int)
   BLFX_LAYOUT_MEMBER(VBLEthernetErrorEx, mError, 60, 4, unsigned int)
-  BLFX_LAYOUT_MEMBER(VBLEthernetErrorEx, mFrameData, 64, 8, unsigned char*))
+  BLFX_LAYOUT_MEMBER(VBLEthernetErrorEx, mFrameData, 64, BLFX_LAYOUT_W32(8, 4), unsigned char*))
 
 BLFX_LAYOUT_SAME_TYPE(VBLEthernetErrorForwarded, VBLEthernetErrorEx)
 

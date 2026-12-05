@@ -13,6 +13,15 @@
 
 #include <blfx/binlog_compat.h>
 
+/* On 32-bit Windows every function is __stdcall; the seek's progress
+ * callback keeps the default (C) convention, written with no keyword
+ * (docs/format-notes.md section 20). */
+#if defined(_WIN32) && !defined(_WIN64)
+#define BLFX_SC_STDCALL __stdcall
+#else
+#define BLFX_SC_STDCALL
+#endif
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -560,29 +569,29 @@ void blfx_source_compat_c(void) {
      * of another parameter or return type does not take the function's
      * address (GCC and Clang; MSVC's C mode does not check pointer
      * parameters this way, the C++ file pins the same types there). */
-    BLHANDLE (*fn_create)(const char*, uint32_t) = BLCreateFile;
-    BLHANDLE (*fn_create_w)(const wchar_t*, uint32_t) = BLCreateFileW;
-    BLHANDLE (*fn_create_ex)(const char*, uint32_t, const char*, const char*) = BLCreateFileEx;
-    BLHANDLE (*fn_create_ex_w)(const wchar_t*, uint32_t, const wchar_t*, const wchar_t*) = BLCreateFileExW;
-    int (*fn_close)(void*) = BLCloseHandle;
-    int (*fn_write)(void*, VBLObjectHeaderBase*) = BLWriteObject;
-    int (*fn_peek)(void*, VBLObjectHeaderBase*) = BLPeekObject;
-    int (*fn_skip)(void*, VBLObjectHeaderBase*) = BLSkipObject;
-    int (*fn_read)(void*, VBLObjectHeaderBase*) = BLReadObject;
-    int (*fn_read_secure)(void*, VBLObjectHeaderBase*, size_t) = BLReadObjectSecure;
-    int (*fn_free_object)(void*, VBLObjectHeaderBase*) = BLFreeObject;
-    int (*fn_seek)(void*, uint64_t, void*, int (*)(void*, float), uint16_t) = BLSeekTime;
-    int (*fn_application)(void*, uint8_t, uint8_t, uint8_t, uint8_t) = BLSetApplication;
-    int (*fn_write_options)(void*, uint32_t, uint32_t) = BLSetWriteOptions;
-    int (*fn_start_time)(void*, SYSTEMTIME*) = BLSetMeasurementStartTime;
-    int (*fn_statistics)(void*, VBLFileStatistics*) = BLGetFileStatistics;
-    int (*fn_statistics_ex)(void*, VBLFileStatisticsEx*) = BLGetFileStatisticsEx;
-    int (*fn_flush)(void*, uint32_t) = BLFlushFileBuffers;
-    int (*fn_set_attribute)(void*, const wchar_t*, const wchar_t*) = BLSetCommentAttributeString;
-    int (*fn_attribute_count)(void*, uint32_t*) = BLGetNumCommentAttributes;
-    int (*fn_attribute_name)(void*, uint32_t, wchar_t*, uint32_t*) = BLGetCommentAttributeName;
-    int (*fn_attribute_string)(void*, const wchar_t*, wchar_t*, uint32_t*) = BLGetCommentAttributeString;
-    int (*fn_peek_timestamp)(void*, const VBLObjectHeaderBase*, uint64_t*) = BLPeekTimestamp;
+    BLHANDLE (BLFX_SC_STDCALL *fn_create)(const char*, uint32_t) = BLCreateFile;
+    BLHANDLE (BLFX_SC_STDCALL *fn_create_w)(const wchar_t*, uint32_t) = BLCreateFileW;
+    BLHANDLE (BLFX_SC_STDCALL *fn_create_ex)(const char*, uint32_t, const char*, const char*) = BLCreateFileEx;
+    BLHANDLE (BLFX_SC_STDCALL *fn_create_ex_w)(const wchar_t*, uint32_t, const wchar_t*, const wchar_t*) = BLCreateFileExW;
+    int (BLFX_SC_STDCALL *fn_close)(void*) = BLCloseHandle;
+    int (BLFX_SC_STDCALL *fn_write)(void*, VBLObjectHeaderBase*) = BLWriteObject;
+    int (BLFX_SC_STDCALL *fn_peek)(void*, VBLObjectHeaderBase*) = BLPeekObject;
+    int (BLFX_SC_STDCALL *fn_skip)(void*, VBLObjectHeaderBase*) = BLSkipObject;
+    int (BLFX_SC_STDCALL *fn_read)(void*, VBLObjectHeaderBase*) = BLReadObject;
+    int (BLFX_SC_STDCALL *fn_read_secure)(void*, VBLObjectHeaderBase*, size_t) = BLReadObjectSecure;
+    int (BLFX_SC_STDCALL *fn_free_object)(void*, VBLObjectHeaderBase*) = BLFreeObject;
+    int (BLFX_SC_STDCALL *fn_seek)(void*, uint64_t, void*, int (*)(void*, float), uint16_t) = BLSeekTime;
+    int (BLFX_SC_STDCALL *fn_application)(void*, uint8_t, uint8_t, uint8_t, uint8_t) = BLSetApplication;
+    int (BLFX_SC_STDCALL *fn_write_options)(void*, uint32_t, uint32_t) = BLSetWriteOptions;
+    int (BLFX_SC_STDCALL *fn_start_time)(void*, SYSTEMTIME*) = BLSetMeasurementStartTime;
+    int (BLFX_SC_STDCALL *fn_statistics)(void*, VBLFileStatistics*) = BLGetFileStatistics;
+    int (BLFX_SC_STDCALL *fn_statistics_ex)(void*, VBLFileStatisticsEx*) = BLGetFileStatisticsEx;
+    int (BLFX_SC_STDCALL *fn_flush)(void*, uint32_t) = BLFlushFileBuffers;
+    int (BLFX_SC_STDCALL *fn_set_attribute)(void*, const wchar_t*, const wchar_t*) = BLSetCommentAttributeString;
+    int (BLFX_SC_STDCALL *fn_attribute_count)(void*, uint32_t*) = BLGetNumCommentAttributes;
+    int (BLFX_SC_STDCALL *fn_attribute_name)(void*, uint32_t, wchar_t*, uint32_t*) = BLGetCommentAttributeName;
+    int (BLFX_SC_STDCALL *fn_attribute_string)(void*, const wchar_t*, wchar_t*, uint32_t*) = BLGetCommentAttributeString;
+    int (BLFX_SC_STDCALL *fn_peek_timestamp)(void*, const VBLObjectHeaderBase*, uint64_t*) = BLPeekTimestamp;
     (void)fn_create;
     (void)fn_create_w;
     (void)fn_create_ex;

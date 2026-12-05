@@ -18,15 +18,31 @@ void blfx_callback_compile();
 
 namespace {
 
-/* The parameter types of a create function, through its function type. */
+/* The parameter types of a create function, through its function type. On
+ * 32-bit Windows the create functions are __stdcall, which the plain form
+ * does not match (docs/format-notes.md section 20). */
 template <class F>
 struct function_parameters;
+#if defined(_WIN32) && !defined(_WIN64)
+template <class R, class... A>
+struct function_parameters<R __stdcall(A...)> {
+#else
 template <class R, class... A>
 struct function_parameters<R(A...)> {
+#endif
   template <std::size_t I>
   using at = typename std::tuple_element<I, std::tuple<A...>>::type;
   static constexpr std::size_t count = sizeof...(A);
 };
+
+/* The convention of the create functions: __stdcall on 32-bit Windows,
+ * none elsewhere. The interfaces' methods keep the default member-function
+ * convention everywhere: an override written with no keyword compiles. */
+#if defined(_WIN32) && !defined(_WIN64)
+#define BLFX_CC_STDCALL __stdcall
+#else
+#define BLFX_CC_STDCALL
+#endif
 
 template <class T, class = void>
 struct has_event_enum : std::false_type {};
@@ -124,10 +140,10 @@ static_assert(ex2_parameters::count == 5 && ex2w_parameters::count == 5, "Ex2 ta
 static_assert(std::is_same<ex2_parameters::at<4>, IBLCallback*>::value, "Ex2's callback parameter is IBLCallback*");
 static_assert(std::is_same<ex2w_parameters::at<4>, IBLCallback*>::value, "Ex2W's callback parameter is IBLCallback*");
 static_assert(std::is_same<decltype(&BLCreateFileEx2),
-                           void* (*)(const char*, unsigned int, const char*, const char*, IBLCallback*)>::value,
+                           void* (BLFX_CC_STDCALL*)(const char*, unsigned int, const char*, const char*, IBLCallback*)>::value,
               "BLCreateFileEx2's type");
 static_assert(std::is_same<decltype(&BLCreateFileEx2W),
-                           void* (*)(const wchar_t*, unsigned int, const wchar_t*, const wchar_t*, IBLCallback*)>::value,
+                           void* (BLFX_CC_STDCALL*)(const wchar_t*, unsigned int, const wchar_t*, const wchar_t*, IBLCallback*)>::value,
               "BLCreateFileEx2W's type");
 
 /* Instantiable overrides, passed to the create functions without a cast:

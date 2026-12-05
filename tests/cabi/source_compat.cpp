@@ -362,62 +362,144 @@ public:
 
 }  // namespace
 
+// The convention every function has on 32-bit Windows; none elsewhere.
+#if defined(_WIN32) && !defined(_WIN64)
+#define BLFX_SC_STDCALL __stdcall
+#else
+#define BLFX_SC_STDCALL
+#endif
+
 // The handle type is exactly void* (a binlog user may spell either).
 static_assert(std::is_same<BLHANDLE, void*>::value, "BLHANDLE");
-static_assert(std::is_same<decltype(&BLCloseHandle), int (*)(void*)>::value, "BLCloseHandle");
+static_assert(std::is_same<decltype(&BLCloseHandle), int (BLFX_SC_STDCALL*)(void*)>::value, "BLCloseHandle");
 
 // Each function's exact type: return type, parameter types and constness as
 // the reference interface's function types have them (docs/format-notes.md
 // §17). The u32 parameters are unsigned int on every target, the buffer size
-// is size_t and the seek time and the peeked timestamp are uint64_t.
-static_assert(std::is_same<decltype(&BLCreateFile), void* (*)(const char*, unsigned int)>::value, "");
-static_assert(std::is_same<decltype(&BLCreateFileW), void* (*)(const wchar_t*, unsigned int)>::value, "");
+// is size_t and the seek time and the peeked timestamp are uint64_t. On
+// 32-bit Windows every function is __stdcall and the seek's progress
+// callback has the default (C) convention, spelled here as a program for the
+// reference library spells it, with no keyword (docs/format-notes.md §20;
+// BLFX_SC_STDCALL above).
+static_assert(std::is_same<decltype(&BLCreateFile), void* (BLFX_SC_STDCALL*)(const char*, unsigned int)>::value, "");
+static_assert(std::is_same<decltype(&BLCreateFileW), void* (BLFX_SC_STDCALL*)(const wchar_t*, unsigned int)>::value, "");
 static_assert(std::is_same<decltype(&BLCreateFileEx),
-                           void* (*)(const char*, unsigned int, const char*, const char*)>::value,
+                           void* (BLFX_SC_STDCALL*)(const char*, unsigned int, const char*, const char*)>::value,
               "");
 static_assert(std::is_same<decltype(&BLCreateFileExW),
-                           void* (*)(const wchar_t*, unsigned int, const wchar_t*, const wchar_t*)>::value,
+                           void* (BLFX_SC_STDCALL*)(const wchar_t*, unsigned int, const wchar_t*, const wchar_t*)>::value,
               "");
-static_assert(std::is_same<decltype(&BLWriteObject), int (*)(void*, VBLObjectHeaderBase*)>::value, "");
-static_assert(std::is_same<decltype(&BLPeekObject), int (*)(void*, VBLObjectHeaderBase*)>::value, "");
-static_assert(std::is_same<decltype(&BLSkipObject), int (*)(void*, VBLObjectHeaderBase*)>::value, "");
-static_assert(std::is_same<decltype(&BLReadObject), int (*)(void*, VBLObjectHeaderBase*)>::value, "");
+static_assert(std::is_same<decltype(&BLWriteObject), int (BLFX_SC_STDCALL*)(void*, VBLObjectHeaderBase*)>::value, "");
+static_assert(std::is_same<decltype(&BLPeekObject), int (BLFX_SC_STDCALL*)(void*, VBLObjectHeaderBase*)>::value, "");
+static_assert(std::is_same<decltype(&BLSkipObject), int (BLFX_SC_STDCALL*)(void*, VBLObjectHeaderBase*)>::value, "");
+static_assert(std::is_same<decltype(&BLReadObject), int (BLFX_SC_STDCALL*)(void*, VBLObjectHeaderBase*)>::value, "");
 static_assert(std::is_same<decltype(&BLReadObjectSecure),
-                           int (*)(void*, VBLObjectHeaderBase*, std::size_t)>::value,
+                           int (BLFX_SC_STDCALL*)(void*, VBLObjectHeaderBase*, std::size_t)>::value,
               "");
-static_assert(std::is_same<decltype(&BLFreeObject), int (*)(void*, VBLObjectHeaderBase*)>::value, "");
+static_assert(std::is_same<decltype(&BLFreeObject), int (BLFX_SC_STDCALL*)(void*, VBLObjectHeaderBase*)>::value, "");
 static_assert(std::is_same<decltype(&BLSeekTime),
-                           int (*)(void*, std::uint64_t, void*, int (*)(void*, float), unsigned short)>::value,
+                           int (BLFX_SC_STDCALL*)(void*, std::uint64_t, void*, int (*)(void*, float), unsigned short)>::value,
               "");
 static_assert(std::is_same<decltype(&BLSetApplication),
-                           int (*)(void*, unsigned char, unsigned char, unsigned char, unsigned char)>::value,
+                           int (BLFX_SC_STDCALL*)(void*, unsigned char, unsigned char, unsigned char, unsigned char)>::value,
               "");
-static_assert(std::is_same<decltype(&BLSetWriteOptions), int (*)(void*, unsigned int, unsigned int)>::value,
+static_assert(std::is_same<decltype(&BLSetWriteOptions), int (BLFX_SC_STDCALL*)(void*, unsigned int, unsigned int)>::value,
               "");
-static_assert(std::is_same<decltype(&BLSetMeasurementStartTime), int (*)(void*, SYSTEMTIME*)>::value, "");
-static_assert(std::is_same<decltype(&BLGetFileStatistics), int (*)(void*, VBLFileStatistics*)>::value, "");
-static_assert(std::is_same<decltype(&BLGetFileStatisticsEx), int (*)(void*, VBLFileStatisticsEx*)>::value,
+static_assert(std::is_same<decltype(&BLSetMeasurementStartTime), int (BLFX_SC_STDCALL*)(void*, SYSTEMTIME*)>::value, "");
+static_assert(std::is_same<decltype(&BLGetFileStatistics), int (BLFX_SC_STDCALL*)(void*, VBLFileStatistics*)>::value, "");
+static_assert(std::is_same<decltype(&BLGetFileStatisticsEx), int (BLFX_SC_STDCALL*)(void*, VBLFileStatisticsEx*)>::value,
               "");
-static_assert(std::is_same<decltype(&BLFlushFileBuffers), int (*)(void*, unsigned int)>::value, "");
+static_assert(std::is_same<decltype(&BLFlushFileBuffers), int (BLFX_SC_STDCALL*)(void*, unsigned int)>::value, "");
 static_assert(std::is_same<decltype(&BLSetCommentAttributeString),
-                           int (*)(void*, const wchar_t*, const wchar_t*)>::value,
+                           int (BLFX_SC_STDCALL*)(void*, const wchar_t*, const wchar_t*)>::value,
               "");
-static_assert(std::is_same<decltype(&BLGetNumCommentAttributes), int (*)(void*, unsigned int*)>::value, "");
+static_assert(std::is_same<decltype(&BLGetNumCommentAttributes), int (BLFX_SC_STDCALL*)(void*, unsigned int*)>::value, "");
 static_assert(std::is_same<decltype(&BLGetCommentAttributeName),
-                           int (*)(void*, unsigned int, wchar_t*, unsigned int*)>::value,
+                           int (BLFX_SC_STDCALL*)(void*, unsigned int, wchar_t*, unsigned int*)>::value,
               "");
 static_assert(std::is_same<decltype(&BLGetCommentAttributeString),
-                           int (*)(void*, const wchar_t*, wchar_t*, unsigned int*)>::value,
+                           int (BLFX_SC_STDCALL*)(void*, const wchar_t*, wchar_t*, unsigned int*)>::value,
               "");
 static_assert(std::is_same<decltype(&BLPeekTimestamp),
-                           int (*)(void*, const VBLObjectHeaderBase*, std::uint64_t*)>::value,
+                           int (BLFX_SC_STDCALL*)(void*, const VBLObjectHeaderBase*, std::uint64_t*)>::value,
               "");
 static_assert(std::is_same<decltype(&BLCreateFileEx2),
-                           void* (*)(const char*, unsigned int, const char*, const char*, IBLCallback*)>::value,
+                           void* (BLFX_SC_STDCALL*)(const char*, unsigned int, const char*, const char*, IBLCallback*)>::value,
               "");
 static_assert(std::is_same<decltype(&BLCreateFileEx2W),
-                           void* (*)(const wchar_t*, unsigned int, const wchar_t*, const wchar_t*, IBLCallback*)>::value,
+                           void* (BLFX_SC_STDCALL*)(const wchar_t*, unsigned int, const wchar_t*, const wchar_t*, IBLCallback*)>::value,
               "");
+
+// The function list a 32-bit Windows blfx DLL's exports are made from
+// (generated from cmake/cabi_exports.cmake) against the functions the
+// header declares (read from the header's text by tests/CMakeLists.txt):
+// each name of either is a function, neither names one twice, they hold the
+// same names, and those are the 25 above (docs/format-notes.md §20).
+#define BLFX_CABI_FUNCTION(name) static_assert(std::is_function<decltype(name)>::value, #name);
+#include "blfx_cabi_functions.inc"
+#undef BLFX_CABI_FUNCTION
+#define BLFX_CABI_DECLARED(name) static_assert(std::is_function<decltype(name)>::value, #name);
+#include "blfx_cabi_declared.inc"
+#undef BLFX_CABI_DECLARED
+
+namespace blfx_sc_function_list {
+#define BLFX_CABI_FUNCTION(name) #name,
+constexpr const char* exported[] = {
+#include "blfx_cabi_functions.inc"
+};
+#undef BLFX_CABI_FUNCTION
+#define BLFX_CABI_DECLARED(name) #name,
+constexpr const char* declared[] = {
+#include "blfx_cabi_declared.inc"
+};
+#undef BLFX_CABI_DECLARED
+
+constexpr bool same_name(const char* a, const char* b) {
+  while (*a != '\0' && *a == *b) {
+    ++a;
+    ++b;
+  }
+  return *a == *b;
+}
+
+template <std::size_t N>
+constexpr bool holds(const char* const (&list)[N], const char* name) {
+  for (std::size_t i = 0; i < N; ++i) {
+    if (same_name(list[i], name)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+template <std::size_t N, std::size_t M>
+constexpr bool holds_all(const char* const (&list)[N], const char* const (&names)[M]) {
+  for (std::size_t i = 0; i < M; ++i) {
+    if (!holds(list, names[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+template <std::size_t N>
+constexpr bool distinct(const char* const (&list)[N]) {
+  for (std::size_t i = 0; i < N; ++i) {
+    for (std::size_t j = i + 1; j < N; ++j) {
+      if (same_name(list[i], list[j])) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+static_assert(distinct(exported), "the function list names no function twice");
+static_assert(distinct(declared), "the header declares no function twice");
+static_assert(holds_all(exported, declared), "the function list names every function the header declares");
+static_assert(holds_all(declared, exported), "the function list names only functions the header declares");
+static_assert(sizeof(declared) / sizeof(declared[0]) == 25, "the header declares the 25 functions");
+}  // namespace blfx_sc_function_list
 
 // The type names: macros (so const X qualifies the pointee) naming these
 // types; BL_PLONGLONG is the platform's int64_t*, long* on Linux and

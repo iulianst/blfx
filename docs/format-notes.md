@@ -2889,9 +2889,8 @@ its period an unsigned short, its progress callback an int(void*, float);
 the system time of BLSetMeasurementStartTime a non-const SYSTEMTIME*. Each
 returns an int, 1 on success and 0 on failure, the create functions
 (void*) excepted. On 64-bit Windows and Linux there is one calling
-convention; the header refuses 32-bit Windows until that target's
-conventions are in place, and configuration with the C interface stops
-there too.
+convention; on 32-bit Windows the functions are standard-call and the
+seek's progress callback is not (§20).
 
 **Object structures.** Each object structure the documents describe is
 declared with the interface's structure tag (<Name>_t) and typedef name,
@@ -3115,7 +3114,8 @@ TPDiag structure (64-bit: offset/width; member types as above):
 | VBLDiagRequestInterpretation (119, §3.1) | 80 / 8 | mHeader 0/32, mDiagDescriptionHandle 32/4, mDiagVariantHandle 36/4, mDiagServiceHandle 40/4, mEcuQualifierLength 44/4, mVariantQualifierLength 48/4, mServiceQualifierLength 52/4, mEcuQualifier 56/8, mVariantQualifier 64/8, mServiceQualifier 72/8 (char* each) |
 
 The 32-bit Windows structures differ only where a structure holds
-pointers (§11); the header does not declare them yet.
+pointers (§11); the header declares them on that target with the measured
+32-bit numbers (§20).
 
 ## 18. C interface: pointer members, reads, freeing and statistics
 
@@ -3723,7 +3723,105 @@ has seen.
 
 ## 20. 32-bit Windows (experimental)
 
-To be filled in a later change.
+blfx builds for 32-bit Windows (x86, MSVC) as an experimental target: the
+CMake option BLFX_EXPERIMENTAL_WIN32 must be ON to configure it, and it
+stays experimental until the owner promotes it. The C++ API and the file
+format are the same as on the 64-bit targets; what differs is the C
+interface's in-memory form and calling conventions. Everything below was
+established on a licensed 32-bit library and with a 32-bit compiler (MSVC,
+x86), through the documented API only.
+
+**Files.** A 32-bit library wrote level-0 files with three objects that
+were byte for byte those of the 64-bit Windows library (apart from the
+container bytes no reader looks at, §4), a level-6 file of 5000 objects
+with the same data containers, and the 28 variable-length objects of the
+pointer experiment (§18) with the same disk bytes. blfx writes the same
+bytes on every target.
+
+**Structures.** The sizes, alignments and member offsets of the
+interface's structures were measured with the 32-bit compiler (sizeof,
+alignof and offsetof of every member, as for §17). Pointers and size_t are
+4 bytes; wchar_t is 2 bytes, as on 64-bit Windows; 8-byte integers and
+doubles keep an alignment of 8, and every structure is laid out by natural
+alignment. A structure without a pointer member is the same as on the
+64-bit targets. One with pointer members differs: each pointer is 4 bytes,
+which moves what follows it and the tail padding. The 26 such structures,
+64-bit / 32-bit size: environment variable 56/48, system variable 72/64,
+WLAN frame 56/48, trigger condition 64/56, application text 56/48, event
+comment 48/48, global marker 88/72, AFDX frame 80/72, test structure
+88/72, Ethernet frame 64/64, Ethernet RX error 64/56, Ethernet frame and
+error (extended and forwarded) 72/72, MOST packet 72/64, MOST packet 2
+80/72, MOST allocation table 56/48, MOST150 message and packet 80/72, MOST
+Ethernet packet 88/88, MOST150 message and packet fragment 88/80, MOST
+Ethernet packet fragment 96/88, MOST150 allocation table 56/56, MOST50
+message and packet 80/72, diagnostic request interpretation 80/72; every
+alignment 8. The pointer offsets on 32-bit Windows are those of §11's
+memory-form table (its 32-bit column), which the C interface's conversion
+uses on that target. The statistics structures read the same bytes as on
+64-bit targets (sizes 32 and 136).
+
+**Reads.** The 32-bit library read back all 28 variable-length types with
+every part intact, its pointers outside the caller's buffer and the bytes
+after the buffer untouched, as on the 64-bit targets (§18). The size field
+a read returns follows the same rule with the 32-bit structure: the
+structure's size plus the parts' bytes in memory. For the older types the
+32-bit structure is the fixed part on disk, so the size equals the size on
+disk (a type-8 object of 55 bytes read back as 55, a type-96 of 87 as 87);
+a type-118 with 15 characters gave 72 + 15 x 2 = 102 (90 on disk) and a
+type-119 with 15 qualifier bytes 72 + 15 = 87 (71 on disk). With the
+reference objects of §18's checks a type-65 with 8 bytes of text gave
+48 + 8 = 56 and a type-118 with 2, 2 and 3 characters 72 + 14 = 86. Wide
+text is 2-byte, as on 64-bit Windows. The Ex2 callbacks were never called
+there either (§19). blfx computes every size in 64 bits and never in
+size_t, which is 32 bits here: a sum of 32-bit length members, summed in
+32 bits, could wrap to exactly the bytes an object holds.
+
+**Calling conventions.** A compile probe on the 32-bit compiler took the
+type of each of the interface's 25 functions: each is a standard-call
+(__stdcall) function type, not a plain one, while the seek's progress
+callback parameter has the default (C) convention. A run confirmed the
+callback's: over three seeks in one process, a callback declared with the
+C convention saw the same stack pointer at every entry and the seeks
+completed, while one declared standard-call saw the stack pointer rise by
+8 bytes per call (its two argument words removed twice) and the process
+crashed after the seek returned. blfx declares the functions __stdcall
+there and the callback's pointer type with an explicit __cdecl, so that a
+program compiled with another default convention still passes a
+C-convention callback. The Ex2 callback interfaces' methods keep the
+default member-function convention: an override declared with no keyword
+or with that convention compiled, one declared __stdcall or __cdecl did
+not (§19).
+
+**Export names.** Each of the 25 functions was looked up at run time in
+the 32-bit library by four spellings: Name, _Name, _Name@N and Name@N (N
+the arguments' bytes of the standard-call decoration). Only Name
+resolved, for all 25, the two Ex2 create functions included; the 64-bit
+Windows library gave the same result. MSVC exports a __stdcall function
+marked for export as _Name@N on this target, so a 32-bit blfx DLL exports
+the functions through a module-definition file, made at build time from
+one function list, that names each by its plain name, and does not mark
+them for export: then Name alone resolves, as for the reference library.
+A static blfx and the other targets are unaffected.
+
+**Doubles.** On this target a function that returns a double by value
+returns it on the x87 register stack, and loading a signalling NaN there
+sets its quiet bit: a speed stored as 0x7FF0000000000001 read back as
+0x7FF8000000000001 when a decode took it through such a return
+(std::bit_cast, an out-of-line call in a Debug build, and optional's
+value_or). blfx therefore never moves a double read from a file through
+a function's double return value: its bytes are copied with memcpy into
+their place, a structure's member or the optional a function returns
+(load_le, system_variable::double_element), which travel through memory,
+and the C interface copies a structure's bytes as found. Every double
+keeps its bits on this target, a signalling NaN's included. A program
+that takes such a double out and passes it through its own function
+returning a double may still see the quiet bit set; the bits are kept by
+reading them from the optional or structure in memory.
+
+**Not established.** blfx's optional differential test against a
+licensed library has not been run against the 32-bit library (it is
+configured for 64-bit targets only), and clang-cl was not tried for this
+target.
 
 ## 21. Cautions
 

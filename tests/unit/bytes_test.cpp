@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -57,6 +58,16 @@ TEST(Bytes, LoadEachWidthLittleEndian) {
   EXPECT_EQ(blfx::load_le<double>(std::span<const std::byte>{one}, 0), 1.0);
   const auto minus = bytes_of<8>({0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0xC0});
   EXPECT_EQ(blfx::load_le<double>(std::span<const std::byte>{minus}, 0), -2.5);
+}
+
+// A signalling NaN's bits (0x7FF0000000000001) come back as found: a load
+// that returned the double by value would pass it through the x87 register
+// stack on 32-bit Windows, which sets the quiet bit (0x7FF8000000000001).
+TEST(Bytes, LoadDoubleKeepsSignallingNanBits) {
+  const auto snan = bytes_of<8>({0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF0, 0x7F});
+  const auto v = blfx::load_le<double>(std::span<const std::byte>{snan}, 0);
+  ASSERT_TRUE(v.has_value());
+  EXPECT_EQ(std::bit_cast<std::uint64_t>(*v), 0x7FF0000000000001u);
 }
 
 TEST(Bytes, StoreEachWidthLittleEndian) {

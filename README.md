@@ -14,9 +14,14 @@ proprietary `binlog.dll` / `libbinlog.so`:
   written against binlog can switch with minimal changes;
 - zlib-compressed containers, using a system/vcpkg zlib (1.2.12 or later)
   or a vendored fallback;
-- Windows and Linux (MSVC, GCC, Clang), little-endian hosts.
+- Windows and Linux (MSVC, GCC, Clang), little-endian hosts; 32-bit
+  Windows (MSVC, x86) as an experimental target.
 
-**Status:** in design. Nothing is usable yet.
+**Status:** in design. Nothing is usable yet. 32-bit Windows is
+experimental: it is built only when configured with
+`-DBLFX_EXPERIMENTAL_WIN32=ON` (presets `win-msvc-x86` and
+`win-msvc-x86-release`, from a 32-bit MSVC developer environment) and
+stays experimental until promoted (docs/format-notes.md §20).
 
 Licence: [Apache-2.0](LICENSE).
 

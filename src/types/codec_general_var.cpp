@@ -8,9 +8,9 @@
 #include <blfx/endian.hpp>
 #include <blfx/objects/general.hpp>
 
-#include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <optional>
 #include <span>
 #include <tuple>
@@ -147,7 +147,16 @@ std::optional<double> system_variable::double_element(std::uint64_t index) const
     return std::nullopt;
   }
   const auto bits = element_bits(*this, index, 8);
-  return bits ? std::optional<double>{std::bit_cast<double>(*bits)} : std::nullopt;
+  if (!bits) {
+    return std::nullopt;
+  }
+  // The bits are copied into the optional in place, never returned from a
+  // function as a double (std::bit_cast is one in a Debug build): on 32-bit
+  // Windows that passes through the x87 register stack and sets a signalling
+  // NaN's quiet bit (docs/format-notes.md section 20).
+  std::optional<double> v{std::in_place};
+  std::memcpy(&*v, &*bits, sizeof(double));
+  return v;
 }
 
 std::optional<std::int64_t> system_variable::signed_element(std::uint64_t index) const noexcept {

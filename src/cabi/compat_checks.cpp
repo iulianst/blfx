@@ -177,7 +177,8 @@ static_assert(std::uint64_t{BL_OBJ_TYPE_ETHERNET_PHY_STATE} == number(object_typ
 // The CAN and general object structures against the layout rows of their
 // codecs (src/types/layouts/can_general.inc): as many listed members as rows
 // (the field lists below; a member the lists leave out, such as one added in
-// tail padding, is caught by the layout tests' member counts), and each member, by its position, at the row's 64-bit offset with the row's
+// tail padding, is caught by the layout tests' member counts), and each member, by its position, at the row's offset for the target (its
+// 64-bit offset, or its 32-bit one on 32-bit Windows, docs/format-notes.md §20) with the row's
 // width (a pointer row is the 4-byte slot of the disk form; the member is a
 // pointer), and a pointer exactly where the row is a pointer row. The rows
 // name the members as the documents do; the header uses the interface's
@@ -196,13 +197,22 @@ struct field {
         std::is_pointer_v<decltype(std::declval<type&>().member)> \
   }
 
+// The rows' offsets for this target: the 64-bit structure's, or the 32-bit
+// one's on 32-bit Windows.
+constexpr bool pointers_64 = sizeof(void*) == 8;
+static_assert(pointers_64 || sizeof(void*) == 4);
+constexpr std::size_t target_offset(const member_row& r) { return pointers_64 ? r.mem64_offset : r.mem32_offset; }
+constexpr std::size_t target_pointer_offset(const variable_part_row& p) {
+  return pointers_64 ? p.pointer_mem64_offset : p.pointer_mem32_offset;
+}
+
 template <std::size_t N, std::size_t M>
 constexpr bool rows_match(const member_row (&rows)[N], const field (&fields)[M]) {
   if (N != M) {
     return false;
   }
   for (std::size_t i = 0; i < N; ++i) {
-    if (rows[i].mem64_offset != fields[i].offset) {
+    if (target_offset(rows[i]) != fields[i].offset) {
       return false;
     }
     const bool pointer_row = rows[i].kind == member_kind::pointer;
@@ -227,7 +237,7 @@ constexpr bool parts_match(const variable_part_row (&parts)[N], const std::size_
     return false;
   }
   for (std::size_t i = 0; i < N; ++i) {
-    if (parts[i].pointer_mem64_offset != pointers[i]) {
+    if (target_pointer_offset(parts[i]) != pointers[i]) {
       return false;
     }
   }

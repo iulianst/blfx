@@ -629,6 +629,17 @@ TEST(LinStatisticEvent, BusLoadDoubleAndGaps) {
   EXPECT_EQ(encode(s), want);
 }
 
+// Type 54: a bus load holding a signalling NaN's bits (0x7FF0000000000001)
+// decodes to those bits and encodes back unchanged.
+TEST(LinStatisticEvent, BusLoadSignallingNanBitsKept) {
+  auto bytes = case_image<statistic_event_case>();
+  put(bytes, 40, 0x7FF0000000000001u, 8);
+  const auto s = decode_ok<blfx::lin_statistic_event>(bytes);
+  ASSERT_TRUE(s.bus_load.has_value());
+  EXPECT_EQ(std::bit_cast<std::uint64_t>(*s.bus_load), 0x7FF0000000000001u);
+  EXPECT_EQ(encode(s), bytes);
+}
+
 // Type 43: non-zero bytes in the alignment gap 34..35 come back as zero.
 TEST(LinSpikeEvent, GapZeroed) {
   auto bytes = case_image<spike_event_case>();
