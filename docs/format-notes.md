@@ -1954,7 +1954,8 @@ used") has no typed struct in the C++ interface. It is read and written as
 an opaque object, its bytes as they are, and the inner pad of §7 follows it
 (osz mod 4 zero bytes), as for every padded type. Its measured structure
 (a 64-byte 32-bit structure with a 4-byte length at 56 and the data after
-it) is the C interface's concern (§17, §18).
+it) is the C interface's concern: its members by position are in §12.7,
+its size in §17, and its C declaration in blfx/binlog_compat.h.
 
 Established by: the C structures' sizes, member offsets and alignment were
 measured on Windows x64, Linux x86-64 and 32-bit Windows (identical member
@@ -2061,8 +2062,40 @@ Established by: the compiler measurement of §17 (sizeof, alignof and
 offsetof of the reference interface's structures on 64-bit Windows, Linux
 x86-64 and 32-bit Windows).
 
-The MOST packet type 32, the last type without a member table, is
-described here when its structure is declared.
+**Type 32, the MOST packet.** The MOST document names the structure
+(MOST §3.6) but gives it no member table, and says the structure should
+never be used. The reference library nevertheless handles type 32 as a
+variable-length object: its structure holds a length member and a pointer
+to that many data bytes, and the library writes and reads the data part
+like that of the other variable-length MOST objects (§12.5). blfx reads
+and writes the object as an opaque object, its bytes as they are; the C
+interface declares its structure, VBLMOSTPkt, with the member names of the
+identifier list and the offsets and widths of the compiler measurement
+(§17). By position, after the 32-byte version-1 header (it is the only
+variable-length MOST object with that header): a 2-byte value at 32
+(mChannel), single bytes at 34 (mDir) and 35 (mDummy1), 4-byte values at
+36 (mSourceAdr) and 40 (mDestAdr), single bytes at 44 (mArbitration), 45
+(mTimeRes) and 46 (mQuadsToFollow), a 2-byte value at 48 (mCRC), single
+bytes at 50 (mPriority), 51 (mTransferType) and 52 (mState), the 4-byte
+data length at 56 (mPktDataLength) and the data pointer at 64 (mPktData,
+an unsigned char*); 72 bytes with alignment 8 on 64-bit targets, 47,
+53..55 and 60..63 alignment gaps. On 32-bit Windows the pointer is 4 bytes
+at 60 and the structure 64 bytes, which is also the object's fixed part on
+disk (the 32-bit structure, its 4-byte pointer slot zero), the data
+following it directly. The member list is that of type 33 (§12.5), each
+member 8 bytes earlier, the header being 8 bytes shorter; the names are
+the only hint at what the other members hold, so blfx gives them no
+meaning beyond position and width.
+
+Established by: the compiler measurement of §17 (sizeof, alignof and
+offsetof of the reference interface's structure on 64-bit Windows, Linux
+x86-64 and 32-bit Windows), and one object written through the documented
+API with a distinct value in every member and 5 data bytes, the file
+inspected and read back: the library wrote exactly the number of bytes
+the 4-byte value at 56 gave after the 64-byte fixed part, every other
+member at its offset unchanged and the alignment gaps and pointer slot
+zero, and on read the pointer returned those bytes. The library pads type
+32 after objects of odd sizes (§7, §12.5).
 
 ## 13. CAN FD 64
 
@@ -2921,9 +2954,55 @@ mExactHeaderBaudrate, mBitOffsetInSixteenthBits,
 mDisturbanceLengthInSixteenthBits). Types 11 and 12 have the same layout
 but two structure types, each with its own tag.
 
+MOST structures (64-bit: offset/width; member types as above; every
+pointer is a uint8_t*). Types 22 to 25 and 32 start with the version-1
+header, the others with the version-2 header. The mDummy members are the
+members the document does not list (§12.5), named as the interface names
+them: they are real members, and several move documented members:
+
+| Structure (type, MOST §) | Size / alignment | Members |
+|---|---|---|
+| VBLMOSTSpy (22, §3.2) | 72 / 8 | mHeader 0/32, mChannel 32/2, mDir 34/1, mDummy1 35/1, mSourceAdr 36/4, mDestAdr 40/4, mMsg 44/17, mDummy2 61/1, mRTyp 62/2, mRTypAdr 64/1, mState 65/1, mDummy3 66/1, mAckNack 67/1, mCRC 68/4 |
+| VBLMOSTCtrl (23, §3.3) | 72 / 8 | as VBLMOSTSpy to mAckNack, the byte at 66 named mDummy3H; no mCRC |
+| VBLMOSTLightLock (24, §3.4) | 40 / 8 | mHeader 0/32, mChannel 32/2, mState 34/2 (short, signed) |
+| VBLMOSTStatistic (25, §3.5) | 48 / 8 | mHeader 0/32, mChannel 32/2, mPktCnt 34/2, mFrmCnt 36/4, mLightCnt 40/4, mBufferLevel 44/4 (the last three int, signed) |
+| VBLMOSTPkt (32, §3.6) | 72 / 8 | by position, §12.7 |
+| VBLMOSTPkt2 (33, §3.7) | 80 / 8 | mHeader 0/40, mChannel 40/2, mDir 42/1, mDummy1 43/1, mSourceAdr 44/4, mDestAdr 48/4, mArbitration 52/1, mTimeRes 53/1, mQuadsToFollow 54/1, mCRC 56/2, mPriority 58/1, mTransferType 59/1, mState 60/1, mPktDataLength 64/4, mPktData 72/8 |
+| VBLMOSTHWMode (34, §3.8) | 48 / 8 | mHeader 0/40, mChannel 40/2, mDummy1 42/2, mHWMode 44/2, mHWModeMask 46/2 |
+| VBLMOSTReg (35, §3.9) | 72 / 8 | mHeader 0/40, mChannel 40/2, mSubType 42/1, mDummy1 43/1, mHandle 44/4, mOffset 48/4, mChip 52/2, mRegDataLen 54/2, mRegData 56/16 |
+| VBLMOSTGenReg (36, §3.10) | 64 / 8 | mHeader 0/40, mChannel 40/2, mSubType 42/1, mDummy1 43/1, mHandle 44/4, mRegId 48/2, mDummy2 50/2, mDummy3 52/4, mRegValue 56/8 |
+| VBLMOSTNetState (37, §3.11) | 48 / 8 | mHeader 0/40, mChannel 40/2, mStateNew 42/2, mStateOld 44/2, mDummy1 46/2 |
+| VBLMOSTDataLost (38, §3.12) | 72 / 8 | mHeader 0/40, mChannel 40/2, mDummy1 42/2, mInfo 44/4, mLostMsgsCtrl 48/4, mLostMsgsAsync 52/4, mLastGoodTimeStampNS 56/8, mNextGoodTimeStampNS 64/8 |
+| VBLMOSTTrigger (39, §3.13) | 56 / 8 | mHeader 0/40, mChannel 40/2, mDummy1 42/2, mMode 44/2, mHW 46/2, mPreviousTriggerValue 48/4, mCurrentTriggerValue 52/4 |
+| VBLMOSTStatisticEx (67, §3.14) | 56 / 8 | mHeader 0/40, mChannel 40/2, mDummy1 42/2, mCodingErrors 44/4, mFrameCounter 48/4 |
+| VBLMOSTTxLight (68, §3.15) | 48 / 8 | mHeader 0/40, mChannel 40/2, mState 42/2 |
+| VBLMOSTAllocTab (69, §3.16) | 56 / 8 | mHeader 0/40, mChannel 40/2, mLength 42/2, mTableData 48/8 |
+| VBLMOSTStress (70, §3.17) | 48 / 8 | mHeader 0/40, mChannel 40/2, mState 42/2, mMode 44/2, mDummy1 46/2 |
+| VBLMOST150Message (76, §3.18) | 80 / 8 | mHeader 0/40, mChannel 40/2, mDir 42/1, mDummy1 43/1, mSourceAdr 44/4, mDestAdr 48/4, mTransferType 52/1, mState 53/1, mAckNack 54/1, mDummy2 55/1, mCRC 56/4, mPAck 60/1, mCAck 61/1, mPriority 62/1, mPIndex 63/1, mMsgLen 64/4, mMsg 72/8 |
+| VBLMOST150Pkt (77, §3.19) | 80 / 8 | as VBLMOST150Message, mPktDataLength 64/4 and mPktData 72/8 in place of mMsgLen and mMsg |
+| VBLMOSTEthernetPkt (78, §3.20) | 88 / 8 | mHeader 0/40, mChannel 40/2, mDir 42/1, mDummy1 43/1, mSourceMacAdr 48/8, mDestMacAdr 56/8, mTransferType 64/1, mState 65/1, mAckNack 66/1, mDummy2 67/1, mCRC 68/4, mPAck 72/1, mCAck 73/1, mDummy3 74/2, mPktDataLength 76/4, mPktData 80/8 |
+| VBLMOST150MessageFragment (79, §3.21) | 88 / 8 | mHeader 0/40, mChannel 40/2, mDummy1 42/1, mAckNack 43/1, mValidMask 44/4, mSourceAdr 48/4, mDestAdr 52/4, mPAck 56/1, mCAck 57/1, mPriority 58/1, mPIndex 59/1, mCRC 60/4, mDataLen 64/4, mDataLenAnnounced 68/4, mFirstDataLen 72/4, mFirstData 80/8 |
+| VBLMOST150PktFragment (80, §3.22) | 88 / 8 | as VBLMOST150MessageFragment (a structure type of its own) |
+| VBLMOSTEthernetPktFragment (81, §3.23) | 96 / 8 | mHeader 0/40, mChannel 40/2, mDummy1 42/1, mAckNack 43/1, mValidMask 44/4, mSourceMacAdr 48/8, mDestMacAdr 56/8, mPAck 64/1, mCAck 65/1, mDummy2 66/2, mCRC 68/4, mDataLen 72/4, mDataLenAnnounced 76/4, mFirstDataLen 80/4, mFirstData 88/8 |
+| VBLMOSTSystemEvent (82, §3.24) | 56 / 8 | mHeader 0/40, mChannel 40/2, mId 42/2, mValue 44/4, mValueOld 48/4 |
+| VBLMOST150AllocTab (83, §3.25) | 56 / 8 | mHeader 0/40, mChannel 40/2, mEventModeFlags 42/2, mFreeBytes 44/2, mLength 46/2, mTableData 48/8 |
+| VBLMOST50Message (84, §3.26) | 80 / 8 | mHeader 0/40, mChannel 40/2, mDir 42/1, mDummy1 43/1, mSourceAdr 44/4, mDestAdr 48/4, mTransferType 52/1, mState 53/1, mAckNack 54/1, mDummy2 55/1, mCRC 56/4, mDummy3 60/1, mDummy4 61/1, mPriority 62/1, mDummy5 63/1, mMsgLen 64/4, mMsg 72/8 |
+| VBLMOST50Pkt (85, §3.27) | 80 / 8 | as VBLMOST50Message, mPktDataLength 64/4 and mPktData 72/8 in place of mMsgLen and mMsg |
+| VBLMOSTEcl (95, §3.28) | 48 / 8 | mHeader 0/40, mChannel 40/2, mMode 42/2, mEclState 44/2, mDummy2 46/2 |
+
+The filler names follow the interface, irregular as they are: type 23's
+third filler is mDummy3H, and type 95's only filler is mDummy2. The
+document's own spellings agree with the interface for every listed MOST
+member.
+
+TPDiag structure (64-bit: offset/width; member types as above):
+
+| Structure (type, TPDiag §) | Size / alignment | Members |
+|---|---|---|
+| VBLDiagRequestInterpretation (119, §3.1) | 80 / 8 | mHeader 0/32, mDiagDescriptionHandle 32/4, mDiagVariantHandle 36/4, mDiagServiceHandle 40/4, mEcuQualifierLength 44/4, mVariantQualifierLength 48/4, mServiceQualifierLength 52/4, mEcuQualifier 56/8, mVariantQualifier 64/8, mServiceQualifier 72/8 (char* each) |
+
 The 32-bit Windows structures differ only where a structure holds
-pointers (§11); the header does not declare them yet. The MOST and
-TPDiag structures follow in this section when they are declared.
+pointers (§11); the header does not declare them yet.
 
 ## 18. C interface: pointer members, reads, freeing and statistics
 

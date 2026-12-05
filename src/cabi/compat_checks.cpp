@@ -2,10 +2,10 @@
 // tables (internal): the object type constants against blfx::object_type,
 // the object header structures against the header sizes the object stream
 // frames with and the codecs' header rows, and the system time structure
-// against blfx::system_time, and the CAN and general, Ethernet, FlexRay and
-// LIN object structures against the layout rows of their codecs. The tests
-// check the header against hand-written values independently of these tables
-// (docs/format-notes.md §17).
+// against blfx::system_time, and the CAN and general, Ethernet, FlexRay, LIN,
+// MOST and TPDiag object structures against the layout rows of their codecs.
+// The tests check the header against hand-written values independently of
+// these tables (docs/format-notes.md §17).
 #include <blfx/binlog_compat.h>
 
 #include "../format/object_stream.hpp"
@@ -14,6 +14,7 @@
 #include "../types/layouts/flexray.inc"
 #include "../types/layouts/lin.inc"
 #include "../types/layouts/most.inc"
+#include "../types/layouts/tpdiag.inc"
 
 #include <blfx/object_type.hpp>
 #include <blfx/system_time.hpp>
@@ -1141,6 +1142,426 @@ constexpr field lin_short_or_slow_response2_fields[] = {
     BLFX_FIELD(VBLLINShortOrSlowResponse2, mEarlyStopbitOffset),
 };
 static_assert(rows_match(layouts::lin_short_or_slow_response2, lin_short_or_slow_response2_fields));
+
+// ---------------------------------------------------------------------------
+// The MOST object structures against src/types/layouts/most.inc, by position
+// as above: as many listed members as rows (a member the lists leave out is
+// caught by the layout tests' member counts), each at its row's 64-bit
+// offset and width, a pointer exactly where the row is a pointer row, and
+// each variable part's pointer. The rows name each member the document does
+// not list reserved_<offset>; the header names them mDummy1 and so on, as the
+// interface does. Type 32 has no rows (no member table, docs/format-notes.md
+// §12.7): only the tests check it.
+
+constexpr field most_spy_fields[] = {
+    BLFX_FIELD(VBLMOSTSpy, mHeader),
+    BLFX_FIELD(VBLMOSTSpy, mChannel),
+    BLFX_FIELD(VBLMOSTSpy, mDir),
+    BLFX_FIELD(VBLMOSTSpy, mDummy1),
+    BLFX_FIELD(VBLMOSTSpy, mSourceAdr),
+    BLFX_FIELD(VBLMOSTSpy, mDestAdr),
+    BLFX_FIELD(VBLMOSTSpy, mMsg),
+    BLFX_FIELD(VBLMOSTSpy, mDummy2),
+    BLFX_FIELD(VBLMOSTSpy, mRTyp),
+    BLFX_FIELD(VBLMOSTSpy, mRTypAdr),
+    BLFX_FIELD(VBLMOSTSpy, mState),
+    BLFX_FIELD(VBLMOSTSpy, mDummy3),
+    BLFX_FIELD(VBLMOSTSpy, mAckNack),
+    BLFX_FIELD(VBLMOSTSpy, mCRC),
+};
+static_assert(rows_match(layouts::most_spy, most_spy_fields));
+
+constexpr field most_ctrl_fields[] = {
+    BLFX_FIELD(VBLMOSTCtrl, mHeader),
+    BLFX_FIELD(VBLMOSTCtrl, mChannel),
+    BLFX_FIELD(VBLMOSTCtrl, mDir),
+    BLFX_FIELD(VBLMOSTCtrl, mDummy1),
+    BLFX_FIELD(VBLMOSTCtrl, mSourceAdr),
+    BLFX_FIELD(VBLMOSTCtrl, mDestAdr),
+    BLFX_FIELD(VBLMOSTCtrl, mMsg),
+    BLFX_FIELD(VBLMOSTCtrl, mDummy2),
+    BLFX_FIELD(VBLMOSTCtrl, mRTyp),
+    BLFX_FIELD(VBLMOSTCtrl, mRTypAdr),
+    BLFX_FIELD(VBLMOSTCtrl, mState),
+    BLFX_FIELD(VBLMOSTCtrl, mDummy3H),
+    BLFX_FIELD(VBLMOSTCtrl, mAckNack),
+};
+static_assert(rows_match(layouts::most_ctrl, most_ctrl_fields));
+
+constexpr field most_light_lock_fields[] = {
+    BLFX_FIELD(VBLMOSTLightLock, mHeader),
+    BLFX_FIELD(VBLMOSTLightLock, mChannel),
+    BLFX_FIELD(VBLMOSTLightLock, mState),
+};
+static_assert(rows_match(layouts::most_light_lock, most_light_lock_fields));
+
+constexpr field most_statistic_fields[] = {
+    BLFX_FIELD(VBLMOSTStatistic, mHeader),
+    BLFX_FIELD(VBLMOSTStatistic, mChannel),
+    BLFX_FIELD(VBLMOSTStatistic, mPktCnt),
+    BLFX_FIELD(VBLMOSTStatistic, mFrmCnt),
+    BLFX_FIELD(VBLMOSTStatistic, mLightCnt),
+    BLFX_FIELD(VBLMOSTStatistic, mBufferLevel),
+};
+static_assert(rows_match(layouts::most_statistic, most_statistic_fields));
+
+constexpr field most_hw_mode_fields[] = {
+    BLFX_FIELD(VBLMOSTHWMode, mHeader),
+    BLFX_FIELD(VBLMOSTHWMode, mChannel),
+    BLFX_FIELD(VBLMOSTHWMode, mDummy1),
+    BLFX_FIELD(VBLMOSTHWMode, mHWMode),
+    BLFX_FIELD(VBLMOSTHWMode, mHWModeMask),
+};
+static_assert(rows_match(layouts::most_hw_mode, most_hw_mode_fields));
+
+constexpr field most_reg_fields[] = {
+    BLFX_FIELD(VBLMOSTReg, mHeader),
+    BLFX_FIELD(VBLMOSTReg, mChannel),
+    BLFX_FIELD(VBLMOSTReg, mSubType),
+    BLFX_FIELD(VBLMOSTReg, mDummy1),
+    BLFX_FIELD(VBLMOSTReg, mHandle),
+    BLFX_FIELD(VBLMOSTReg, mOffset),
+    BLFX_FIELD(VBLMOSTReg, mChip),
+    BLFX_FIELD(VBLMOSTReg, mRegDataLen),
+    BLFX_FIELD(VBLMOSTReg, mRegData),
+};
+static_assert(rows_match(layouts::most_reg, most_reg_fields));
+
+constexpr field most_gen_reg_fields[] = {
+    BLFX_FIELD(VBLMOSTGenReg, mHeader),
+    BLFX_FIELD(VBLMOSTGenReg, mChannel),
+    BLFX_FIELD(VBLMOSTGenReg, mSubType),
+    BLFX_FIELD(VBLMOSTGenReg, mDummy1),
+    BLFX_FIELD(VBLMOSTGenReg, mHandle),
+    BLFX_FIELD(VBLMOSTGenReg, mRegId),
+    BLFX_FIELD(VBLMOSTGenReg, mDummy2),
+    BLFX_FIELD(VBLMOSTGenReg, mDummy3),
+    BLFX_FIELD(VBLMOSTGenReg, mRegValue),
+};
+static_assert(rows_match(layouts::most_gen_reg, most_gen_reg_fields));
+
+constexpr field most_net_state_fields[] = {
+    BLFX_FIELD(VBLMOSTNetState, mHeader),
+    BLFX_FIELD(VBLMOSTNetState, mChannel),
+    BLFX_FIELD(VBLMOSTNetState, mStateNew),
+    BLFX_FIELD(VBLMOSTNetState, mStateOld),
+    BLFX_FIELD(VBLMOSTNetState, mDummy1),
+};
+static_assert(rows_match(layouts::most_net_state, most_net_state_fields));
+
+constexpr field most_data_lost_fields[] = {
+    BLFX_FIELD(VBLMOSTDataLost, mHeader),
+    BLFX_FIELD(VBLMOSTDataLost, mChannel),
+    BLFX_FIELD(VBLMOSTDataLost, mDummy1),
+    BLFX_FIELD(VBLMOSTDataLost, mInfo),
+    BLFX_FIELD(VBLMOSTDataLost, mLostMsgsCtrl),
+    BLFX_FIELD(VBLMOSTDataLost, mLostMsgsAsync),
+    BLFX_FIELD(VBLMOSTDataLost, mLastGoodTimeStampNS),
+    BLFX_FIELD(VBLMOSTDataLost, mNextGoodTimeStampNS),
+};
+static_assert(rows_match(layouts::most_data_lost, most_data_lost_fields));
+
+constexpr field most_trigger_fields[] = {
+    BLFX_FIELD(VBLMOSTTrigger, mHeader),
+    BLFX_FIELD(VBLMOSTTrigger, mChannel),
+    BLFX_FIELD(VBLMOSTTrigger, mDummy1),
+    BLFX_FIELD(VBLMOSTTrigger, mMode),
+    BLFX_FIELD(VBLMOSTTrigger, mHW),
+    BLFX_FIELD(VBLMOSTTrigger, mPreviousTriggerValue),
+    BLFX_FIELD(VBLMOSTTrigger, mCurrentTriggerValue),
+};
+static_assert(rows_match(layouts::most_trigger, most_trigger_fields));
+
+constexpr field most_statistic_ex_fields[] = {
+    BLFX_FIELD(VBLMOSTStatisticEx, mHeader),
+    BLFX_FIELD(VBLMOSTStatisticEx, mChannel),
+    BLFX_FIELD(VBLMOSTStatisticEx, mDummy1),
+    BLFX_FIELD(VBLMOSTStatisticEx, mCodingErrors),
+    BLFX_FIELD(VBLMOSTStatisticEx, mFrameCounter),
+};
+static_assert(rows_match(layouts::most_statistic_ex, most_statistic_ex_fields));
+
+constexpr field most_tx_light_fields[] = {
+    BLFX_FIELD(VBLMOSTTxLight, mHeader),
+    BLFX_FIELD(VBLMOSTTxLight, mChannel),
+    BLFX_FIELD(VBLMOSTTxLight, mState),
+};
+static_assert(rows_match(layouts::most_tx_light, most_tx_light_fields));
+
+constexpr field most_stress_fields[] = {
+    BLFX_FIELD(VBLMOSTStress, mHeader),
+    BLFX_FIELD(VBLMOSTStress, mChannel),
+    BLFX_FIELD(VBLMOSTStress, mState),
+    BLFX_FIELD(VBLMOSTStress, mMode),
+    BLFX_FIELD(VBLMOSTStress, mDummy1),
+};
+static_assert(rows_match(layouts::most_stress, most_stress_fields));
+
+constexpr field most_system_event_fields[] = {
+    BLFX_FIELD(VBLMOSTSystemEvent, mHeader),
+    BLFX_FIELD(VBLMOSTSystemEvent, mChannel),
+    BLFX_FIELD(VBLMOSTSystemEvent, mId),
+    BLFX_FIELD(VBLMOSTSystemEvent, mValue),
+    BLFX_FIELD(VBLMOSTSystemEvent, mValueOld),
+};
+static_assert(rows_match(layouts::most_system_event, most_system_event_fields));
+
+constexpr field most_ecl_fields[] = {
+    BLFX_FIELD(VBLMOSTEcl, mHeader),
+    BLFX_FIELD(VBLMOSTEcl, mChannel),
+    BLFX_FIELD(VBLMOSTEcl, mMode),
+    BLFX_FIELD(VBLMOSTEcl, mEclState),
+    BLFX_FIELD(VBLMOSTEcl, mDummy2),
+};
+static_assert(rows_match(layouts::most_ecl, most_ecl_fields));
+
+// The variable-length objects: also each part's pointer.
+
+constexpr field most_pkt2_fields[] = {
+    BLFX_FIELD(VBLMOSTPkt2, mHeader),
+    BLFX_FIELD(VBLMOSTPkt2, mChannel),
+    BLFX_FIELD(VBLMOSTPkt2, mDir),
+    BLFX_FIELD(VBLMOSTPkt2, mDummy1),
+    BLFX_FIELD(VBLMOSTPkt2, mSourceAdr),
+    BLFX_FIELD(VBLMOSTPkt2, mDestAdr),
+    BLFX_FIELD(VBLMOSTPkt2, mArbitration),
+    BLFX_FIELD(VBLMOSTPkt2, mTimeRes),
+    BLFX_FIELD(VBLMOSTPkt2, mQuadsToFollow),
+    BLFX_FIELD(VBLMOSTPkt2, mCRC),
+    BLFX_FIELD(VBLMOSTPkt2, mPriority),
+    BLFX_FIELD(VBLMOSTPkt2, mTransferType),
+    BLFX_FIELD(VBLMOSTPkt2, mState),
+    BLFX_FIELD(VBLMOSTPkt2, mPktDataLength),
+    BLFX_FIELD(VBLMOSTPkt2, mPktData),
+};
+static_assert(rows_match(layouts::most_pkt2, most_pkt2_fields));
+constexpr std::size_t most_pkt2_pointers[] = {offsetof(VBLMOSTPkt2, mPktData)};
+static_assert(parts_match(layouts::most_pkt2_parts, most_pkt2_pointers));
+
+constexpr field most_alloc_tab_fields[] = {
+    BLFX_FIELD(VBLMOSTAllocTab, mHeader),
+    BLFX_FIELD(VBLMOSTAllocTab, mChannel),
+    BLFX_FIELD(VBLMOSTAllocTab, mLength),
+    BLFX_FIELD(VBLMOSTAllocTab, mTableData),
+};
+static_assert(rows_match(layouts::most_alloc_tab, most_alloc_tab_fields));
+constexpr std::size_t most_alloc_tab_pointers[] = {offsetof(VBLMOSTAllocTab, mTableData)};
+static_assert(parts_match(layouts::most_alloc_tab_parts, most_alloc_tab_pointers));
+
+constexpr field most150_message_fields[] = {
+    BLFX_FIELD(VBLMOST150Message, mHeader),
+    BLFX_FIELD(VBLMOST150Message, mChannel),
+    BLFX_FIELD(VBLMOST150Message, mDir),
+    BLFX_FIELD(VBLMOST150Message, mDummy1),
+    BLFX_FIELD(VBLMOST150Message, mSourceAdr),
+    BLFX_FIELD(VBLMOST150Message, mDestAdr),
+    BLFX_FIELD(VBLMOST150Message, mTransferType),
+    BLFX_FIELD(VBLMOST150Message, mState),
+    BLFX_FIELD(VBLMOST150Message, mAckNack),
+    BLFX_FIELD(VBLMOST150Message, mDummy2),
+    BLFX_FIELD(VBLMOST150Message, mCRC),
+    BLFX_FIELD(VBLMOST150Message, mPAck),
+    BLFX_FIELD(VBLMOST150Message, mCAck),
+    BLFX_FIELD(VBLMOST150Message, mPriority),
+    BLFX_FIELD(VBLMOST150Message, mPIndex),
+    BLFX_FIELD(VBLMOST150Message, mMsgLen),
+    BLFX_FIELD(VBLMOST150Message, mMsg),
+};
+static_assert(rows_match(layouts::most150_message, most150_message_fields));
+constexpr std::size_t most150_message_pointers[] = {offsetof(VBLMOST150Message, mMsg)};
+static_assert(parts_match(layouts::most150_message_parts, most150_message_pointers));
+
+constexpr field most150_pkt_fields[] = {
+    BLFX_FIELD(VBLMOST150Pkt, mHeader),
+    BLFX_FIELD(VBLMOST150Pkt, mChannel),
+    BLFX_FIELD(VBLMOST150Pkt, mDir),
+    BLFX_FIELD(VBLMOST150Pkt, mDummy1),
+    BLFX_FIELD(VBLMOST150Pkt, mSourceAdr),
+    BLFX_FIELD(VBLMOST150Pkt, mDestAdr),
+    BLFX_FIELD(VBLMOST150Pkt, mTransferType),
+    BLFX_FIELD(VBLMOST150Pkt, mState),
+    BLFX_FIELD(VBLMOST150Pkt, mAckNack),
+    BLFX_FIELD(VBLMOST150Pkt, mDummy2),
+    BLFX_FIELD(VBLMOST150Pkt, mCRC),
+    BLFX_FIELD(VBLMOST150Pkt, mPAck),
+    BLFX_FIELD(VBLMOST150Pkt, mCAck),
+    BLFX_FIELD(VBLMOST150Pkt, mPriority),
+    BLFX_FIELD(VBLMOST150Pkt, mPIndex),
+    BLFX_FIELD(VBLMOST150Pkt, mPktDataLength),
+    BLFX_FIELD(VBLMOST150Pkt, mPktData),
+};
+static_assert(rows_match(layouts::most150_pkt, most150_pkt_fields));
+constexpr std::size_t most150_pkt_pointers[] = {offsetof(VBLMOST150Pkt, mPktData)};
+static_assert(parts_match(layouts::most150_pkt_parts, most150_pkt_pointers));
+
+constexpr field most_ethernet_pkt_fields[] = {
+    BLFX_FIELD(VBLMOSTEthernetPkt, mHeader),
+    BLFX_FIELD(VBLMOSTEthernetPkt, mChannel),
+    BLFX_FIELD(VBLMOSTEthernetPkt, mDir),
+    BLFX_FIELD(VBLMOSTEthernetPkt, mDummy1),
+    BLFX_FIELD(VBLMOSTEthernetPkt, mSourceMacAdr),
+    BLFX_FIELD(VBLMOSTEthernetPkt, mDestMacAdr),
+    BLFX_FIELD(VBLMOSTEthernetPkt, mTransferType),
+    BLFX_FIELD(VBLMOSTEthernetPkt, mState),
+    BLFX_FIELD(VBLMOSTEthernetPkt, mAckNack),
+    BLFX_FIELD(VBLMOSTEthernetPkt, mDummy2),
+    BLFX_FIELD(VBLMOSTEthernetPkt, mCRC),
+    BLFX_FIELD(VBLMOSTEthernetPkt, mPAck),
+    BLFX_FIELD(VBLMOSTEthernetPkt, mCAck),
+    BLFX_FIELD(VBLMOSTEthernetPkt, mDummy3),
+    BLFX_FIELD(VBLMOSTEthernetPkt, mPktDataLength),
+    BLFX_FIELD(VBLMOSTEthernetPkt, mPktData),
+};
+static_assert(rows_match(layouts::most_ethernet_pkt, most_ethernet_pkt_fields));
+constexpr std::size_t most_ethernet_pkt_pointers[] = {offsetof(VBLMOSTEthernetPkt, mPktData)};
+static_assert(parts_match(layouts::most_ethernet_pkt_parts, most_ethernet_pkt_pointers));
+
+constexpr field most150_message_fragment_fields[] = {
+    BLFX_FIELD(VBLMOST150MessageFragment, mHeader),
+    BLFX_FIELD(VBLMOST150MessageFragment, mChannel),
+    BLFX_FIELD(VBLMOST150MessageFragment, mDummy1),
+    BLFX_FIELD(VBLMOST150MessageFragment, mAckNack),
+    BLFX_FIELD(VBLMOST150MessageFragment, mValidMask),
+    BLFX_FIELD(VBLMOST150MessageFragment, mSourceAdr),
+    BLFX_FIELD(VBLMOST150MessageFragment, mDestAdr),
+    BLFX_FIELD(VBLMOST150MessageFragment, mPAck),
+    BLFX_FIELD(VBLMOST150MessageFragment, mCAck),
+    BLFX_FIELD(VBLMOST150MessageFragment, mPriority),
+    BLFX_FIELD(VBLMOST150MessageFragment, mPIndex),
+    BLFX_FIELD(VBLMOST150MessageFragment, mCRC),
+    BLFX_FIELD(VBLMOST150MessageFragment, mDataLen),
+    BLFX_FIELD(VBLMOST150MessageFragment, mDataLenAnnounced),
+    BLFX_FIELD(VBLMOST150MessageFragment, mFirstDataLen),
+    BLFX_FIELD(VBLMOST150MessageFragment, mFirstData),
+};
+static_assert(rows_match(layouts::most150_message_fragment, most150_message_fragment_fields));
+constexpr std::size_t most150_message_fragment_pointers[] = {offsetof(VBLMOST150MessageFragment, mFirstData)};
+static_assert(parts_match(layouts::most150_message_fragment_parts, most150_message_fragment_pointers));
+
+constexpr field most150_pkt_fragment_fields[] = {
+    BLFX_FIELD(VBLMOST150PktFragment, mHeader),
+    BLFX_FIELD(VBLMOST150PktFragment, mChannel),
+    BLFX_FIELD(VBLMOST150PktFragment, mDummy1),
+    BLFX_FIELD(VBLMOST150PktFragment, mAckNack),
+    BLFX_FIELD(VBLMOST150PktFragment, mValidMask),
+    BLFX_FIELD(VBLMOST150PktFragment, mSourceAdr),
+    BLFX_FIELD(VBLMOST150PktFragment, mDestAdr),
+    BLFX_FIELD(VBLMOST150PktFragment, mPAck),
+    BLFX_FIELD(VBLMOST150PktFragment, mCAck),
+    BLFX_FIELD(VBLMOST150PktFragment, mPriority),
+    BLFX_FIELD(VBLMOST150PktFragment, mPIndex),
+    BLFX_FIELD(VBLMOST150PktFragment, mCRC),
+    BLFX_FIELD(VBLMOST150PktFragment, mDataLen),
+    BLFX_FIELD(VBLMOST150PktFragment, mDataLenAnnounced),
+    BLFX_FIELD(VBLMOST150PktFragment, mFirstDataLen),
+    BLFX_FIELD(VBLMOST150PktFragment, mFirstData),
+};
+static_assert(rows_match(layouts::most150_pkt_fragment, most150_pkt_fragment_fields));
+constexpr std::size_t most150_pkt_fragment_pointers[] = {offsetof(VBLMOST150PktFragment, mFirstData)};
+static_assert(parts_match(layouts::most150_pkt_fragment_parts, most150_pkt_fragment_pointers));
+
+constexpr field most_ethernet_pkt_fragment_fields[] = {
+    BLFX_FIELD(VBLMOSTEthernetPktFragment, mHeader),
+    BLFX_FIELD(VBLMOSTEthernetPktFragment, mChannel),
+    BLFX_FIELD(VBLMOSTEthernetPktFragment, mDummy1),
+    BLFX_FIELD(VBLMOSTEthernetPktFragment, mAckNack),
+    BLFX_FIELD(VBLMOSTEthernetPktFragment, mValidMask),
+    BLFX_FIELD(VBLMOSTEthernetPktFragment, mSourceMacAdr),
+    BLFX_FIELD(VBLMOSTEthernetPktFragment, mDestMacAdr),
+    BLFX_FIELD(VBLMOSTEthernetPktFragment, mPAck),
+    BLFX_FIELD(VBLMOSTEthernetPktFragment, mCAck),
+    BLFX_FIELD(VBLMOSTEthernetPktFragment, mDummy2),
+    BLFX_FIELD(VBLMOSTEthernetPktFragment, mCRC),
+    BLFX_FIELD(VBLMOSTEthernetPktFragment, mDataLen),
+    BLFX_FIELD(VBLMOSTEthernetPktFragment, mDataLenAnnounced),
+    BLFX_FIELD(VBLMOSTEthernetPktFragment, mFirstDataLen),
+    BLFX_FIELD(VBLMOSTEthernetPktFragment, mFirstData),
+};
+static_assert(rows_match(layouts::most_ethernet_pkt_fragment, most_ethernet_pkt_fragment_fields));
+constexpr std::size_t most_ethernet_pkt_fragment_pointers[] = {offsetof(VBLMOSTEthernetPktFragment, mFirstData)};
+static_assert(parts_match(layouts::most_ethernet_pkt_fragment_parts, most_ethernet_pkt_fragment_pointers));
+
+constexpr field most150_alloc_tab_fields[] = {
+    BLFX_FIELD(VBLMOST150AllocTab, mHeader),
+    BLFX_FIELD(VBLMOST150AllocTab, mChannel),
+    BLFX_FIELD(VBLMOST150AllocTab, mEventModeFlags),
+    BLFX_FIELD(VBLMOST150AllocTab, mFreeBytes),
+    BLFX_FIELD(VBLMOST150AllocTab, mLength),
+    BLFX_FIELD(VBLMOST150AllocTab, mTableData),
+};
+static_assert(rows_match(layouts::most150_alloc_tab, most150_alloc_tab_fields));
+constexpr std::size_t most150_alloc_tab_pointers[] = {offsetof(VBLMOST150AllocTab, mTableData)};
+static_assert(parts_match(layouts::most150_alloc_tab_parts, most150_alloc_tab_pointers));
+
+constexpr field most50_message_fields[] = {
+    BLFX_FIELD(VBLMOST50Message, mHeader),
+    BLFX_FIELD(VBLMOST50Message, mChannel),
+    BLFX_FIELD(VBLMOST50Message, mDir),
+    BLFX_FIELD(VBLMOST50Message, mDummy1),
+    BLFX_FIELD(VBLMOST50Message, mSourceAdr),
+    BLFX_FIELD(VBLMOST50Message, mDestAdr),
+    BLFX_FIELD(VBLMOST50Message, mTransferType),
+    BLFX_FIELD(VBLMOST50Message, mState),
+    BLFX_FIELD(VBLMOST50Message, mAckNack),
+    BLFX_FIELD(VBLMOST50Message, mDummy2),
+    BLFX_FIELD(VBLMOST50Message, mCRC),
+    BLFX_FIELD(VBLMOST50Message, mDummy3),
+    BLFX_FIELD(VBLMOST50Message, mDummy4),
+    BLFX_FIELD(VBLMOST50Message, mPriority),
+    BLFX_FIELD(VBLMOST50Message, mDummy5),
+    BLFX_FIELD(VBLMOST50Message, mMsgLen),
+    BLFX_FIELD(VBLMOST50Message, mMsg),
+};
+static_assert(rows_match(layouts::most50_message, most50_message_fields));
+constexpr std::size_t most50_message_pointers[] = {offsetof(VBLMOST50Message, mMsg)};
+static_assert(parts_match(layouts::most50_message_parts, most50_message_pointers));
+
+constexpr field most50_pkt_fields[] = {
+    BLFX_FIELD(VBLMOST50Pkt, mHeader),
+    BLFX_FIELD(VBLMOST50Pkt, mChannel),
+    BLFX_FIELD(VBLMOST50Pkt, mDir),
+    BLFX_FIELD(VBLMOST50Pkt, mDummy1),
+    BLFX_FIELD(VBLMOST50Pkt, mSourceAdr),
+    BLFX_FIELD(VBLMOST50Pkt, mDestAdr),
+    BLFX_FIELD(VBLMOST50Pkt, mTransferType),
+    BLFX_FIELD(VBLMOST50Pkt, mState),
+    BLFX_FIELD(VBLMOST50Pkt, mAckNack),
+    BLFX_FIELD(VBLMOST50Pkt, mDummy2),
+    BLFX_FIELD(VBLMOST50Pkt, mCRC),
+    BLFX_FIELD(VBLMOST50Pkt, mDummy3),
+    BLFX_FIELD(VBLMOST50Pkt, mDummy4),
+    BLFX_FIELD(VBLMOST50Pkt, mPriority),
+    BLFX_FIELD(VBLMOST50Pkt, mDummy5),
+    BLFX_FIELD(VBLMOST50Pkt, mPktDataLength),
+    BLFX_FIELD(VBLMOST50Pkt, mPktData),
+};
+static_assert(rows_match(layouts::most50_pkt, most50_pkt_fields));
+constexpr std::size_t most50_pkt_pointers[] = {offsetof(VBLMOST50Pkt, mPktData)};
+static_assert(parts_match(layouts::most50_pkt_parts, most50_pkt_pointers));
+
+// ---------------------------------------------------------------------------
+// The TPDiag object structure against src/types/layouts/tpdiag.inc, by
+// position as above (as many listed members as rows), and its three
+// qualifier pointers in the parts' order.
+
+constexpr field diag_request_interpretation_fields[] = {
+    BLFX_FIELD(VBLDiagRequestInterpretation, mHeader),
+    BLFX_FIELD(VBLDiagRequestInterpretation, mDiagDescriptionHandle),
+    BLFX_FIELD(VBLDiagRequestInterpretation, mDiagVariantHandle),
+    BLFX_FIELD(VBLDiagRequestInterpretation, mDiagServiceHandle),
+    BLFX_FIELD(VBLDiagRequestInterpretation, mEcuQualifierLength),
+    BLFX_FIELD(VBLDiagRequestInterpretation, mVariantQualifierLength),
+    BLFX_FIELD(VBLDiagRequestInterpretation, mServiceQualifierLength),
+    BLFX_FIELD(VBLDiagRequestInterpretation, mEcuQualifier),
+    BLFX_FIELD(VBLDiagRequestInterpretation, mVariantQualifier),
+    BLFX_FIELD(VBLDiagRequestInterpretation, mServiceQualifier),
+};
+static_assert(rows_match(layouts::diag_request_interpretation, diag_request_interpretation_fields));
+constexpr std::size_t diag_request_interpretation_pointers[] = {
+    offsetof(VBLDiagRequestInterpretation, mEcuQualifier),
+    offsetof(VBLDiagRequestInterpretation, mVariantQualifier),
+    offsetof(VBLDiagRequestInterpretation, mServiceQualifier)};
+static_assert(parts_match(layouts::diag_request_interpretation_parts, diag_request_interpretation_pointers));
 #undef BLFX_FIELD
 
 }  // namespace
