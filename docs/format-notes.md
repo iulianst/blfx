@@ -233,6 +233,25 @@ extremes (very large timestamps, starts outside the accepted range, invalid
 fields, which it normalises); its results fit a signed 64-bit nanosecond
 sum. blfx follows the Windows results.
 
+**Where the two libraries agree.** Reading the Linux results as that sum
+(the offset in nanoseconds: raw × 10000 modulo 2^64 under bit 0, else the
+raw value under bit 1, else 0, taken as signed and added to the start's
+nanoseconds since 1970-01-01, the sum truncated to milliseconds), they
+equal the Windows results whenever the start passes the start check and
+falls on a day after 1601-01-01 (the Linux library gave zeros for that day
+itself), the × 10000 product stays below 2^64, the offset itself is below
+2^63 (not negative when taken as signed), and the offset plus the start's
+nanoseconds since 1970 lies from 0 up to below 2^63, so that the result is
+on or after 1970-01-01 (earlier results came out with a negative
+millisecond field). So a raw value of 2^64 - 1 under bit 1, or a × 10000
+product just below 2^64 under bit 0, lies outside the range, though the
+signed sum would land just before the start. Outside that range some results still agree, by
+coincidence of the wrap; others do not (raw 10^17 in 10-µs units: zeros on
+Windows, a date in 2144 on Linux). The differential test compares 0x38
+with the Linux library only inside that range. A short last object (with
+zeros in the caller's memory past it) and the flag bits gave the same
+results on both.
+
 ## 4. Log containers
 
 After the file header, a BLF file is a sequence of log containers. The

@@ -1,0 +1,498 @@
+// The differential test's inputs (oracle_inputs.hpp). Every image is made
+// here by hand: the variable-length objects by the hand-written images of
+// expected_images.hpp, the fixed-size objects from the size blfx's typed
+// struct encodes to, filled with the hand assembler's pattern, and the
+// timestamp and seek files as the C interface's own tests build them.
+#include "oracle_inputs.hpp"
+
+#include "blf_builder.hpp"
+#include "expected_images.hpp"
+#include "seek_file.hpp"
+
+#include <blfx/options.hpp>
+#include <blfx/visit.hpp>
+
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace blfx::test::oracle {
+namespace {
+
+namespace img = blfx_expected_images;
+
+constexpr std::uint64_t ms = 1000000;
+constexpr std::uint64_t max64 = std::numeric_limits<std::uint64_t>::max();
+// 2^64 / 10000 + 1: its x 10000 product passes 2^64 (format-notes §16).
+constexpr std::uint64_t overflow_raw = 1844674407370956;
+
+// The types padded inside a container (format-notes §7).
+std::size_t pad_of(std::uint32_t type, std::size_t size) {
+  switch (type) {
+    case 6: case 7: case 8: case 9: case 32: case 33: case 65: case 69: case 71: case 72:
+    case 76: case 77: case 78: case 79: case 80: case 81: case 83: case 84: case 85:
+    case 90: case 92: case 93: case 96: case 97: case 102:
+      return size % 4;
+    default:
+      return 0;
+  }
+}
+
+std::uint32_t type_of(const std::vector<std::byte>& o) { return static_cast<std::uint32_t>(read_le(o, 12, 4)); }
+
+// The pointer members of a variable-length type's 64-bit structure, and the
+// structure's size (format-notes §11, §12, §17): {slot, length member,
+// length width, unit}. Written by hand from the measured layouts.
+struct pointer_layout {
+  std::size_t memory_size;
+  std::vector<pointer_slot> pointers;
+};
+
+pointer_layout layout_of(std::uint32_t type) {
+  const std::size_t w = sizeof(wchar_t);
+  switch (type) {
+    case 6: case 7: case 8: case 9: return {56, {{40, 32, 4, 1}, {48, 36, 4, 1}}};
+    case 32: return {72, {{64, 56, 4, 1}}};
+    case 33: return {80, {{72, 64, 4, 1}}};
+    case 65: return {56, {{48, 40, 4, 1}}};
+    case 69: return {56, {{48, 42, 2, 1}}};
+    case 71: return {64, {{56, 54, 2, 1}}};
+    case 72: return {72, {{56, 48, 4, 1}, {64, 52, 4, 1}}};
+    case 76: case 77: case 84: case 85: return {80, {{72, 64, 4, 1}}};
+    case 78: return {88, {{80, 76, 4, 1}}};
+    case 79: case 80: return {88, {{80, 72, 4, 1}}};
+    case 81: return {96, {{88, 80, 4, 1}}};
+    case 83: return {56, {{48, 46, 2, 1}}};
+    case 92: return {48, {{40, 36, 4, 1}}};
+    case 93: return {56, {{48, 42, 2, 1}}};
+    case 96: return {88, {{64, 48, 4, 1}, {72, 52, 4, 1}, {80, 56, 4, 1}}};
+    case 97: return {80, {{72, 64, 2, 1}}};
+    case 102: return {64, {{56, 44, 2, 1}}};
+    case 118: return {88, {{64, 48, 4, w}, {72, 52, 4, w}, {80, 56, 4, w}}};
+    case 119: return {80, {{56, 44, 4, 1}, {64, 48, 4, 1}, {72, 52, 4, 1}}};
+    case 120: case 121: case 122: case 123: return {72, {{64, 54, 2, 1}}};
+    case 128: return {64, {{48, 36, 4, 1}, {56, 40, 4, 1}}};
+    default: return {0, {}};
+  }
+}
+
+bool has_pointers(std::uint32_t type) { return !layout_of(type).pointers.empty(); }
+
+// A variable-length object: its image, pad, structure size and pointers.
+object_entry variable(std::string name, std::vector<std::byte> bytes) {
+  const std::uint32_t type = type_of(bytes);
+  pointer_layout l = layout_of(type);
+  if (l.pointers.empty()) {
+    throw std::logic_error("oracle_inputs: no pointer layout for type " + std::to_string(type));
+  }
+  object_entry e;
+  e.name = std::move(name);
+  e.pad = pad_of(type, bytes.size());
+  e.memory_size = l.memory_size;
+  e.pointers = std::move(l.pointers);
+  e.bytes = std::move(bytes);
+  return e;
+}
+
+// An object read as it is stored: a fixed-size or CAN FD 64 object, whose
+// structure is `memory_size` bytes.
+object_entry stored(std::string name, std::vector<std::byte> bytes, std::size_t memory_size) {
+  object_entry e;
+  e.name = std::move(name);
+  e.pad = pad_of(type_of(bytes), bytes.size());
+  e.memory_size = memory_size;
+  e.bytes = std::move(bytes);
+  return e;
+}
+
+// A 56-byte CAN message (type 86) at `ns` nanoseconds, flags 2, CAN id `id`.
+object_entry can_at(std::string name, std::uint64_t ns, std::uint32_t id, std::uint32_t seed) {
+  auto o = timed_object(2, ns, seed, 56);
+  put_field(o, 36, id, 4);
+  return stored(std::move(name), std::move(o), 56);
+}
+
+// A fixed-size typed struct T: the size its default value encodes to, the
+// header of that encoding (signature, header size and version, size, type),
+// flags 2, a timestamp of 2 ms, every byte after the header the
+// assembler's pattern.
+template <class T>
+void add_fixed(std::vector<object_entry>& out) {
+  const auto number = static_cast<std::uint32_t>(T::type);
+  if (has_pointers(number) || number == 101 || number == 104) {
+    return;  // made by hand below
+  }
+  const blfx::encode_options options;
+  const T value{};
+  auto size = value.encoded_size(options);
+  if (!size) {
+    throw std::logic_error("oracle_inputs: no encoded size for type " + std::to_string(number));
+  }
+  std::vector<std::byte> o(static_cast<std::size_t>(size.value()));
+  if (!value.encode_to(o, options)) {
+    throw std::logic_error("oracle_inputs: cannot encode type " + std::to_string(number));
+  }
+  const auto header_size = static_cast<std::size_t>(read_le(o, 4, 2));
+  const auto filler = pattern(o.size(), number);
+  for (std::size_t i = header_size; i < o.size(); ++i) {
+    o[i] = filler[i];
+  }
+  if (o.size() >= 32) {
+    put_field(o, 16, 2, 4);
+    put_field(o, 24, 2 * ms, 8);
+  }
+  out.push_back(stored("type_" + std::to_string(number), std::move(o), static_cast<std::size_t>(size.value())));
+}
+
+template <class... Ts>
+void add_fixed_types(std::vector<object_entry>& out, blfx::detail::type_list<Ts...>) {
+  (add_fixed<Ts>(out), ...);
+}
+
+// A CAN FD 64 object (format-notes §13) with 8 data bytes and an
+// extension block: the full form (the whole structure, the block at its
+// place) or the compact form (the block right after the data).
+object_entry canfd64(std::uint32_t type, bool full) {
+  const std::size_t fixed = type == 101 ? 72 : 76;
+  const std::size_t structure = type == 101 ? 144 : 152;
+  const std::size_t block = full ? fixed + 64 : fixed + 8;
+  const std::size_t size = full ? structure : fixed + 16;
+  object_options oo;
+  oo.flags = 2;
+  oo.timestamp = 2 * ms;
+  auto o = make_object(type, static_cast<std::uint32_t>(size), 7, oo);
+  put_field(o, 33, 8, 1);  // DLC
+  put_field(o, 34, 8, 1);  // valid data bytes
+  put_field(o, type == 101 ? 67 : 42, block, 1);  // extension data offset
+  if (full) {
+    for (std::size_t i = fixed + 8; i < block; ++i) {
+      o[i] = std::byte{0};  // the unused data bytes
+    }
+    if (type == 104) {
+      o[148] = o[149] = o[150] = o[151] = std::byte{0};  // tail padding
+    }
+  }
+  return stored(std::string(full ? "full_" : "compact_") + std::to_string(type), std::move(o), structure);
+}
+
+// The type-118 image at 2-byte units, its texts widened to `width`-byte
+// units (format-notes §14): the size and the lengths (in units) follow.
+std::vector<std::byte> test_structure_at(int width) {
+  const auto two = img::test_structure_bytes();
+  if (width == 2) {
+    return two;
+  }
+  std::vector<std::byte> o(two.begin(), two.begin() + 60);
+  for (std::size_t at = 60; at + 1 < two.size(); at += 2) {
+    o.push_back(two[at]);
+    o.push_back(two[at + 1]);
+    o.push_back(std::byte{0});
+    o.push_back(std::byte{0});
+  }
+  put_field(o, 8, o.size(), 4);
+  return o;
+}
+
+std::vector<object_entry> every_type_objects() {
+  std::vector<object_entry> v;
+  add_fixed_types(v, blfx::detail::typed_structs{});
+  for (const std::uint32_t n : {6u, 7u, 8u, 9u}) {
+    v.push_back(variable("type_" + std::to_string(n), img::environment_variable_bytes(n)));
+  }
+  v.push_back(variable("type_65", img::app_text_bytes()));
+  v.push_back(variable("type_72", img::system_variable_bytes()));
+  v.push_back(variable("type_92", img::event_comment_bytes()));
+  v.push_back(variable("type_93", img::wlan_frame_bytes()));
+  v.push_back(variable("type_96", img::global_marker_bytes()));
+  v.push_back(variable("type_97", img::afdx_frame_bytes()));
+  v.push_back(variable("type_128", img::trigger_condition_bytes()));
+  v.push_back(variable("type_71", img::ethernet_frame_bytes()));
+  v.push_back(variable("type_102", img::ethernet_rx_error_bytes()));
+  for (const std::uint32_t n : {120u, 121u, 122u, 123u}) {
+    v.push_back(variable("type_" + std::to_string(n), img::frame_ex_bytes(n)));
+  }
+  v.push_back(variable("type_32", img::most_pkt_bytes()));
+  v.push_back(variable("type_33", img::most_pkt2_bytes()));
+  v.push_back(variable("type_69", img::most_alloc_tab_bytes()));
+  v.push_back(variable("type_76", img::most150_message_bytes()));
+  v.push_back(variable("type_77", img::most150_pkt_bytes()));
+  v.push_back(variable("type_78", img::most_ethernet_pkt_bytes()));
+  v.push_back(variable("type_79", img::most150_message_fragment_bytes()));
+  v.push_back(variable("type_80", img::most150_pkt_fragment_bytes()));
+  v.push_back(variable("type_81", img::most_ethernet_pkt_fragment_bytes()));
+  v.push_back(variable("type_83", img::most150_alloc_tab_bytes()));
+  v.push_back(variable("type_84", img::most50_message_bytes()));
+  v.push_back(variable("type_85", img::most50_pkt_bytes()));
+  v.push_back(variable("type_119", img::diag_request_interpretation_bytes()));
+  for (const std::uint32_t n : {101u, 104u}) {
+    v.push_back(canfd64(n, true));
+    v.push_back(canfd64(n, false));
+  }
+  return v;
+}
+
+// [1 ms][case object][3 ms]; the case object's id is 0x222 where it has one.
+file_entry timestamp_case(std::string name, std::uint32_t flags, std::uint64_t raw, std::uint16_t version = 1,
+                          std::uint32_t size = 56) {
+  auto o = timed_object(flags, raw, 2, size);
+  if (size >= 40) {
+    put_field(o, 36, 0x222, 4);
+  }
+  put_field(o, 6, version, 2);
+  file_entry f;
+  f.name = "timestamp_" + name;
+  f.kind = file_kind::timestamp_case;
+  f.objects.push_back(can_at("a", 1 * ms, 0x111, 1));
+  f.objects.push_back(stored(std::move(name), std::move(o), 56));
+  f.objects.push_back(can_at("s", 3 * ms, 0x333, 3));
+  f.case_index = 1;
+  return f;
+}
+
+file_entry wrapping(std::string name, std::vector<object_entry> objects) {
+  file_entry f;
+  f.name = "wrapping_" + std::move(name);
+  f.kind = file_kind::wrapping_seek;
+  f.objects = std::move(objects);
+  return f;
+}
+
+object_entry timed(std::string name, std::uint32_t flags, std::uint64_t raw, std::uint32_t seed) {
+  return stored(std::move(name), timed_object(flags, raw, seed), 56);
+}
+
+}  // namespace
+
+std::vector<file_entry> oracle_files() {
+  std::vector<file_entry> files;
+
+  file_entry all;
+  all.name = "every_type";
+  all.kind = file_kind::every_type;
+  all.objects = every_type_objects();
+  files.push_back(std::move(all));
+
+  for (const int width : {2, 4}) {
+    file_entry f;
+    f.name = "wide_text_" + std::to_string(width);
+    f.kind = file_kind::wide_text;
+    f.wide_width = width;
+    f.objects.push_back(can_at("a", 1 * ms, 0x111, 1));
+    f.objects.push_back(variable("test_structure", test_structure_at(width)));
+    f.objects.push_back(can_at("s", 3 * ms, 0x333, 3));
+    files.push_back(std::move(f));
+  }
+
+  constexpr std::uint64_t raw = 2 * ms;
+  for (const std::uint32_t flags : {2u, 1u, 3u, 0xFFFFFFFFu, 0u, 4u, 0x80000002u}) {
+    files.push_back(timestamp_case("flags_" + std::to_string(flags), flags, raw));
+  }
+  for (const std::uint16_t version : {std::uint16_t{0}, std::uint16_t{4}, std::uint16_t{0xFFFF}}) {
+    files.push_back(timestamp_case("version_" + std::to_string(version), 2, raw, version));
+  }
+  files.push_back(timestamp_case("short_16", 2, raw, 1, 16));
+  files.push_back(timestamp_case("short_24", 2, raw, 1, 24));
+  files.push_back(timestamp_case("overflow", 1, overflow_raw));
+
+  const auto ov = [] { return timed("ov", 1, overflow_raw, 20); };
+  files.push_back(wrapping("a", {timed("a", 2, 1 * ms, 21), ov(), timed("c", 2, 5 * ms, 22)}));
+  files.push_back(wrapping("b", {ov(), timed("a", 2, 1 * ms, 23), timed("b", 2, 2 * ms, 24)}));
+  files.push_back(wrapping("c", {timed("first", 2, 1 * ms, 26), timed("x", 1, 1844674407370955, 25),
+                                 timed("last", 2, 5 * ms, 27)}));
+  files.push_back(wrapping("d", {timed("first", 2, 1 * ms, 28), timed("y", 1, max64, 29),
+                                 timed("last", 2, 5 * ms, 30)}));
+  files.push_back(wrapping("e", {timed("first", 2, 1 * ms, 31), timed("z", 2, max64, 32),
+                                 timed("last", 2, 5 * ms, 33)}));
+
+  file_entry series;
+  series.name = "series";
+  series.kind = file_kind::seek_series;
+  for (std::uint32_t i = 0; i < 20000; ++i) {
+    series.objects.push_back(can_at("series_" + std::to_string(i), (std::uint64_t{i} + 1) * ms, i, i % 64 + 1));
+  }
+  files.push_back(std::move(series));
+  return files;
+}
+
+std::vector<object_entry> written_objects(const std::vector<file_entry>& files) {
+  const auto named = [&files](const std::string& name) -> const file_entry& {
+    for (const auto& f : files) {
+      if (f.name == name) {
+        return f;
+      }
+    }
+    throw std::logic_error("oracle_inputs: no input file " + name);
+  };
+  std::vector<object_entry> v = named("every_type").objects;
+  for (const auto& o : named("wide_text_" + std::to_string(sizeof(wchar_t))).objects) {
+    v.push_back(o);
+  }
+  return v;
+}
+
+std::vector<std::uint64_t> seek_targets(const file_entry& file) {
+  if (file.kind == file_kind::timestamp_case) {
+    return {0, 1500000, 2 * ms, 2500000, 3 * ms, 19000 * ms, 21000 * ms};
+  }
+  if (file.kind == file_kind::seek_series) {
+    return {0, 15000 * ms, 99000 * ms};
+  }
+  if (file.kind != file_kind::wrapping_seek) {
+    return {};
+  }
+  if (file.name == "wrapping_a") {
+    return {0, 8383, 8384, 8385, 1 * ms, 1 * ms + 1, 2 * ms, 5 * ms, 6 * ms, max64 - 1, max64};
+  }
+  if (file.name == "wrapping_b") {
+    return {0, 5000, 8384, 8385, 10000, 1 * ms, 1500000, 2 * ms, 2 * ms + 1, max64};
+  }
+  if (file.name == "wrapping_c") {
+    return {2 * ms, 6 * ms, 18446744073709550000u, 18446744073709550001u, max64};
+  }
+  if (file.name == "wrapping_d") {
+    return {0, 1 * ms, 2 * ms, 6 * ms, 18446744073709541615u, 18446744073709541616u, max64};
+  }
+  return {2 * ms, 6 * ms, max64 - 1, max64};
+}
+
+std::vector<header_time_case> header_time_cases() {
+  constexpr start_time s2021{2021, 3, 2, 9, 13, 14, 15, 678};
+  constexpr std::uint64_t day = 86400000 * ms;
+  std::vector<header_time_case> v;
+  const auto add = [&v](std::string name, start_time start, std::uint32_t flags, std::uint64_t raw, bool on_linux) {
+    header_time_case c;
+    c.name = std::move(name);
+    c.start = start;
+    c.flags = flags;
+    c.raw = raw;
+    c.compare_linux = on_linux;
+    v.push_back(c);
+  };
+  // Huge and overflowing timestamps after a 2021 start (format-notes §3):
+  // compared with the Linux library only where the offset is below 2^63 and
+  // its sum stays below 2^63 ns after 1970 without a x 10000 overflow.
+  add("ten_us_100", s2021, 1, 100, true);
+  add("ns_one_hour", s2021, 2, 3600000 * ms, true);
+  add("ten_us_no_overflow_edge", s2021, 1, 1844674407370955, false);
+  add("ten_us_overflow", s2021, 1, overflow_raw, false);
+  add("ten_us_overflow_plus_1s", s2021, 1, overflow_raw + 100000, false);
+  add("ten_us_overflow_plus_1h", s2021, 1, overflow_raw + 360000000, false);
+  add("ten_us_9e14", s2021, 1, 900000000000000, false);
+  add("ten_us_1e15", s2021, 1, 1000000000000000, false);
+  add("ten_us_2_63", s2021, 1, std::uint64_t{1} << 63, false);
+  add("ten_us_max", s2021, 1, max64, false);
+  add("ten_us_wrap_edge", s2021, 1, 184467440737095516, false);
+  add("ten_us_wrap_edge_plus_1", s2021, 1, 184467440737095517, false);
+  add("ten_us_wrap_edge_plus_1h", s2021, 1, 184467440737095517 + 360000000, false);
+  add("ns_max", s2021, 2, max64, false);
+  add("ns_max_less_1ms", s2021, 2, max64 - 1000000 + 1, false);
+  add("ns_max_less_1_5ms", s2021, 2, max64 - 1500000 + 1, false);
+  add("ns_max_less_1h", s2021, 2, max64 - 3600000 * ms + 1, false);
+  add("ns_max_less_1d", s2021, 2, max64 - day + 1, false);
+  add("ns_max_less_25d", s2021, 2, max64 - 25 * day + 1, false);
+  add("ns_max_less_365d", s2021, 2, max64 - 365 * day + 1, false);
+  add("ns_max_less_36500d", s2021, 2, max64 - 36500 * day + 1, false);
+  add("ns_max_less_106751d", s2021, 2, max64 - 106751 * day + 1, false);
+  add("ns_2_63_less_1", s2021, 2, (std::uint64_t{1} << 63) - 1, false);
+  add("ns_2_63", s2021, 2, std::uint64_t{1} << 63, false);
+  add("ns_1e19", s2021, 2, 10000000000000000000u, false);
+  for (const std::uint64_t days : {24u, 25u, 50u, 365u, 49710u, 36500u, 73000u}) {
+    add("ns_" + std::to_string(days) + "d", s2021, 2, days * day, true);
+  }
+  add("ns_2147483647ms", s2021, 2, 2147483647 * ms, true);
+  add("ns_2147483648ms", s2021, 2, 2147483648 * ms, true);
+  add("ns_2147483647s", s2021, 2, 2147483647000000000, true);
+  add("ns_2147483648s", s2021, 2, 2147483648000000000, true);
+  add("ns_4294967295s", s2021, 2, 4294967295000000000, true);
+  add("ns_4294967296s", s2021, 2, 4294967296000000000, true);
+  add("ns_106751d", s2021, 2, 106751 * day, false);
+  add("ns_105850d", s2021, 2, 290 * 365 * day, false);
+  // The edges of the Windows file-time range and invalid starts (format-
+  // notes §3): compared with the Windows library only.
+  add("ten_us_1e17", s2021, 1, 100000000000000000, false);
+  add("ten_us_2_63_less_8_units", s2021, 1, 92233720368547758, false);
+  add("ten_us_9e16", s2021, 1, 90000000000000000, false);
+  add("ten_us_8e16", s2021, 1, 80000000000000000, false);
+  add("ten_us_8_7e16", s2021, 1, 87000000000000000, false);
+  add("start_1601_ten_us_max", {1601, 1, 1, 1, 0, 0, 0, 0}, 1, max64, false);
+  add("start_1601_ns_1_5ms", {1601, 1, 1, 1, 0, 0, 0, 0}, 2, 1500000, false);
+  add("start_1600_flags_0", {1600, 12, 0, 31, 23, 59, 59, 999}, 0, 0, false);
+  add("start_1500_flags_0", {1500, 6, 0, 15, 12, 0, 0, 0}, 0, 0, false);
+  add("start_1600_ns_1_5ms", {1600, 12, 0, 31, 23, 59, 59, 999}, 2, 1500000, false);
+  add("start_30828_ns_10ms", {30828, 9, 4, 14, 2, 48, 5, 477}, 2, 10000000, false);
+  add("start_30828_flags_0", {30828, 9, 4, 14, 2, 48, 5, 477}, 0, 0, false);
+  add("start_30828_ms_0_ns_0", {30828, 9, 4, 14, 2, 48, 5, 0}, 2, 0, false);
+  add("start_30828_dec_flags_0", {30828, 12, 0, 31, 0, 0, 0, 0}, 0, 0, false);
+  add("start_30827_flags_0", {30827, 12, 5, 31, 23, 59, 59, 999}, 0, 0, false);
+  add("start_30827_ns_1ms", {30827, 12, 5, 31, 23, 59, 59, 999}, 2, 1000000, false);
+  add("start_30827_ns_500ms", {30827, 12, 5, 31, 23, 59, 59, 0}, 2, 500000000, false);
+  add("start_month_13", {2021, 13, 2, 9, 13, 14, 15, 678}, 2, 1500000, false);
+  add("start_feb_30", {2021, 2, 2, 30, 13, 14, 15, 678}, 2, 1500000, false);
+  add("start_hour_24", {2021, 3, 2, 9, 24, 14, 15, 678}, 2, 1500000, false);
+  add("start_ms_1000", {2021, 3, 2, 9, 13, 14, 15, 1000}, 2, 1500000, false);
+  add("start_year_0", {0, 3, 2, 9, 13, 14, 15, 678}, 2, 1500000, false);
+  // Ordinary values: the day of week is recomputed, the flag bits select
+  // the unit, starts around 1970.
+  add("start_dow_7", {2021, 3, 7, 9, 13, 14, 15, 678}, 2, 1500000, true);
+  add("start_dow_5", {2021, 3, 5, 9, 13, 14, 15, 678}, 2, 1500000, true);
+  add("start_1970", {1970, 1, 4, 1, 0, 0, 0, 0}, 2, 1500000, true);
+  add("start_1969_to_1970", {1969, 12, 3, 31, 23, 59, 59, 999}, 2, 1 * ms, true);
+  for (const std::uint32_t flags : {0u, 4u, 0x80000000u, 1u, 3u, 0xFFFFFFFFu, 2u, 0x80000002u}) {
+    for (const std::uint64_t r : {std::uint64_t{1500000}, std::uint64_t{123456789}}) {
+      add("flags_" + std::to_string(flags) + "_raw_" + std::to_string(r), s2021, flags, r, true);
+    }
+  }
+  // Short last objects (nothing past them: the other library is given zeros
+  // there) and header versions the writer ignores.
+  for (const std::uint32_t size : {16u, 24u}) {
+    for (const std::uint32_t flags : {1u, 2u}) {
+      header_time_case c;
+      c.name = "short_" + std::to_string(size) + "_flags_" + std::to_string(flags);
+      c.start = s2021;
+      c.last_size = size;
+      c.flags = flags;
+      c.raw = 999999999;
+      c.compare_linux = true;
+      v.push_back(c);
+    }
+  }
+  for (const std::uint16_t version : {std::uint16_t{0}, std::uint16_t{4}, std::uint16_t{0xFFFF}}) {
+    for (const std::uint32_t size : {32u, 56u}) {
+      for (const std::uint32_t flags : {1u, 2u}) {
+        header_time_case c;
+        c.name = "version_" + std::to_string(version) + "_size_" + std::to_string(size) + "_flags_" +
+                 std::to_string(flags);
+        c.start = s2021;
+        c.last_size = size;
+        c.header_version = version;
+        c.flags = flags;
+        c.raw = 1500000;
+        c.compare_linux = true;
+        v.push_back(c);
+      }
+    }
+  }
+  // No object written: never compared (the other library's value is not
+  // determined by the file, format-notes §3); blfx's own value asserted.
+  {
+    header_time_case c;
+    c.name = "no_object";
+    c.start = {2021, 3, 5, 9, 13, 14, 15, 678};
+    c.has_object = false;
+    c.compare_windows = false;
+    c.blfx_expected = s2021;
+    v.push_back(c);
+    c.name = "no_object_month_13";
+    c.start = {2021, 13, 2, 9, 13, 14, 15, 678};
+    c.blfx_expected = start_time{};
+    v.push_back(c);
+  }
+  return v;
+}
+
+}  // namespace blfx::test::oracle

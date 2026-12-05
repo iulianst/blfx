@@ -33,6 +33,32 @@ option(BLFX_DEBUG_VIEWS "Check object views for use after invalidation (ON by de
 # ---------------------------------------------------------------------------
 # Platform guards. They come before any find_package so that they fire first.
 # ---------------------------------------------------------------------------
+# The differential test loads a licensed library from a path given at run
+# time; it is local only, never part of CI, an install or a release. The
+# CI refusal comes first and keeps its wording: a CI check looks for it.
+if(BLFX_ORACLE_TESTS)
+  if(DEFINED ENV{CI} OR DEFINED ENV{GITHUB_ACTIONS})
+    message(FATAL_ERROR
+      "blfx: BLFX_ORACLE_TESTS=ON is refused in CI (CI or GITHUB_ACTIONS is set): the differential "
+      "test against a licensed library runs only locally.")
+  endif()
+  # It compares a library built without sanitizers, so it is built without
+  # them too; it links blfx statically, so that its own functions cannot be
+  # interposed by the library's; and it calls the C interface.
+  if(NOT "${BLFX_SANITIZE}" STREQUAL "")
+    message(FATAL_ERROR "blfx: the differential test needs a build without sanitizers "
+                        "(BLFX_SANITIZE is '${BLFX_SANITIZE}').")
+  endif()
+  if(BLFX_BUILD_SHARED)
+    message(FATAL_ERROR "blfx: the differential test needs a static blfx (BLFX_BUILD_SHARED=OFF).")
+  endif()
+  if(NOT BLFX_WITH_C_ABI)
+    message(FATAL_ERROR "blfx: the differential test needs the C interface (BLFX_WITH_C_ABI=ON).")
+  endif()
+  if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+    message(FATAL_ERROR "blfx: the differential test runs on 64-bit targets only.")
+  endif()
+endif()
 if(CMAKE_SIZEOF_VOID_P EQUAL 4 AND NOT (WIN32 AND BLFX_EXPERIMENTAL_WIN32))
   message(FATAL_ERROR
     "blfx: 32-bit builds are not supported. 32-bit Windows is an experimental target; "
@@ -267,4 +293,12 @@ if(BUILD_TESTING)
 endif()
 if(BLFX_BUILD_FUZZERS)
   add_subdirectory(tests/fuzz)
+endif()
+# The differential test against a licensed library (local only, refused in CI
+# above): never installed or exported, and built only on request.
+if(BLFX_ORACLE_TESTS)
+  if(NOT BUILD_TESTING)
+    message(FATAL_ERROR "blfx: the differential test needs BUILD_TESTING=ON.")
+  endif()
+  add_subdirectory(tests/oracle)
 endif()
