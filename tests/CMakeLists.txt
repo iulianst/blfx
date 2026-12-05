@@ -1,15 +1,21 @@
 find_package(GTest CONFIG REQUIRED)
 include(GoogleTest)
 
-# blfx_add_test_executable(<name> <sources...>): a GoogleTest executable with
-# the project's warnings and sanitizers, its tests discovered into CTest.
+# blfx_add_test_executable(<name> [TEST_PREFIX <prefix>] <sources...>): a
+# GoogleTest executable with the project's warnings and sanitizers, its tests
+# discovered into CTest (their names prefixed with <prefix> when given).
 function(blfx_add_test_executable name)
-  add_executable(${name} ${ARGN})
+  cmake_parse_arguments(PARSE_ARGV 1 arg "" "TEST_PREFIX" "")
+  add_executable(${name} ${arg_UNPARSED_ARGUMENTS})
   target_link_libraries(${name} PRIVATE blfx::blfx GTest::gtest GTest::gtest_main)
   blfx_set_warnings(${name})
   blfx_enable_sanitizers(${name})
   # A fresh executable's first start can be slow (on-access scanning).
-  gtest_discover_tests(${name} DISCOVERY_TIMEOUT 60)
+  if(arg_TEST_PREFIX)
+    gtest_discover_tests(${name} DISCOVERY_TIMEOUT 60 TEST_PREFIX "${arg_TEST_PREFIX}")
+  else()
+    gtest_discover_tests(${name} DISCOVERY_TIMEOUT 60)
+  endif()
 endfunction()
 
 # blfx_add_skipped_test(<name> <reason>): registers <name> as a test CTest
@@ -95,6 +101,13 @@ blfx_add_test_executable(blfx_hostile_tests hostile/io_hostile_test.cpp hostile/
   hostile/canfd64_hostile_test.cpp hostile/ethernet_hostile_test.cpp hostile/most_var_hostile_test.cpp
   hostile/tail_hostile_test.cpp hostile/seek_hostile_test.cpp)
 target_link_libraries(blfx_hostile_tests PRIVATE blfx_test_support)
+if(BLFX_WITH_C_ABI)
+  target_sources(blfx_hostile_tests PRIVATE hostile/cabi_read_hostile_test.cpp)
+  if(WIN32)
+    set_source_files_properties(hostile/cabi_read_hostile_test.cpp PROPERTIES
+      COMPILE_DEFINITIONS "NOMINMAX;WIN32_LEAN_AND_MEAN")
+  endif()
+endif()
 if(NOT BLFX_BUILD_SHARED)
   target_sources(blfx_hostile_tests PRIVATE hostile/file_header_hostile_test.cpp
     hostile/container_hostile_test.cpp hostile/object_hostile_test.cpp
@@ -108,14 +121,17 @@ target_link_libraries(blfx_roundtrip_tests PRIVATE blfx_test_support)
 
 # The binlog-compatible C interface: its header's constants, macros and
 # header layouts against hand-written values, and its handle, file and
-# statistics calls and object writes (public header only, so a shared blfx runs them too, apart
-# from the internal tests below). On Windows the tests set NOMINMAX and WIN32_LEAN_AND_MEAN for
-# themselves, as blfx's own sources do.
+# statistics calls, object writes, peeks, skips and reads (public header only, so a shared blfx
+# runs them too, apart from the internal tests below). On Windows the tests set NOMINMAX and
+# WIN32_LEAN_AND_MEAN for themselves, as blfx's own sources do. The sized read's shared cases
+# (cabi/secure_read_cases.inc) are compiled here without the counting allocator and into
+# blfx_alloc_tests with it.
 if(BLFX_WITH_C_ABI)
   blfx_add_test_executable(blfx_cabi_tests cabi/constants_test.cpp cabi/macro_results_test.cpp
     cabi/header_layout_test.cpp cabi/handles_test.cpp cabi/file_calls_test.cpp cabi/statistics_test.cpp
-    cabi/write_test.cpp)
+    cabi/write_test.cpp cabi/read_test.cpp cabi/peek_timestamp_test.cpp)
   target_link_libraries(blfx_cabi_tests PRIVATE blfx_test_support)
+  target_compile_definitions(blfx_cabi_tests PRIVATE BLFX_TEST_COUNTING_NEW=0)
   if(WIN32)
     target_compile_definitions(blfx_cabi_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
   endif()
@@ -182,15 +198,18 @@ endif()
 # Replaces the global operator new (support/counting_new) to record and to
 # fail chosen allocations. blfx's own allocations reach the replacement only
 # when blfx is linked statically, and a sanitizer runtime brings its own
-# operator new, so it is built only then.
+# operator new, so it is built only then. Its CTest names start with
+# "alloc.", since tests shared with blfx_cabi_tests have the same gtest
+# names in both.
 if(NOT BLFX_BUILD_SHARED AND "${BLFX_SANITIZE}" STREQUAL "")
-  blfx_add_test_executable(blfx_alloc_tests support/counting_new.cpp hostile/io_alloc_test.cpp
+  blfx_add_test_executable(blfx_alloc_tests TEST_PREFIX "alloc." support/counting_new.cpp hostile/io_alloc_test.cpp
     alloc/container_alloc_test.cpp alloc/object_alloc_test.cpp alloc/writer_alloc_test.cpp
     alloc/tail_alloc_test.cpp alloc/seek_alloc_test.cpp)
   target_include_directories(blfx_alloc_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
   target_link_libraries(blfx_alloc_tests PRIVATE blfx_test_support)
   if(BLFX_WITH_C_ABI)
-    target_sources(blfx_alloc_tests PRIVATE alloc/cabi_alloc_test.cpp)
+    target_sources(blfx_alloc_tests PRIVATE alloc/cabi_alloc_test.cpp alloc/cabi_read_alloc_test.cpp)
+    target_compile_definitions(blfx_alloc_tests PRIVATE BLFX_TEST_COUNTING_NEW=1)
     if(WIN32)
       target_compile_definitions(blfx_alloc_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     endif()

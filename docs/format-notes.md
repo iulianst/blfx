@@ -2538,6 +2538,25 @@ seek passes over it to the next object with a key at or after the target
 left-over value puts the short object before the target (a 24-byte object
 between 1 ms and 3 ms objects with flags 2, say) the two land alike.
 
+**The timestamp peek through the C interface.** It answers for the object
+a peek announced, from that object's own header and nothing else; the
+caller's header must not be null but is not read. In this order: a header
+version other than 1, 2 or 3 fails (returns 0, the output untouched), as
+the reference library's peek did for versions 0, 4 and 0xFFFF on objects
+of 32 bytes or more, and for version 0 on 16- and 24-byte objects and
+0xFFFF on a 24-byte object (no other version was observed on a short
+object); an object shorter than 32 bytes fails the
+same way, where the reference library returned 1 with a value left over on
+its read handle (§9; a deliberate difference); otherwise the call reports
+the object's seek key above, the wrapped product included (raw
+1844674407370956 with flags 1 gives 8384), and returns 1. blfx keeps no
+timestamp per handle, so no value from another object, and no byte past
+the object's size, ever reaches the caller. The announced object stays
+announced: the call can be repeated with the same result, and a read or a
+skip follows it as if it had not been made. Established by the experiments
+of §9 and above, the library's timestamp peek called twice on each case
+object with a sentinel in its output.
+
 **What blfx's reader does.** reader::seek_time() returns true positioned
 before the object found (the next peek() and next() give it) or false at
 the end. The objects compared are those next() returns: a valid tail's
@@ -3009,8 +3028,9 @@ pointers (§11); the header does not declare them yet.
 ## 18. C interface: pointer members, reads, freeing and statistics
 
 This section covers what the C interface's functions do beyond their
-types (§17). Its parts on reading objects and freeing what a read handed
-out are filled in later changes.
+types (§17). Its parts on reading the objects whose structure holds
+pointers, and on freeing what such a read hands out, are filled in later
+changes.
 
 **Handles.** The reference library's handle is an opaque pointer-sized
 value; a create function that fails returns the all-ones value, not a
@@ -3194,6 +3214,89 @@ handle.
 the file's final container (§15). The reference library returned 1 with a
 count of 0 for a file holding two attributes; blfx returns the real count
 (a deliberate difference). On a write handle the count call returns 0.
+
+**Peeking.** A peek announces the next object: it writes the object's
+16-byte base header (signature, header size, header version, object size,
+type) into the caller's buffer, and nothing past those 16 bytes. While an
+object is announced, a second peek fails and writes nothing (the reference
+library's second peek without a read or skip in between failed too). At
+the end of the objects, and when the next object cannot be framed, a peek
+fails. The objects of a valid closing tail are never announced (§15); the
+reference library never returned its own tail objects either.
+
+**Skipping.** With an object announced, a skip needs a header that names
+it, by its signature and type number (the fields the peek wrote that
+identify the object; the size and the other fields are not compared), and
+passes over the object and its padding (§7). Any other header fails and the
+object stays announced. The reference library also failed on a zeroed
+header, but its stream was unusable afterwards; blfx's stays usable (a
+deliberate difference). Without an announced object a skip frames the next
+object as a peek would and passes over it: 1 when there was one, 0 at the
+end or when it cannot be framed. The caller's header must not be null, but
+it is neither compared nor written. In an early experiment the reference
+library returned 1 there; a later one showed that it does use the header: a
+header whose size field was 0 gave 0 and left the stream where it was, one
+whose size matched the next object's gave 1, after which the next peek
+failed. blfx skips exactly one object in both cases and its stream stays
+usable (a deliberate difference).
+
+A skip forgets the announced object before it moves the stream, so after
+a skip that fails inside the reader nothing is announced and the skipped
+object is never announced again. After an error (the object's bytes
+cannot be read, below) the stream is at its end and the next peek fails.
+After an allocation failure the skip returns 0 although the object is
+passed over all the same, the reader's next call finishing the skip: the
+next peek names the object after it, so a caller should not expect to see
+the skipped object announced again, and the old header is never paired
+with the next object (a skip with it then, without a peek, skips that
+next object, as any skip without an announced object does).
+
+**Reading with a buffer size.** The sized read makes three checks, in this
+order; a failed check returns 0, writes no byte of the caller's buffer,
+allocates nothing, and leaves an announced object announced:
+
+1. the buffer size is at least 16 bytes, checked before any byte of the
+   caller's buffer is read (the reference library crashed with a size of
+   1);
+2. an object is announced and the caller's header names it, as for a skip
+   (the reference library crashed without a peek and with a zeroed
+   header);
+3. for the types whose structure holds pointers (the variable-length types
+   listed under "Writing objects" above), a check of the object against
+   its own size, described with the reading of those types.
+
+On success the read writes exactly the buffer size's bytes, never one past
+them, consumes the object and moves past it and its padding. An object of
+any other type (fixed-size, without a documented layout such as 29, 30, 45
+and 100, an unknown number, or a CAN FD 64 object, 101 or 104) is copied as
+it is stored: its bytes cut at the buffer size, or followed by zeros up to
+it; the size field read back is the object's size on disk. Nothing in it is
+checked or changed: a CAN FD 64 object of 16, 32, 71 or 72 bytes is copied
+and zeros follow, and one whose valid-data count or extension offset points
+past its end is copied as it is (§13); no byte past the object's size is
+read. Observed on the reference library, with a CAN FD 64 object between
+two CAN messages: buffers of 16, 32, 71 and 143 bytes for its 144-byte full
+form returned 1 with exactly that many bytes written and the following
+object announced next; a buffer larger than the object got zeros after it;
+the short forms, and the full form with a valid-data count of 64 under DLC
+15 but 8 data bytes, a count of 0xFF, and extension offsets of 200, 140 and
+0xFF, were copied as stored with zeros after them, and the next peek named
+the following object; no byte past the given size was ever written, in any
+case.
+
+The types whose structure holds pointers are read into that structure,
+their parts in memory blfx owns; this version does not read them yet and
+refuses them: 0, nothing written, the object still announced, so a skip
+passes over it.
+
+When an object's header could be read but its bytes cannot (they run into
+a damaged container, or past the end of the file), the read fails with 0
+and writes nothing into the caller's buffer, and a skip fails too; a read
+handle reads strictly, so the stream is then at its end (§5) and nothing is
+announced any more (a timestamp peek then fails). When an allocation fails
+inside the reader during a read that passed its checks, the read returns
+0, writes nothing, and the object stays announced: the same read, retried,
+returns it.
 
 **The read without a buffer size.** The reference library's obsolete read
 function, which takes no buffer size, returned 0 for an object announced by
