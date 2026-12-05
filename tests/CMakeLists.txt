@@ -106,6 +106,49 @@ endif()
 blfx_add_test_executable(blfx_roundtrip_tests roundtrip/writer_roundtrip_test.cpp)
 target_link_libraries(blfx_roundtrip_tests PRIVATE blfx_test_support)
 
+# The binlog-compatible C header: its constants, macros and header layouts
+# against hand-written values (public header only, so a shared blfx runs them
+# too). On Windows the tests set NOMINMAX and WIN32_LEAN_AND_MEAN for
+# themselves, as blfx's own sources do.
+if(BLFX_WITH_C_ABI)
+  blfx_add_test_executable(blfx_cabi_tests cabi/constants_test.cpp cabi/macro_results_test.cpp
+    cabi/header_layout_test.cpp)
+  if(WIN32)
+    target_compile_definitions(blfx_cabi_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+  endif()
+
+  # Source compatibility: a C and a C++ file written as a binlog user writes
+  # them, compiled (never linked or run) with no NOMINMAX or
+  # WIN32_LEAN_AND_MEAN, the C file as C99 with -pedantic on GCC and Clang
+  # and as the compiler's default C on MSVC and clang-cl. A build that fails
+  # here is the test failing.
+  add_library(blfx_source_compat OBJECT cabi/source_compat.c cabi/source_compat.cpp)
+  target_link_libraries(blfx_source_compat PRIVATE blfx::blfx)
+  if(NOT MSVC)
+    set_target_properties(blfx_source_compat PROPERTIES
+      C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+  endif()
+  blfx_set_warnings(blfx_source_compat)
+
+  # The extension-block macros' C expansions, run: their results read the
+  # object, so source_compat.c cannot check them at compile time. C99 like
+  # source_compat.c, with -Wcast-qual on GCC and Clang, since the macros take
+  # a const object too. It calls no blfx function.
+  add_executable(blfx_cabi_c_macros cabi/macro_results_c.c)
+  target_link_libraries(blfx_cabi_c_macros PRIVATE blfx::blfx)
+  if(NOT MSVC)
+    set_target_properties(blfx_cabi_c_macros PROPERTIES
+      C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+    target_compile_options(blfx_cabi_c_macros PRIVATE -Wcast-qual)
+  endif()
+  blfx_set_warnings(blfx_cabi_c_macros)
+  blfx_enable_sanitizers(blfx_cabi_c_macros)
+  add_test(NAME blfx_cabi_c_macros COMMAND blfx_cabi_c_macros)
+else()
+  blfx_add_skipped_test(blfx_cabi_tests "BLFX_WITH_C_ABI is OFF")
+  blfx_add_skipped_test(blfx_cabi_c_macros "BLFX_WITH_C_ABI is OFF")
+endif()
+
 # Replaces the global operator new (support/counting_new) to record and to
 # fail chosen allocations. blfx's own allocations reach the replacement only
 # when blfx is linked statically, and a sanitizer runtime brings its own
@@ -208,6 +251,7 @@ set(_blfx_consumer_args
   "-DTOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}"
   "-DTRIPLET=${VCPKG_TARGET_TRIPLET}"
   "-DSANITIZE=${_blfx_sanitize_csv}"
+  "-DC_ABI=${BLFX_WITH_C_ABI}"
   "-DCOMPILER_IS_MSVC=${MSVC}")
 add_test(NAME blfx_package_consumer
   COMMAND ${CMAKE_COMMAND} ${_blfx_consumer_args}

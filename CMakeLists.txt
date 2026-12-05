@@ -38,6 +38,13 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 4 AND NOT (WIN32 AND BLFX_EXPERIMENTAL_WIN32))
     "blfx: 32-bit builds are not supported. 32-bit Windows is an experimental target; "
     "configure with -DBLFX_EXPERIMENTAL_WIN32=ON to build it on purpose.")
 endif()
+if(CMAKE_SIZEOF_VOID_P EQUAL 4 AND BLFX_WITH_C_ABI)
+  # blfx/binlog_compat.h refuses this target too (#error); stopping here says
+  # so before anything is built.
+  message(FATAL_ERROR
+    "blfx: the C interface does not support 32-bit Windows yet; configure the experimental "
+    "32-bit build with -DBLFX_WITH_C_ABI=OFF.")
+endif()
 if(CMAKE_CXX_BYTE_ORDER STREQUAL "BIG_ENDIAN")
   message(FATAL_ERROR "blfx: big-endian hosts are not supported.")
 endif()
@@ -140,6 +147,14 @@ if(WIN32)
 else()
   target_sources(blfx PRIVATE src/io/file_source_posix.cpp)
 endif()
+if(BLFX_WITH_C_ABI)
+  target_sources(blfx PRIVATE src/cabi/compat_checks.cpp)
+  if(WIN32)
+    # blfx/binlog_compat.h includes <windows.h> and leaves these two to its
+    # includer; blfx's own sources set them for themselves only.
+    target_compile_definitions(blfx PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+  endif()
+endif()
 target_include_directories(blfx
   PUBLIC
     $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
@@ -185,8 +200,14 @@ install(TARGETS ${_blfx_install_targets}
   LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
   RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
   INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+if(BLFX_WITH_C_ABI)
+  set(_blfx_c_abi_header_rule "")
+else()
+  # No C interface is built, so its header is not installed.
+  set(_blfx_c_abi_header_rule PATTERN "binlog_compat.h" EXCLUDE)
+endif()
 install(DIRECTORY include/blfx DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
-  FILES_MATCHING PATTERN "*.hpp" PATTERN "*.h")
+  FILES_MATCHING PATTERN "*.hpp" PATTERN "*.h" ${_blfx_c_abi_header_rule})
 install(FILES
   ${BLFX_GENERATED_INCLUDE_DIR}/blfx/export.hpp
   ${BLFX_GENERATED_INCLUDE_DIR}/blfx/version.hpp

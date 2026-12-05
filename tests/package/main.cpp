@@ -94,6 +94,13 @@ int check_zlib_binding() {
 }  // namespace
 #endif
 
+#if BLFX_CONSUMER_C_ABI
+// c_abi.c and c_abi.cpp: 0 when the installed blfx/binlog_compat.h gives the
+// expected constants, macro results and sizes in C and in C++.
+extern "C" int blfx_consumer_c_abi_c(void);
+int blfx_consumer_c_abi_cpp();
+#endif
+
 #if defined(BLFX_STATIC_DEFINE)
 // Defined in blfx (skeleton only, not exported from a shared blfx): 0 when
 // the zlib blfx calls is the one whose zlib.h blfx was compiled against.
@@ -120,6 +127,12 @@ int main() {
   if (blfx_detail_zlib_matches_header() != 0) {
     std::puts("blfx's zlib is not the one its zlib.h describes");
     return 16;
+  }
+#endif
+#if BLFX_CONSUMER_C_ABI
+  if (blfx_consumer_c_abi_c() != 0 || blfx_consumer_c_abi_cpp() != 0) {
+    std::puts("the installed binlog_compat.h gives wrong results");
+    return 17;
   }
 #endif
 #if BLFX_CONSUMER_SYSTEM_ZLIB

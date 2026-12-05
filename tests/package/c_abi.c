@@ -1,0 +1,19 @@
+/* The installed binlog-compatible C header, included from C as a program
+ * written for the reference library's C interface does. Only constants,
+ * macros and types: the functions have no bodies yet. */
+#include <blfx/binlog_compat.h>
+
+int blfx_consumer_c_abi_c(void);
+
+int blfx_consumer_c_abi_c(void) {
+  if (BL_OBJ_SIGNATURE != 0x4A424F4C || BL_OBJ_TYPE_CAN_FD_MESSAGE_64 != 101) {
+    return 1;
+  }
+  if (CAN_MSG_FLAGS_EXT(1, 1, 1, 1) != 0xE1 || APPTEXT_DBCHANNELINFO_FLAGS(2, 0x0B, 3, 1) != 0x010B0302u) {
+    return 2;
+  }
+  if (sizeof(VBLObjectHeader) != 32 || sizeof(VBLFileStatisticsEx) != 136 || sizeof(SYSTEMTIME) != 16) {
+    return 3;
+  }
+  return 0;
+}

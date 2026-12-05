@@ -8,6 +8,9 @@ list(APPEND _blfx_public_headers
   ${BLFX_GENERATED_INCLUDE_DIR}/blfx/config.hpp
   ${BLFX_GENERATED_INCLUDE_DIR}/blfx/export.hpp
   ${BLFX_GENERATED_INCLUDE_DIR}/blfx/version.hpp)
+if(BLFX_WITH_C_ABI)
+  list(APPEND _blfx_public_headers ${PROJECT_SOURCE_DIR}/include/blfx/binlog_compat.h)
+endif()
 
 set(_blfx_tus "")
 foreach(_header IN LISTS _blfx_public_headers)
