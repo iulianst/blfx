@@ -2,9 +2,9 @@
 //
 // An object_view from blfx::reader::next() points into the reader's own
 // buffers. It, and every span taken from it, is valid only until the next
-// call of next(), skip(), peek() or rewind() on that reader, or the reader's
-// move or destruction: any of these may reuse or free the bytes it points
-// at. To keep an object longer, copy it: blfx::object owned{view}.
+// call of next(), skip(), peek(), seek_time() or rewind() on that reader,
+// or the reader's move or destruction: any of these may reuse or free the
+// bytes it points at. To keep an object longer, copy it: blfx::object owned{view}.
 //
 // Builds configured with BLFX_DEBUG_VIEWS (blfx/config.hpp; on by default
 // with sanitizers) check every accessor of a view from a reader against the

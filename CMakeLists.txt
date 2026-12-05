@@ -114,6 +114,7 @@ target_sources(blfx PRIVATE
   src/format/last_object_time.cpp
   src/format/object_stream.cpp
   src/format/object_writer.cpp
+  src/format/seek_index.cpp
   src/format/tail.cpp
   src/format/zlib_codec.cpp
   src/io/memory_sink.cpp
@@ -130,6 +131,7 @@ target_sources(blfx PRIVATE
   src/types/codec_most_var.cpp
   src/types/codec_test_structure.cpp
   src/types/codec_tpdiag.cpp
+  src/types/seek_key.cpp
   src/types/timestamp.cpp
   src/types/type_table.cpp
   src/types/wide.cpp)

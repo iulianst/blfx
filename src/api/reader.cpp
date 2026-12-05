@@ -7,13 +7,16 @@
 #include "../format/container_reader.hpp"
 #include "../format/file_header.hpp"
 #include "../format/object_stream.hpp"
+#include "../format/seek_index.hpp"
 #include "../format/tail.hpp"
 #include "../result_util.hpp"
+#include "../types/seek_key.hpp"
 #include "../types/type_table.hpp"
 #include "view_access.hpp"
 
 #include <algorithm>
 #include <array>
+#include <optional>
 #include <utility>
 
 namespace blfx {
@@ -46,6 +49,9 @@ struct reader::impl {
   // skip() have passed since the data region's read ended.
   std::vector<object> final_objects;
   std::size_t served = 0;
+  // The seek index decoded from a valid tail's objects (it points into
+  // them); used only while the claim stands.
+  detail::seek_index index;
   // The views' debug stamp. It lives here, on the heap, so that a move keeps
   // its address and a destruction frees it.
   std::uint64_t generation = 0;
@@ -103,6 +109,262 @@ struct reader::impl {
     ~claim_sync() { state.sync(); }
   };
 
+  // A fresh stream at the first object, armed with the claim while it
+  // stands (after a refuted one data_end is the file's end).
+  result<detail::object_stream> linear_stream() {
+    auto containers = detail::container_reader::open(*source, info.header_length, data_end, options);
+    if (!containers) {
+      return detail::fail(std::move(containers).error());
+    }
+    detail::object_stream fresh(std::move(containers).value(), options);
+    if (claim_held) {
+      fresh.allow_extension(claim);
+    }
+    return fresh;
+  }
+
+  // A fresh stream at the first object, as rewind() makes it.
+  result<void> restart() {
+    auto fresh = linear_stream();
+    if (!fresh) {
+      return detail::fail(std::move(fresh).error());
+    }
+    stream = std::move(fresh).value();
+    served = 0;
+    skip_pending = false;  // the skip's object is no longer ahead
+    return {};
+  }
+
+  // Whether a read from the first object makes the standing claim fall
+  // (docs/format-notes.md §15): it reads on, passing over every object,
+  // until the claim falls (true) or the read ends (false), at the data
+  // region's end or at an error that ends it (any error in strict mode;
+  // recovery mode goes on after a damaged container or object, as next()
+  // does). An error the source reports is returned: the read cannot tell.
+  result<bool> claim_falls_from_start() {
+    auto fresh = linear_stream();
+    if (!fresh) {
+      return detail::fail(std::move(fresh).error());
+    }
+    detail::object_stream& s = fresh.value();
+    const bool recover = options.recovery == recovery_mode::recover;
+    for (;;) {
+      auto framed = s.frame();
+      if (s.claim_refuted()) {
+        return true;
+      }
+      if (!framed) {
+        if (framed.error().code == errc::io_error) {
+          return detail::fail(std::move(framed).error());
+        }
+        if (recover && !s.ended()) {
+          continue;
+        }
+        return false;
+      }
+      if (!framed.value()) {
+        return false;
+      }
+      auto passed = s.discard();
+      if (s.claim_refuted()) {
+        return true;
+      }
+      if (!passed) {
+        if (passed.error().code == errc::io_error) {
+          return detail::fail(std::move(passed).error());
+        }
+        if (recover && !s.ended()) {
+          continue;
+        }
+        return false;
+      }
+      s.release();
+    }
+  }
+
+  // After every call of the reader's stream in peek(), next() and skip():
+  // a stream that a seek started at an index entry never makes the claim
+  // fall itself (object_stream::crossing_pending()). Where it would, a read
+  // from the first object decides (docs/format-notes.md §16): when that read
+  // makes the claim fall too, the stream makes it and reads on as a read of
+  // the whole file; else the index is not used again, and the read that
+  // started at the entry ends there, as a read of the data region alone
+  // ends at an object cut by its end (errc::truncated, index_relative),
+  // nothing past 0x48 handed out, the claim and the tail kept. A throw
+  // leaves the crossing to be decided by the call's retry.
+  result<void> settle() {
+    if (!stream.crossing_pending()) {
+      return {};
+    }
+    auto falls = claim_falls_from_start();
+    if (!falls) {
+      stream.finish();  // an error the source reported: the reader is at its end
+      return detail::fail(std::move(falls).error());
+    }
+    if (falls.value()) {
+      stream.adopt_crossing();
+      sync();
+      return {};
+    }
+    index.drop();
+    return detail::fail(stream.end_at_claim());
+  }
+
+  // The tail's and the final container's objects in the order next()
+  // serves them (return_tail_objects, the claim standing): the i-th, or
+  // none past the last.
+  [[nodiscard]] const object* served_object(std::size_t i) const noexcept {
+    const std::span<const object> tail_objects = tail.objects();
+    if (i < tail_objects.size()) {
+      return &tail_objects[i];
+    }
+    i -= tail_objects.size();
+    return i < final_objects.size() ? &final_objects[i] : nullptr;
+  }
+
+  // seek_time() (blfx/reader.hpp; docs/format-notes.md §16). The scan
+  // runs on a stream of its own, which becomes the reader's on every return,
+  // a value or an error; a throw (an allocation failure, a throwing source)
+  // leaves the reader's stream, a pending peek or skip and the tail
+  // objects' cursor as they were, so a retried call starts from the same
+  // state. What the scan learnt about the file stays: entries verified, an
+  // index dropped.
+  result<bool> seek(std::uint64_t ns, const seek_options& opts) {
+    const bool recover = options.recovery == recovery_mode::recover;
+    std::optional<detail::object_stream> work;
+    bool from_index = false;
+    // Every outcome repositions: no skip is pending, and the tail's objects
+    // come after the data again (`serve` of them already passed).
+    const auto commit = [&](std::size_t serve) noexcept {
+      stream = std::move(*work);
+      served = serve;
+      skip_pending = false;
+    };
+    // An error before the scan has a stream (one the source reported): the
+    // reader is at its end.
+    const auto end_with = [&](error e) -> result<bool> {
+      stream.finish();
+      served = 0;
+      skip_pending = false;
+      return detail::fail(std::move(e));
+    };
+    const auto start_linear = [&]() -> result<void> {
+      auto fresh = linear_stream();
+      if (!fresh) {
+        return detail::fail(std::move(fresh).error());
+      }
+      work.emplace(std::move(fresh).value());
+      return {};
+    };
+    if (!opts.exact && claim_held && index.usable()) {
+      const detail::index_place place{source.get(), info.header_length, data_end, &options, &claim};
+      auto started = index.start(ns, place);
+      if (!started) {
+        return end_with(std::move(started).error());
+      }
+      if (started.value()) {
+        work.emplace(std::move(*started.value()));
+        from_index = true;
+      }
+    }
+    if (!from_index) {
+      auto fresh = start_linear();
+      if (!fresh) {
+        return end_with(std::move(fresh).error());
+      }
+    }
+    for (;;) {
+      if (from_index && work->crossing_pending()) {
+        // The stream that started at an index entry met an object that
+        // would make the claim fall. Such a stream never decides the claim
+        // (the entry may not name an object boundary of the file's object
+        // stream): the index is not used again, and the seek is made from
+        // the first object, whose read decides the claim.
+        index.drop();
+        from_index = false;
+        auto fresh = start_linear();
+        if (!fresh) {
+          return end_with(std::move(fresh).error());
+        }
+      }
+      detail::object_stream& s = *work;
+      auto framed = s.frame();
+      if (from_index && s.crossing_pending()) {
+        continue;
+      }
+      if (!framed) {
+        if (recover && !s.ended()) {
+          continue;  // a damaged container or object, passed over
+        }
+        commit(0);
+        return detail::fail(std::move(framed).error());
+      }
+      if (!framed.value()) {
+        // The data's end. A valid tail's objects follow only when next()
+        // returns them.
+        if (options.return_tail_objects && claim_held && !s.claim_refuted()) {
+          for (std::size_t i = 0;; ++i) {
+            const object* o = served_object(i);
+            if (o == nullptr) {
+              commit(i);
+              return false;
+            }
+            const std::span<const std::byte> bytes = o->view().bytes();
+            const auto key = detail::object_seek_key(bytes, static_cast<std::uint32_t>(bytes.size()));
+            if (key && *key >= ns) {
+              commit(i);
+              return true;
+            }
+          }
+        }
+        commit(0);
+        return false;
+      }
+      auto first = s.header_bytes();
+      if (from_index && s.crossing_pending()) {
+        continue;
+      }
+      if (!first) {
+        if (recover && !s.ended()) {
+          continue;
+        }
+        commit(0);
+        return detail::fail(std::move(first).error());
+      }
+      const auto key = detail::object_seek_key(first.value(), s.framed().object_size);
+      if (key && *key >= ns) {
+        // The object is read whole before the seek returns, and kept for the
+        // next peek() and next(): what a read of it meets (a damaged
+        // container, the stream's end) is met here, as next() would meet it.
+        auto whole = s.take();
+        if (from_index && s.crossing_pending()) {
+          continue;
+        }
+        if (!whole) {
+          if (recover && !s.ended()) {
+            continue;  // passed over, as other damage: on to the next object with a key
+          }
+          commit(0);  // the reader where next() would leave it after that error
+          return detail::fail(std::move(whole).error());
+        }
+        commit(0);
+        return true;  // taken: the next peek() and next() give it
+      }
+      auto passed = s.discard();
+      if (from_index && s.crossing_pending()) {
+        continue;
+      }
+      if (!passed) {
+        if (recover && !s.ended()) {
+          continue;
+        }
+        commit(0);
+        return detail::fail(std::move(passed).error());
+      }
+      s.release();
+    }
+  }
+
   // Passes over the next object for the pending skip. Every return, an
   // error included, ends the skip; only a throw leaves it pending.
   result<bool> finish_skip() {
@@ -110,6 +372,10 @@ struct reader::impl {
     if (!framed) {
       skip_pending = false;
       return detail::fail(std::move(framed).error());
+    }
+    if (auto settled = settle(); !settled) {
+      skip_pending = false;
+      return detail::fail(std::move(settled).error());
     }
     if (!framed.value()) {
       skip_pending = false;
@@ -124,6 +390,10 @@ struct reader::impl {
     if (!d) {
       skip_pending = false;
       return detail::fail(std::move(d).error());
+    }
+    if (auto settled = settle(); !settled) {
+      skip_pending = false;
+      return detail::fail(std::move(settled).error());
     }
     stream.release();
     ++info.objects_read;
@@ -227,6 +497,12 @@ result<reader> reader::open(std::unique_ptr<byte_source> source, reader_options 
   state->claim_held = tc.status == tail_status::valid || tc.status == tail_status::final_container_missing;
   state->claim = detail::claimed_tail{tc.data_end, size, tc.after_size, tc.after_head, tc.after_head_size};
   state->final_objects = std::move(tc.final_objects);
+  if (state->claim_held) {
+    // The index points into the tail's copies, which stay where they are
+    // for the reader's life.
+    state->index.decode(state->tail.objects());
+    detail::tail_access::set_index_decoded(state->tail, state->index.decoded());
+  }
   state->arm();
   return reader(std::move(state));
 }
@@ -254,6 +530,9 @@ result<std::optional<object_header>> reader::peek() {
   if (!framed) {
     return detail::fail(std::move(framed).error());
   }
+  if (auto settled = impl_->settle(); !settled) {
+    return detail::fail(std::move(settled).error());
+  }
   if (!framed.value()) {
     impl_->sync();
     if (const object* o = impl_->to_serve()) {
@@ -264,6 +543,9 @@ result<std::optional<object_header>> reader::peek() {
   auto first = s.header_bytes();
   if (!first) {
     return detail::fail(std::move(first).error());
+  }
+  if (auto settled = impl_->settle(); !settled) {
+    return detail::fail(std::move(settled).error());
   }
   return std::optional<object_header>{detail::decode_common_header(first.value(), s.framed().object_size).header};
 }
@@ -284,6 +566,9 @@ result<std::optional<object_view>> reader::next() {
   auto framed = s.frame();
   if (!framed) {
     return detail::fail(std::move(framed).error());
+  }
+  if (auto settled = impl_->settle(); !settled) {
+    return detail::fail(std::move(settled).error());
   }
   if (!framed.value()) {
     impl_->sync();
@@ -311,6 +596,9 @@ result<std::optional<object_view>> reader::next() {
   auto taken = s.take();
   if (!taken) {
     return detail::fail(std::move(taken).error());
+  }
+  if (auto settled = impl_->settle(); !settled) {
+    return detail::fail(std::move(settled).error());
   }
   std::span<const std::byte> bytes = taken.value();
   const std::uint64_t* stamp_of = nullptr;
@@ -353,16 +641,16 @@ result<void> reader::rewind() {
     return detail::fail(invalid_state());
   }
   impl_->invalidate();
-  auto containers = detail::container_reader::open(*impl_->source, impl_->info.header_length, impl_->data_end,
-                                                   impl_->options);
-  if (!containers) {
-    return detail::fail(std::move(containers).error());
+  return impl_->restart();
+}
+
+result<bool> reader::seek_time(std::uint64_t ns, seek_options options) {
+  if (!impl_) {
+    return detail::fail(invalid_state());
   }
-  impl_->stream = detail::object_stream(std::move(containers).value(), impl_->options);
-  impl_->arm();  // a claim still held; after a refuted one data_end is the file's end
-  impl_->served = 0;
-  impl_->skip_pending = false;  // the skip's object is no longer ahead
-  return {};
+  impl_->invalidate();
+  const impl::claim_sync sync{*impl_};
+  return impl_->seek(ns, options);
 }
 
 const tail_info& reader::tail() {
@@ -375,7 +663,7 @@ std::span<const object> tail_info::objects() const noexcept {
   return dropped_ ? std::span<const object>{} : std::span<const object>{objects_};
 }
 
-bool tail_info::index_decoded() const noexcept { return index_decoded_; }
+bool tail_info::index_decoded() const noexcept { return !dropped_ && index_decoded_; }
 
 std::span<const comment_attribute> tail_info::comment_attributes() const noexcept {
   return dropped_ ? std::span<const comment_attribute>{} : std::span<const comment_attribute>{attributes_};

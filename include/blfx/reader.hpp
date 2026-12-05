@@ -10,7 +10,10 @@
 // cut or mis-sized object: the container the object starts in; bytes at
 // the end too few for an object: the container they start in), the offset
 // in the object stream, and the index of the object concerned (counted
-// from the start of the stream or the last rewind()). After errc::truncated,
+// from the first object; after a seek_time() that started at a seek index
+// entry, from that entry's object, with the stream offset counted from the
+// start of that entry's container payload and the error flagged
+// index_relative, until the next rewind() or seek). After errc::truncated,
 // an I/O error, or any error in strict mode the reader is at its end (later
 // calls return the end, after a valid tail's objects when
 // reader_options::return_tail_objects asks for them). In recovery mode a
@@ -18,8 +21,9 @@
 // after it; the damaged object is not counted, so the next object read has
 // the index the error named.
 //
-// Views from next() are valid until the next call of next(), skip(), peek()
-// or rewind(), or the reader's move or destruction (blfx/object.hpp).
+// Views from next() are valid until the next call of next(), skip(), peek(),
+// seek_time() or rewind(), or the reader's move or destruction
+// (blfx/object.hpp).
 //
 // The closing tail: a file closed by the reference library ends with a
 // tail container of type-115 objects and a final container of comment
@@ -98,8 +102,11 @@ struct comment_attribute {
 class BLFX_API tail_info {
 public:
   std::span<const object> objects() const noexcept;
-  // Whether a seek index was decoded from the tail's objects. None is
-  // decoded yet: always false.
+  // Whether a seek index was decoded from the tail's objects: at least one
+  // type-115 object of object version 0 has the observed index layout
+  // (docs/format-notes.md §15). The index itself is not exposed; it serves
+  // reader::seek_time(). False once the claim is refuted; an index that
+  // misled once and is no longer used still counts as decoded.
   bool index_decoded() const noexcept;
   std::span<const comment_attribute> comment_attributes() const noexcept;
 
@@ -142,6 +149,62 @@ public:
   // Moves past the next object without handing out its bytes. False at the
   // end.
   result<bool> skip();
+  // Positions the reader before the first object, in the order next()
+  // returns them, whose seek key is at or after `ns`: true when positioned
+  // before an object (the next peek() and next() give it), false when there
+  // is none (the next next() gives the end). The seek key is the object's
+  // raw timestamp as nanoseconds, multiplied by 10000 when bit 0 of its
+  // flags is set (10-microsecond units) and then taken modulo 2^64; the
+  // header version is ignored. So an object whose product overflows has the
+  // wrapped key, while its object_header::timestamp_ns() is empty. An object
+  // shorter than 32 bytes has no key and is never the target: the reader
+  // lands on the next object with a key (docs/format-notes.md §16). Objects
+  // are compared in file order; timestamps are not assumed sorted.
+  //
+  // The object found is read whole before the seek returns, and kept for
+  // the next peek() and next(), which give it without reading it again. When
+  // it cannot be read whole (its bytes run into a damaged container, or past
+  // the end), strict mode returns that error, the reader left as next()
+  // leaves it after returning the same error; recovery mode passes the
+  // damage over, as below, and goes on to the next object with a key.
+  //
+  // With a decoded seek index the scan may start at a verified index entry
+  // instead of the first object. The result is the exact scan's for a file
+  // whose keys do not decrease and whose index entries name objects of the
+  // file's object stream (where a read from the first object frames an
+  // object). The checks an entry passes cannot prove the latter: an entry
+  // that names bytes inside another object's body passes them, and the seek
+  // may then land on an object that body holds; damage a recovery-mode read
+  // passes over can do the same to an honest entry (a corrupt size field
+  // whose object takes in the entry's). In a file where an earlier object's
+  // key is later than the target, the index may skip it.
+  // seek_options::exact always scans from the first object, and gives the
+  // file-order result whatever the index holds. An index that misleads once
+  // is not used again.
+  //
+  // A valid tail's objects are compared only when next() would return them
+  // (reader_options::return_tail_objects); a tail claim that falls during a
+  // scan from the first object falls as it would during next(), and a seek
+  // after that compares the whole file. A read that started at an index
+  // entry never makes the claim fall itself: when the seek's scan meets an
+  // object that would, the index is not used again and the seek is made
+  // from the first object; when a later peek(), next() or skip() meets one,
+  // a read from the first object decides: if it makes the claim fall too,
+  // the read goes on as a read of the whole file; otherwise the index is not
+  // used again and the read ends there (errc::truncated, index_relative),
+  // nothing past the tail's offset handed out, the claim and tail() kept.
+  //
+  // Every outcome drops a pending peek() and invalidates every view. Objects
+  // passed over are not counted in objects_read. An error after which the
+  // reader is at its end (see above) is returned. In recovery mode an error
+  // after which the read goes on (a damaged container or object) is passed
+  // over, unreported, and the seek goes on after it: a seek that reported
+  // it would meet the same damage again on every retry and never land. A
+  // throw (an allocation failure, or one from a caller's byte_source) leaves
+  // the reader where it was before the call, a pending peek() or skip()
+  // included, except that views are invalidated; what the seek verified of
+  // the index is kept.
+  result<bool> seek_time(std::uint64_t ns, seek_options options = {});
   // Back to the first object. objects_read keeps counting.
   result<void> rewind();
   // The closing tail open() found valid: its objects and comment

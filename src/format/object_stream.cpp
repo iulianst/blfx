@@ -289,15 +289,25 @@ bool object_stream::whole_across_from(std::size_t from, bool searched) const noe
 }
 
 void object_stream::note_crossing(bool whole) noexcept {
-  if (refuted_ || !claim_stream_offset_) {
+  if (refuted_ || crossed_ || !claim_stream_offset_) {
     return;
   }
   // The object's size is below 2^32 and its offset below 2^63: no wrap.
   const std::uint64_t at_claim = *claim_stream_offset_;
   const std::uint64_t end = framed_.stream_offset + framed_.object_size;
   if (framed_.stream_offset < at_claim && end > at_claim && (whole || end - at_claim <= claim_.after_size)) {
-    refuted_ = true;
+    // A stream started at an index entry only flags it (crossing_pending()).
+    (relative_ ? crossed_ : refuted_) = true;
   }
+}
+
+error object_stream::end_at_claim() {
+  error e = make_error(errc::truncated,
+                       "object of " + std::to_string(framed_.object_size) +
+                           " bytes runs past the closing tail's offset, read from a seek index entry",
+                       framed_.file_offset, framed_.stream_offset);
+  finish();  // decided: the stream ends here, the flag cleared
+  return e;
 }
 
 result<bool> object_stream::end_at_fence() {
@@ -328,6 +338,7 @@ error object_stream::take_barrier() {
   barrier_.reset();
   e.stream_offset = stream_pos_ + buffered();
   e.object_index = state_ == state::gap ? next_index_ : framed_.index;
+  e.index_relative = relative_;
   if (recoverable) {
     // The bytes held before the damaged container are dropped (any object
     // that ran into it was searched first: search_after_cut()), and so is a
@@ -577,7 +588,33 @@ void object_stream::decide_gap() {
 error object_stream::make_error(errc code, std::string message, std::uint64_t file_offset,
                                 std::uint64_t stream_offset) const {
   const std::uint64_t index = state_ == state::gap ? next_index_ : framed_.index;
-  return error{code, file_offset, stream_offset, index, false, std::move(message)};
+  return error{code, file_offset, stream_offset, index, relative_, std::move(message)};
+}
+
+result<bool> object_stream::start_inside(std::uint64_t container_offset, std::uint64_t offset) {
+  if (state_ != state::gap || stream_pos_ != 0 || buffered() != 0 || barrier_ || stream_end_) {
+    return fail(errc::invalid_state, "the stream has started");
+  }
+  auto next = containers_.next();
+  if (!next) {
+    state_ = state::ended;
+    return fail(std::move(next).error());
+  }
+  const auto& got = next.value();
+  // The offset is checked against the payload's size before it is used.
+  if (!got || got->file_offset != container_offset || offset >= got->payload.size()) {
+    state_ = state::ended;
+    return false;
+  }
+  if (claim_.tail_offset != 0 && got->file_offset >= claim_.tail_offset) {
+    claim_stream_offset_ = 0;  // not reached: the data region ends at 0x48
+  }
+  cur_ = got->payload;
+  cur_origin_ = origin{got->file_offset, got->length_mismatch};
+  compressed_seen_ = got->method != method_stored;
+  relative_ = true;
+  consume(static_cast<std::size_t>(offset));  // offset < the payload's size, a size_t
+  return true;
 }
 
 void object_stream::grow(std::size_t keep, std::size_t need, std::size_t limit) {
