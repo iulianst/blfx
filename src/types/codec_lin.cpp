@@ -110,8 +110,8 @@ object_flags dlc_above_array(const S& s) noexcept {
 }
 
 // The same for the frame length of the message descriptor inside a present
-// databyte timestamp event (types 57, 60, 61): the descriptor's "Frame
-// length" beside the object's 8-byte data array. The event is one member,
+// databyte timestamp event (types 57, 60, 61): the descriptor's frame
+// length member beside the object's 8-byte data array. The event is one member,
 // present only when the object holds all of it, so an object cut inside it
 // is not judged.
 template <class S>

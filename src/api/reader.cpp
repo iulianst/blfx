@@ -7,6 +7,7 @@
 #include "../format/container_reader.hpp"
 #include "../format/file_header.hpp"
 #include "../format/object_stream.hpp"
+#include "../format/recording_source.hpp"
 #include "../format/seek_index.hpp"
 #include "../format/tail.hpp"
 #include "../result_util.hpp"
@@ -25,7 +26,12 @@ namespace blfx {
 struct reader::impl {
   impl(std::unique_ptr<byte_source> src, const reader_options& opts, const file_info& fi, std::uint64_t end,
        detail::container_reader containers) noexcept
-      : source(std::move(src)), options(opts), info(fi), data_end(end), stream(std::move(containers), opts) {}
+      : source(std::move(src)),
+        watched(*source),
+        options(opts),
+        info(fi),
+        data_end(end),
+        stream(std::move(containers), opts) {}
 
   // Every call that may reuse or free the bytes a view points at starts
   // here: the views handed out so far fail the debug check from now on, and
@@ -36,6 +42,11 @@ struct reader::impl {
   }
 
   std::unique_ptr<byte_source> source;  // the container reader points at it
+  // `source`, watched: the streams made after open() (a rewind, the claim's
+  // deciding read, the seek's scan and its index checks) read through it,
+  // so that an error the source reported, whatever its code (a source's
+  // errc::truncated too), is told from a property of the file.
+  detail::recording_source watched;
   reader_options options;
   file_info info;
   std::uint64_t data_end;  // where next() stops: the file's end, or a valid tail's start
@@ -113,7 +124,7 @@ struct reader::impl {
   // A fresh stream at the first object, armed with the claim while it
   // stands (after a refuted one data_end is the file's end).
   result<detail::object_stream> linear_stream() {
-    auto containers = detail::container_reader::open(*source, info.header_length, data_end, options);
+    auto containers = detail::container_reader::open(watched, info.header_length, data_end, options);
     if (!containers) {
       return detail::fail(std::move(containers).error());
     }
@@ -141,8 +152,13 @@ struct reader::impl {
   // until the claim falls (true) or the read ends (false), at the data
   // region's end or at an error that ends it (any error in strict mode;
   // recovery mode goes on after a damaged container or object, as next()
-  // does). An error the source reports is returned: the read cannot tell.
+  // does). An error the source reports is returned, whatever its code (a
+  // source's errc::truncated is not a cut file): the read cannot tell.
   result<bool> claim_falls_from_start() {
+    const std::uint64_t failures_before = watched.failures();
+    const auto source_error = [&](const error& e) noexcept {
+      return e.code == errc::io_error || watched.failures() != failures_before;
+    };
     auto fresh = linear_stream();
     if (!fresh) {
       return detail::fail(std::move(fresh).error());
@@ -155,7 +171,7 @@ struct reader::impl {
         return true;
       }
       if (!framed) {
-        if (framed.error().code == errc::io_error) {
+        if (source_error(framed.error())) {
           return detail::fail(std::move(framed).error());
         }
         if (recover && !s.ended()) {
@@ -171,7 +187,7 @@ struct reader::impl {
         return true;
       }
       if (!passed) {
-        if (passed.error().code == errc::io_error) {
+        if (source_error(passed.error())) {
           return detail::fail(std::move(passed).error());
         }
         if (recover && !s.ended()) {
@@ -290,7 +306,7 @@ struct reader::impl {
     const auto start_scan = [&]() -> result<void> {
       from_index = false;
       if (!opts.exact && claim_held && index.usable()) {
-        const detail::index_place place{source.get(), info.header_length, data_end, &options, &claim};
+        const detail::index_place place{&watched, info.header_length, data_end, &options, &claim, &watched};
         auto started = index.start(ns, place);
         if (!started) {
           return detail::fail(std::move(started).error());

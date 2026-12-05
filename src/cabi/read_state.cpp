@@ -59,7 +59,8 @@ bool read_as_stored(reader& r, read_state& s, unsigned char* object, std::size_t
 }
 
 // The pointer types (docs/format-notes.md §18): the object check, then the
-// in-memory form with its parts copied into a block the handle owns.
+// in-memory form with its parts copied into a block the handle owns. The
+// read record of `object` is made by the caller before this runs.
 bool read_pointer_type(reader& r, read_state& s, const memory_layout& layout, unsigned char* object,
                        std::size_t size) {
   if (!s.taken) {
@@ -88,8 +89,9 @@ bool read_pointer_type(reader& r, read_state& s, const memory_layout& layout, un
   const memory_plan plan = plan_memory_form(layout, *checked, bytes, size);
 
   // Everything that allocates, before the caller's buffer is touched; a
-  // throw (std::bad_alloc) undoes what was done and leaves the object
-  // announced. The block is freed by its owner, whichever holds it.
+  // throw (std::bad_alloc) undoes what was done, the read record apart,
+  // and leaves the object announced. The block is freed by its owner,
+  // whichever holds it.
   std::unique_ptr<std::byte[]> block;
   if (plan.block_size != 0) {
     block = std::make_unique<std::byte[]>(static_cast<std::size_t>(plan.block_size));
@@ -97,23 +99,13 @@ bool read_pointer_type(reader& r, read_state& s, const memory_layout& layout, un
   std::byte* const block_address = block.get();
   fill_block(layout, *checked, plan, bytes,
              std::span<std::byte>(block_address, static_cast<std::size_t>(plan.block_size)));
-  const auto base_key = reinterpret_cast<std::uintptr_t>(object);
-  const auto [record, recorded] = s.read_records.try_emplace(base_key, size);
   if (block) {
-    try {
-      const auto block_key = reinterpret_cast<std::uintptr_t>(block_address);
-      const bool inserted = s.blocks.try_emplace(block_key, std::move(block)).second;
-      if (!inserted) {
-        internal_error("a live block's address was handed out again");
-      }
-    } catch (...) {
-      if (recorded) {
-        s.read_records.erase(record);
-      }
-      throw;
+    const auto block_key = reinterpret_cast<std::uintptr_t>(block_address);
+    const bool inserted = s.blocks.try_emplace(block_key, std::move(block)).second;
+    if (!inserted) {
+      internal_error("a live block's address was handed out again");
     }
   }
-  record->second = size;  // the latest read into this buffer
 
   write_memory_form(layout, plan, bytes, block_address, object, size);
   s.forget();
@@ -182,6 +174,15 @@ bool skip_object(reader& r, read_state& s, const unsigned char* base) {
 }
 
 bool read_object_secure(reader& r, read_state& s, unsigned char* object, std::size_t size) {
+  // 0. The read record (docs/format-notes.md §18): every sized read, of
+  //    any type and any size, records the buffer's address with `size`
+  //    first, before any byte of the buffer is read, replacing any earlier
+  //    record there, so that every way out of this call (a refused check,
+  //    a reader error, an allocation failure, a success) leaves a later
+  //    free reading only within `size`, and nothing at all below 16 bytes.
+  //    A std::bad_alloc while recording fails the call.
+  s.read_records.insert_or_assign(reinterpret_cast<std::uintptr_t>(object), size);
+  const memory_layout* const layout = s.pending ? find_memory_layout(s.pending->object_type_raw) : nullptr;
   // 1. The size, before any byte of the caller's buffer is read: a buffer
   //    declared smaller than a base header is never read past its size.
   if (size < base_header_size) {
@@ -192,7 +193,7 @@ bool read_object_secure(reader& r, read_state& s, unsigned char* object, std::si
     return false;
   }
   // 3. The pointer types: the object check and the in-memory form.
-  if (const memory_layout* layout = find_memory_layout(s.pending->object_type_raw)) {
+  if (layout != nullptr) {
     return read_pointer_type(r, s, *layout, object, size);
   }
   return read_as_stored(r, s, object, size);
@@ -208,6 +209,11 @@ bool free_object(read_state& s, const unsigned char* object) noexcept {
   if (const auto record = s.read_records.find(reinterpret_cast<std::uintptr_t>(object));
       record != s.read_records.end()) {
     limit = record->second;
+  }
+  if (limit && *limit < base_header_size) {
+    // A refused read recorded a buffer smaller than a base header: not even
+    // its type number lies within it, so nothing is read and nothing freed.
+    return false;
   }
   std::uint32_t type = 0;
   std::memcpy(&type, object + type_at, sizeof type);

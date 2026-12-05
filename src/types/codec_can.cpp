@@ -52,7 +52,7 @@ BLFX_ROWS_OK(can_message2);
 BLFX_ROWS_OK(can_settings_changed);
 #undef BLFX_ROWS_OK
 
-// exceeds_documented_max when a present DLC is above the "max. 8" the
+// exceeds_documented_max when a present DLC is above the maximum of 8 the
 // document states for it (format-notes §12.1). Only the flag: the data array
 // is held whole and the DLC is kept as found.
 template <class S>
@@ -60,8 +60,8 @@ object_flags can_dlc_above_max(const S& s) noexcept {
   return s.dlc && *s.dlc > S::documented_max_dlc ? object_flags::exceeds_documented_max : object_flags::none;
 }
 
-// Types 1 and 86: "Data length code of frame (number of valid data bytes,
-// max. 8)" (CAN_and_General §3.2.1, §3.3).
+// Types 1 and 86: the frame's DLC counts its valid data bytes, at most 8
+// (CAN_and_General §3.2.1, §3.3).
 template <>
 struct fixed_hooks<can_message> {
   static object_flags decode_flags(const can_message& s) noexcept { return can_dlc_above_max(s); }

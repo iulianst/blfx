@@ -5,11 +5,14 @@
 // (read_state.hpp), seeking by time, statistics and reading the comment
 // attributes.
 //
-// Every function looks its handle up in the registry (handles.hpp) and
-// refuses one the registry does not hold, checks its pointers for null,
-// catches every exception (std::bad_alloc included) and returns 0 on any
-// failure; the create functions return BLINVALID_HANDLE_VALUE instead. No
-// function writes past a size the caller gave.
+// Every function that uses its handle looks it up in the registry
+// (handles.hpp) and refuses one the registry does not hold (BLReadObject,
+// which always returns 0, looks nothing up); each checks its pointers for
+// null, catches every exception (std::bad_alloc included) and returns 0 on
+// any failure; the create functions return BLINVALID_HANDLE_VALUE instead.
+// A 0 is not always a failure: binlog_compat.h lists the exceptions
+// (BLFreeObject that released nothing, BLCloseHandle whose handle is closed
+// all the same). No function writes past a size the caller gave.
 #include <blfx/binlog_compat.h>
 
 #include "../api/reader_access.hpp"
@@ -78,11 +81,14 @@ private:
 };
 
 // Runs `fn(entry)` on the open entry `handle` names, holding the entry's
-// mutex; 0 when the handle names no open entry of `kind`, when `fn` returns
-// false, when anything throws, and, without locking, when this thread is
-// running a seek on the entry (a call from the seek's callback). An entry holding neither a reader nor a
-// writer counts as closed whatever its mark says (defence in depth: a
-// `handle_kind::any` call reads whichever one is set).
+// mutex, and returns 1 when `fn` returns true. Returns 0, without calling
+// `fn`, when the handle names no entry, when the entry is closed, when it
+// is not of `kind` (a reader for handle_kind::reader, a writer for
+// handle_kind::writer), and, without locking, when this thread is running
+// a seek on the entry (a call from the seek's callback); 0 too when `fn`
+// returns false or anything throws. An entry that holds neither a reader
+// nor a writer counts as closed whatever its mark says (defence in depth:
+// a handle_kind::any call uses whichever of the two is set).
 template <class F>
 int with_entry(BLHANDLE handle, handle_kind kind, F&& fn) {
   try {
@@ -521,7 +527,17 @@ int BLFX_CALL BLCloseHandle(BLHANDLE handle) {
     entry->reading.read_records.clear();
     int result = 1;
     if (entry->write) {
-      result = entry->write->close() ? 1 : 0;
+      try {
+        result = entry->write->close() ? 1 : 0;
+      } catch (...) {
+        result = 0;
+      }
+      // Destroyed here, under the entry's mutex, on both paths. After a
+      // throw (an allocation failure) its close() was interrupted, and the
+      // writer's destructor calls it again, which finishes the file as far
+      // as it can (format-notes §18): a 0 from such a close can leave a
+      // finished file. Either way the file is released before this call
+      // returns, and no later holder of the entry closes it again.
       entry->write.reset();
     }
     entry->read.reset();

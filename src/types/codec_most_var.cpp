@@ -88,7 +88,7 @@ object_flags above(const std::optional<std::span<const std::byte>>& part, std::u
 
 }  // namespace
 
-// Type 33: "Length of variable data in bytes (1014 max)" (MOST §3.7).
+// Type 33: the packet data length, at most 1014 bytes (MOST §3.7).
 template <>
 struct variable_hooks<most_pkt2> {
   static object_flags decode_flags(const most_pkt2& s) noexcept {
@@ -96,8 +96,8 @@ struct variable_hooks<most_pkt2> {
   }
 };
 
-// Type 76: "Length of variable data in bytes (6…51)" (MOST §3.18); only the
-// maximum is flagged.
+// Type 76: the message length, stated as 6 to 51 bytes (MOST §3.18); only
+// the maximum is flagged.
 template <>
 struct variable_hooks<most150_message> {
   static object_flags decode_flags(const most150_message& s) noexcept {
@@ -105,7 +105,7 @@ struct variable_hooks<most150_message> {
   }
 };
 
-// Type 77: "(1524 max)" (MOST §3.19).
+// Type 77: the packet data holds at most 1524 bytes (MOST §3.19).
 template <>
 struct variable_hooks<most150_pkt> {
   static object_flags decode_flags(const most150_pkt& s) noexcept {
@@ -113,7 +113,7 @@ struct variable_hooks<most150_pkt> {
   }
 };
 
-// Type 78: "(1506 max)" (MOST §3.20).
+// Type 78: the packet data holds at most 1506 bytes (MOST §3.20).
 template <>
 struct variable_hooks<most_ethernet_pkt> {
   static object_flags decode_flags(const most_ethernet_pkt& s) noexcept {
@@ -121,8 +121,8 @@ struct variable_hooks<most_ethernet_pkt> {
   }
 };
 
-// Types 79 to 81: "Number of bytes stored in mFirstData (1524 max)" (MOST
-// §3.21 to §3.23).
+// Types 79 to 81: the bytes held in mFirstData, at most 1524 (MOST §3.21
+// to §3.23).
 template <>
 struct variable_hooks<most150_message_fragment> {
   static object_flags decode_flags(const most150_message_fragment& s) noexcept {
@@ -142,7 +142,7 @@ struct variable_hooks<most_ethernet_pkt_fragment> {
   }
 };
 
-// Type 83: the table length "must be a multiple of 4" (MOST §3.25); table
+// Type 83: the table length is required to be a multiple of 4 (MOST §3.25); table
 // data that is not a whole number of 4-byte records is malformed, its bytes
 // still delivered (format-notes §12.5).
 template <>
@@ -153,8 +153,8 @@ struct variable_hooks<most150_alloc_tab> {
   }
 };
 
-// Type 84: "Length of variable data in bytes (5…17)" (MOST §3.26); only the
-// maximum is flagged.
+// Type 84: the message length, stated as 5 to 17 bytes (MOST §3.26); only
+// the maximum is flagged.
 template <>
 struct variable_hooks<most50_message> {
   static object_flags decode_flags(const most50_message& s) noexcept {
@@ -162,7 +162,7 @@ struct variable_hooks<most50_message> {
   }
 };
 
-// Type 85: "(1014 max)" (MOST §3.27).
+// Type 85: the packet data holds at most 1014 bytes (MOST §3.27).
 template <>
 struct variable_hooks<most50_pkt> {
   static object_flags decode_flags(const most50_pkt& s) noexcept {

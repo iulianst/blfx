@@ -91,9 +91,9 @@ struct lin_message_descriptor {
 
 // LIN §3.1.7: a bus event with response data byte timestamps, 112 bytes.
 // databyte_timestamps (ns) is held raw: element 0 is the last header byte,
-// elements 1 to 8 the response data bytes D1 to D8 (the document's "Indexes
-// 1-9" cannot hold for a nine-element array of eight data bytes after
-// index 0; format-notes §12.4).
+// elements 1 to 8 the response data bytes D1 to D8 (the document numbers
+// the data bytes' elements one to nine, which a nine-element array holding
+// eight data bytes after element 0 cannot do; format-notes §12.4).
 struct lin_databyte_timestamp_event {
   blfx::lin_message_descriptor lin_msg_descr_event;    // +0
   std::array<std::uint64_t, 9> databyte_timestamps{};  // +40
@@ -575,8 +575,8 @@ struct lin_short_or_slow_response2 {
 //
 // Where an older version's tail padding holds a newer member, the size
 // cannot tell the versions apart and the member is present, holding the
-// older object's padding bytes (zero when its writer followed "has to be set
-// to 0"): the response baud rate of a 168-byte type 57 (versions 1 and 2 are
+// older object's padding bytes (zero when its writer zeroed them as the
+// document requires): the response baud rate of a 168-byte type 57 (versions 1 and 2 are
 // both 168 bytes, and both carry object version 0), the second reserved
 // member of a 168-byte type 60 and the reserved member of a 168-byte type 61
 // (version 3 members in version 2's padding), and the second reserved member
@@ -607,7 +607,7 @@ struct lin_short_or_slow_response2 {
 struct lin_scheduler_mode_change {
   static constexpr object_type type = object_type::lin_scheduler_mode_change;
   static constexpr std::uint32_t disk_fixed_size = 40;
-  // "The current object version ... is 2" (LIN §3.14.3).
+  // The newest object version the document gives (LIN §3.14.3).
   static constexpr std::uint16_t newest_object_version = 2;
   // The first object version holding the slots (LIN §3.14.2) and the
   // first-event flag (§3.14.3).
@@ -638,7 +638,7 @@ struct lin_scheduler_mode_change {
 struct lin_message2 {
   static constexpr object_type type = object_type::lin_message2;
   static constexpr std::uint32_t disk_fixed_size = 184;
-  // "The current object version ... is 1" (LIN §3.3.3).
+  // The newest object version the document gives (LIN §3.3.3).
   static constexpr std::uint16_t newest_object_version = 1;
   // A message descriptor frame length above this flags
   // exceeds_documented_max: the 8-byte data array (LIN §3.3).
@@ -680,7 +680,7 @@ struct lin_message2 {
 struct lin_send_error2 {
   static constexpr object_type type = object_type::lin_send_error2;
   static constexpr std::uint32_t disk_fixed_size = 104;
-  // "The current object version ... is 1" (LIN §3.6.2).
+  // The newest object version the document gives (LIN §3.6.2).
   static constexpr std::uint16_t newest_object_version = 1;
 
   object_header header = [] {
@@ -711,7 +711,7 @@ struct lin_send_error2 {
 struct lin_crc_error2 {
   static constexpr object_type type = object_type::lin_crc_error2;
   static constexpr std::uint32_t disk_fixed_size = 184;
-  // "The current object version ... is 1" (LIN §3.4.3).
+  // The newest object version the document gives (LIN §3.4.3).
   static constexpr std::uint16_t newest_object_version = 1;
   // A message descriptor frame length above this flags
   // exceeds_documented_max: the 8-byte data array (LIN §3.4).
@@ -751,7 +751,7 @@ struct lin_crc_error2 {
 struct lin_receive_error2 {
   static constexpr object_type type = object_type::lin_receive_error2;
   static constexpr std::uint32_t disk_fixed_size = 184;
-  // "The current object version ... is 1" (LIN §3.5.3).
+  // The newest object version the document gives (LIN §3.5.3).
   static constexpr std::uint16_t newest_object_version = 1;
   // A message descriptor frame length above this flags
   // exceeds_documented_max: the 8-byte data array (LIN §3.5).

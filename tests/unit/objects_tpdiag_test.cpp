@@ -75,7 +75,7 @@ BLFX_VARIABLE_TESTS(DiagRequest, diag_case)
 
 // The three qualifiers follow the fixed part back to back in the document's
 // order (ECU, variant, service; TPDiag §3.1), without terminators, each
-// length member "without terminating null". The image is written here byte
+// length member counting no terminator. The image is written here byte
 // by byte: 56 + 3 + 7 + 4 = 70 bytes. The three lengths differ, so any two
 // length members swapped in the layout fail this test.
 TEST(DiagRequest, ThreeQualifiersInOrder) {

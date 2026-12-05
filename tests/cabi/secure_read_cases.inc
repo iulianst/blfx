@@ -7,8 +7,9 @@
 // an exact size make every read or write past them a report; and the
 // allocation tests (BLFX_TEST_COUNTING_NEW=1, CTest names prefixed
 // "alloc."), whose counting operator new asserts that a refused read
-// allocates nothing and that a read allocates exactly the block its parts
-// need. Public API only, apart from the counting allocator.
+// allocates no block (only its read record, which every sized read makes
+// for a buffer address not yet recorded) and that a read allocates
+// exactly the block its parts need. Public API only, apart from the counting allocator.
 //
 // The files hold three objects: A (a 56-byte CAN message at 1 ms, id
 // 0x111), the case object, and S (a 56-byte CAN message at 3 ms, id
@@ -182,7 +183,10 @@ TEST(CabiRead, NonPointerVerbatim) {
 
 // The size is checked before the caller's header is read: a buffer of
 // exactly 8 bytes, declared as 8, is never read (AddressSanitizer would
-// report a read of its +12).
+// report a read of its +12). Every sized read records its buffer, so the
+// refused read records it with its 8 bytes (format-notes §18): the first
+// call allocates that record only, no block; a repeated call replaces it
+// in place and allocates nothing.
 TEST(CabiRead, SizeCheckedBeforeBase) {
   scratch_dir dir;
   read_handle h(dir, around(blfx::test::ethernet_frame_ex_reference()), "size8.blf");
@@ -193,19 +197,25 @@ TEST(CabiRead, SizeCheckedBeforeBase) {
   std::memcpy(b.data(), &base, 8);
   allocation_window w;
   const int returned = BLReadObjectSecure(h.get(), b.object(), 8);
-  const std::uint64_t allocations = w.close();
+  (void)w.close();
   EXPECT_EQ(returned, 0);
-  EXPECT_EQ(allocations, 0u);
+  EXPECT_EQ(w.arrays(), 0u);  // the read record only, no block
+  allocation_window again;
+  EXPECT_EQ(BLReadObjectSecure(h.get(), b.object(), 8), 0);
+  EXPECT_EQ(again.close(), 0u);
   // Still announced.
   EXPECT_EQ(BLSkipObject(h.get(), &base), 1);
   expect_next_is(h.get(), id_s);
 }
 
-// Every check that fails writes no byte of the buffer, allocates nothing
-// and leaves the announced object announced: a read without a peek, sizes
-// 0, 1 and 15, a zeroed header, a header naming another type or signature,
-// and a pointer-type object whose part runs past its end (a frame length of
-// 11 where 10 bytes follow).
+// Every check that fails writes no byte of the buffer and leaves the
+// announced object announced: a read without a peek, sizes 0, 1 and 15, a
+// zeroed header, a header naming another type or signature, and a
+// pointer-type object whose part runs past its end (a frame length of 11
+// where 10 bytes follow). None allocates a block. Every sized read records
+// its buffer (format-notes §18): the first read into a buffer address
+// allocates that record, and later reads into the same address replace it
+// in place and allocate nothing.
 TEST(CabiRead, FailedChecksWriteAndAllocateNothing) {
   scratch_dir dir;
   const auto a = blfx::test::can_at(1000000, id_a);
@@ -218,13 +228,18 @@ TEST(CabiRead, FailedChecksWriteAndAllocateNothing) {
   const std::vector<unsigned char> image(b.data(), b.data() + 56 + 64);
   const auto unchanged = [&] { return std::vector<unsigned char>(b.data(), b.data() + 56 + 64) == image; };
 
-  // No peek yet.
+  // No peek yet: the first read into b, which records it, then a second,
+  // which replaces that record in place.
   {
     allocation_window w;
     const int returned = BLReadObjectSecure(h.get(), b.object(), 56);
-    const std::uint64_t allocations = w.close();
+    (void)w.close();
     EXPECT_EQ(returned, 0);
-    EXPECT_EQ(allocations, 0u);
+    EXPECT_EQ(w.arrays(), 0u);  // the read record only, no block
+    EXPECT_TRUE(unchanged());
+    allocation_window again;
+    EXPECT_EQ(BLReadObjectSecure(h.get(), b.object(), 56), 0);
+    EXPECT_EQ(again.close(), 0u);
     EXPECT_TRUE(unchanged());
   }
 
@@ -256,9 +271,14 @@ TEST(CabiRead, FailedChecksWriteAndAllocateNothing) {
     const std::vector<unsigned char> other_image(other.data(), other.data() + 56 + 64);
     allocation_window w;
     const int returned = BLReadObjectSecure(h.get(), other.object(), 56);
-    const std::uint64_t allocations = w.close();
+    (void)w.close();
     EXPECT_EQ(returned, 0);
-    EXPECT_EQ(allocations, 0u);
+    EXPECT_EQ(w.arrays(), 0u);  // the read record of a new address only, no block
+    EXPECT_EQ(std::vector<unsigned char>(other.data(), other.data() + 56 + 64), other_image);
+    // A repeated read into the same buffer replaces its record in place.
+    allocation_window again;
+    EXPECT_EQ(BLReadObjectSecure(h.get(), other.object(), 56), 0);
+    EXPECT_EQ(again.close(), 0u);
     EXPECT_EQ(std::vector<unsigned char>(other.data(), other.data() + 56 + 64), other_image);
   }
   // A is still announced: a second peek fails, and A reads.
@@ -276,9 +296,10 @@ TEST(CabiRead, FailedChecksWriteAndAllocateNothing) {
     const std::vector<unsigned char> p_image(p.data(), p.data() + 72 + 64);
     allocation_window w;
     const int returned = BLReadObjectSecure(h.get(), p.object(), 72);
-    const std::uint64_t allocations = w.close();
+    (void)w.close();
     EXPECT_EQ(returned, 0);
-    EXPECT_EQ(allocations, 0u);
+    EXPECT_EQ(w.arrays(), 0u);  // the read record only, no block
+    EXPECT_EQ(w.array_live(), 0);
     EXPECT_EQ(std::vector<unsigned char>(p.data(), p.data() + 72 + 64), p_image);
   }
   EXPECT_EQ(BLSkipObject(h.get(), &base), 1);
@@ -624,9 +645,12 @@ TEST(CabiReadPtr, ObjectCheckRefuses) {
   }
 }
 
-// A refused read allocates nothing, and leaves nothing allocated: the
+// A refused read allocates no block and leaves none allocated: the
 // allocation tests count every allocation of the read, the first (which
-// takes the object from the reader) and a second.
+// takes the object from the reader) and a second. The first records the
+// buffer (format-notes §18: every sized read records its buffer's address
+// and size), its only allocation; the second replaces that record in place
+// and allocates nothing.
 TEST(CabiReadPtr, FailureLeavesNoAllocation) {
   scratch_dir dir;
   for (const refusal& c : refusals()) {
@@ -642,7 +666,11 @@ TEST(CabiReadPtr, FailureLeavesNoAllocation) {
       const int returned = BLReadObjectSecure(h.get(), b.object(), c.size);
       const std::uint64_t allocations = w.close();
       EXPECT_EQ(returned, 0);
-      EXPECT_EQ(allocations, 0u);
+      EXPECT_EQ(w.arrays(), 0u);
+      EXPECT_EQ(w.array_live(), 0);
+      if (attempt == 1) {
+        EXPECT_EQ(allocations, 0u);
+      }
     }
     EXPECT_EQ(BLSkipObject(h.get(), &base), 1);
     expect_next_is(h.get(), id_s);

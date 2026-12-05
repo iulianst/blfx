@@ -2,9 +2,11 @@
 // through the zlib inflate count (docs/format-notes.md §15, §16). Internal:
 // built against a static blfx only.
 #include "blf_builder.hpp"
+#include "failing_sink.hpp"
 #include "seek_file.hpp"
 
 #include "format/object_stream.hpp"
+#include "format/recording_source.hpp"
 #include "format/seek_index.hpp"
 #include "format/zlib_codec.hpp"
 #include "types/seek_key.hpp"
@@ -170,6 +172,49 @@ TEST(SeekIndex, ValidationBitsOnlyForCheckedEntries) {
   EXPECT_FALSE(idx.validated(2));
   EXPECT_FALSE(idx.validated(3));  // past the entries: no state
   EXPECT_TRUE(idx.usable());
+}
+
+namespace {
+
+// A source over a file's bytes whose every read fails with errc::truncated,
+// as a file that became shorter while open reports it.
+class shrunk_source final : public blfx::byte_source {
+public:
+  explicit shrunk_source(std::uint64_t size) : size_(size) {}
+  std::uint64_t size() const noexcept override { return size_; }
+  blfx::result<void> read_at(std::uint64_t offset, std::span<std::byte>) override {
+    return blfx::test::failed(
+        blfx::error{blfx::errc::truncated, offset, 0, 0, false, "the file became shorter while open"});
+  }
+
+private:
+  std::uint64_t size_;
+};
+
+}  // namespace
+
+// An entry check whose reads the source fails with errc::truncated returns
+// that error, as it returns errc::io_error: a source error says nothing
+// about the entry, so the index stays in use (format-notes §16). Without a
+// watcher only errc::io_error counts as the source's.
+TEST(SeekIndex, SourceTruncatedDuringCheckIsAnError) {
+  const indexed_file f = make_file(false);
+  const std::vector<blfx::object> tail{blfx::object{blfx::object_view::from_bytes(index_object({
+                                           f.point(0, 1 * ms), f.point(100, 101 * ms), f.point(200, 201 * ms)}))
+                                                                .value()}};
+  blfx::detail::seek_index idx;
+  idx.decode(tail);
+  ASSERT_TRUE(idx.decoded());
+  shrunk_source shrunk(f.bytes().size());
+  blfx::detail::recording_source watched(shrunk);
+  const blfx::reader_options options;
+  const blfx::detail::index_place place{&watched, 144, blfx::test::read_le(f.bytes(), 0x48, 8), &options, nullptr,
+                                        &watched};
+  auto started = idx.start(150 * ms, place);
+  ASSERT_FALSE(started.has_value());
+  EXPECT_EQ(started.error().code, blfx::errc::truncated);
+  EXPECT_TRUE(idx.usable());
+  EXPECT_FALSE(idx.validated(1));
 }
 
 // A seek that starts at an index entry inflates fewer containers than the

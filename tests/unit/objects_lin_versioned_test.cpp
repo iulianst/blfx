@@ -388,9 +388,9 @@ void expect_version(std::size_t n, std::uint16_t v, const std::vector<bool>& wan
 // 168 bytes, object version 0), type 58's second reserved member at 88,
 // type 60's second reserved member and type 61's reserved member at 168.
 // Type 17 is 40 bytes in all three versions and follows the object version.
-// The object versions are those the document gives: 0 before the "current
-// object version" notes, 1 for the newest of 57, 58, 60, 61, and 1 and 2 for
-// type 17's versions 2 and 3.
+// The object versions are those the document gives: 0 for the layouts
+// before its notes on the object version now current, 1 for the newest of
+// 57, 58, 60, 61, and 1 and 2 for type 17's versions 2 and 3.
 TEST(LinVersioned, EachVersionSize) {
   // Type 57 (15 members): version 1 (168) holds 11 members, to the reserved
   // bytes at 161; the response baud rate at 164 lies in its tail padding.
@@ -491,8 +491,8 @@ TEST(LinSchedulerModeChange, MembersByObjectVersion) {
 }
 
 // A struct built in code carries the newest object version the document
-// names (LIN §3.3.3, §3.4.3, §3.5.3, §3.6.2: "The current object version
-// ... is 1"; §3.14.3: "... is 2"), which the encoder writes at +22; the
+// names (LIN §3.3.3, §3.4.3, §3.5.3, §3.6.2: version 1; §3.14.3: version
+// 2), which the encoder writes at +22; the
 // objects without versions (59, 88, 105) carry 0. A decoded object keeps
 // its own version (the shared checks' 0x0304 comes back as found).
 TEST(LinVersioned, DefaultObjectVersion) {
@@ -549,7 +549,7 @@ TEST(LinVersioned, BuiltOlderFormsByExtent) {
 namespace {
 
 // Types 57, 60 and 61: the message descriptor's frame length (byte 70: the
-// timestamp event at 32, its descriptor's "Frame length" at +38) beside the
+// timestamp event at 32, its descriptor's frame length at +38) beside the
 // object's 8-byte data array is reported as found and cuts nothing; above 8
 // it flags exceeds_documented_max. The timestamp event is one member: an
 // object holding all of it (144 bytes) is judged, one cut inside it (143) is

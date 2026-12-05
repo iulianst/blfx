@@ -19,6 +19,7 @@
 #define BLFX_SRC_FORMAT_SEEK_INDEX_HPP
 
 #include "object_stream.hpp"
+#include "recording_source.hpp"
 
 #include <blfx/error.hpp>
 #include <blfx/io.hpp>
@@ -61,6 +62,11 @@ struct index_place {
   std::uint64_t data_end = 0;
   const reader_options* options = nullptr;
   const claimed_tail* claim = nullptr;
+  // The source's watcher, when `source` is one: an entry check that fails
+  // on a read the source failed returns that error (a source's
+  // errc::truncated included) instead of calling the entry misleading.
+  // Null: only errc::io_error counts as the source's.
+  const recording_source* watch = nullptr;
 };
 
 // Test hook: the steps the index has taken so far, in every reader (entries

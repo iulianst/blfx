@@ -19,6 +19,13 @@ option(BLFX_ORACLE_TESTS "Build the differential test against a licensed library
 option(BLFX_REALFILE_TESTS "Build the structure check over local real logs (local only)" OFF)
 option(BLFX_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(BLFX_EXPERIMENTAL_WIN32 "Allow the experimental 32-bit Windows build" OFF)
+# A project that adds blfx with add_subdirectory gets neither blfx's tests
+# nor its install rules unless it asks for them; built on its own, blfx has
+# both (BUILD_TESTING then decides the tests, as before).
+option(BLFX_BUILD_TESTS "Build blfx's tests (default: ON when blfx is the top-level project)"
+       ${PROJECT_IS_TOP_LEVEL})
+option(BLFX_INSTALL "Generate blfx's install rules (default: ON when blfx is the top-level project)"
+       ${PROJECT_IS_TOP_LEVEL})
 set(BLFX_SANITIZE "" CACHE STRING
     "Sanitizers to enable: 'address;undefined' (GCC/Clang) or 'address' (MSVC); empty for none")
 
@@ -93,10 +100,15 @@ endif()
 # only, with the address sanitizer. They reach blfx's internal functions, so
 # blfx must be static.
 if(BLFX_BUILD_FUZZERS)
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+    set(_blfx_fuzz_compiler "clang-cl")
+  else()
+    set(_blfx_fuzz_compiler "${CMAKE_CXX_COMPILER_ID}")
+  endif()
   if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang" OR CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
     message(FATAL_ERROR
-      "blfx: BLFX_BUILD_FUZZERS needs Clang (libFuzzer), not ${CMAKE_CXX_COMPILER_ID}"
-      " (${CMAKE_CXX_COMPILER}); use the linux-clang-fuzz preset.")
+      "blfx: BLFX_BUILD_FUZZERS needs Clang with its GNU-style driver (libFuzzer), not "
+      "${_blfx_fuzz_compiler} (${CMAKE_CXX_COMPILER}); use the linux-clang-fuzz preset.")
   endif()
   if(BLFX_BUILD_SHARED)
     message(FATAL_ERROR "blfx: BLFX_BUILD_FUZZERS needs a static blfx (BLFX_BUILD_SHARED=OFF).")
@@ -263,66 +275,74 @@ configure_file(cmake/config.hpp.in ${BLFX_GENERATED_INCLUDE_DIR}/blfx/config.hpp
 # ---------------------------------------------------------------------------
 # Install and export
 # ---------------------------------------------------------------------------
-set(_blfx_install_targets blfx)
-if(BLFX_USE_VENDORED_ZLIB AND NOT BLFX_BUILD_SHARED)
-  # A static blfx carries its zlib to the consumer's link (blfx::blfx_zlib).
-  list(APPEND _blfx_install_targets blfx_zlib)
-endif()
-install(TARGETS ${_blfx_install_targets}
-  EXPORT blfxTargets
-  ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
-  LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
-  RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
-  INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
-if(BLFX_WITH_C_ABI)
-  set(_blfx_c_abi_header_rule "")
-else()
-  # No C interface is built, so its header is not installed.
-  set(_blfx_c_abi_header_rule PATTERN "binlog_compat.h" EXCLUDE)
-endif()
-install(DIRECTORY include/blfx DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
-  FILES_MATCHING PATTERN "*.hpp" PATTERN "*.h" ${_blfx_c_abi_header_rule})
-install(FILES
-  ${BLFX_GENERATED_INCLUDE_DIR}/blfx/export.hpp
-  ${BLFX_GENERATED_INCLUDE_DIR}/blfx/version.hpp
-  ${BLFX_GENERATED_INCLUDE_DIR}/blfx/config.hpp
-  DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/blfx)
+if(BLFX_INSTALL)
+  set(_blfx_install_targets blfx)
+  if(BLFX_USE_VENDORED_ZLIB AND NOT BLFX_BUILD_SHARED)
+    # A static blfx carries its zlib to the consumer's link (blfx::blfx_zlib).
+    list(APPEND _blfx_install_targets blfx_zlib)
+  endif()
+  install(TARGETS ${_blfx_install_targets}
+    EXPORT blfxTargets
+    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+    INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+  if(BLFX_WITH_C_ABI)
+    set(_blfx_c_abi_header_rule "")
+  else()
+    # No C interface is built, so its header is not installed.
+    set(_blfx_c_abi_header_rule PATTERN "binlog_compat.h" EXCLUDE)
+  endif()
+  install(DIRECTORY include/blfx DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+    FILES_MATCHING PATTERN "*.hpp" PATTERN "*.h" ${_blfx_c_abi_header_rule})
+  install(FILES
+    ${BLFX_GENERATED_INCLUDE_DIR}/blfx/export.hpp
+    ${BLFX_GENERATED_INCLUDE_DIR}/blfx/version.hpp
+    ${BLFX_GENERATED_INCLUDE_DIR}/blfx/config.hpp
+    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/blfx)
 
-set(BLFX_INSTALL_CMAKEDIR ${CMAKE_INSTALL_LIBDIR}/cmake/blfx)
-install(EXPORT blfxTargets NAMESPACE blfx:: DESTINATION ${BLFX_INSTALL_CMAKEDIR})
+  set(BLFX_INSTALL_CMAKEDIR ${CMAKE_INSTALL_LIBDIR}/cmake/blfx)
+  install(EXPORT blfxTargets NAMESPACE blfx:: DESTINATION ${BLFX_INSTALL_CMAKEDIR})
 
-if(BLFX_USE_VENDORED_ZLIB)
-  set(BLFX_CONFIG_FIND_DEPENDENCIES "")
-else()
-  set(BLFX_CONFIG_FIND_DEPENDENCIES "find_dependency(ZLIB 1.2.12)")
-endif()
-configure_package_config_file(cmake/blfxConfig.cmake.in
-  ${PROJECT_BINARY_DIR}/blfxConfig.cmake
-  INSTALL_DESTINATION ${BLFX_INSTALL_CMAKEDIR})
-write_basic_package_version_file(${PROJECT_BINARY_DIR}/blfxConfigVersion.cmake
-  VERSION ${PROJECT_VERSION}
-  COMPATIBILITY SameMinorVersion)
-install(FILES
-  ${PROJECT_BINARY_DIR}/blfxConfig.cmake
-  ${PROJECT_BINARY_DIR}/blfxConfigVersion.cmake
-  DESTINATION ${BLFX_INSTALL_CMAKEDIR})
+  if(NOT BLFX_USE_VENDORED_ZLIB AND NOT BLFX_BUILD_SHARED)
+    # A static blfx carries the system zlib in its link interface
+    # ($<LINK_ONLY:ZLIB::ZLIB>), so the consumer must find it too. A shared
+    # blfx links zlib privately and exports no zlib target; the vendored zlib
+    # travels as blfx::blfx_zlib.
+    set(BLFX_CONFIG_FIND_DEPENDENCIES "find_dependency(ZLIB 1.2.12)")
+  else()
+    set(BLFX_CONFIG_FIND_DEPENDENCIES "")
+  endif()
+  configure_package_config_file(cmake/blfxConfig.cmake.in
+    ${PROJECT_BINARY_DIR}/blfxConfig.cmake
+    INSTALL_DESTINATION ${BLFX_INSTALL_CMAKEDIR})
+  write_basic_package_version_file(${PROJECT_BINARY_DIR}/blfxConfigVersion.cmake
+    VERSION ${PROJECT_VERSION}
+    COMPATIBILITY SameMinorVersion)
+  install(FILES
+    ${PROJECT_BINARY_DIR}/blfxConfig.cmake
+    ${PROJECT_BINARY_DIR}/blfxConfigVersion.cmake
+    DESTINATION ${BLFX_INSTALL_CMAKEDIR})
 
-# Licence texts: blfx's own, and zlib's whenever the vendored zlib is built
-# in. That is every vendored install: a static blfx ships blfx_zlib beside
-# it, and a shared blfx links the static blfx_zlib privately, so zlib's code
-# is inside the installed library.
-set(BLFX_INSTALL_LICENSEDIR ${CMAKE_INSTALL_DATAROOTDIR}/licenses/blfx)
-install(FILES LICENSE DESTINATION ${BLFX_INSTALL_LICENSEDIR})
-if(BLFX_USE_VENDORED_ZLIB)
-  install(FILES vendors/zlib/LICENSE DESTINATION ${BLFX_INSTALL_LICENSEDIR}
-    RENAME zlib-LICENSE)
-endif()
+  # Licence texts: blfx's own, and zlib's whenever the vendored zlib is built
+  # in. That is every vendored install: a static blfx ships blfx_zlib beside
+  # it, and a shared blfx links the static blfx_zlib privately, so zlib's code
+  # is inside the installed library.
+  set(BLFX_INSTALL_LICENSEDIR ${CMAKE_INSTALL_DATAROOTDIR}/licenses/blfx)
+  install(FILES LICENSE DESTINATION ${BLFX_INSTALL_LICENSEDIR})
+  if(BLFX_USE_VENDORED_ZLIB)
+    install(FILES vendors/zlib/LICENSE DESTINATION ${BLFX_INSTALL_LICENSEDIR}
+      RENAME zlib-LICENSE)
+  endif()
+endif()  # BLFX_INSTALL
 
 # ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
-include(CTest)
-if(BUILD_TESTING)
+if(BLFX_BUILD_TESTS)
+  include(CTest)
+endif()
+if(BLFX_BUILD_TESTS AND BUILD_TESTING)
   add_subdirectory(tests)
 endif()
 if(BLFX_BUILD_FUZZERS)
@@ -331,16 +351,16 @@ endif()
 # The differential test against a licensed library (local only, refused in CI
 # above): never installed or exported, and built only on request.
 if(BLFX_ORACLE_TESTS)
-  if(NOT BUILD_TESTING)
-    message(FATAL_ERROR "blfx: the differential test needs BUILD_TESTING=ON.")
+  if(NOT BLFX_BUILD_TESTS OR NOT BUILD_TESTING)
+    message(FATAL_ERROR "blfx: the differential test needs BLFX_BUILD_TESTS=ON and BUILD_TESTING=ON.")
   endif()
   add_subdirectory(tests/oracle)
 endif()
 # The structure check over real logs (local only, refused in CI above): never
 # installed or exported, and built only on request.
 if(BLFX_REALFILE_TESTS)
-  if(NOT BUILD_TESTING)
-    message(FATAL_ERROR "blfx: the structure check over real logs needs BUILD_TESTING=ON.")
+  if(NOT BLFX_BUILD_TESTS OR NOT BUILD_TESTING)
+    message(FATAL_ERROR "blfx: the structure check over real logs needs BLFX_BUILD_TESTS=ON and BUILD_TESTING=ON.")
   endif()
   add_subdirectory(tests/realfiles)
 endif()

@@ -106,8 +106,10 @@ public:
   // A reader of the containers in [header_length, data_end) of `source`,
   // which must outlive it. data_end is the end of the data region: the file
   // size, or the tail container's offset once a tail is recognised. A header
-  // length above 144 is accepted only when a container header starts there
-  // (else errc::bad_header); below 144 is errc::bad_header too. A data end
+  // length above 144 is accepted only when a container header starts there,
+  // or, in recovery mode, when the recovery search finds one at or after it
+  // within the data region (else errc::bad_header); below 144 is
+  // errc::bad_header too. A data end
   // before the header's end, beyond the source, or at or beyond 2^63 (the
   // object stream keeps a flag in a container offset's top bit) is
   // errc::invalid_argument.

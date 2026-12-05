@@ -43,8 +43,8 @@
 //   reads back with 4 trailing bytes, the last two zero).
 //
 // The DLC of types 1 and 86 is kept as stored and never cuts the 8-byte data
-// array, which is held whole. The document gives it as the "number of valid
-// data bytes, max. 8" (CAN_and_General §3.2.1, §3.3), so a DLC above 8 flags
+// array, which is held whole. The document makes it the count of valid
+// data bytes, at most 8 (CAN_and_General §3.2.1, §3.3), so a DLC above 8 flags
 // the struct exceeds_documented_max; a short object holding the DLC is
 // judged by it, and such a struct is still written (docs/format-notes.md
 // §12.1). Type 73's DLC, of a corrupted message, states no maximum and is
@@ -113,8 +113,8 @@ inline std::span<const std::byte> can_valid_data(const std::optional<std::array<
 struct can_message {
   static constexpr object_type type = object_type::can_message;
   static constexpr std::uint32_t disk_fixed_size = 48;
-  // A DLC above this flags exceeds_documented_max: "number of valid data
-  // bytes, max. 8" (CAN_and_General §3.2.1).
+  // A DLC above this flags exceeds_documented_max: the DLC counts the valid
+  // data bytes, at most 8 (CAN_and_General §3.2.1).
   static constexpr std::uint32_t documented_max_dlc = 8;
 
   object_header header;
@@ -300,8 +300,8 @@ struct can_driver_error_ext {
 struct can_message2 {
   static constexpr object_type type = object_type::can_message2;
   static constexpr std::uint32_t disk_fixed_size = 56;
-  // A DLC above this flags exceeds_documented_max: "number of valid data
-  // bytes, max. 8" (CAN_and_General §3.3).
+  // A DLC above this flags exceeds_documented_max: the DLC counts the valid
+  // data bytes, at most 8 (CAN_and_General §3.3).
   static constexpr std::uint32_t documented_max_dlc = 8;
 
   object_header header;
@@ -330,7 +330,7 @@ struct can_message2 {
 struct can_settings_changed {
   static constexpr object_type type = object_type::can_settings_changed;
   static constexpr std::uint32_t disk_fixed_size = 48;
-  // The change type the document lists as -1, "invalid", in its 8-bit member.
+  // The change type the document lists as -1 (no valid change), in its 8-bit member.
   static constexpr std::uint8_t change_type_invalid = 0xFF;
 
   object_header header;

@@ -199,6 +199,12 @@ constexpr bool layout_sound(const memory_layout& m) {
       return false;
     }
   }
+  // The fixed-offset writes of the disk form lie within its fixed part:
+  // the structure length at +32..+33 (types 120 to 123) and the header's
+  // +20..+21 (type 128).
+  if ((m.struct_length_30 && m.start < 34) || (m.static_size_12 && m.start < 22)) {
+    return false;
+  }
   return true;
 }
 

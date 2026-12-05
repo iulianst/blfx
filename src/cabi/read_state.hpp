@@ -12,7 +12,9 @@
 // caller's header compares only what a peek wrote there (the signature and
 // the type number), and only after it knows the caller's buffer holds the
 // 16 bytes of a base header. A call that fails one of its checks writes
-// nothing, allocates nothing and leaves the announced object as it was. A
+// nothing and leaves the announced object as it was; it allocates nothing,
+// except the sized read's read record (below), which every sized read
+// makes before its checks, whatever the type and the size. A
 // read or a skip that passed its checks and then fails inside the reader
 // clears the announced object, except a read whose allocation failed
 // (std::bad_alloc), which keeps it so that the read can be retried.
@@ -53,11 +55,14 @@ struct read_state {
   // (before the reader goes, even while another call still holds the
   // entry).
   std::unordered_map<std::uintptr_t, std::unique_ptr<std::byte[]>> blocks;
-  // The read records: for each buffer address a pointer type was read into,
-  // the buffer size of the latest such read. A free of that address keeps
-  // it (so a second free is limited by the same size); only a later read of
-  // a pointer type into the same address replaces it, and the close drops
-  // it. One entry per distinct buffer address read into.
+  // The read records: for each buffer address a sized read was given (of
+  // any type and any size), the buffer size of the latest such read,
+  // whether it succeeded, was refused or failed. A free of that address
+  // keeps it (so a second free is limited by the same size); only a later
+  // sized read into the same address replaces it, and the close drops it.
+  // One entry per distinct buffer address. A buffer only a peek wrote (no
+  // sized read) has none: a free of it reads the type's full structure,
+  // the caller's.
   std::unordered_map<std::uintptr_t, std::size_t> read_records;
 
   // Nothing announced any more.
@@ -104,32 +109,39 @@ bool peek_object(reader& r, read_state& s, unsigned char* base);
 // object after the one skipped.
 bool skip_object(reader& r, read_state& s, const unsigned char* base);
 
-// BLReadObjectSecure, its checks in this order, each failure writing no
-// byte of `object`, allocating nothing and leaving the announced object as
-// it was: `size` at least 16 (before `object` is read at all); an announced
+// BLReadObjectSecure. First the read record: whatever the type and the
+// size, `object`'s address is recorded with `size`
+// (read_state::read_records), replacing any earlier record there, whatever
+// the call's outcome; a std::bad_alloc while recording is thrown
+// to the caller (the call fails). Then its checks in this order, each
+// failure writing no byte of `object`, allocating nothing more and leaving
+// the announced object as it was: `size` at least 16 (before `object` is
+// read at all); an announced
 // object that `object`'s header names; then, for a type whose structure
 // holds pointers, the object check (memory_form.hpp), whose first
 // comparison (the fixed part) is made from the header before the reader is
 // called. A pointer type is written in its in-memory form, its non-empty
 // parts whose pointer slots lie within `size` copied into one block the
-// handle registers (read_state::blocks), and the buffer address recorded
-// with `size` (read_state::read_records). Every other type is copied as
+// handle registers (read_state::blocks). Every other type is copied as
 // stored: min(size, its size) bytes, then zeros up to `size`. Nothing at or
 // past `size` is written. True when the object was read (it is then
 // consumed and the stream moves past it and its padding). When the checks
 // passed but the reader cannot give the object's bytes (an error; the
 // strict reader is then at its end), nothing is written and nothing stays
 // announced; when an allocation fails (std::bad_alloc, thrown to the
-// caller), nothing is written, nothing allocated stays, and the object
-// stays announced, so that a retry reads it.
+// caller), nothing is written, nothing allocated stays but the read
+// record, and the object stays announced, so that a retry reads it.
 bool read_object_secure(reader& r, read_state& s, unsigned char* object, std::size_t size);
 
-// BLFreeObject (docs/format-notes.md §18). Reads the type number at +12 of
-// `object` (whose 16 header bytes the caller owns: a recorded read wrote at
-// least 16) and, for a type whose structure holds pointers, the pointer
-// slots of that type at the target's offsets: when a read was recorded at
+// BLFreeObject (docs/format-notes.md §18). When a read recorded at
+// `object`'s address was given fewer than 16 bytes, reads nothing and
+// returns false. Otherwise reads the type number at +12 of `object` (whose
+// 16 header bytes the caller owns: a recorded read was given at least 16)
+// and, for a type whose structure holds pointers, the pointer slots of
+// that type at the target's offsets: when a read was recorded at
 // `object`'s address, only the slots that lay wholly within that read's
-// size; otherwise every slot (the caller's structure is the type's). Each
+// size; otherwise (a buffer only a peek wrote, or the caller's own) every
+// slot (the caller's structure is the type's). Each
 // slot value is only looked up, never dereferenced: a registered block is
 // freed and unregistered, the empty-part sentinel counts as released, any
 // other value is ignored. The read record of `object`'s address is kept, so

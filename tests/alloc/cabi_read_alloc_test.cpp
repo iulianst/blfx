@@ -1,7 +1,7 @@
 // The C interface's sized read with the counting allocator: the shared
 // cases of secure_read_cases.inc, compiled here with
 // BLFX_TEST_COUNTING_NEW=1 so that every refused read is shown to allocate
-// nothing (docs/format-notes.md §18). Their CTest names carry the prefix
+// no block, only its read record (docs/format-notes.md §18). Their CTest names carry the prefix
 // "alloc.".
 //
 // Below them, an allocation made to fail inside the reader during a read
@@ -11,7 +11,8 @@
 // forgotten it, and the reader's next call finishes the skip, so the next
 // peek names the object after it and the old header is never paired with
 // that object. The same for a read of a pointer-type object, whose block
-// and records are allocated after the reader gave the object: the object
+// and block record are allocated after the reader gave the object (the
+// buffer's read record before it, and it stays): the object
 // stays announced with its bytes held, and the retry reads it.
 #include "../cabi/secure_read_cases.inc"
 
@@ -80,10 +81,11 @@ struct split_read_file {
 
 }  // namespace
 
-// Each allocation of the read of X made to fail in turn: the read returns
-// 0 with nothing written, X stays announced (the timestamp peek still
-// answers for it, a second peek fails), and the retry returns X's bytes,
-// S next.
+// Each allocation of the read of X made to fail in turn, the first being
+// its buffer's read record (every sized read makes one, format-notes §18):
+// the read returns 0 with nothing written, X stays announced (the
+// timestamp peek still answers for it, a second peek fails), and the retry
+// returns X's bytes, S next.
 TEST(CabiReadAlloc, FailedReadKeepsTheObjectForARetry) {
   exempt_guard exempt;
   scratch_dir dir;
@@ -172,8 +174,8 @@ TEST(CabiReadAlloc, FailedSkipPassesOverTheObject) {
 }
 
 // Each allocation of the read of a pointer-type object made to fail in turn
-// (the block of its parts, and the handle's records of the block and of
-// the buffer): the read returns 0, writes nothing, leaves no block
+// (the handle's record of the buffer, the block of its parts, and the
+// handle's record of the block): the read returns 0, writes nothing, leaves no block
 // allocated, and the object stays announced (a second peek fails, the
 // timestamp peek answers for it); the retry returns 1 with the parts, and
 // S is next. The type-120 reference object, and a test structure whose

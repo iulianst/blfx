@@ -17,6 +17,17 @@
 
 #include <gtest/gtest.h>
 
+#if defined(__SANITIZE_ADDRESS__)
+#define BLFX_TEST_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define BLFX_TEST_ASAN 1
+#endif
+#endif
+#ifdef BLFX_TEST_ASAN
+#include <sanitizer/asan_interface.h>
+#endif
+
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -58,6 +69,32 @@ void read_into(BLHANDLE h, guarded_buffer& b) {
 std::vector<unsigned char> bytes_of(const guarded_buffer& b) {
   return std::vector<unsigned char>(b.data(), b.data() + b.size() + 64);
 }
+
+// Makes the bytes of `b` from `from` (by default its size) to the end of
+// its `guard` unaddressable for AddressSanitizer while it lives (nothing
+// without it), so that any read past `from` is reported, whatever lies
+// after the allocation.
+class poisoned_guard {
+public:
+  poisoned_guard(guarded_buffer& b, std::size_t guard) noexcept : poisoned_guard(b, guard, b.size()) {}
+  poisoned_guard(guarded_buffer& b, std::size_t guard, std::size_t from) noexcept
+      : at_(b.data() + from), n_(b.size() - from + guard) {
+#ifdef BLFX_TEST_ASAN
+    ASAN_POISON_MEMORY_REGION(at_, n_);
+#endif
+  }
+  poisoned_guard(const poisoned_guard&) = delete;
+  poisoned_guard& operator=(const poisoned_guard&) = delete;
+  ~poisoned_guard() {
+#ifdef BLFX_TEST_ASAN
+    ASAN_UNPOISON_MEMORY_REGION(at_, n_);
+#endif
+  }
+
+private:
+  unsigned char* at_;
+  std::size_t n_;
+};
 
 }  // namespace
 
@@ -130,6 +167,92 @@ TEST(CabiFree, SecondFreeOfSmallReadReadsNothingPast24) {
   expect_next_is(h.get(), id_s);
 }
 
+// A refused read records its buffer like a successful one (format-notes
+// §18): an object whose length member runs past its end, refused by the
+// object check with an exact 24-byte heap buffer, then freed through that
+// buffer. The free reads only within the 24 bytes the read was given (the
+// slots lie past them, in a guard the sanitizer builds poison, so a read of
+// one is reported) and returns 0; it writes nothing, and a free after the
+// skip is limited the same way. A type-65 object (text length 1000; its
+// slot at 48) and a type-6 object (second text length 1000; slots at 40
+// and 48).
+TEST(CabiFree, RefusedReadThenFreeReadsNothingPast24) {
+  scratch_dir dir;
+  auto app_text = blfx::test::app_text_reference();
+  blfx::test::put_field(app_text, 40, 1000, 4);
+  auto env = case_object(6, 48 + 3 + 4);
+  blfx::test::put_field(env, 32, 3, 4);
+  blfx::test::put_field(env, 36, 1000, 4);
+  struct refused_case {
+    const char* name;
+    std::vector<std::byte> file;
+    std::uint32_t type;
+  };
+  const std::vector<refused_case> cases = {
+      {"refused65.blf", blfx::test::one_container_file(blfx::test::around(app_text)), 65},
+      {"refused6.blf", around_padded(env, env.size() % 4), 6},
+  };
+  for (const refused_case& c : cases) {
+    SCOPED_TRACE(c.name);
+    read_handle h(dir, c.name, c.file);
+    expect_next_is(h.get(), id_a);
+    VBLObjectHeaderBase base;
+    ASSERT_TRUE(blfx::test::peek(h.get(), base));
+    ASSERT_EQ(base.mObjectType, c.type);
+    guarded_buffer b(24, 40);  // 24 bytes for the caller, then a 40-byte guard
+    b.put_base(base);
+    ASSERT_EQ(BLReadObjectSecure(h.get(), b.object(), 24), 0);
+    const std::vector<unsigned char> image(b.data(), b.data() + 24);
+    {
+      const poisoned_guard poison(b, 40);
+      EXPECT_EQ(BLFreeObject(h.get(), b.object()), 0);
+      EXPECT_EQ(std::vector<unsigned char>(b.data(), b.data() + 24), image);
+      EXPECT_EQ(BLSkipObject(h.get(), &base), 1);
+      EXPECT_EQ(BLFreeObject(h.get(), b.object()), 0);
+    }
+    expect_next_is(h.get(), id_s);
+  }
+}
+
+// A read refused by its size check, of a pointer type announced, with an
+// exact 8-byte buffer: the record holds 8, fewer than a base header, so the
+// free reads nothing at all (not even the type number at +12, which a
+// sanitizer build reports) and returns 0.
+TEST(CabiFree, SizeRefusedReadThenFreeReadsNothing) {
+  scratch_dir dir;
+  read_handle h(dir, "refused8.blf",
+                blfx::test::one_container_file(blfx::test::around(blfx::test::ethernet_frame_ex_reference())));
+  expect_next_is(h.get(), id_a);
+  VBLObjectHeaderBase base;
+  ASSERT_TRUE(blfx::test::peek(h.get(), base));
+  guarded_buffer b(8, 0);  // exactly 8 bytes, no guard
+  std::memcpy(b.data(), &base, 8);
+  ASSERT_EQ(BLReadObjectSecure(h.get(), b.object(), 8), 0);
+  EXPECT_EQ(BLFreeObject(h.get(), b.object()), 0);
+  EXPECT_EQ(BLSkipObject(h.get(), &base), 1);
+  expect_next_is(h.get(), id_s);
+}
+
+// A read refused because its header names no announced object, its own
+// header naming a pointer type (65) while a CAN message is announced: like
+// every sized read it records the 24-byte buffer, so the free reads
+// nothing past it (returns 0).
+TEST(CabiFree, HeaderRefusedReadThenFreeReadsNothingPast24) {
+  scratch_dir dir;
+  read_handle h(dir, "header24.blf",
+                blfx::test::one_container_file(blfx::test::around(blfx::test::app_text_reference())));
+  VBLObjectHeaderBase base;
+  ASSERT_TRUE(blfx::test::peek(h.get(), base));
+  ASSERT_EQ(base.mObjectType, 86u);  // A
+  guarded_buffer b(24, 0);  // exactly 24 bytes, no guard
+  b.put_base(base);
+  const std::uint32_t app_text = 65;
+  std::memcpy(b.data() + 12, &app_text, sizeof app_text);
+  ASSERT_EQ(BLReadObjectSecure(h.get(), b.object(), 24), 0);
+  EXPECT_EQ(BLFreeObject(h.get(), b.object()), 0);
+  EXPECT_EQ(BLSkipObject(h.get(), &base), 1);  // A, still announced
+}
+
 namespace {
 
 // A, X (type 6, texts of 3 and 4 bytes), Y (type 6, both texts empty), S:
@@ -185,6 +308,65 @@ TEST(CabiFree, RecordKeptByTheFree) {
   EXPECT_EQ(BLFreeObject(h.get(), b.object()), 1);
   EXPECT_EQ(BLFreeObject(h.get(), b.object()), 1);
   expect_next_is(h.get(), id_s);
+}
+
+// Every sized read records its buffer, whatever the type (format-notes
+// §18): a read of a CAN message (A, type 86, no pointers) refused by its
+// size check, with an exact 8-byte heap buffer, records 8, fewer than a
+// base header, so the free reads nothing at all (not even the type number
+// at +12, past the buffer's end, which a sanitizer build reports) and
+// returns 0. A is still announced.
+TEST(CabiFree, SizeRefusedNonPointerReadThenFreeReadsNothing) {
+  scratch_dir dir;
+  read_handle h(dir, "plain8.blf", two_env_file());
+  VBLObjectHeaderBase base;
+  ASSERT_TRUE(blfx::test::peek(h.get(), base));
+  ASSERT_EQ(base.mObjectType, 86u);  // A
+  guarded_buffer b(8, 0);  // exactly 8 bytes, no guard
+  std::memcpy(b.data(), &base, 8);
+  ASSERT_EQ(BLReadObjectSecure(h.get(), b.object(), 8), 0);
+  EXPECT_EQ(BLFreeObject(h.get(), b.object()), 0);
+  EXPECT_EQ(BLSkipObject(h.get(), &base), 1);  // A, still announced
+  ASSERT_TRUE(blfx::test::peek(h.get(), base));
+  EXPECT_EQ(base.mObjectType, 6u);  // X next
+}
+
+// A refused read of a type without pointers replaces the record an earlier
+// read left at the same address (format-notes §18): X (type 6) read into a
+// buffer with the structure's full size and freed (1), Y skipped, then S
+// (type 86) read into the same buffer with a size of 8, refused by the
+// size check, its bytes from 8 on unaddressable in a sanitizer build. The
+// record now holds 8, so the free reads nothing (not the type number at
+// +12, nor X's slots) and returns 0. S is still announced.
+TEST(CabiFree, SizeRefusedNonPointerReadReplacesTheRecord) {
+  scratch_dir dir;
+  read_handle h(dir, "replace8.blf", two_env_file());
+  expect_next_is(h.get(), id_a);
+  VBLObjectHeaderBase base;
+  ASSERT_TRUE(blfx::test::peek(h.get(), base));
+  ASSERT_EQ(base.mObjectType, 6u);  // X
+  guarded_buffer b(win32 ? 48 : 56, 0);
+  b.put_base(base);
+  ASSERT_EQ(BLReadObjectSecure(h.get(), b.object(), b.size()), 1);
+  EXPECT_EQ(BLFreeObject(h.get(), b.object()), 1);
+  ASSERT_TRUE(blfx::test::peek(h.get(), base));
+  ASSERT_EQ(base.mObjectType, 6u);  // Y
+  ASSERT_EQ(BLSkipObject(h.get(), &base), 1);
+  ASSERT_TRUE(blfx::test::peek(h.get(), base));
+  ASSERT_EQ(base.mObjectType, 86u);  // S
+  b.put_base(base);
+  {
+    const poisoned_guard poison(b, 0, 8);
+    ASSERT_EQ(BLReadObjectSecure(h.get(), b.object(), 8), 0);
+    EXPECT_EQ(BLFreeObject(h.get(), b.object()), 0);
+  }
+  // S, still announced, reads with its full size.
+  guarded_buffer s(56);
+  s.put_base(base);
+  ASSERT_EQ(BLReadObjectSecure(h.get(), s.object(), s.size()), 1);
+  std::uint32_t id = 0;
+  std::memcpy(&id, s.data() + 36, sizeof id);
+  EXPECT_EQ(id, id_s);
 }
 
 // The calls that free nothing: a null structure, a handle the registry
