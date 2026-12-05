@@ -2009,7 +2009,31 @@ is class W, R and L (§10).
 
 ### 12.7 Types without a documented layout
 
-To be filled in a later change.
+**Type 100, CAN FD message.** No document gives this object a member
+table. blfx reads and writes it as an opaque object, its bytes as they
+are. The C interface still declares its structure, VBLCANFDMessage, so
+that a program which spells it compiles: the member names come from the
+list of identifiers the reference interface lets a caller spell, and the
+offsets and widths from the same compiler measurement as every other
+structure (§17). By position, after the 32-byte version-1 header: a
+2-byte value at 32 (mChannel), single bytes at 34 (mFlags) and 35 (mDLC),
+4-byte values at 36 (mID) and 40 (mFrameLength), single bytes at 44
+(mArbBitCount), 45 (mCANFDFlags), 46 (mValidDataBytes) and 47
+(mReserved1), a 4-byte value at 48 (mReserved2) and a 64-byte array at 52
+(mData); 120 bytes with alignment 8, 116..119 tail padding, the same on
+64-bit targets and 32-bit Windows (no pointers). Natural alignment gives
+every offset. The names suggest what the members hold, but nothing
+established it, so blfx gives them no meaning beyond position and width;
+the CAN_FD_MSG_* flag macros (§17) presumably serve mCANFDFlags, by their
+names only.
+
+Established by: the compiler measurement of §17 (sizeof, alignof and
+offsetof of the reference interface's structure on 64-bit Windows, Linux
+x86-64 and 32-bit Windows).
+
+The other types without a member table (the obsolete FlexRay types 29, 30
+and 45, §12.3, and the MOST packet type 32) are described here when their
+structures are declared.
 
 ## 13. CAN FD 64
 
@@ -2694,8 +2718,97 @@ convention; the header refuses 32-bit Windows until that target's
 conventions are in place, and configuration with the C interface stops
 there too.
 
-The structures of the object types follow in this section as they are
-declared by later changes.
+**Object structures.** Each object structure the documents describe is
+declared with the interface's structure tag (<Name>_t) and typedef name,
+its members in the interface's order and spelling, reserved members
+included, at the offsets and with the widths a compiler gave the
+interface's own structures (sizeof, alignof and offsetof of every member,
+nested members included, measured on 64-bit Windows, Linux x86-64 and
+32-bit Windows; the two 64-bit targets agree everywhere). Natural
+alignment reproduces every measured layout: each member sits at the first
+multiple of its own alignment after the previous one, each structure's
+alignment is its largest member's, and its size is rounded up to that; no
+packing is involved. The 64-bit numbers below are those the header gives
+and its tests check. Each member also has the exact C type a compiler gave
+the interface's member, the same on all three targets: an unsigned 8-,
+16- or 32-bit member is unsigned char, unsigned short or unsigned int
+(uint8_t, uint16_t, uint32_t; never unsigned long, so never a Windows
+DWORD), a 64-bit one uint64_t (unsigned long on Linux x86-64, unsigned
+long long on Windows), a signed one short or int, a floating one double;
+text is plain char (char arrays, and char* pointing to non-const char),
+bytes are unsigned char (arrays and pointers), and the test structure's
+wide text is wchar_t*. Each pointer member carries the variable part its
+length member counts (§11). No structure has an anonymous member, a
+union or a bit-field, and each has exactly the direct members listed
+here; the tests check every member's type and each structure's member
+count.
+
+Where a document prints a structure or member name differently from the
+interface, the interface's spelling is used and the document's is not
+added: type 110's structure is VBLA429Error (CAN_and_General §3.31 calls it
+VBLA429ErrorEvent); the CRC delimiter time offset of types 101 and 104 is
+mTimeOffsetCrcDelNs (§3.4 and §3.7 print another case); type 129's change
+type is mChangedType (§3.13: mChangeType); type 98's counts of the errors
+the redundancy check and the integrity check found are
+mStatRedundantErrorPacketCount and mStatIntegrityErrorPacketCount (§3.25
+names both members otherwise); type 112's bus load is mBusLoad (§3.33:
+mBusload). Type 113's unlisted byte at 39 is the member mReserved. Type
+128's static and dynamic parts are members (mStatic, mDynamic) of two
+structure types of their own. The interface does give those types a name,
+but blfx does not know it (it is not among the identifiers measured), so
+the header declares them without a tag and invents none. Access through
+mStatic and mDynamic works as with the interface, but a program that names
+either part's type does not compile against this header (a known
+limitation).
+
+CAN and general structures (64-bit: offset/width; member widths as the
+documents give them unless noted, member types as above):
+
+| Structure (CAN_and_General §) | Size / alignment | Members |
+|---|---|---|
+| VBLCANFDExtFrameData (§3.4) | 8 / 4 | mBTRExtArb 0/4, mBTRExtData 4/4 |
+| VBLCANMessage (§3.2.1) | 48 / 8 | mHeader 0/32, mChannel 32/2, mFlags 34/1, mDLC 35/1, mID 36/4, mData 40/8 |
+| VBLCANMessage2 (§3.3) | 56 / 8 | as VBLCANMessage to 47, mFrameLength 48/4, mBitCount 52/1, mReserved1 53/1, mReserved2 54/2 |
+| VBLCANFDMessage (type 100, §12.7) | 120 / 8 | mHeader 0/32, mChannel 32/2, mFlags 34/1, mDLC 35/1, mID 36/4, mFrameLength 40/4, mArbBitCount 44/1, mCANFDFlags 45/1, mValidDataBytes 46/1, mReserved1 47/1, mReserved2 48/4, mData 52/64 |
+| VBLCANFDMessage64 (§3.4) | 144 / 8 | as §13, mExtFrameData 136/8 |
+| VBLCANErrorFrame (§3.5) | 40 / 8 | mHeader 0/32, mChannel 32/2, mLength 34/2 |
+| VBLCANErrorFrameExt (§3.6) | 64 / 8 | as §12.1 (type 73) |
+| VBLCANFDErrorFrame64 (§3.7) | 152 / 8 | as §13, reserved1 43/1, mExtFrameData 140/8 |
+| VBLCANOverloadFrame (§3.8) | 40 / 8 | mHeader 0/32, mChannel 32/2, mDummy 34/2 |
+| VBLCANDriverStatistic (§3.9) | 64 / 8 | as §12.1 (type 4) |
+| VBLCANDriverError (§3.10) | 40 / 8 | as §12.1 (type 31) |
+| VBLCANDriverErrorExt (§3.11) | 64 / 8 | as §12.1 (type 74); mReserved3 48/16 is four u32 |
+| VBLCANDriverHwSync (§3.12) | 40 / 8 | mHeader 0/32, mChannel 32/2, mFlags 34/1, mDummy 35/1 |
+| VBLCANSettingsChanged (§3.13) | 48 / 8 | mHeader 0/32, mChannel 32/2, mChangedType 34/1, mBitTimings 36/8 (VBLCANFDExtFrameData) |
+| VBLEnvironmentVariable (§3.14) | 56 / 8 | mHeader 0/32, mNameLength 32/4, mDataLength 36/4, mName 40/8 (char*), mData 48/8 (uint8_t*) |
+| VBLSystemVariable (§3.15) | 72 / 8 | mHeader 0/32, mType 32/4, mRepresentation 36/4, mReserved 40/8 (two u32), mNameLength 48/4, mDataLength 52/4, mName 56/8 (char*), mData 64/8 (uint8_t*) |
+| VBLGPSEvent (§3.16) | 80 / 8 | mHeader 0/32, mFlags 32/4, mChannel 36/2, mReserved 38/2, mLatitude, mLongitude, mAltitude, mSpeed, mCourse 40, 48, 56, 64, 72 (doubles) |
+| VBLWlanFrame (§3.17) | 56 / 8 | mHeader 0/32, mChannel 32/2, mFlags 34/2, mDir 36/1, mRadioChannel 37/1, mSignalStrength 38/2 (signed), mSignalQuality 40/2, mFrameLength 42/2, mFrameData 48/8 (uint8_t*) |
+| VBLWlanStatistic (§3.18) | 64 / 8 | mHeader 0/32, mChannel 32/2, mFlags 34/2, then six u32 counters at 36 to 56 |
+| VBLTriggerCondition (§3.19) | 64 / 8 | mHeader 0/32 (version-3 header), mStatic 32/12 (mState 32/4, mTriggerBlockNameLength 36/4, mTriggerConditionLength 40/4), mDynamic 48/16 (mTriggerBlockName 48/8, mTriggerCondition 56/8, char* each) |
+| VBLAppTrigger (§3.20) | 56 / 8 | as §12.1 (type 5) |
+| VBLAppText (§3.21) | 56 / 8 | mHeader 0/32, mSource 32/4, mReserved 36/4, mTextLength 40/4, mText 48/8 (char*) |
+| VBLEventComment (§3.22) | 48 / 8 | mHeader 0/32, mCommentedEventType 32/4, mTextLength 36/4, mText 40/8 (char*) |
+| VBLGlobalMarker (§3.23) | 88 / 8 | mHeader 0/32, mCommentedEventType 32/4, mForegroundColor 36/4, mBackgroundColor 40/4, mIsRelocatable 44/1, mGroupNameLength 48/4, mMarkerNameLength 52/4, mDescriptionLength 56/4, mGroupName 64/8, mMarkerName 72/8, mDescription 80/8 (char* each) |
+| VBLAfdxFrame (§3.24) | 80 / 8 | mHeader 0/32, mSourceAddress 32/6, mChannel 38/2, mDestinationAddress 40/6, mDir 46/2, mType 48/2, mTPID 50/2, mTCI 52/2, mEthChannel 54/1, mAfdxFlags 56/2, mBAGusec 60/4, mPayLoadLength 64/2, mPayLoad 72/8 (uint8_t*) |
+| VBLAfdxStatistic (§3.25) | 88 / 8 | mHeader 0/32, mChannel 32/2, mFlags 34/2, then thirteen u32 at 36 to 84 |
+| VBLAfdxBusStatistic (§3.26) | 96 / 8 | as §12.1 (type 107) |
+| VBLAfdxLineStatus (§3.27) | 16 / 4 | mFlags 0/2, then eight single bytes at 2 to 9, mBitrate 12/4 |
+| VBLAfdxStatus (§3.28) | 72 / 8 | mHeader 0/32, mChannel 32/2, mStatusA 36/16, mStatusB 52/16 (VBLAfdxLineStatus) |
+| VBLAfdxErrorEvent (§3.29) | 1064 / 8 | mHeader 0/32, mChannel 32/2, mErrorLevel 34/2, mSourceIdentifier 36/4, mErrorText 40/512, mErrorAttributes 552/512 (char arrays) |
+| VBLA429Message (§3.30) | 88 / 8 | as §12.1 (type 113), the byte at 39 named mReserved; mErrReason signed |
+| VBLA429Error (§3.31) | 1072 / 8 | mHeader 0/32, mChannel 32/2, mErrorType 34/2, mSourceIdentifier 36/4, mErrReason 40/4, mErrorText 44/512, mErrorAttributes 556/512 (char arrays) |
+| VBLA429Status (§3.32) | 56 / 8 | as §12.1 (type 111) |
+| VBLA429BusStatistic (§3.33) | 584 / 8 | as §12.1 (type 112); mLabelCount 72/512 is 256 u16 |
+| VBLTestStructure (§3.34) | 88 / 8 | mHeader 0/32, mExecutingObjectIdentity 32/4, mType 36/2, mUniqueNo 40/4, mAction 44/2, mResult 46/2, the three lengths 48, 52, 56 (u32), mExecutingObjectName 64/8, mName 72/8, mText 80/8 (wchar_t* each) |
+| VBLDataLostBegin (§3.35) | 40 / 8 | mHeader 0/32, mQueueIdentifier 32/4 |
+| VBLDataLostEnd (§3.36) | 56 / 8 | mHeader 0/32, mQueueIdentifier 32/4, mFirstObjectLostTimeStamp 40/8 (uint64_t; the document prints a 4-byte member, as §12.1 type 126), mNumberOfLostEvents 48/4 |
+| VBLWaterMarkEvent (§3.37) | 40 / 8 | mHeader 0/32, mQueueState 32/4 |
+
+The 32-bit Windows structures differ only where a structure holds
+pointers (§11); the header does not declare them yet. The structures of
+the other documents follow in this section as they are declared by later
+changes.
 
 ## 18. C interface: pointer members, reads, freeing and statistics
 

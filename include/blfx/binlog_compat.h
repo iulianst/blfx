@@ -471,8 +471,8 @@ typedef struct VBLVarObjectHeader_t {
 } VBLVarObjectHeader;
 
 /* The CAN FD extended bit timing block BLExtFrameDataPtr points to
- * (CAN_and_General section 3.4); its members are declared with the CAN
- * structures. */
+ * (CAN_and_General section 3.4); the structure is completed under its tag
+ * with the CAN structures below. */
 typedef struct VBLCANFDExtFrameData_t VBLCANFDExtFrameData;
 
 /* ------------------------------------------------------------------------ */
@@ -509,6 +509,545 @@ typedef struct VBLFileStatisticsEx_t {
   SYSTEMTIME mLastObjectTime;        /* +48 */
   uint32_t mReserved[18];            /* +64 */
 } VBLFileStatisticsEx;
+
+/* ------------------------------------------------------------------------ */
+/* CAN and general object structures (CAN_and_General sections 3.2 to 3.37; */
+/* docs/format-notes.md sections 12.1, 12.7, 13 and 17)                     */
+/* ------------------------------------------------------------------------ */
+
+/* Every structure below has its members in the reference interface's order
+ * and spelling, reserved members included, at the offsets its compiler gave
+ * them: natural alignment reproduces every one, so no packing is used. The
+ * comments give each member's offset on 64-bit Windows and Linux. A pointer
+ * member carries a variable part of the object in memory; on disk the part
+ * follows the fixed part instead (docs/format-notes.md section 11). */
+
+/* The CAN FD extended bit timings: arbitration phase, then data phase
+ * (CAN_and_General section 3.4, the text after the member table). 8 bytes,
+ * alignment 4. */
+struct VBLCANFDExtFrameData_t {
+  uint32_t mBTRExtArb;  /* +0 */
+  uint32_t mBTRExtData; /* +4 */
+};
+
+/* Type 1, CAN message (CAN_and_General section 3.2.1). 48 bytes. */
+typedef struct VBLCANMessage_t {
+  VBLObjectHeader mHeader; /* +0 */
+  uint16_t mChannel;       /* +32 */
+  uint8_t mFlags;          /* +34, CAN_MSG_* */
+  uint8_t mDLC;            /* +35 */
+  uint32_t mID;            /* +36 */
+  uint8_t mData[8];        /* +40 */
+} VBLCANMessage;
+
+/* Type 86, CAN message 2 (CAN_and_General section 3.3). 56 bytes. */
+typedef struct VBLCANMessage2_t {
+  VBLObjectHeader mHeader; /* +0 */
+  uint16_t mChannel;       /* +32 */
+  uint8_t mFlags;          /* +34 */
+  uint8_t mDLC;            /* +35 */
+  uint32_t mID;            /* +36 */
+  uint8_t mData[8];        /* +40 */
+  uint32_t mFrameLength;   /* +48 */
+  uint8_t mBitCount;       /* +52 */
+  uint8_t mReserved1;      /* +53 */
+  uint16_t mReserved2;     /* +54 */
+} VBLCANMessage2;
+
+/* Type 100, CAN FD message: no document describes it; members by position
+ * (docs/format-notes.md section 12.7). 120 bytes, 116..119 tail padding. */
+typedef struct VBLCANFDMessage_t {
+  VBLObjectHeader mHeader; /* +0 */
+  uint16_t mChannel;       /* +32 */
+  uint8_t mFlags;          /* +34 */
+  uint8_t mDLC;            /* +35 */
+  uint32_t mID;            /* +36 */
+  uint32_t mFrameLength;   /* +40 */
+  uint8_t mArbBitCount;    /* +44 */
+  uint8_t mCANFDFlags;     /* +45 */
+  uint8_t mValidDataBytes; /* +46 */
+  uint8_t mReserved1;      /* +47 */
+  uint32_t mReserved2;     /* +48 */
+  uint8_t mData[64];       /* +52 */
+} VBLCANFDMessage;
+
+/* Type 101, CAN FD 64 message (CAN_and_General section 3.4). On disk the data
+ * is only as long as mValidDataBytes, and the extension block lies where
+ * mExtDataOffset points (docs/format-notes.md section 13). 144 bytes. */
+typedef struct VBLCANFDMessage64_t {
+  VBLObjectHeader mHeader;            /* +0 */
+  uint8_t mChannel;                   /* +32 */
+  uint8_t mDLC;                       /* +33 */
+  uint8_t mValidDataBytes;            /* +34 */
+  uint8_t mTxCount;                   /* +35 */
+  uint32_t mID;                       /* +36 */
+  uint32_t mFrameLength;              /* +40 */
+  uint32_t mFlags;                    /* +44 */
+  uint32_t mBtrCfgArb;                /* +48 */
+  uint32_t mBtrCfgData;               /* +52 */
+  uint32_t mTimeOffsetBrsNs;          /* +56 */
+  uint32_t mTimeOffsetCrcDelNs;       /* +60 */
+  uint16_t mBitCount;                 /* +64 */
+  uint8_t mDir;                       /* +66 */
+  uint8_t mExtDataOffset;             /* +67 */
+  uint32_t mCRC;                      /* +68 */
+  uint8_t mData[64];                  /* +72 */
+  VBLCANFDExtFrameData mExtFrameData; /* +136 */
+} VBLCANFDMessage64;
+
+/* Type 2, CAN error frame (CAN_and_General section 3.5). 40 bytes, 36..39
+ * tail padding. */
+typedef struct VBLCANErrorFrame_t {
+  VBLObjectHeader mHeader; /* +0 */
+  uint16_t mChannel;       /* +32 */
+  uint16_t mLength;        /* +34 */
+} VBLCANErrorFrame;
+
+/* Type 73, CAN error frame, extended (CAN_and_General section 3.6). 64
+ * bytes. */
+typedef struct VBLCANErrorFrameExt_t {
+  VBLObjectHeader mHeader;   /* +0 */
+  uint16_t mChannel;         /* +32 */
+  uint16_t mLength;          /* +34 */
+  uint32_t mFlags;           /* +36 */
+  uint8_t mECC;              /* +40 */
+  uint8_t mPosition;         /* +41 */
+  uint8_t mDLC;              /* +42 */
+  uint8_t mReserved1;        /* +43 */
+  uint32_t mFrameLengthInNS; /* +44 */
+  uint32_t mID;              /* +48 */
+  uint16_t mFlagsExt;        /* +52 */
+  uint16_t mReserved2;       /* +54 */
+  uint8_t mData[8];          /* +56 */
+} VBLCANErrorFrameExt;
+
+/* Type 104, CAN FD 64 error frame (CAN_and_General section 3.7); data and
+ * extension block as in type 101. 152 bytes, 148..151 tail padding. */
+typedef struct VBLCANFDErrorFrame64_t {
+  VBLObjectHeader mHeader;            /* +0 */
+  uint8_t mChannel;                   /* +32 */
+  uint8_t mDLC;                       /* +33 */
+  uint8_t mValidDataBytes;            /* +34 */
+  uint8_t mECC;                       /* +35 */
+  uint16_t mFlags;                    /* +36 */
+  uint16_t mErrorCodeExt;             /* +38 */
+  uint16_t mExtFlags;                 /* +40 */
+  uint8_t mExtDataOffset;             /* +42 */
+  uint8_t reserved1;                  /* +43 */
+  uint32_t mID;                       /* +44 */
+  uint32_t mFrameLength;              /* +48 */
+  uint32_t mBtrCfgArb;                /* +52 */
+  uint32_t mBtrCfgData;               /* +56 */
+  uint32_t mTimeOffsetBrsNs;          /* +60 */
+  uint32_t mTimeOffsetCrcDelNs;       /* +64 */
+  uint32_t mCRC;                      /* +68 */
+  uint16_t mErrorPosition;            /* +72 */
+  uint16_t mReserved2;                /* +74 */
+  uint8_t mData[64];                  /* +76 */
+  VBLCANFDExtFrameData mExtFrameData; /* +140 */
+} VBLCANFDErrorFrame64;
+
+/* Type 3, CAN overload frame (CAN_and_General section 3.8). 40 bytes, 36..39
+ * tail padding. */
+typedef struct VBLCANOverloadFrame_t {
+  VBLObjectHeader mHeader; /* +0 */
+  uint16_t mChannel;       /* +32 */
+  uint16_t mDummy;         /* +34 */
+} VBLCANOverloadFrame;
+
+/* Type 4, CAN driver statistic (CAN_and_General section 3.9). 64 bytes,
+ * 60..63 tail padding. */
+typedef struct VBLCANDriverStatistic_t {
+  VBLObjectHeader mHeader;        /* +0 */
+  uint16_t mChannel;              /* +32 */
+  uint16_t mBusLoad;              /* +34 */
+  uint32_t mStandardDataFrames;   /* +36 */
+  uint32_t mExtendedDataFrames;   /* +40 */
+  uint32_t mStandardRemoteFrames; /* +44 */
+  uint32_t mExtendedRemoteFrames; /* +48 */
+  uint32_t mErrorFrames;          /* +52 */
+  uint32_t mOverloadFrames;       /* +56 */
+} VBLCANDriverStatistic;
+
+/* Type 31, CAN driver error (CAN_and_General section 3.10). 40 bytes. */
+typedef struct VBLCANDriverError_t {
+  VBLObjectHeader mHeader; /* +0 */
+  uint16_t mChannel;       /* +32 */
+  uint8_t mTXErrors;       /* +34 */
+  uint8_t mRXErrors;       /* +35 */
+  uint32_t mErrorCode;     /* +36 */
+} VBLCANDriverError;
+
+/* Type 74, CAN driver error, extended (CAN_and_General section 3.11). 64
+ * bytes. */
+typedef struct VBLCANDriverErrorExt_t {
+  VBLObjectHeader mHeader; /* +0 */
+  uint16_t mChannel;       /* +32 */
+  uint8_t mTXErrors;       /* +34 */
+  uint8_t mRXErrors;       /* +35 */
+  uint32_t mErrorCode;     /* +36 */
+  uint32_t mFlags;         /* +40 */
+  uint8_t mState;          /* +44 */
+  uint8_t mReserved1;      /* +45 */
+  uint16_t mReserved2;     /* +46 */
+  uint32_t mReserved3[4];  /* +48 */
+} VBLCANDriverErrorExt;
+
+/* Type 44, CAN driver hardware sync (CAN_and_General section 3.12). 40
+ * bytes, 36..39 tail padding. */
+typedef struct VBLCANDriverHwSync_t {
+  VBLObjectHeader mHeader; /* +0 */
+  uint16_t mChannel;       /* +32 */
+  uint8_t mFlags;          /* +34, BL_HWSYNC_FLAGS_* */
+  uint8_t mDummy;          /* +35 */
+} VBLCANDriverHwSync;
+
+/* Type 129, CAN settings changed (CAN_and_General section 3.13): the new bit
+ * timings in the extended bit timing block. 48 bytes, 35 an alignment gap,
+ * 44..47 tail padding. */
+typedef struct VBLCANSettingsChanged_t {
+  VBLObjectHeader mHeader;          /* +0 */
+  uint16_t mChannel;                /* +32 */
+  uint8_t mChangedType;             /* +34 */
+  VBLCANFDExtFrameData mBitTimings; /* +36 */
+} VBLCANSettingsChanged;
+
+/* Types 6 to 9, environment variable (CAN_and_General section 3.14): the
+ * name (mNameLength bytes) and the value (mDataLength bytes). 56 bytes. */
+typedef struct VBLEnvironmentVariable_t {
+  VBLObjectHeader mHeader; /* +0 */
+  uint32_t mNameLength;    /* +32 */
+  uint32_t mDataLength;    /* +36 */
+  char* mName;             /* +40 */
+  uint8_t* mData;          /* +48 */
+} VBLEnvironmentVariable;
+
+/* Type 72, system variable (CAN_and_General section 3.15). 72 bytes. */
+typedef struct VBLSystemVariable_t {
+  VBLObjectHeader mHeader;  /* +0 */
+  uint32_t mType;           /* +32, BL_SYSVAR_TYPE_* */
+  uint32_t mRepresentation; /* +36 */
+  uint32_t mReserved[2];    /* +40 */
+  uint32_t mNameLength;     /* +48 */
+  uint32_t mDataLength;     /* +52 */
+  char* mName;              /* +56 */
+  uint8_t* mData;           /* +64 */
+} VBLSystemVariable;
+
+/* Type 46, GPS event (CAN_and_General section 3.16). 80 bytes. */
+typedef struct VBLGPSEvent_t {
+  VBLObjectHeader mHeader; /* +0 */
+  uint32_t mFlags;         /* +32 */
+  uint16_t mChannel;       /* +36 */
+  uint16_t mReserved;      /* +38 */
+  double mLatitude;        /* +40 */
+  double mLongitude;       /* +48 */
+  double mAltitude;        /* +56 */
+  double mSpeed;           /* +64 */
+  double mCourse;          /* +72 */
+} VBLGPSEvent;
+
+/* Type 93, WLAN frame (CAN_and_General section 3.17): mFrameLength bytes of
+ * frame data. 56 bytes, 44..47 an alignment gap. */
+typedef struct VBLWlanFrame_t {
+  VBLObjectHeader mHeader; /* +0 */
+  uint16_t mChannel;       /* +32 */
+  uint16_t mFlags;         /* +34 */
+  uint8_t mDir;            /* +36 */
+  uint8_t mRadioChannel;   /* +37 */
+  int16_t mSignalStrength; /* +38 */
+  uint16_t mSignalQuality; /* +40 */
+  uint16_t mFrameLength;   /* +42 */
+  uint8_t* mFrameData;     /* +48 */
+} VBLWlanFrame;
+
+/* Type 94, WLAN statistic (CAN_and_General section 3.18). 64 bytes, 60..63
+ * tail padding. */
+typedef struct VBLWlanStatistic_t {
+  VBLObjectHeader mHeader;  /* +0 */
+  uint16_t mChannel;        /* +32 */
+  uint16_t mFlags;          /* +34 */
+  uint32_t mRxPacketCount;  /* +36 */
+  uint32_t mRxByteCount;    /* +40 */
+  uint32_t mTxPacketCount;  /* +44 */
+  uint32_t mTxByteCount;    /* +48 */
+  uint32_t mCollisionCount; /* +52 */
+  uint32_t mErrorCount;     /* +56 */
+} VBLWlanStatistic;
+
+/* Type 128, trigger condition (CAN_and_General section 3.19), with the
+ * version-3 header: a static part with the state and the two text lengths,
+ * and a dynamic part with the two texts. Each part is a member of a
+ * structure type of its own; the reference interface names those two types,
+ * but their names are not known here, so they are declared without a tag
+ * (docs/format-notes.md section 17). 64 bytes, 44..47 an alignment gap. */
+typedef struct VBLTriggerCondition_t {
+  VBLVarObjectHeader mHeader;         /* +0 */
+  struct {
+    uint32_t mState;                  /* +32, BL_TC_STATUS_* */
+    uint32_t mTriggerBlockNameLength; /* +36 */
+    uint32_t mTriggerConditionLength; /* +40 */
+  } mStatic;                          /* +32, 12 bytes */
+  struct {
+    char* mTriggerBlockName;          /* +48 */
+    char* mTriggerCondition;          /* +56 */
+  } mDynamic;                         /* +48, 16 bytes */
+} VBLTriggerCondition;
+
+/* Type 5, application trigger (CAN_and_General section 3.20); the two
+ * trigger times are 8 bytes wide (docs/format-notes.md section 12.1). 56
+ * bytes. */
+typedef struct VBLAppTrigger_t {
+  VBLObjectHeader mHeader;   /* +0 */
+  uint64_t mPreTriggerTime;  /* +32 */
+  uint64_t mPostTriggerTime; /* +40 */
+  uint16_t mChannel;         /* +48 */
+  uint16_t mFlags;           /* +50, BL_TRIGGER_FLAG_* */
+  uint32_t mAppSecific2;     /* +52 */
+} VBLAppTrigger;
+
+/* Type 65, app text (CAN_and_General section 3.21): mTextLength bytes of
+ * text. 56 bytes, 44..47 an alignment gap. */
+typedef struct VBLAppText_t {
+  VBLObjectHeader mHeader; /* +0 */
+  uint32_t mSource;        /* +32, BL_APPTEXT_* */
+  uint32_t mReserved;      /* +36, APPTEXT_* flags */
+  uint32_t mTextLength;    /* +40 */
+  char* mText;             /* +48 */
+} VBLAppText;
+
+/* Type 92, event comment (CAN_and_General section 3.22). 48 bytes. */
+typedef struct VBLEventComment_t {
+  VBLObjectHeader mHeader;      /* +0 */
+  uint32_t mCommentedEventType; /* +32 */
+  uint32_t mTextLength;         /* +36 */
+  char* mText;                  /* +40 */
+} VBLEventComment;
+
+/* Type 96, global marker (CAN_and_General section 3.23): three texts. 88
+ * bytes, 45..47 and 60..63 alignment gaps. */
+typedef struct VBLGlobalMarker_t {
+  VBLObjectHeader mHeader;      /* +0 */
+  uint32_t mCommentedEventType; /* +32 */
+  uint32_t mForegroundColor;    /* +36 */
+  uint32_t mBackgroundColor;    /* +40 */
+  uint8_t mIsRelocatable;       /* +44 */
+  uint32_t mGroupNameLength;    /* +48 */
+  uint32_t mMarkerNameLength;   /* +52 */
+  uint32_t mDescriptionLength;  /* +56 */
+  char* mGroupName;             /* +64 */
+  char* mMarkerName;            /* +72 */
+  char* mDescription;           /* +80 */
+} VBLGlobalMarker;
+
+/* Type 97, AFDX frame (CAN_and_General section 3.24): mPayLoadLength bytes
+ * of payload. 80 bytes; 55, 58..59 and 66..71 alignment gaps. */
+typedef struct VBLAfdxFrame_t {
+  VBLObjectHeader mHeader;        /* +0 */
+  uint8_t mSourceAddress[6];      /* +32 */
+  uint16_t mChannel;              /* +38 */
+  uint8_t mDestinationAddress[6]; /* +40 */
+  uint16_t mDir;                  /* +46 */
+  uint16_t mType;                 /* +48 */
+  uint16_t mTPID;                 /* +50 */
+  uint16_t mTCI;                  /* +52 */
+  uint8_t mEthChannel;            /* +54 */
+  uint16_t mAfdxFlags;            /* +56 */
+  uint32_t mBAGusec;              /* +60 */
+  uint16_t mPayLoadLength;        /* +64 */
+  uint8_t* mPayLoad;              /* +72 */
+} VBLAfdxFrame;
+
+/* Type 98, AFDX statistic (CAN_and_General section 3.25). 88 bytes. */
+typedef struct VBLAfdxStatistic_t {
+  VBLObjectHeader mHeader;                   /* +0 */
+  uint16_t mChannel;                         /* +32 */
+  uint16_t mFlags;                           /* +34 */
+  uint32_t mRxPacketCount;                   /* +36 */
+  uint32_t mRxByteCount;                     /* +40 */
+  uint32_t mTxPacketCount;                   /* +44 */
+  uint32_t mTxByteCount;                     /* +48 */
+  uint32_t mCollisionCount;                  /* +52 */
+  uint32_t mErrorCount;                      /* +56 */
+  uint32_t mStatDroppedRedundantPacketCount; /* +60 */
+  uint32_t mStatRedundantErrorPacketCount;   /* +64 */
+  uint32_t mStatIntegrityErrorPacketCount;   /* +68 */
+  uint32_t mStatAvrgPeriodMsec;              /* +72 */
+  uint32_t mStatAvrgJitterMysec;             /* +76 */
+  uint32_t mVLId;                            /* +80 */
+  uint32_t mStatDuration;                    /* +84 */
+} VBLAfdxStatistic;
+
+/* Type 107, AFDX bus statistic (CAN_and_General section 3.26). 96 bytes,
+ * 90..95 tail padding. */
+typedef struct VBLAfdxBusStatistic_t {
+  VBLObjectHeader mHeader;          /* +0 */
+  uint16_t mChannel;                /* +32 */
+  uint16_t mFlags;                  /* +34 */
+  uint32_t mStatDuration;           /* +36 */
+  uint32_t mStatRxPacketCountHW;    /* +40 */
+  uint32_t mStatTxPacketCountHW;    /* +44 */
+  uint32_t mStatRxErrorCountHW;     /* +48 */
+  uint32_t mStatTxErrorCountHW;     /* +52 */
+  uint32_t mStatRxBytesHW;          /* +56 */
+  uint32_t mStatTxBytesHW;          /* +60 */
+  uint32_t mStatRxPacketCount;      /* +64 */
+  uint32_t mStatTxPacketCount;      /* +68 */
+  uint32_t mStatDroppedPacketCount; /* +72 */
+  uint32_t mStatInvalidPacketCount; /* +76 */
+  uint32_t mStatLostPacketCount;    /* +80 */
+  uint8_t mLine;                    /* +84 */
+  uint8_t mLinkStatus;              /* +85 */
+  uint16_t mLinkSpeed;              /* +86 */
+  uint16_t mLinkLost;               /* +88 */
+} VBLAfdxBusStatistic;
+
+/* The status of one AFDX line, held twice by type 106 (CAN_and_General
+ * section 3.27). 16 bytes, alignment 4, 10..11 an alignment gap. */
+typedef struct VBLAfdxLineStatus_t {
+  uint16_t mFlags;      /* +0 */
+  uint8_t mLinkStatus;  /* +2 */
+  uint8_t mEthernetPhy; /* +3 */
+  uint8_t mDuplex;      /* +4 */
+  uint8_t mMdi;         /* +5 */
+  uint8_t mConnector;   /* +6 */
+  uint8_t mClockMode;   /* +7 */
+  uint8_t mPairs;       /* +8 */
+  uint8_t mReserved;    /* +9 */
+  uint32_t mBitrate;    /* +12 */
+} VBLAfdxLineStatus;
+
+/* Type 106, AFDX status (CAN_and_General section 3.28). 72 bytes, 34..35 an
+ * alignment gap, 68..71 tail padding. */
+typedef struct VBLAfdxStatus_t {
+  VBLObjectHeader mHeader;    /* +0 */
+  uint16_t mChannel;          /* +32 */
+  VBLAfdxLineStatus mStatusA; /* +36 */
+  VBLAfdxLineStatus mStatusB; /* +52 */
+} VBLAfdxStatus;
+
+/* Type 109, AFDX error event (CAN_and_General section 3.29): two texts of
+ * BL_AFDX_ERRORTEXT_LEN characters. 1064 bytes. */
+typedef struct VBLAfdxErrorEvent_t {
+  VBLObjectHeader mHeader;     /* +0 */
+  uint16_t mChannel;           /* +32 */
+  uint16_t mErrorLevel;        /* +34 */
+  uint32_t mSourceIdentifier;  /* +36 */
+  char mErrorText[512];        /* +40 */
+  char mErrorAttributes[512];  /* +552 */
+} VBLAfdxErrorEvent;
+
+/* Type 113, A429 message (CAN_and_General section 3.30), with a reserved
+ * byte the document does not list and the frame gap 8 bytes wide
+ * (docs/format-notes.md section 12.1). 88 bytes; 50..55 and 70..71
+ * alignment gaps, 84..87 tail padding. */
+typedef struct VBLA429Message_t {
+  VBLObjectHeader mHeader;    /* +0 */
+  uint8_t mA429Data[4];       /* +32 */
+  uint16_t mChannel;          /* +36 */
+  uint8_t mDir;               /* +38 */
+  uint8_t mReserved;          /* +39 */
+  uint32_t mBitrate;          /* +40 */
+  int32_t mErrReason;         /* +44 */
+  uint16_t mErrPosition;      /* +48 */
+  uint64_t mFrameGap;         /* +56 */
+  uint32_t mFrameLength;      /* +64 */
+  uint16_t mMsgCtrl;          /* +68 */
+  uint32_t mCycleTime;        /* +72 */
+  uint32_t mError;            /* +76 */
+  uint32_t mBitLenOfLastBit;  /* +80 */
+} VBLA429Message;
+
+/* Type 110, A429 error event (CAN_and_General section 3.31; the interface
+ * names the structure VBLA429Error): two texts of BL_A429_ERRORTEXT_LEN
+ * characters. 1072 bytes, 1068..1071 tail padding. */
+typedef struct VBLA429Error_t {
+  VBLObjectHeader mHeader;     /* +0 */
+  uint16_t mChannel;           /* +32 */
+  uint16_t mErrorType;         /* +34 */
+  uint32_t mSourceIdentifier;  /* +36 */
+  uint32_t mErrReason;         /* +40 */
+  char mErrorText[512];        /* +44 */
+  char mErrorAttributes[512];  /* +556 */
+} VBLA429Error;
+
+/* Type 111, A429 status (CAN_and_General section 3.32). 56 bytes; 35 and
+ * 38..39 alignment gaps. */
+typedef struct VBLA429Status_t {
+  VBLObjectHeader mHeader; /* +0 */
+  uint16_t mChannel;       /* +32 */
+  uint8_t mDir;            /* +34 */
+  uint16_t mParity;        /* +36 */
+  uint32_t mMinGap;        /* +40 */
+  uint32_t mBitrate;       /* +44 */
+  uint32_t mMinBitrate;    /* +48 */
+  uint32_t mMaxBitrate;    /* +52 */
+} VBLA429Status;
+
+/* Type 112, A429 bus statistic (CAN_and_General section 3.33). 584 bytes; 35
+ * an alignment gap. */
+typedef struct VBLA429BusStatistic_t {
+  VBLObjectHeader mHeader;     /* +0 */
+  uint16_t mChannel;           /* +32 */
+  uint8_t mDir;                /* +34 */
+  uint32_t mBusLoad;           /* +36 */
+  uint32_t mDataTotal;         /* +40 */
+  uint32_t mErrorTotal;        /* +44 */
+  uint32_t mBitrate;           /* +48 */
+  uint16_t mParityErrors;      /* +52 */
+  uint16_t mBitrateErrors;     /* +54 */
+  uint16_t mGapErrors;         /* +56 */
+  uint16_t mLineErrors;        /* +58 */
+  uint16_t mFormatErrors;      /* +60 */
+  uint16_t mDutyFactorErrors;  /* +62 */
+  uint16_t mWordLenErrors;     /* +64 */
+  uint16_t mCodingErrors;      /* +66 */
+  uint16_t mIdleErrors;        /* +68 */
+  uint16_t mLevelErrors;       /* +70 */
+  uint16_t mLabelCount[256];   /* +72 */
+} VBLA429BusStatistic;
+
+/* Type 118, test structure (CAN_and_General section 3.34): three texts of
+ * wide characters, the lengths counting characters (docs/format-notes.md
+ * section 14). 88 bytes, 38..39 and 60..63 alignment gaps. */
+typedef struct VBLTestStructure_t {
+  VBLObjectHeader mHeader;             /* +0 */
+  uint32_t mExecutingObjectIdentity;   /* +32 */
+  uint16_t mType;                      /* +36, BL_TESTSTRUCT_TYPE_* */
+  uint32_t mUniqueNo;                  /* +40 */
+  uint16_t mAction;                    /* +44, BL_TESTSTRUCT_ACTION_* */
+  uint16_t mResult;                    /* +46, BL_TESTSTRUCT_VERDICT_* */
+  uint32_t mExecutingObjectNameLength; /* +48 */
+  uint32_t mNameLength;                /* +52 */
+  uint32_t mTextLength;                /* +56 */
+  wchar_t* mExecutingObjectName;       /* +64 */
+  wchar_t* mName;                      /* +72 */
+  wchar_t* mText;                      /* +80 */
+} VBLTestStructure;
+
+/* Type 125, data lost begin (CAN_and_General section 3.35). 40 bytes, 36..39
+ * tail padding. */
+typedef struct VBLDataLostBegin_t {
+  VBLObjectHeader mHeader;   /* +0 */
+  uint32_t mQueueIdentifier; /* +32, BL_DL_QI_* */
+} VBLDataLostBegin;
+
+/* Type 126, data lost end (CAN_and_General section 3.36); the first lost
+ * object's time stamp is 8 bytes wide (docs/format-notes.md section 12.1).
+ * 56 bytes, 36..39 an alignment gap, 52..55 tail padding. */
+typedef struct VBLDataLostEnd_t {
+  VBLObjectHeader mHeader;            /* +0 */
+  uint32_t mQueueIdentifier;          /* +32 */
+  uint64_t mFirstObjectLostTimeStamp; /* +40 */
+  uint32_t mNumberOfLostEvents;       /* +48 */
+} VBLDataLostEnd;
+
+/* Type 127, water mark event (CAN_and_General section 3.37). 40 bytes,
+ * 36..39 tail padding. */
+typedef struct VBLWaterMarkEvent_t {
+  VBLObjectHeader mHeader; /* +0 */
+  uint32_t mQueueState;    /* +32, BL_WM_QS_STATUS_* */
+} VBLWaterMarkEvent;
 
 /* ------------------------------------------------------------------------ */
 /* Function-like macros (docs/format-notes.md section 17)                   */

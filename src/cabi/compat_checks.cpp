@@ -2,8 +2,10 @@
 // tables (internal): the object type constants against blfx::object_type,
 // the object header structures against the header sizes the object stream
 // frames with and the codecs' header rows, and the system time structure
-// against blfx::system_time. The tests check the header against hand-written
-// values independently of these tables (docs/format-notes.md §17).
+// against blfx::system_time, and the CAN and general object structures
+// against the layout rows of their codecs. The tests check the header against
+// hand-written values independently of these tables (docs/format-notes.md
+// §17).
 #include <blfx/binlog_compat.h>
 
 #include "../format/object_stream.hpp"
@@ -15,6 +17,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
+#include <utility>
 
 namespace blfx::detail {
 namespace {
@@ -163,6 +167,453 @@ static_assert(std::uint64_t{BL_OBJ_TYPE_WATER_MARK_EVENT} == number(object_type:
 static_assert(std::uint64_t{BL_OBJ_TYPE_TRIGGER_CONDITION} == number(object_type::trigger_condition));
 static_assert(std::uint64_t{BL_OBJ_TYPE_CAN_SETTING_CHANGED} == number(object_type::can_settings_changed));
 static_assert(std::uint64_t{BL_OBJ_TYPE_ETHERNET_PHY_STATE} == number(object_type::ethernet_phy_state));
+
+
+// ---------------------------------------------------------------------------
+// The CAN and general object structures against the layout rows of their
+// codecs (src/types/layouts/can_general.inc): the same number of members, and
+// each member, by its position, at the row's 64-bit offset with the row's
+// width (a pointer row is the 4-byte slot of the disk form; the member is a
+// pointer), and a pointer exactly where the row is a pointer row. The rows
+// name the members as the documents do; the header uses the interface's
+// spellings, so the comparison goes by position. Type 100 has no rows (no
+// document describes it): only the tests check it.
+
+struct field {
+  std::size_t offset;
+  std::size_t size;
+  bool is_pointer;
+};
+
+#define BLFX_FIELD(type, member)                                  \
+  field {                                                         \
+    offsetof(type, member), sizeof(std::declval<type&>().member), \
+        std::is_pointer_v<decltype(std::declval<type&>().member)> \
+  }
+
+template <std::size_t N, std::size_t M>
+constexpr bool rows_match(const member_row (&rows)[N], const field (&fields)[M]) {
+  if (N != M) {
+    return false;
+  }
+  for (std::size_t i = 0; i < N; ++i) {
+    if (rows[i].mem64_offset != fields[i].offset) {
+      return false;
+    }
+    const bool pointer_row = rows[i].kind == member_kind::pointer;
+    const std::size_t width = pointer_row ? sizeof(void*) : rows[i].size;
+    if (pointer_row && rows[i].size != 4) {
+      return false;
+    }
+    if (fields[i].is_pointer != pointer_row) {
+      return false;
+    }
+    if (width != fields[i].size) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// The pointer member that carries each variable part, in the parts' order.
+template <std::size_t N, std::size_t M>
+constexpr bool parts_match(const variable_part_row (&parts)[N], const std::size_t (&pointers)[M]) {
+  if (N != M) {
+    return false;
+  }
+  for (std::size_t i = 0; i < N; ++i) {
+    if (parts[i].pointer_mem64_offset != pointers[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+constexpr field can_fd_ext_frame_data_fields[] = {
+    BLFX_FIELD(VBLCANFDExtFrameData, mBTRExtArb),
+    BLFX_FIELD(VBLCANFDExtFrameData, mBTRExtData),
+};
+static_assert(rows_match(layouts::can_fd_ext_frame_data, can_fd_ext_frame_data_fields));
+static_assert(sizeof(VBLCANFDExtFrameData) == 8);
+
+constexpr field can_message_fields[] = {
+    BLFX_FIELD(VBLCANMessage, mHeader), BLFX_FIELD(VBLCANMessage, mChannel),
+    BLFX_FIELD(VBLCANMessage, mFlags),  BLFX_FIELD(VBLCANMessage, mDLC),
+    BLFX_FIELD(VBLCANMessage, mID),     BLFX_FIELD(VBLCANMessage, mData),
+};
+static_assert(rows_match(layouts::can_message, can_message_fields));
+
+constexpr field can_error_frame_fields[] = {
+    BLFX_FIELD(VBLCANErrorFrame, mHeader),
+    BLFX_FIELD(VBLCANErrorFrame, mChannel),
+    BLFX_FIELD(VBLCANErrorFrame, mLength),
+};
+static_assert(rows_match(layouts::can_error_frame, can_error_frame_fields));
+
+constexpr field can_overload_frame_fields[] = {
+    BLFX_FIELD(VBLCANOverloadFrame, mHeader),
+    BLFX_FIELD(VBLCANOverloadFrame, mChannel),
+    BLFX_FIELD(VBLCANOverloadFrame, mDummy),
+};
+static_assert(rows_match(layouts::can_overload_frame, can_overload_frame_fields));
+
+constexpr field can_driver_statistic_fields[] = {
+    BLFX_FIELD(VBLCANDriverStatistic, mHeader),
+    BLFX_FIELD(VBLCANDriverStatistic, mChannel),
+    BLFX_FIELD(VBLCANDriverStatistic, mBusLoad),
+    BLFX_FIELD(VBLCANDriverStatistic, mStandardDataFrames),
+    BLFX_FIELD(VBLCANDriverStatistic, mExtendedDataFrames),
+    BLFX_FIELD(VBLCANDriverStatistic, mStandardRemoteFrames),
+    BLFX_FIELD(VBLCANDriverStatistic, mExtendedRemoteFrames),
+    BLFX_FIELD(VBLCANDriverStatistic, mErrorFrames),
+    BLFX_FIELD(VBLCANDriverStatistic, mOverloadFrames),
+};
+static_assert(rows_match(layouts::can_driver_statistic, can_driver_statistic_fields));
+
+constexpr field app_trigger_fields[] = {
+    BLFX_FIELD(VBLAppTrigger, mHeader),  BLFX_FIELD(VBLAppTrigger, mPreTriggerTime),
+    BLFX_FIELD(VBLAppTrigger, mPostTriggerTime), BLFX_FIELD(VBLAppTrigger, mChannel),
+    BLFX_FIELD(VBLAppTrigger, mFlags),   BLFX_FIELD(VBLAppTrigger, mAppSecific2),
+};
+static_assert(rows_match(layouts::app_trigger, app_trigger_fields));
+
+constexpr field can_driver_error_fields[] = {
+    BLFX_FIELD(VBLCANDriverError, mHeader),   BLFX_FIELD(VBLCANDriverError, mChannel),
+    BLFX_FIELD(VBLCANDriverError, mTXErrors), BLFX_FIELD(VBLCANDriverError, mRXErrors),
+    BLFX_FIELD(VBLCANDriverError, mErrorCode),
+};
+static_assert(rows_match(layouts::can_driver_error, can_driver_error_fields));
+
+constexpr field can_driver_hw_sync_fields[] = {
+    BLFX_FIELD(VBLCANDriverHwSync, mHeader), BLFX_FIELD(VBLCANDriverHwSync, mChannel),
+    BLFX_FIELD(VBLCANDriverHwSync, mFlags),  BLFX_FIELD(VBLCANDriverHwSync, mDummy),
+};
+static_assert(rows_match(layouts::can_driver_hw_sync, can_driver_hw_sync_fields));
+
+constexpr field can_error_frame_ext_fields[] = {
+    BLFX_FIELD(VBLCANErrorFrameExt, mHeader),    BLFX_FIELD(VBLCANErrorFrameExt, mChannel),
+    BLFX_FIELD(VBLCANErrorFrameExt, mLength),    BLFX_FIELD(VBLCANErrorFrameExt, mFlags),
+    BLFX_FIELD(VBLCANErrorFrameExt, mECC),       BLFX_FIELD(VBLCANErrorFrameExt, mPosition),
+    BLFX_FIELD(VBLCANErrorFrameExt, mDLC),       BLFX_FIELD(VBLCANErrorFrameExt, mReserved1),
+    BLFX_FIELD(VBLCANErrorFrameExt, mFrameLengthInNS), BLFX_FIELD(VBLCANErrorFrameExt, mID),
+    BLFX_FIELD(VBLCANErrorFrameExt, mFlagsExt),  BLFX_FIELD(VBLCANErrorFrameExt, mReserved2),
+    BLFX_FIELD(VBLCANErrorFrameExt, mData),
+};
+static_assert(rows_match(layouts::can_error_frame_ext, can_error_frame_ext_fields));
+
+constexpr field can_driver_error_ext_fields[] = {
+    BLFX_FIELD(VBLCANDriverErrorExt, mHeader),    BLFX_FIELD(VBLCANDriverErrorExt, mChannel),
+    BLFX_FIELD(VBLCANDriverErrorExt, mTXErrors),  BLFX_FIELD(VBLCANDriverErrorExt, mRXErrors),
+    BLFX_FIELD(VBLCANDriverErrorExt, mErrorCode), BLFX_FIELD(VBLCANDriverErrorExt, mFlags),
+    BLFX_FIELD(VBLCANDriverErrorExt, mState),     BLFX_FIELD(VBLCANDriverErrorExt, mReserved1),
+    BLFX_FIELD(VBLCANDriverErrorExt, mReserved2), BLFX_FIELD(VBLCANDriverErrorExt, mReserved3),
+};
+static_assert(rows_match(layouts::can_driver_error_ext, can_driver_error_ext_fields));
+
+constexpr field can_message2_fields[] = {
+    BLFX_FIELD(VBLCANMessage2, mHeader),      BLFX_FIELD(VBLCANMessage2, mChannel),
+    BLFX_FIELD(VBLCANMessage2, mFlags),       BLFX_FIELD(VBLCANMessage2, mDLC),
+    BLFX_FIELD(VBLCANMessage2, mID),          BLFX_FIELD(VBLCANMessage2, mData),
+    BLFX_FIELD(VBLCANMessage2, mFrameLength), BLFX_FIELD(VBLCANMessage2, mBitCount),
+    BLFX_FIELD(VBLCANMessage2, mReserved1),   BLFX_FIELD(VBLCANMessage2, mReserved2),
+};
+static_assert(rows_match(layouts::can_message2, can_message2_fields));
+
+constexpr field can_settings_changed_fields[] = {
+    BLFX_FIELD(VBLCANSettingsChanged, mHeader),
+    BLFX_FIELD(VBLCANSettingsChanged, mChannel),
+    BLFX_FIELD(VBLCANSettingsChanged, mChangedType),
+    BLFX_FIELD(VBLCANSettingsChanged, mBitTimings),
+};
+static_assert(rows_match(layouts::can_settings_changed, can_settings_changed_fields));
+
+constexpr field can_fd_message64_fields[] = {
+    BLFX_FIELD(VBLCANFDMessage64, mHeader),           BLFX_FIELD(VBLCANFDMessage64, mChannel),
+    BLFX_FIELD(VBLCANFDMessage64, mDLC),              BLFX_FIELD(VBLCANFDMessage64, mValidDataBytes),
+    BLFX_FIELD(VBLCANFDMessage64, mTxCount),          BLFX_FIELD(VBLCANFDMessage64, mID),
+    BLFX_FIELD(VBLCANFDMessage64, mFrameLength),      BLFX_FIELD(VBLCANFDMessage64, mFlags),
+    BLFX_FIELD(VBLCANFDMessage64, mBtrCfgArb),        BLFX_FIELD(VBLCANFDMessage64, mBtrCfgData),
+    BLFX_FIELD(VBLCANFDMessage64, mTimeOffsetBrsNs),  BLFX_FIELD(VBLCANFDMessage64, mTimeOffsetCrcDelNs),
+    BLFX_FIELD(VBLCANFDMessage64, mBitCount),         BLFX_FIELD(VBLCANFDMessage64, mDir),
+    BLFX_FIELD(VBLCANFDMessage64, mExtDataOffset),    BLFX_FIELD(VBLCANFDMessage64, mCRC),
+    BLFX_FIELD(VBLCANFDMessage64, mData),             BLFX_FIELD(VBLCANFDMessage64, mExtFrameData),
+};
+static_assert(rows_match(layouts::can_fd_message64, can_fd_message64_fields));
+static_assert(sizeof(VBLCANFDMessage64) == layouts::can_fd_message64_size);
+
+constexpr field can_fd_error_frame64_fields[] = {
+    BLFX_FIELD(VBLCANFDErrorFrame64, mHeader),           BLFX_FIELD(VBLCANFDErrorFrame64, mChannel),
+    BLFX_FIELD(VBLCANFDErrorFrame64, mDLC),              BLFX_FIELD(VBLCANFDErrorFrame64, mValidDataBytes),
+    BLFX_FIELD(VBLCANFDErrorFrame64, mECC),              BLFX_FIELD(VBLCANFDErrorFrame64, mFlags),
+    BLFX_FIELD(VBLCANFDErrorFrame64, mErrorCodeExt),     BLFX_FIELD(VBLCANFDErrorFrame64, mExtFlags),
+    BLFX_FIELD(VBLCANFDErrorFrame64, mExtDataOffset),    BLFX_FIELD(VBLCANFDErrorFrame64, reserved1),
+    BLFX_FIELD(VBLCANFDErrorFrame64, mID),               BLFX_FIELD(VBLCANFDErrorFrame64, mFrameLength),
+    BLFX_FIELD(VBLCANFDErrorFrame64, mBtrCfgArb),        BLFX_FIELD(VBLCANFDErrorFrame64, mBtrCfgData),
+    BLFX_FIELD(VBLCANFDErrorFrame64, mTimeOffsetBrsNs),  BLFX_FIELD(VBLCANFDErrorFrame64, mTimeOffsetCrcDelNs),
+    BLFX_FIELD(VBLCANFDErrorFrame64, mCRC),              BLFX_FIELD(VBLCANFDErrorFrame64, mErrorPosition),
+    BLFX_FIELD(VBLCANFDErrorFrame64, mReserved2),        BLFX_FIELD(VBLCANFDErrorFrame64, mData),
+    BLFX_FIELD(VBLCANFDErrorFrame64, mExtFrameData),
+};
+static_assert(rows_match(layouts::can_fd_error_frame64, can_fd_error_frame64_fields));
+static_assert(sizeof(VBLCANFDErrorFrame64) == layouts::can_fd_error_frame64_size);
+
+constexpr field gps_event_fields[] = {
+    BLFX_FIELD(VBLGPSEvent, mHeader),   BLFX_FIELD(VBLGPSEvent, mFlags),
+    BLFX_FIELD(VBLGPSEvent, mChannel),  BLFX_FIELD(VBLGPSEvent, mReserved),
+    BLFX_FIELD(VBLGPSEvent, mLatitude), BLFX_FIELD(VBLGPSEvent, mLongitude),
+    BLFX_FIELD(VBLGPSEvent, mAltitude), BLFX_FIELD(VBLGPSEvent, mSpeed),
+    BLFX_FIELD(VBLGPSEvent, mCourse),
+};
+static_assert(rows_match(layouts::gps_event, gps_event_fields));
+
+constexpr field wlan_statistic_fields[] = {
+    BLFX_FIELD(VBLWlanStatistic, mHeader),        BLFX_FIELD(VBLWlanStatistic, mChannel),
+    BLFX_FIELD(VBLWlanStatistic, mFlags),         BLFX_FIELD(VBLWlanStatistic, mRxPacketCount),
+    BLFX_FIELD(VBLWlanStatistic, mRxByteCount),   BLFX_FIELD(VBLWlanStatistic, mTxPacketCount),
+    BLFX_FIELD(VBLWlanStatistic, mTxByteCount),   BLFX_FIELD(VBLWlanStatistic, mCollisionCount),
+    BLFX_FIELD(VBLWlanStatistic, mErrorCount),
+};
+static_assert(rows_match(layouts::wlan_statistic, wlan_statistic_fields));
+
+constexpr field afdx_statistic_fields[] = {
+    BLFX_FIELD(VBLAfdxStatistic, mHeader),
+    BLFX_FIELD(VBLAfdxStatistic, mChannel),
+    BLFX_FIELD(VBLAfdxStatistic, mFlags),
+    BLFX_FIELD(VBLAfdxStatistic, mRxPacketCount),
+    BLFX_FIELD(VBLAfdxStatistic, mRxByteCount),
+    BLFX_FIELD(VBLAfdxStatistic, mTxPacketCount),
+    BLFX_FIELD(VBLAfdxStatistic, mTxByteCount),
+    BLFX_FIELD(VBLAfdxStatistic, mCollisionCount),
+    BLFX_FIELD(VBLAfdxStatistic, mErrorCount),
+    BLFX_FIELD(VBLAfdxStatistic, mStatDroppedRedundantPacketCount),
+    BLFX_FIELD(VBLAfdxStatistic, mStatRedundantErrorPacketCount),
+    BLFX_FIELD(VBLAfdxStatistic, mStatIntegrityErrorPacketCount),
+    BLFX_FIELD(VBLAfdxStatistic, mStatAvrgPeriodMsec),
+    BLFX_FIELD(VBLAfdxStatistic, mStatAvrgJitterMysec),
+    BLFX_FIELD(VBLAfdxStatistic, mVLId),
+    BLFX_FIELD(VBLAfdxStatistic, mStatDuration),
+};
+static_assert(rows_match(layouts::afdx_statistic, afdx_statistic_fields));
+
+constexpr field afdx_line_status_fields[] = {
+    BLFX_FIELD(VBLAfdxLineStatus, mFlags),     BLFX_FIELD(VBLAfdxLineStatus, mLinkStatus),
+    BLFX_FIELD(VBLAfdxLineStatus, mEthernetPhy), BLFX_FIELD(VBLAfdxLineStatus, mDuplex),
+    BLFX_FIELD(VBLAfdxLineStatus, mMdi),       BLFX_FIELD(VBLAfdxLineStatus, mConnector),
+    BLFX_FIELD(VBLAfdxLineStatus, mClockMode), BLFX_FIELD(VBLAfdxLineStatus, mPairs),
+    BLFX_FIELD(VBLAfdxLineStatus, mReserved),  BLFX_FIELD(VBLAfdxLineStatus, mBitrate),
+};
+static_assert(rows_match(layouts::afdx_line_status, afdx_line_status_fields));
+static_assert(sizeof(VBLAfdxLineStatus) == 16);
+
+constexpr field afdx_status_fields[] = {
+    BLFX_FIELD(VBLAfdxStatus, mHeader),  BLFX_FIELD(VBLAfdxStatus, mChannel),
+    BLFX_FIELD(VBLAfdxStatus, mStatusA), BLFX_FIELD(VBLAfdxStatus, mStatusB),
+};
+static_assert(rows_match(layouts::afdx_status, afdx_status_fields));
+
+constexpr field afdx_bus_statistic_fields[] = {
+    BLFX_FIELD(VBLAfdxBusStatistic, mHeader),
+    BLFX_FIELD(VBLAfdxBusStatistic, mChannel),
+    BLFX_FIELD(VBLAfdxBusStatistic, mFlags),
+    BLFX_FIELD(VBLAfdxBusStatistic, mStatDuration),
+    BLFX_FIELD(VBLAfdxBusStatistic, mStatRxPacketCountHW),
+    BLFX_FIELD(VBLAfdxBusStatistic, mStatTxPacketCountHW),
+    BLFX_FIELD(VBLAfdxBusStatistic, mStatRxErrorCountHW),
+    BLFX_FIELD(VBLAfdxBusStatistic, mStatTxErrorCountHW),
+    BLFX_FIELD(VBLAfdxBusStatistic, mStatRxBytesHW),
+    BLFX_FIELD(VBLAfdxBusStatistic, mStatTxBytesHW),
+    BLFX_FIELD(VBLAfdxBusStatistic, mStatRxPacketCount),
+    BLFX_FIELD(VBLAfdxBusStatistic, mStatTxPacketCount),
+    BLFX_FIELD(VBLAfdxBusStatistic, mStatDroppedPacketCount),
+    BLFX_FIELD(VBLAfdxBusStatistic, mStatInvalidPacketCount),
+    BLFX_FIELD(VBLAfdxBusStatistic, mStatLostPacketCount),
+    BLFX_FIELD(VBLAfdxBusStatistic, mLine),
+    BLFX_FIELD(VBLAfdxBusStatistic, mLinkStatus),
+    BLFX_FIELD(VBLAfdxBusStatistic, mLinkSpeed),
+    BLFX_FIELD(VBLAfdxBusStatistic, mLinkLost),
+};
+static_assert(rows_match(layouts::afdx_bus_statistic, afdx_bus_statistic_fields));
+
+constexpr field afdx_error_event_fields[] = {
+    BLFX_FIELD(VBLAfdxErrorEvent, mHeader),          BLFX_FIELD(VBLAfdxErrorEvent, mChannel),
+    BLFX_FIELD(VBLAfdxErrorEvent, mErrorLevel),      BLFX_FIELD(VBLAfdxErrorEvent, mSourceIdentifier),
+    BLFX_FIELD(VBLAfdxErrorEvent, mErrorText),       BLFX_FIELD(VBLAfdxErrorEvent, mErrorAttributes),
+};
+static_assert(rows_match(layouts::afdx_error_event, afdx_error_event_fields));
+
+constexpr field a429_error_fields[] = {
+    BLFX_FIELD(VBLA429Error, mHeader),           BLFX_FIELD(VBLA429Error, mChannel),
+    BLFX_FIELD(VBLA429Error, mErrorType),        BLFX_FIELD(VBLA429Error, mSourceIdentifier),
+    BLFX_FIELD(VBLA429Error, mErrReason),        BLFX_FIELD(VBLA429Error, mErrorText),
+    BLFX_FIELD(VBLA429Error, mErrorAttributes),
+};
+static_assert(rows_match(layouts::a429_error_event, a429_error_fields));
+
+constexpr field a429_status_fields[] = {
+    BLFX_FIELD(VBLA429Status, mHeader),  BLFX_FIELD(VBLA429Status, mChannel),
+    BLFX_FIELD(VBLA429Status, mDir),     BLFX_FIELD(VBLA429Status, mParity),
+    BLFX_FIELD(VBLA429Status, mMinGap),  BLFX_FIELD(VBLA429Status, mBitrate),
+    BLFX_FIELD(VBLA429Status, mMinBitrate), BLFX_FIELD(VBLA429Status, mMaxBitrate),
+};
+static_assert(rows_match(layouts::a429_status, a429_status_fields));
+
+constexpr field a429_bus_statistic_fields[] = {
+    BLFX_FIELD(VBLA429BusStatistic, mHeader),           BLFX_FIELD(VBLA429BusStatistic, mChannel),
+    BLFX_FIELD(VBLA429BusStatistic, mDir),              BLFX_FIELD(VBLA429BusStatistic, mBusLoad),
+    BLFX_FIELD(VBLA429BusStatistic, mDataTotal),        BLFX_FIELD(VBLA429BusStatistic, mErrorTotal),
+    BLFX_FIELD(VBLA429BusStatistic, mBitrate),          BLFX_FIELD(VBLA429BusStatistic, mParityErrors),
+    BLFX_FIELD(VBLA429BusStatistic, mBitrateErrors),    BLFX_FIELD(VBLA429BusStatistic, mGapErrors),
+    BLFX_FIELD(VBLA429BusStatistic, mLineErrors),       BLFX_FIELD(VBLA429BusStatistic, mFormatErrors),
+    BLFX_FIELD(VBLA429BusStatistic, mDutyFactorErrors), BLFX_FIELD(VBLA429BusStatistic, mWordLenErrors),
+    BLFX_FIELD(VBLA429BusStatistic, mCodingErrors),     BLFX_FIELD(VBLA429BusStatistic, mIdleErrors),
+    BLFX_FIELD(VBLA429BusStatistic, mLevelErrors),      BLFX_FIELD(VBLA429BusStatistic, mLabelCount),
+};
+static_assert(rows_match(layouts::a429_bus_statistic, a429_bus_statistic_fields));
+
+constexpr field a429_message_fields[] = {
+    BLFX_FIELD(VBLA429Message, mHeader),      BLFX_FIELD(VBLA429Message, mA429Data),
+    BLFX_FIELD(VBLA429Message, mChannel),     BLFX_FIELD(VBLA429Message, mDir),
+    BLFX_FIELD(VBLA429Message, mReserved),    BLFX_FIELD(VBLA429Message, mBitrate),
+    BLFX_FIELD(VBLA429Message, mErrReason),   BLFX_FIELD(VBLA429Message, mErrPosition),
+    BLFX_FIELD(VBLA429Message, mFrameGap),    BLFX_FIELD(VBLA429Message, mFrameLength),
+    BLFX_FIELD(VBLA429Message, mMsgCtrl),     BLFX_FIELD(VBLA429Message, mCycleTime),
+    BLFX_FIELD(VBLA429Message, mError),       BLFX_FIELD(VBLA429Message, mBitLenOfLastBit),
+};
+static_assert(rows_match(layouts::a429_message, a429_message_fields));
+
+constexpr field data_lost_begin_fields[] = {
+    BLFX_FIELD(VBLDataLostBegin, mHeader),
+    BLFX_FIELD(VBLDataLostBegin, mQueueIdentifier),
+};
+static_assert(rows_match(layouts::data_lost_begin, data_lost_begin_fields));
+
+constexpr field data_lost_end_fields[] = {
+    BLFX_FIELD(VBLDataLostEnd, mHeader),
+    BLFX_FIELD(VBLDataLostEnd, mQueueIdentifier),
+    BLFX_FIELD(VBLDataLostEnd, mFirstObjectLostTimeStamp),
+    BLFX_FIELD(VBLDataLostEnd, mNumberOfLostEvents),
+};
+static_assert(rows_match(layouts::data_lost_end, data_lost_end_fields));
+
+constexpr field water_mark_event_fields[] = {
+    BLFX_FIELD(VBLWaterMarkEvent, mHeader),
+    BLFX_FIELD(VBLWaterMarkEvent, mQueueState),
+};
+static_assert(rows_match(layouts::water_mark_event, water_mark_event_fields));
+
+// The variable-length objects: the rows' 64-bit offsets are the structure's
+// (the disk offsets are the 32-bit structure's), and each part's pointer.
+constexpr field environment_variable_fields[] = {
+    BLFX_FIELD(VBLEnvironmentVariable, mHeader),     BLFX_FIELD(VBLEnvironmentVariable, mNameLength),
+    BLFX_FIELD(VBLEnvironmentVariable, mDataLength), BLFX_FIELD(VBLEnvironmentVariable, mName),
+    BLFX_FIELD(VBLEnvironmentVariable, mData),
+};
+static_assert(rows_match(layouts::environment_variable, environment_variable_fields));
+constexpr std::size_t environment_variable_pointers[] = {offsetof(VBLEnvironmentVariable, mName),
+                                                         offsetof(VBLEnvironmentVariable, mData)};
+static_assert(parts_match(layouts::environment_variable_parts, environment_variable_pointers));
+
+constexpr field app_text_fields[] = {
+    BLFX_FIELD(VBLAppText, mHeader),     BLFX_FIELD(VBLAppText, mSource), BLFX_FIELD(VBLAppText, mReserved),
+    BLFX_FIELD(VBLAppText, mTextLength), BLFX_FIELD(VBLAppText, mText),
+};
+static_assert(rows_match(layouts::app_text, app_text_fields));
+constexpr std::size_t app_text_pointers[] = {offsetof(VBLAppText, mText)};
+static_assert(parts_match(layouts::app_text_parts, app_text_pointers));
+
+constexpr field system_variable_fields[] = {
+    BLFX_FIELD(VBLSystemVariable, mHeader),     BLFX_FIELD(VBLSystemVariable, mType),
+    BLFX_FIELD(VBLSystemVariable, mRepresentation), BLFX_FIELD(VBLSystemVariable, mReserved),
+    BLFX_FIELD(VBLSystemVariable, mNameLength), BLFX_FIELD(VBLSystemVariable, mDataLength),
+    BLFX_FIELD(VBLSystemVariable, mName),       BLFX_FIELD(VBLSystemVariable, mData),
+};
+static_assert(rows_match(layouts::system_variable, system_variable_fields));
+constexpr std::size_t system_variable_pointers[] = {offsetof(VBLSystemVariable, mName),
+                                                    offsetof(VBLSystemVariable, mData)};
+static_assert(parts_match(layouts::system_variable_parts, system_variable_pointers));
+
+constexpr field event_comment_fields[] = {
+    BLFX_FIELD(VBLEventComment, mHeader),     BLFX_FIELD(VBLEventComment, mCommentedEventType),
+    BLFX_FIELD(VBLEventComment, mTextLength), BLFX_FIELD(VBLEventComment, mText),
+};
+static_assert(rows_match(layouts::event_comment, event_comment_fields));
+constexpr std::size_t event_comment_pointers[] = {offsetof(VBLEventComment, mText)};
+static_assert(parts_match(layouts::event_comment_parts, event_comment_pointers));
+
+constexpr field wlan_frame_fields[] = {
+    BLFX_FIELD(VBLWlanFrame, mHeader),         BLFX_FIELD(VBLWlanFrame, mChannel),
+    BLFX_FIELD(VBLWlanFrame, mFlags),          BLFX_FIELD(VBLWlanFrame, mDir),
+    BLFX_FIELD(VBLWlanFrame, mRadioChannel),   BLFX_FIELD(VBLWlanFrame, mSignalStrength),
+    BLFX_FIELD(VBLWlanFrame, mSignalQuality),  BLFX_FIELD(VBLWlanFrame, mFrameLength),
+    BLFX_FIELD(VBLWlanFrame, mFrameData),
+};
+static_assert(rows_match(layouts::wlan_frame, wlan_frame_fields));
+constexpr std::size_t wlan_frame_pointers[] = {offsetof(VBLWlanFrame, mFrameData)};
+static_assert(parts_match(layouts::wlan_frame_parts, wlan_frame_pointers));
+
+constexpr field global_marker_fields[] = {
+    BLFX_FIELD(VBLGlobalMarker, mHeader),            BLFX_FIELD(VBLGlobalMarker, mCommentedEventType),
+    BLFX_FIELD(VBLGlobalMarker, mForegroundColor),   BLFX_FIELD(VBLGlobalMarker, mBackgroundColor),
+    BLFX_FIELD(VBLGlobalMarker, mIsRelocatable),     BLFX_FIELD(VBLGlobalMarker, mGroupNameLength),
+    BLFX_FIELD(VBLGlobalMarker, mMarkerNameLength),  BLFX_FIELD(VBLGlobalMarker, mDescriptionLength),
+    BLFX_FIELD(VBLGlobalMarker, mGroupName),         BLFX_FIELD(VBLGlobalMarker, mMarkerName),
+    BLFX_FIELD(VBLGlobalMarker, mDescription),
+};
+static_assert(rows_match(layouts::global_marker, global_marker_fields));
+constexpr std::size_t global_marker_pointers[] = {offsetof(VBLGlobalMarker, mGroupName),
+                                                  offsetof(VBLGlobalMarker, mMarkerName),
+                                                  offsetof(VBLGlobalMarker, mDescription)};
+static_assert(parts_match(layouts::global_marker_parts, global_marker_pointers));
+
+constexpr field afdx_frame_fields[] = {
+    BLFX_FIELD(VBLAfdxFrame, mHeader),        BLFX_FIELD(VBLAfdxFrame, mSourceAddress),
+    BLFX_FIELD(VBLAfdxFrame, mChannel),       BLFX_FIELD(VBLAfdxFrame, mDestinationAddress),
+    BLFX_FIELD(VBLAfdxFrame, mDir),           BLFX_FIELD(VBLAfdxFrame, mType),
+    BLFX_FIELD(VBLAfdxFrame, mTPID),          BLFX_FIELD(VBLAfdxFrame, mTCI),
+    BLFX_FIELD(VBLAfdxFrame, mEthChannel),    BLFX_FIELD(VBLAfdxFrame, mAfdxFlags),
+    BLFX_FIELD(VBLAfdxFrame, mBAGusec),       BLFX_FIELD(VBLAfdxFrame, mPayLoadLength),
+    BLFX_FIELD(VBLAfdxFrame, mPayLoad),
+};
+static_assert(rows_match(layouts::afdx_frame, afdx_frame_fields));
+constexpr std::size_t afdx_frame_pointers[] = {offsetof(VBLAfdxFrame, mPayLoad)};
+static_assert(parts_match(layouts::afdx_frame_parts, afdx_frame_pointers));
+
+// Type 128's rows are flat; the structure holds them in its static and
+// dynamic parts.
+constexpr field trigger_condition_fields[] = {
+    BLFX_FIELD(VBLTriggerCondition, mHeader),
+    BLFX_FIELD(VBLTriggerCondition, mStatic.mState),
+    BLFX_FIELD(VBLTriggerCondition, mStatic.mTriggerBlockNameLength),
+    BLFX_FIELD(VBLTriggerCondition, mStatic.mTriggerConditionLength),
+    BLFX_FIELD(VBLTriggerCondition, mDynamic.mTriggerBlockName),
+    BLFX_FIELD(VBLTriggerCondition, mDynamic.mTriggerCondition),
+};
+static_assert(rows_match(layouts::trigger_condition, trigger_condition_fields));
+constexpr std::size_t trigger_condition_pointers[] = {offsetof(VBLTriggerCondition, mDynamic.mTriggerBlockName),
+                                                      offsetof(VBLTriggerCondition, mDynamic.mTriggerCondition)};
+static_assert(parts_match(layouts::trigger_condition_parts, trigger_condition_pointers));
+
+constexpr field test_structure_fields[] = {
+    BLFX_FIELD(VBLTestStructure, mHeader),
+    BLFX_FIELD(VBLTestStructure, mExecutingObjectIdentity),
+    BLFX_FIELD(VBLTestStructure, mType),
+    BLFX_FIELD(VBLTestStructure, mUniqueNo),
+    BLFX_FIELD(VBLTestStructure, mAction),
+    BLFX_FIELD(VBLTestStructure, mResult),
+    BLFX_FIELD(VBLTestStructure, mExecutingObjectNameLength),
+    BLFX_FIELD(VBLTestStructure, mNameLength),
+    BLFX_FIELD(VBLTestStructure, mTextLength),
+    BLFX_FIELD(VBLTestStructure, mExecutingObjectName),
+    BLFX_FIELD(VBLTestStructure, mName),
+    BLFX_FIELD(VBLTestStructure, mText),
+};
+static_assert(rows_match(layouts::test_structure, test_structure_fields));
+constexpr std::size_t test_structure_pointers[] = {offsetof(VBLTestStructure, mExecutingObjectName),
+                                                   offsetof(VBLTestStructure, mName),
+                                                   offsetof(VBLTestStructure, mText)};
+static_assert(parts_match(layouts::test_structure_parts, test_structure_pointers));
+
+#undef BLFX_FIELD
 
 }  // namespace
 }  // namespace blfx::detail
