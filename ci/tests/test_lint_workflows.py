@@ -390,8 +390,8 @@ CI_OK_CHECK_STEP = ("      - id: check\n        env:\n          RESULTS: ${{ toJ
 
 
 class L12Needs(unittest.TestCase):
-    """ci-ok needs every job of its file except build-x86 (plan C7: allowed
-    to fail, never in ci-ok's needs)."""
+    """ci-ok needs every job of its file except build-x86 (the experimental
+    32-bit Windows job: allowed to fail, never in ci-ok's needs)."""
 
     @staticmethod
     def text(needs, extra=()):
@@ -1073,12 +1073,22 @@ class JobShape(unittest.TestCase):
         doc, jobs = self.jobs("pr-title.yml")
         self.assertEqual(sorted(jobs), ["pr-title"])
         job = jobs["pr-title"]
-        self.assertEqual(str(job.get("permissions")), "{}")
+        # The job reads the repository (the commits step lists the PR's
+        # commits from a checkout); the workflow grants nothing by default.
+        self.assertEqual(dict(job.get("permissions")), {"contents": "read"})
         self.assertEqual(str(doc.get("permissions")), "{}")
         self.assertEqual(str(job.get("if")), SAME_REPO)
         self.assertEqual(lw._list_values(job.get("runs-on")), ["self-hosted", "Linux"])
-        self.assertEqual([lw._s(s.get("id")) for s in lw._steps(job)], ["check", "pr-body"])
-        self.assertFalse(any("uses" in s for s in lw._steps(job)))
+        steps = lw._steps(job)
+        self.assertEqual([lw._s(s.get("id")) for s in steps], ["check", "pr-body", "checkout", "commits"])
+        uses = [lw._s(s.get("uses")) for s in steps if "uses" in s]
+        self.assertEqual(uses, [f"actions/checkout@{SHA}"])
+        co = steps[2]["with"]
+        self.assertEqual(str(co.get("fetch-depth")), "0")
+        self.assertEqual(str(co.get("persist-credentials")), "false")
+        # The label re-runs the check when it is added or removed.
+        types = lw._list_values(doc.get("on").get("pull_request").get("types"))
+        self.assertTrue({"labeled", "unlabeled", "edited", "synchronize"} <= set(types), types)
 
 
 if __name__ == "__main__":

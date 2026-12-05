@@ -773,8 +773,9 @@ def _rule_l10(c: _Ctx) -> None:
             c.add(ln.no, "L10", f"'{m.group(0)}' in a run: value: workflows fetch nothing by URL")
 
 
-# The aggregate check and the jobs it may leave out: build-x86 is allowed to
-# fail (continue-on-error, plan C7) and so is never in its needs.
+# The aggregate check and the jobs it may leave out: build-x86, the
+# experimental 32-bit Windows job, is allowed to fail (continue-on-error) and
+# so is never in its needs.
 CI_OK = "ci-ok"
 CI_OK_EXEMPT = ("build-x86",)
 
