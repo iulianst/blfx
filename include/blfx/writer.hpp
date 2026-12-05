@@ -16,7 +16,13 @@
 // closing state below), and close() still rewrites the header so that it
 // describes exactly the objects of the containers kept. A sink that cannot
 // truncate (the default byte_sink::truncate) keeps the torn container, and
-// the error's message says the truncate failed.
+// the error's message says the truncate failed. A failed flush of the sink
+// (flush(), flush_mode::file) makes the writer failed too, but tears
+// nothing: the sink is not cut, and the container the writer still held
+// (flush_mode::file leaves it open) is written by close() before the
+// header, so the file keeps every object accepted before the flush; close()
+// returns the flush's error (docs/format-notes.md §8). A throw from the
+// sink's flush is an exception like any other (below).
 //
 // Exceptions: std::bad_alloc, and anything a caller's sink throws, propagate
 // out of the call. One that leaves write(), flush() or close() after the
@@ -196,8 +202,12 @@ private:
 
 // Writes every object `from` returns, in order, to `to` (objects only: the
 // containers, the compression level and the header values are the writer's
-// own). Stops at the first error of either side and returns it; the objects
-// before it are written. A type-10 object stops the copy with
+// own). A reader opened with reader_options::return_tail_objects also
+// returns its closing tail's objects (the seek index, the comment
+// attributes): they are written as data objects, and the copy has no
+// closing tail of its own (docs/format-notes.md §8, §15). Stops at the
+// first error of either side and returns it; the objects before it are
+// written. A type-10 object stops the copy with
 // errc::invalid_object unless `to` allows container objects; an object
 // above 64 MiB (readable when `from` was opened with a larger
 // max_object_size) stops it with errc::invalid_argument.

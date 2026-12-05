@@ -356,6 +356,36 @@ TEST(WriterHostile, FlushFailureFailsWriter) {
   EXPECT_EQ(out.objects(), 3u);
 }
 
+// A failing sink flush with the current container held (flush_mode::file
+// leaves it open) tears nothing: the writer is failed (later writes return
+// the flush's error) but nothing is cut, and close() still writes the held
+// container, so the file holds and counts the three objects; close()
+// returns the flush's error. statistics() counts them before the close.
+TEST(WriterHostile, FlushFailureKeepsHeldContainer) {
+  auto s = make_sink_writer(stored());
+  for (std::uint32_t i = 1; i <= 3; ++i) {
+    ASSERT_TRUE(write_bytes(*s, make_object(86, 56, i)).has_value());
+  }
+  const std::size_t before = s.bytes().size();
+  s.state->fail_flush = true;
+  auto f = s->flush(flush_mode::file);
+  ASSERT_FALSE(f.has_value());
+  EXPECT_EQ(f.error().code, errc::io_error);
+  EXPECT_EQ(f.error().message.find("truncat"), std::string::npos) << f.error().message;
+  EXPECT_EQ(s.bytes().size(), before);  // nothing cut
+  EXPECT_EQ(write_bytes(*s, make_object(86, 56, 4)).error().code, errc::io_error);
+  EXPECT_EQ(s->statistics().object_count, 3u);
+  s.state->fail_flush = false;
+  auto c = s->close();
+  ASSERT_FALSE(c.has_value());
+  EXPECT_EQ(c.error().message, f.error().message);
+  EXPECT_EQ(read_le(s.bytes(), 0x20, 4), 3u);
+  const auto out = blfx::test::read_all(s.bytes());
+  EXPECT_TRUE(out.ended);
+  EXPECT_EQ(out.objects(), 3u);
+  EXPECT_TRUE(out.errors().empty());
+}
+
 // A failing header rewrite is close()'s error, and a second close()
 // returns it again.
 TEST(WriterHostile, HeaderRewriteFailureReported) {

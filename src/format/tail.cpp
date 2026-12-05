@@ -9,6 +9,7 @@
 #include "../types/wide.hpp"
 #include "container_reader.hpp"
 #include "object_stream.hpp"
+#include "recording_source.hpp"
 
 #include <blfx/endian.hpp>
 
@@ -33,27 +34,6 @@ reader_options strict(const reader_options& options) noexcept {
   return o;
 }
 
-// A source that keeps the first error its reads reported: the object
-// stream turns a source's error into its own (a source's errc::truncated
-// cannot be told from a cut object by its code), so the container read
-// asks here whether the source failed.
-class recording_source final : public byte_source {
-public:
-  explicit recording_source(byte_source& inner) noexcept : inner_(&inner) {}
-  std::uint64_t size() const noexcept override { return inner_->size(); }
-  result<void> read_at(std::uint64_t offset, std::span<std::byte> out) override {
-    auto read = inner_->read_at(offset, out);
-    if (!read && !failure_) {
-      failure_ = read.error();
-    }
-    return read;
-  }
-  [[nodiscard]] const std::optional<error>& failure() const noexcept { return failure_; }
-
-private:
-  byte_source* inner_;
-  std::optional<error> failure_;
-};
 
 // A container's payload: its size and its first min(16, size) bytes.
 struct payload_start {

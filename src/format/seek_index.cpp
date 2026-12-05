@@ -25,11 +25,13 @@ std::atomic<std::uint64_t> index_steps{0};
 
 void step() noexcept { index_steps.fetch_add(1, std::memory_order_relaxed); }
 
-// An error the source reported is returned; any other failure while an
-// entry is checked only means the entry is not valid.
+// An error the source reported is returned (`source_failed`: the watched
+// source failed a read during the check, whatever the error's code, so a
+// source's errc::truncated too); any other failure while an entry is
+// checked only means the entry is not valid.
 template <class T>
-result<std::optional<T>> reject(error e) {
-  if (e.code == errc::io_error) {
+result<std::optional<T>> reject(error e, bool source_failed) {
+  if (source_failed || e.code == errc::io_error) {
     return fail(std::move(e));
   }
   return std::optional<T>{};
@@ -157,6 +159,10 @@ std::optional<std::size_t> seek_index::pick(std::uint64_t target) const noexcept
 result<std::optional<seek_index::checked_entry>> seek_index::check(std::size_t i, const index_place& place) {
   using none = std::optional<checked_entry>;
   const index_entry e = entry(i);
+  const std::uint64_t failures_before = place.watch != nullptr ? place.watch->failures() : 0;
+  const auto source_failed = [&]() noexcept {
+    return place.watch != nullptr && place.watch->failures() != failures_before;
+  };
   // Inside the data region: at or after the header, before its end (never
   // the tail container at 0x48 itself).
   if (e.container_offset < place.header_length || e.container_offset >= place.data_end) {
@@ -169,11 +175,11 @@ result<std::optional<seek_index::checked_entry>> seek_index::check(std::size_t i
     auto walker = from ? container_reader::open_region(*place.source, *from, place.data_end, *place.options)
                        : container_reader::open(*place.source, place.header_length, place.data_end, *place.options);
     if (!walker) {
-      return reject<checked_entry>(std::move(walker).error());
+      return reject<checked_entry>(std::move(walker).error(), source_failed());
     }
     auto stop = walker.value().walk_to(e.container_offset);
     if (!stop) {
-      return reject<checked_entry>(std::move(stop).error());
+      return reject<checked_entry>(std::move(stop).error(), source_failed());
     }
     if (stop.value().what != walk_stop::kind::landed) {
       return none{};
@@ -181,7 +187,7 @@ result<std::optional<seek_index::checked_entry>> seek_index::check(std::size_t i
   }
   auto region = container_reader::open_region(*place.source, e.container_offset, place.data_end, *place.options);
   if (!region) {
-    return reject<checked_entry>(std::move(region).error());
+    return reject<checked_entry>(std::move(region).error(), source_failed());
   }
   object_stream stream(std::move(region).value(), *place.options);
   if (place.claim != nullptr) {
@@ -189,7 +195,7 @@ result<std::optional<seek_index::checked_entry>> seek_index::check(std::size_t i
   }
   auto started = stream.start_inside(e.container_offset, e.object_offset);
   if (!started) {
-    return reject<checked_entry>(std::move(started).error());
+    return reject<checked_entry>(std::move(started).error(), source_failed());
   }
   if (!started.value()) {
     return none{};
@@ -198,14 +204,14 @@ result<std::optional<seek_index::checked_entry>> seek_index::check(std::size_t i
   // search never moves the frame elsewhere here.
   auto framed = stream.frame();
   if (!framed) {
-    return reject<checked_entry>(std::move(framed).error());
+    return reject<checked_entry>(std::move(framed).error(), source_failed());
   }
   if (!framed.value() || stream.framed().stream_offset != e.object_offset) {
     return none{};
   }
   auto first = stream.header_bytes();
   if (!first) {
-    return reject<checked_entry>(std::move(first).error());
+    return reject<checked_entry>(std::move(first).error(), source_failed());
   }
   if (stream.crossing_pending()) {
     // Reading the object's frame or header reached the payload at 0x48, and

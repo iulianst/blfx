@@ -23,6 +23,7 @@
 #include <fstream>
 #include <iterator>
 #include <memory>
+#include <random>
 #include <span>
 #include <string>
 #include <utility>
@@ -707,8 +708,10 @@ TEST(Writer, StatisticsBeforeClose) {
 // be deleted while the writer object still exists).
 TEST(Writer, CreateFileAndReadBack) {
   const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+  std::random_device rd;
   const std::filesystem::path path =
-      std::filesystem::temp_directory_path() / ("blfx_writer_test_" + std::to_string(stamp) + ".bin");
+      std::filesystem::temp_directory_path() /
+      ("blfx_writer_test_" + std::to_string(stamp) + "_" + std::to_string(rd()) + "_" + std::to_string(rd()) + ".bin");
   {
     std::ofstream old(path, std::ios::binary);
     old << std::string(5000, 'x');
@@ -749,8 +752,10 @@ TEST(Writer, CreateFileAndReadBack) {
 // without touching an existing file there: its 5000 bytes stay as they were.
 TEST(Writer, CreateRefusedLeavesExistingFile) {
   const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+  std::random_device rd;
   const std::filesystem::path path =
-      std::filesystem::temp_directory_path() / ("blfx_writer_refused_" + std::to_string(stamp) + ".bin");
+      std::filesystem::temp_directory_path() / ("blfx_writer_refused_" + std::to_string(stamp) + "_" +
+                                                std::to_string(rd()) + "_" + std::to_string(rd()) + ".bin");
   std::string old;
   for (int i = 0; i < 5000; ++i) {
     old.push_back(static_cast<char>('a' + i % 26));

@@ -494,8 +494,8 @@ TEST(MostFillers, MeasuredOffsets) {
   }
 }
 
-// Type 35's register data length ("Number of valid bytes in mRegData",
-// beside "mRegData[16]", MOST §3.9) is reported as found and cuts nothing:
+// Type 35's register data length (the valid bytes of mRegData, beside
+// mRegData[16], MOST §3.9) is reported as found and cuts nothing:
 // the 16-byte array is held whole and the object comes back byte for byte.
 // Above 16 it flags exceeds_documented_max, at 16 it does not
 // (format-notes §12.5).
@@ -609,7 +609,7 @@ TEST(MostHeaderHostile, Version2HeaderOnVersion1Type) {
   EXPECT_EQ(encode(s), with_type_header(bytes, 1));
 }
 
-// The version-2 header's reserved byte (+21; "Reserved, must be 0", MOST
+// The version-2 header's reserved byte (+21; reserved and to be zero, MOST
 // §3.1.3) has no field in the header struct and a typed encode writes it as
 // zero, so a non-zero one flags header_mismatch, for every version-2 type
 // (format-notes §9, §11); the object is otherwise decoded as it is and comes

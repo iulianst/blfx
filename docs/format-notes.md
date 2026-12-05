@@ -316,7 +316,8 @@ residue 0 to 3, all following the rule.
 
 **What blfx reads.** The scan starts at the header length and accepts a
 container only when "LOBJ", header size 16 and type 10 are there; a header
-length above 144 is accepted only when such a container starts at its end.
+length above 144 is accepted only when such a container starts at its end
+(in recovery mode, also when the recovery search finds one after it, §5).
 A stored payload is the object size − 32 bytes; its length field is not used
 (the observed library ignores it, §5); a mismatch is flagged, not refused,
 and the flag is passed on to the objects that start in that container. A zlib payload must fill exactly its
@@ -347,7 +348,12 @@ Containers:
 
 - **Header length changed** to 160: the library read one garbage object;
   to 128: no object. blfx refuses a length below 144, and a longer one unless a
-  container starts at its end.
+  container starts at its end. In recovery mode a longer length is also
+  accepted when the recovery search finds a container at or after the
+  header's end inside the data region (a damaged first container): the read
+  starts at the header's end, reports the damage there and goes on at the
+  container found, as after a damaged first container behind a 144-byte
+  header; where the search finds none the header is still bad.
 - **Never closed** (provisional header, no pad after the last container):
   the library read no object; with the missing pad bytes appended (header
   still provisional) it read every complete object. blfx reads every
@@ -489,6 +495,14 @@ every container so far was stored (a stored payload is no longer than its
 container). A compressed container can give more than its file bytes, so
 once one has been seen the bound is twice the bytes received (never less
 than needed); once no container is left, the bytes in memory.
+
+**Peak memory.** A reader holds one compressed container, one decompressed
+payload and the current object's buffer, plus the kept tail. A seek (§16)
+and the tail claim's deciding read from the first object (§15, §16) read
+through a stream of their own while the reader's current stream is kept,
+so that a seek that throws leaves the reader where it was (the strong
+exception guarantee): while they run, the reader holds about twice that,
+two of each buffer, each within the caps above.
 
 ## 6. Object base header and framing
 
@@ -658,6 +672,17 @@ container but wrote it only with its next write; with flag 2 alone the file
 grew only by the pending pad of the previous container; with 1 and 2 it
 closed and wrote the container. Writing the container at once differs only
 in when the bytes reach the file, not in what the closed file holds.
+
+**A failed flush.** When the sink's flush fails, the writer is failed as
+after a failed write (later writes and flushes return that error), but
+nothing was torn: every container written is whole and the current
+container, which a flush with bit 1 alone leaves open, is still held whole
+in memory. Nothing is cut, and close() still writes that container before
+it rewrites the header, so the file holds and counts every object accepted
+before the flush; close() then returns the flush's error, so the caller
+learns that the file may not have reached the disk. A throw from the
+sink's flush is treated as any exception (below): the held container is
+dropped.
 
 **What blfx refuses to write.** The observed library wrote the caller's
 bytes as they were for fixed-size and unknown types, a wrong signature and
@@ -1185,20 +1210,20 @@ Further facts blfx relies on:
 - The DLC of types 1 and 86 is stored as found; the data member is always 8
   bytes, and blfx's valid_data() gives the first min(DLC, 8) of them (a DLC
   above 8 says nothing about further bytes: the object holds none). The
-  document states a maximum for it: "Data length code of frame (number of
-  valid data bytes, max. 8)", beside the 8-byte data array (§3.2.1, §3.3).
+  document states a maximum for it: it counts the frame's valid data bytes,
+  at most 8, beside the 8-byte data array (§3.2.1, §3.3).
   A DLC above 8 flags the decoded struct `exceeds_documented_max`; the data
   array is held whole, the DLC is kept as found, and such a struct is still
   written. A short object that holds the DLC is judged by it; one cut before
   it is not flagged. The table of DLC codes 9 to 15 belongs to the CAN FD 64
   message (§3.4), not to these two types.
-- Type 73's DLC is the "Data length code of the corrupted message" (§3.6),
+- Type 73's DLC is described as the DLC of the damaged message (§3.6),
   with no stated maximum and a note that the DLC of a disturbed message may
   not be valid; it is kept as found and not flagged. No other of these
-  eleven types has a count with a stated maximum (the error frame lengths of
-  types 2 and 73 "can be left 0" / "may be 0").
-- Type 129's change type is an unsigned byte; the document's "-1, invalid"
-  is the value 0xFF.
+  eleven types has a count with a stated maximum (the documents allow the
+  error frame lengths of types 2 and 73 to be zero).
+- Type 129's change type is an unsigned byte; the value the document lists
+  as -1 for an invalid change is 0xFF.
 - Type numbers: all eleven are class C (§10); 4 and 31 are also class L.
 - The reference library does not check these objects' sizes on read: a
   type-86 object written with 40 or 57 bytes was read back with that size
@@ -1340,17 +1365,18 @@ Further facts blfx relies on:
   data length that is not a whole number of the type's elements is flagged
   malformed, and the bytes are kept. A type the document does not define
   (0, or above 7) is not judged.
-- Type 65's reserved member, for the source "database channel information"
-  (1), holds the version of the data in bits 0 to 7, the channel number in
+- Type 65's reserved member, for source 1 (the database's channel
+  information), holds the version of the data in bits 0 to 7, the channel number in
   8 to 15, the bus type in 16 to 23 and a CAN FD flag in bit 24. The
-  document prints the bus type's bits as "15-23", which overlaps the channel
+  document gives the bus type's bits as 15 to 23, which overlaps the channel
   number; bits 16 to 23 is the reading that does not. The raw value is kept
   as well.
 - Text parts (types 65, 92, 96, 128, and the names of 6 to 9 and 72) are 8-bit
   characters of an encoding the documents do not name; blfx keeps them as
-  bytes. No terminator is stored: a length is "without terminating 0".
+  bytes. No terminator is stored: a length does not count one.
 - Stated maxima: the WLAN frame holds at most 2342 bytes (§3.17), the AFDX
-  payload at most 1500 bytes "as per AFDX-spec", raw Ethernet 1582 (§3.24).
+  payload at most 1500 bytes, by the AFDX specification, raw Ethernet 1582
+  (§3.24).
   A longer frame, or a payload longer than 1582, is decoded as it is and
   flagged exceeds_documented_max; such a struct is still written.
 - Type 65 objects that the reference library writes itself as comment
@@ -1464,8 +1490,8 @@ Further facts blfx relies on:
 - Types 121 and 123 use the structures of 120 and 122; blfx decodes 120 and
   121 into one struct and 122 and 123 into another, keeping the number as
   its kind, which is also the number it writes.
-- The structure length at +32 (§3.5 to §3.9: "length of this structure"
-  without the header and the data). The reference library writes 30 there
+- The structure length at +32 (§3.5 to §3.9: the length of the structure
+  itself, the header and the data not counted). The reference library writes 30 there
   for types 120 to 123 whatever the caller gave (0 and 99 both came out as
   30), and the caller's value for type 102 (0 stayed 0, 99 stayed 99). The
   observed 30 fits three formulas: the pointer's offset in the 32-bit
@@ -1557,12 +1583,12 @@ Further facts blfx relies on:
 - Stated maxima. A count above the maximum below flags the decoded struct
   `exceeds_documented_max`; the array and the count are kept as found and
   such a struct is still written:
-  - type 49's NM size above 12: the document calls the 12-byte array the
-    "NM vector max. length" (§3.9.2);
-  - the data count of types 50 and 66 above 254: it is the "number of bytes
-    of the payload stored in" the 254-byte array (§3.7, §3.8);
-  - type 41's length above 64. The document says only "Payload length",
-    with no unit, beside a 64-byte array (§3.6). Whether it counts bytes or
+  - type 49's NM size above 12: the document gives the 12-byte array's size
+    as the NM vector's largest length (§3.9.2);
+  - the data count of types 50 and 66 above 254: the document defines it as
+    how many payload bytes the 254-byte array holds (§3.7, §3.8);
+  - type 41's length above 64. The document names it only as the payload's
+    length, with no unit, beside a 64-byte array (§3.6). Whether it counts bytes or
     2-byte words, a length above 64 is beyond the array, so only that is
     flagged; a length of 33 to 64 is not, though in words it would be.
   The byte count of types 50 and 66 is not flagged: the document calls it
@@ -1605,9 +1631,9 @@ nests the one before it at its start, all naturally aligned with no gap
 | message descriptor (§3.1.6) | synch field event 0/32, supplier ID 32/2, message ID 34/2, NAD 36/1, ID 37/1, frame length 38/1, checksum model 39/1 | 40 |
 | databyte timestamp event (§3.1.7) | message descriptor 0/40, data byte timestamps 40/72 (nine 8-byte values) | 112 |
 
-The document says of the timestamps "Index 0 corresponds to last header
-byte" and "Indexes 1-9 correspond to response data bytes D1-D8": nine
-indexes for eight data bytes, after index 0, in a nine-element array. blfx
+The document maps the timestamps' index 0 to the last header byte and
+indexes 1 to 9 to the response data bytes D1 to D8: nine indexes for eight
+data bytes, after index 0, in a nine-element array. blfx
 reads index 0 as the last header byte and 1 to 8 as D1 to D8, and holds the
 array raw; the array's size (nine elements, 72 bytes) is the measured one.
 A member holding one of these structures is present only when the object
@@ -1650,19 +1676,20 @@ mDisturbanceLengthInSixteenthBits.
 Further facts blfx relies on:
 
 - Stated maxima. Each count-like member was read against the document:
-  - types 11 and 12: the frame length ("mDLC", "Frame length") sits beside
-    the 8-byte data array ("mData[8]", "Databyte values"). A frame length
+  - types 11 and 12: the frame length (mDLC) sits beside the 8-byte data
+    array (mData[8], the data bytes). A frame length
     above 8 is beyond the array, so it flags the decoded struct
     `exceeds_documented_max`; the array is held whole and the frame length
     is kept as found, and such a struct is still written. A short object
     that holds the frame length is judged by it.
-  - types 13, 14 and 15: the same "Frame length" member has no data array
-    beside it and the document states no maximum for it (§3.2.3's "value 12
-    for FrameLength=8" is an example of the state value, not a bound), so
-    it is not flagged.
-  - type 89: the byte index ("9 is the checksum in case of a dlc 8 frame")
-    and the bit index ("9 is the first bit in interbyte space") are
-    positions with examples, not bounded counts; neither is flagged.
+  - types 13, 14 and 15: the same frame length member has no data array
+    beside it and the document states no maximum for it (§3.2.3's example,
+    a state value of 12 for a frame length of 8, illustrates the state
+    value and bounds nothing), so it is not flagged.
+  - type 89: the byte index (whose example value 9 names the checksum of
+    an 8-byte frame) and the bit index (whose value 9 names the first bit
+    of the space between bytes) are positions with examples, not bounded
+    counts; neither is flagged.
   - The message descriptor's frame length (§3.1.6) and the response byte
     count of the objects built on the larger structures are judged with
     those objects, below.
@@ -1728,8 +1755,8 @@ Further facts blfx relies on:
   offset and width in the measured newest structure (checked member by
   member for the nine older tables of 17, 57, 58, 60 and 61). One struct
   per object reads every version (§11).
-- Object versions. The document gives "The current object version
-  (VBLObjectHeader::mObjectVersion) is 1" for the newest version of 57,
+- Object versions. The document gives 1 as the current object version
+  (in VBLObjectHeader::mObjectVersion) for the newest version of 57,
   58, 60 and 61 (§3.3.3, §3.4.3, §3.5.3, §3.6.2), and 1 for type 17's
   version 2 and 2 for its version 3 (§3.14.2, §3.14.3). It names none for
   the earlier versions, which blfx reads as object version 0, nor for 59,
@@ -1740,7 +1767,7 @@ Further facts blfx relies on:
   at its own size, byte for byte. Where an older version's tail padding
   holds a newer member, the size cannot tell the versions apart and the
   member is present, holding the older object's padding bytes (zero when
-  its writer followed "has to be set to 0"):
+  its writer zeroed them, as the document asks):
   - type 57 at 168 bytes: versions 1 and 2 are both 168 bytes and both
     carry object version 0, so the response baud rate (164) is present for
     either; for a version-1 object it holds that version's padding;
@@ -1756,8 +1783,8 @@ Further facts blfx relies on:
   above 2 holds all three.
 - Writing. A struct built in code carries the newest object version the
   document names (2 for type 17, 1 for 57, 58, 60 and 61; 0 for 59, 88
-  and 105, for which it names none; §3.1.6 says the descriptor's checksum
-  model is "Only valid if mObjectVersion >= 1", a value a caller writing
+  and 105, for which it names none; §3.1.6 makes the descriptor's checksum
+  model meaningful only from object version 1, a value a caller writing
   58, 88 or 105 may set). It is written by the extent rule of §11: the
   newest form when every member is set; with the newer members empty it
   ends at its last present member, so a type-57 struct with version 1's
@@ -1769,16 +1796,16 @@ Further facts blfx relies on:
   `exceeds_documented_max`; the array and the count are kept as found and
   such a struct is still written:
   - types 57, 60 and 61: the timestamp event's message descriptor holds the
-    frame length ("mDLC", "Frame length [in bytes]", §3.1.6) beside the
-    object's 8-byte data array ("mData[8]", "Databyte values" in §3.3,
-    "Data byte values" in §3.4 and §3.5). Above 8 it is beyond the array
+    frame length in bytes (mDLC, §3.1.6) beside the object's 8-byte data
+    array (mData[8], the data bytes in §3.3, §3.4 and §3.5). Above 8 it is
+    beyond the array
     and is flagged. It is judged only when the object holds the whole
     112-byte timestamp event.
   - type 58: the descriptor's frame length has no data array beside it
     (the object holds no data bytes); not flagged, as types 13 to 15.
-  - types 88 and 105: the response byte count ("mNumberOrRespBytes", "The
-    number of response bytes.") sits beside the 9-byte response array
-    ("mRespBytes[9]", "The response bytes (can include the checksum).").
+  - types 88 and 105: the response byte count (mNumberOrRespBytes) sits
+    beside the 9-byte response array (mRespBytes[9], which may hold the
+    checksum too).
     Above 9 it is flagged; a short object holding the count is judged by
     it. The descriptor's frame length is not flagged here: the response
     bytes have their own count.
@@ -1855,7 +1882,7 @@ Further facts blfx relies on:
 
 - Header. The decode reads the header the type table names (§9, §10). An
   object of a version-2 type shorter than 40 bytes has no typed form. Its
-  header has no field for the reserved byte at +21 ("Reserved, must be 0",
+  header has no field for the reserved byte at +21 (reserved, to be zero,
   MOST §3.1.3), which a typed encode writes as zero; a typed decode flags a
   non-zero one header_mismatch (§9). An object of one of these types whose
   header-version field names the other header is decoded with its type's
@@ -1867,8 +1894,8 @@ Further facts blfx relies on:
   members from 32. The re-encode then differs only in the header size and
   header version, and for a version-2 type also in the reserved byte (a
   version-1 type keeps those bytes as its client index).
-- Stated maximum. Type 35's register data length is the "Number of valid
-  bytes in mRegData", the 16-byte register data array (§3.9). Above 16 it
+- Stated maximum. Type 35's register data length counts the valid bytes
+  of mRegData, the 16-byte register data array (§3.9). Above 16 it
   flags the struct exceeds_documented_max; the array is held whole, the
   length kept as found and never used to cut it, and such a struct is still
   written. No other member of these types states a maximum beside an array:
@@ -1880,8 +1907,9 @@ Further facts blfx relies on:
   §3.1.11, and the states, modes and masks of each object) are held raw;
   blfx decodes none of their values or bits.
 - Object version. The document states no object version for these types
-  (the common header's "has to be set to 0 unless stated otherwise"). Type
-  23's acknowledge code is marked "since CANoe/CANalyzer 7.2"; it sits in
+  (the common header asks for zero where nothing else is stated). Type
+  23's acknowledge code is marked as added in CANoe/CANalyzer version 7.2;
+  it sits in
   what would otherwise be tail padding, so an older object of 72 bytes has
   it present with whatever byte it holds.
 - Type numbers: all fifteen are class C (§10). The document names the
@@ -1936,8 +1964,8 @@ Against a natural reading of the document's tables:
   prints them); every other length is 4 bytes.
 - Type 33's CRC is 2 bytes wide; type 76 and the later ones have a 4-byte
   CRC (both as printed).
-- The 48-bit MAC addresses of types 78 and 81 are u64 members ("48 bit
-  source address" in a member the document types uin64_t); the document
+- The 48-bit MAC addresses of types 78 and 81 are u64 members (a 48-bit
+  source address in a member the document types uin64_t); the document
   does not say which 6 of the 8 bytes hold the address, so blfx holds the
   raw u64, all 8 bytes, and writes it back as it was.
 
@@ -1953,24 +1981,23 @@ form; one from 40 bytes up to its fixed part's end is fixed_part_short
 Stated maxima and forms (each flagged on read, accepted on write; the part
 held whole and its length member kept as found):
 
-- exceeds_documented_max above "1014 max" packet data bytes for types 33
-  (§3.7) and 85 (§3.27), "1524 max" for 77 (§3.19) and for the first data
-  of 79, 80 and 81 ("Number of bytes stored in mFirstData (1524 max)",
-  §3.21 to §3.23), "1506 max" for 78 (§3.20), and above the upper bound of
-  the stated message length ranges, "(6…51)" for 76 (§3.18) and "(5…17)"
-  for 84 (§3.26). No flag says that a part is below a stated minimum, so a
+- exceeds_documented_max above a stated maximum of 1014 packet data bytes
+  for types 33 (§3.7) and 85 (§3.27), 1524 for 77 (§3.19) and for the
+  bytes held in the first data of 79, 80 and 81 (§3.21 to §3.23), 1506 for
+  78 (§3.20), and above the upper bound of the stated message length
+  ranges, 6 to 51 for 76 (§3.18) and 5 to 17 for 84 (§3.26). No flag says that a part is below a stated minimum, so a
   shorter message is not flagged.
 - malformed for type 83's table data that is not a whole number of 4-byte
-  records: its length "must be a multiple of 4" (§3.25). The table's record
+  records: the document requires its length to be a multiple of 4 (§3.25). The table's record
   layout (mEventModeFlags bit 0) is not decoded; the data is bytes.
-- Not checked: type 69's length ("usually 60 bytes", not a bound), type
-  83's free bytes ("Max. 116 with SBC=29 for MOST50, Max. 372 with SBC=93
-  for MOST150": bounds that depend on the bus, which the object does not
-  state), and the fragments' data length against their announced length
+- Not checked: type 69's length (typically 60 bytes, the document says,
+  which is not a bound), type 83's free bytes (at most 116 on MOST50 with an
+  SBC of 29, at most 372 on MOST150 with an SBC of 93: bounds that depend
+  on the bus, which the object does not state), and the fragments' data length against their announced length
   (the document says either may exceed the other).
 
-Type 32 (packet, §3.6: "This event structure was never and should never be
-used") has no typed struct in the C++ interface. It is read and written as
+Type 32 (packet, §3.6, which the document says was never used and is not
+to be used) has no typed struct in the C++ interface. It is read and written as
 an opaque object, its bytes as they are, and the inner pad of §7 follows it
 (osz mod 4 zero bytes), as for every padded type. Its measured structure
 (a 64-byte 32-bit structure with a 4-byte length at 56 and the data after
@@ -2007,7 +2034,7 @@ member, 56 bytes with no gap (the three pointers, at 56, 60 and 64 on
 32-bit Windows and 56, 64 and 72 on 64-bit targets, are not on disk). The
 three qualifiers follow directly, in the document's order (ECU, variant,
 service), with no terminator and no padding between them: each length is
-the qualifier's "Length ... without terminating null". They are 8-bit
+the qualifier's length, which counts no terminator. They are 8-bit
 characters of no stated encoding, held as bytes. The object is not padded
 (§7). A typed decode then encode gives every byte back (the object has no
 gap); an object shorter than 56 bytes is fixed_part_short, and lengths
@@ -2444,7 +2471,10 @@ container's come back in file order, as kept, and the count of objects read
 leaves them out. When any check fails
 the whole file is read, the claimed tail's objects come back as ordinary
 objects, and a damaged or cut file loses nothing a scan can still find. A
-type-115 object among the data is data and is always returned.
+type-115 object among the data is data and is always returned. A copy
+(blfx::copy) from a reader opened with that option writes the tail's
+objects into the new file as data objects, in its own containers: the copy
+has no closing tail of its own (blfx writes none, §8).
 
 The checks cannot see every false claim: the last data container may end
 inside an object whose remaining bytes happen to form the tail container's
@@ -2627,7 +2657,10 @@ index objects' first entry numbers, also by a binary search. The scan
 then reads on from that object. An entry that fails any check, or a pick
 whose compared time is not its object's key, makes the index unused for
 the reader's life: every later seek scans from the first object. Only an
-error the source reports while an entry is checked is returned.
+error the source reports while an entry is checked is returned, whatever
+its code: a source's errc::truncated (a file that became shorter while
+open) is a source error, not a property of the file, and does not make the
+index unused.
 
 The checks cannot prove that an entry names an object of the file's
 object stream, the objects a read from the first object frames: proving
@@ -2667,8 +2700,9 @@ ends at an object cut by its end (errc::truncated, flagged
 index_relative), nothing past 0x48 handed out and the tail kept. That
 deciding read costs a scan of the data region, once unless the source
 fails during it: after it the claim has fallen or the index is no longer
-used; an error the source reports during it is returned and the next read
-that meets the crossing decides again. In strict mode it ends at the
+used; an error the source reports during it, whatever its code (a
+source's errc::truncated too), is returned and the next read that meets
+the crossing decides again. In strict mode it ends at the
 first damage, as next() would, so damage before 0x48 leaves the claim
 standing even where the read from the entry came back whole past it.
 
@@ -3179,7 +3213,12 @@ any file is touched; an empty or null one, and the host string, are
 ignored.
 
 **Closing.** Closing a write handle finishes the file as blfx's writer
-does (§8) and returns 1 when that succeeded, else 0; closing a read handle
+does (§8) and returns 1 when that succeeded, else 0. When an allocation
+failure interrupts the writer's close, the call returns 0 and destroys the
+writer before it returns, whose destructor closes it once more: the file
+may then be finished all the same, so a 0 means the close was not
+confirmed, not that the file was left unfinished; either way the file is
+released when the call returns. Closing a read handle
 releases it: the announced object and any object a read holds (below) are
 dropped, and every block and read record its reads made is freed, before
 the reader goes, even while another call on the handle still waits for it.
@@ -3406,9 +3445,17 @@ the skipped object announced again, and the old header is never paired
 with the next object (a skip with it then, without a peek, skips that
 next object, as any skip without an announced object does).
 
-**Reading with a buffer size.** The sized read makes three checks, in this
-order; a failed check returns 0, writes no byte of the caller's buffer,
-allocates nothing, and leaves an announced object announced:
+**Reading with a buffer size.** The sized read first records its buffer,
+whatever the type and the size given: the buffer's address and the size
+given become its read record (below, under "Freeing"), replacing any
+earlier record at that address, whatever the read's outcome, so that a
+refused or failed read leaves a later free reading only within the size
+given (nothing at all below 16 bytes), whatever the buffer holds then. Making the record
+is the only allocation a refused read makes; when it fails, the call
+fails (returns 0) as any allocation failure does. Then it makes three
+checks, in this order; a failed check returns 0, writes no byte of the
+caller's buffer, allocates nothing else, and leaves an announced object
+announced:
 
 1. the buffer size is at least 16 bytes, checked before any byte of the
    caller's buffer is read (the reference library crashed with a size of
@@ -3476,7 +3523,8 @@ buffer is written and before anything is allocated, fails when:
 A length above the maximum a document states, but within the object, is
 not refused. The check does not depend on the buffer size: a refused
 object is refused with a 16-byte buffer too. After a refusal the read
-returns 0 with nothing written and nothing allocated, and the object stays
+returns 0 with nothing written and nothing allocated but its read record,
+and the object stays
 announced: a peek fails, the timestamp peek answers for it, a repeated read
 returns 0 again, and a skip with its header passes over it and its padding,
 so the next peek names the following object.
@@ -3526,14 +3574,14 @@ of the one before (the reference library placed 3-, 5- and 7-byte parts at
 a part whose slot is cut is never copied. A block stays valid and unchanged
 through every later call on the handle, seeks included, until it is freed
 or the handle is closed (freeing, below).
-Each read of one of these types also records the buffer address it wrote and
-its size. An empty part's slot names one shared address, the same for every
+Like every sized read, each read of one of these types records the buffer
+address it wrote and its size. An empty part's slot names one shared address, the same for every
 empty part of every read: a static object aligned to 8 bytes, so it is a
 valid pointer to 8-bit text, bytes and wchar_t text on every target (the
 reference library left non-null pointers for empty parts too, observed with
-every length 0). An allocation that fails leaves nothing allocated, writes
-nothing, and leaves the object announced, so the same read, retried, returns
-it.
+every length 0). An allocation that fails leaves nothing allocated but the
+read record, writes nothing, and leaves the object announced, so the same
+read, retried, returns it.
 
 *Type 118's text* is returned in the platform's wchar_t: 4 bytes on Linux,
 2 on Windows. A file's text at the other width is converted by the one
@@ -3586,8 +3634,9 @@ every other byte of the structure, as they were (the members pointing at
 released memory), not nulled. How it finds that memory was not examined.
 
 blfx keeps, per read handle, the blocks its reads handed out, known by
-their addresses, and the read records (the buffer address of each read of
-one of these types and that read's size). The free reads the type number
+their addresses, and the read records (the buffer address of each sized
+read, of any type, refused and failed ones included, and the size it was
+given). The free reads the type number
 in the structure's header and, for a type whose structure holds pointers,
 the pointer members of that type at the target's offsets (§17): when a
 read was recorded at the structure's address, only the members that lay
@@ -3618,10 +3667,17 @@ memory. That is a caller's double free; blfx's own memory stays sound,
 since it never follows a member's value, but a caller should free each
 read once, through one structure.
 
-A read record is replaced only by a later read of one of these types into
-the same address, and dropped only when the handle closes: one small entry
-per distinct buffer address read into, whether that buffer is freed or
-not. A free never changes it. So a full structure copied into a buffer
+A read record is made by every sized read, of any type and any size,
+successful, refused or failed (above), and replaced only by a later sized
+read into the same address, and dropped only when the handle closes: one
+small entry per distinct buffer address read into, whether that buffer is
+freed or not. A free never changes it. A record whose size is below 16 (a
+read refused by its size check) covers not even the type number: a free of
+that address reads nothing and returns 0. A buffer that only a peek wrote,
+with no sized read into it, has no record: a free of it reads the type's
+full structure, which is then the caller's to provide (a 16-byte header
+buffer is not one). The read without a size (BLReadObject) takes no size
+and records nothing. So a full structure copied into a buffer
 whose record came from a small read (a read whose size left some members
 out) is freed through the members within that small size only: the
 blocks its other members name are not released by that free, and stay
@@ -3726,7 +3782,7 @@ has seen.
 
 blfx builds for 32-bit Windows (x86, MSVC) as an experimental target: the
 CMake option BLFX_EXPERIMENTAL_WIN32 must be ON to configure it, and it
-stays experimental until the owner promotes it. The C++ API and the file
+stays experimental until it is declared supported. The C++ API and the file
 format are the same as on the 64-bit targets; what differs is the C
 interface's in-memory form and calling conventions. Everything below was
 established on a licensed 32-bit library and with a 32-bit compiler (MSVC,

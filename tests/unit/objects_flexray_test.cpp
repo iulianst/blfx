@@ -364,8 +364,8 @@ TEST(FlexrayVFrStatus, ReservedArray) {
 // exceeds_documented_max, one at it does not (format-notes §12.3): the data
 // count of types 50 and 66 above 254 bytes stored in the 254-byte array
 // (FlexRay §3.7, §3.8), type 41's length above 64 (§3.6, its 64-byte array,
-// unit not stated), type 49's NM size above 12 (§3.9.2, "NM vector max.
-// length"). The byte count is never flagged: it is the frame's payload
+// unit not stated), type 49's NM size above 12 (§3.9.2, the NM vector's
+// largest length). The byte count is never flagged: it is the frame's payload
 // length, which may exceed what the array holds (§3.7, §3.8). The byte and
 // data counts differ in every case, so a decode that swapped them fails.
 

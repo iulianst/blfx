@@ -5,7 +5,8 @@
 // header (MOST §3.1.3; format-notes §6, §9). The variable-length objects
 // follow: types 33, 69, 76 to 81 and 83 to 85 (MOST §3.7, §3.16, §3.18 to
 // §3.23, §3.25 to §3.27), all with the version-2 header. Type 32 (MOST §3.6,
-// "never and should never be used") has no typed struct: it is read and
+// which the document says was never used and is not to be used) has no
+// typed struct: it is read and
 // written as an opaque object, its bytes only, followed by the inner pad of
 // its type number (format-notes §7, §12.5).
 //
@@ -630,7 +631,7 @@ struct most_ethernet_pkt_fragment {
 
 // Type 83 (MOST §3.25); layout: format-notes §12.5. Version-2 header;
 // 48..51 the pointer slot, 52..55 tail padding; the length is 2 bytes wide.
-// The document says the length "must be a multiple of 4": table data that
+// The document requires the length to be a multiple of 4: table data that
 // is not flags the struct malformed, and such a struct is still written.
 struct most150_alloc_tab {
   static constexpr object_type type = object_type::most150_alloc_tab;

@@ -9,10 +9,17 @@
  * own (docs/format-notes.md section 17).
  *
  * The header is valid C99 and C++. The functions have C linkage and return 1
- * on success and 0 on failure; two create functions, BLCreateFileEx2 and
- * BLCreateFileEx2W, are declared in C++ only, since they take a C++
- * callback interface (docs/format-notes.md section 19). The create
- * functions return BLINVALID_HANDLE_VALUE on failure. Their parameter
+ * on success and 0 on failure, with these exceptions (docs/format-notes.md
+ * section 18): the create functions return a handle, or
+ * BLINVALID_HANDLE_VALUE on failure; BLReadObject always returns 0;
+ * BLSetCommentAttributeString always returns 0 (blfx writes no comment
+ * attributes); BLFreeObject returns 0 when it released nothing, which is
+ * not an error; and BLCloseHandle returns 0 when the writer's close failed
+ * or was interrupted, the handle being closed all the same (an
+ * interrupted close may still have finished the file). Two create
+ * functions, BLCreateFileEx2 and BLCreateFileEx2W, are declared in C++
+ * only, since they take a C++ callback interface (docs/format-notes.md
+ * section 19). Their parameter
  * types, constness included, and the macros' result types are those of the
  * reference interface (docs/format-notes.md section 17).
  *
@@ -2307,6 +2314,16 @@ BLFX_C_API int BLFX_CALL BLSkipObject(BLHANDLE handle, VBLObjectHeaderBase* base
 BLFX_C_API int BLFX_CALL BLReadObjectSecure(BLHANDLE handle, VBLObjectHeaderBase* object,
                                             size_t size);
 BLFX_C_API int BLFX_CALL BLReadObject(BLHANDLE handle, VBLObjectHeaderBase* object);
+/* The parts a sized read of a structure with pointer members hands out
+ * (the memory its pointers name) belong to the handle: they stay valid
+ * until BLFreeObject releases them or the handle is closed, a close from
+ * another thread included, whichever comes first. BLFreeObject reads the
+ * structure's type number and the pointer members that lay within the size
+ * the last sized read into that same address was given, refused and failed
+ * reads included (nothing at all when that size was below 16); for an
+ * address no sized read was given (a buffer only a peek wrote), it reads
+ * the type's whole structure, which must then be there
+ * (docs/format-notes.md section 18). */
 BLFX_C_API int BLFX_CALL BLFreeObject(BLHANDLE handle, VBLObjectHeaderBase* object);
 /* The seek's progress callback receives `argument` and a progress value from
  * 0 to 1, and returns 0 to go on or anything else to cancel. It is a C

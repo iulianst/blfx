@@ -59,6 +59,14 @@ Options that matter:
   `find_package(ZLIB)`.
 - `BLFX_CXX_STANDARD` (20): 20 or 23.
 - `BLFX_EXPERIMENTAL_WIN32` (OFF): allow the 32-bit Windows build.
+- `BLFX_SANITIZE` (empty): the sanitizers to build with, `address;undefined`
+  with GCC and Clang or `address` with MSVC.
+- `BLFX_DEBUG_VIEWS` (ON with a sanitizer, else OFF): check object views
+  for use after the reader has moved on.
+- `BLFX_WARNINGS_AS_ERRORS` (OFF): treat compiler warnings as errors.
+- `BLFX_BUILD_TESTS` and `BLFX_INSTALL` (ON when blfx is the top-level
+  project, OFF when a parent project adds it with `add_subdirectory`):
+  blfx's tests (with `BUILD_TESTING`) and its install rules.
 
 An installed blfx is used with `find_package(blfx CONFIG REQUIRED)` and the
 target `blfx::blfx`. The C++ API is in `blfx/blfx.hpp`, the C interface in
@@ -187,6 +195,12 @@ section given.
 15. **A file closed with no object** gets the start time as its
     last-object time (zeros for an invalid start), every time. binlog's
     value there varied from run to run (§3).
+16. **Type 118's text written through the C interface on Linux** is
+    stored in 2-byte units, as on Windows; binlog's Linux build stores
+    4-byte units. The caller's 4-byte `wchar_t` text is converted, and a
+    unit that is not a valid character fails the write. blfx reads either
+    width; a file meant to hold 4-byte units is written with blfx's C++
+    writer set to them (§14, §18).
 
 Two cautions that are not differences (§21): the C interface's
 `BLExtFrameDataPtr(p)` macro adds the CAN FD extension offset to the

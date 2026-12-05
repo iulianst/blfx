@@ -1004,14 +1004,16 @@ std::vector<bytes> tail_objects_of(reader& r) {
 }
 
 // A source over a file's bytes whose reads below `fail_below` fail with
-// errc::io_error once armed.
+// `code` (errc::io_error, or errc::truncated as a file that became shorter
+// while open reports it) once armed.
 class failing_below final : public blfx::byte_source {
 public:
-  failing_below(bytes file, std::uint64_t fail_below) : file_(std::move(file)), fail_below_(fail_below) {}
+  failing_below(bytes file, std::uint64_t fail_below, errc code = errc::io_error)
+      : file_(std::move(file)), fail_below_(fail_below), code_(code) {}
   std::uint64_t size() const noexcept override { return file_.size(); }
   blfx::result<void> read_at(std::uint64_t offset, std::span<std::byte> out) override {
     if (*armed_ && offset < fail_below_) {
-      return blfx::test::failed(blfx::error{errc::io_error, offset, 0, 0, false, "injected read failure"});
+      return blfx::test::failed(blfx::error{code_, offset, 0, 0, false, "injected read failure"});
     }
     if (offset > file_.size() || out.size() > file_.size() - offset) {
       return blfx::test::failed(blfx::error{errc::truncated, offset, 0, 0, false, "past the end"});
@@ -1025,6 +1027,7 @@ public:
 private:
   bytes file_;
   std::uint64_t fail_below_;
+  errc code_;
   std::shared_ptr<bool> armed_ = std::make_shared<bool>(false);
 };
 
@@ -1093,30 +1096,65 @@ TEST(Seek, IndexStartedReadNeverRefutesClaimLater) {
 // landed: the deciding read from the first object cannot read, so the
 // next() that meets G3's crossing returns the source's error and the reader
 // is at its end (the tail's objects follow with the option); the call after
-// it does not decide again, and the claim stands.
+// it does not decide again, and the claim stands. A source's
+// errc::truncated (a file that became shorter while open) is the source's
+// error too, not a cut file: it is returned as it came, not as the
+// index-relative end of the read that started at the entry.
 TEST(Seek, IndexStartedReadSourceErrorWhileDeciding) {
   const fake_crossing s = make_fake_crossing(
       {timed_object(2, 1500000, 504), timed_object(2, 1600000, 505), timed_object(2, 1700000, 506, 96)}, 56);
   const std::uint64_t tail_at = blfx::test::read_le(s.file, 0x48, 8);
-  for (const bool with_tail : {false, true}) {
-    SCOPED_TRACE(::testing::Message() << "return_tail_objects " << with_tail);
-    reader_options o;
-    o.return_tail_objects = with_tail;
-    auto source = std::make_unique<failing_below>(s.file, tail_at);
-    const std::shared_ptr<bool> armed = source->armed();
-    auto opened = reader::open(std::move(source), o);
-    ASSERT_TRUE(opened.has_value());
-    reader r = std::move(opened).value();
-    ASSERT_TRUE(r.seek_time(1550000).value());
-    *armed = true;
-    ASSERT_TRUE(next_object(r).has_value());  // G2, read whole by the seek
-    auto failed = r.next();
-    ASSERT_FALSE(failed.has_value());
-    EXPECT_EQ(failed.error().code, errc::io_error);
-    EXPECT_EQ(rest_of(r), with_tail ? tail_objects_of(r) : std::vector<bytes>{});
-    EXPECT_EQ(r.info().tail, tail_status::valid);
-    EXPECT_EQ(r.tail().objects().size(), 2u);
+  for (const errc code : {errc::io_error, errc::truncated}) {
+    for (const bool with_tail : {false, true}) {
+      SCOPED_TRACE(::testing::Message() << "code " << static_cast<int>(code) << " return_tail_objects " << with_tail);
+      reader_options o;
+      o.return_tail_objects = with_tail;
+      auto source = std::make_unique<failing_below>(s.file, tail_at, code);
+      const std::shared_ptr<bool> armed = source->armed();
+      auto opened = reader::open(std::move(source), o);
+      ASSERT_TRUE(opened.has_value());
+      reader r = std::move(opened).value();
+      ASSERT_TRUE(r.seek_time(1550000).value());
+      *armed = true;
+      ASSERT_TRUE(next_object(r).has_value());  // G2, read whole by the seek
+      auto failed = r.next();
+      ASSERT_FALSE(failed.has_value());
+      EXPECT_EQ(failed.error().code, code);
+      EXPECT_FALSE(failed.error().index_relative);
+      EXPECT_EQ(failed.error().message, "injected read failure");
+      EXPECT_EQ(rest_of(r), with_tail ? tail_objects_of(r) : std::vector<bytes>{});
+      EXPECT_EQ(r.info().tail, tail_status::valid);
+      EXPECT_EQ(r.tail().objects().size(), 2u);
+    }
   }
+}
+
+// The same file, the source reporting errc::truncated (as a file that
+// became shorter while open does) while the seek checks its index entry:
+// the seek returns that error, and the index stays in use, since a source
+// error says nothing about the entry (format-notes §16). Once the source
+// reads again, the 1.55-ms seek starts at the entry and lands on G2, where
+// a seek without the index (the exact scan) lands on R.
+TEST(Seek, SourceTruncatedDuringEntryCheckKeepsIndex) {
+  const bytes g2 = timed_object(2, 1600000, 505);
+  const fake_crossing s =
+      make_fake_crossing({timed_object(2, 1500000, 504), g2, timed_object(2, 1700000, 506, 96)}, 56);
+  const std::uint64_t tail_at = blfx::test::read_le(s.file, 0x48, 8);
+  auto source = std::make_unique<failing_below>(s.file, tail_at, errc::truncated);
+  const std::shared_ptr<bool> armed = source->armed();
+  auto opened = reader::open(std::move(source));
+  ASSERT_TRUE(opened.has_value());
+  reader r = std::move(opened).value();
+  *armed = true;
+  auto failed = r.seek_time(1550000);
+  ASSERT_FALSE(failed.has_value());
+  EXPECT_EQ(failed.error().code, errc::truncated);
+  *armed = false;
+  ASSERT_TRUE(r.seek_time(1550000).value());
+  EXPECT_EQ(next_object(r), g2);
+  reader x = open(s.file, reader_options{});
+  ASSERT_TRUE(x.seek_time(1550000, seek_options{true}).value());
+  EXPECT_EQ(next_object(x), s.r);
 }
 
 // A claim that a read from the first object refutes still falls when an

@@ -477,21 +477,21 @@ void check_stated_max(std::size_t max) {
 
 }  // namespace
 
-// "Length of variable data in bytes (1014 max)" (MOST §3.7).
+// At most 1014 packet data bytes (MOST §3.7).
 TEST(MostPkt2, PacketDataAbove1014Flagged) { check_stated_max<pkt2_case>(1014); }
-// "Length of variable data in bytes (6…51)" (MOST §3.18): only the maximum.
+// A message of 6 to 51 bytes (MOST §3.18): only the maximum.
 TEST(Most150Message, MessageAbove51Flagged) { check_stated_max<message150_case>(51); }
-// "(1524 max)" (MOST §3.19).
+// At most 1524 (MOST §3.19).
 TEST(Most150Pkt, PacketDataAbove1524Flagged) { check_stated_max<pkt150_case>(1524); }
-// "(1506 max)" (MOST §3.20).
+// At most 1506 (MOST §3.20).
 TEST(MostEthernetPkt, PacketDataAbove1506Flagged) { check_stated_max<ethernet_pkt_case>(1506); }
-// "Number of bytes stored in mFirstData (1524 max)" (MOST §3.21 to §3.23).
+// At most 1524 bytes held in mFirstData (MOST §3.21 to §3.23).
 TEST(Most150MessageFragment, FirstDataAbove1524Flagged) { check_stated_max<message150_fragment_case>(1524); }
 TEST(Most150PktFragment, FirstDataAbove1524Flagged) { check_stated_max<pkt150_fragment_case>(1524); }
 TEST(MostEthernetPktFragment, FirstDataAbove1524Flagged) { check_stated_max<ethernet_pkt_fragment_case>(1524); }
-// "Length of variable data in bytes (5…17)" (MOST §3.26): only the maximum.
+// A message of 5 to 17 bytes (MOST §3.26): only the maximum.
 TEST(Most50Message, MessageAbove17Flagged) { check_stated_max<message50_case>(17); }
-// "(1014 max)" (MOST §3.27).
+// At most 1014 (MOST §3.27).
 TEST(Most50Pkt, PacketDataAbove1014Flagged) { check_stated_max<pkt50_case>(1014); }
 
 // Below the stated minimum of types 76 (6) and 84 (5) nothing is flagged:
@@ -505,8 +505,8 @@ TEST(Most150Message, MessageBelowMinimumNotFlagged) {
   EXPECT_EQ(d.anomalies, object_flags::none);
 }
 
-// Type 69 states no maximum and no record size ("usually 60 bytes", MOST
-// §3.16): any table length is unflagged.
+// Type 69 states no maximum and no record size (only a typical 60 bytes,
+// MOST §3.16): any table length is unflagged.
 TEST(MostAllocTab, AnyTableLengthUnflagged) {
   for (const std::size_t n : {std::size_t{0}, std::size_t{1}, std::size_t{60}, std::size_t{61}, std::size_t{5000}}) {
     const auto d = decode_ok<blfx::most_alloc_tab>(var_image<alloc_tab_case>(make_parts({n})));
@@ -514,7 +514,7 @@ TEST(MostAllocTab, AnyTableLengthUnflagged) {
   }
 }
 
-// Type 83's length "must be a multiple of 4" (MOST §3.25): table data that is
+// Type 83's length is required to be a multiple of 4 (MOST §3.25): table data that is
 // not a whole number of 4-byte records decodes flagged malformed, its bytes
 // whole and its length member as found, and such a struct is still written.
 TEST(Most150AllocTab, TableDataNotWholeRecordsMalformed) {
@@ -554,7 +554,7 @@ TEST(MostEthernetPkt, MacAddressesRawU64) { check_mac_raw<ethernet_pkt_case>(); 
 TEST(MostEthernetPktFragment, MacAddressesRawU64) { check_mac_raw<ethernet_pkt_fragment_case>(); }
 
 // ---------------------------------------------------------------------------
-// Type 32 (MOST §3.6: "never and should never be used") has no typed struct:
+// Type 32 (MOST §3.6: never used, and not to be used) has no typed struct:
 // visit() hands it over as the object_view itself, not flagged (no typed
 // decode was tried), and it is written and read back as its bytes, followed
 // by osz mod 4 zero pad bytes, as its type number calls for (format-notes

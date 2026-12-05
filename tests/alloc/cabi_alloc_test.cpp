@@ -6,19 +6,23 @@
 // failure hit returns its failure value, and a create that failed leaves
 // no file finished behind it.
 #include <blfx/binlog_compat.h>
+#include <blfx/writer.hpp>
 
 #include "../cabi/cabi_files.hpp"
 #include "cabi/handles.hpp"
 #include "counting_new.hpp"
+#include "failing_sink.hpp"
 
 #include <gtest/gtest.h>
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <memory>
+#include <mutex>
 #include <string>
 
 namespace {
@@ -126,6 +130,71 @@ TEST(CabiAlloc, EveryFailedAllocationFailsTheCall) {
   cn::never_fail_size(0);
   EXPECT_TRUE(completed) << "the sequence never ran without a failure";
   EXPECT_GT(failures, 5);
+}
+
+// A close of a write handle whose writer's close() an allocation failure
+// interrupts returns 0 and still destroys the writer under the entry's
+// mutex before it returns, even while another holder keeps the entry (here
+// the test): the writer's destructor calls close() again, so no later
+// holder finishes or releases the file (format-notes §18). The handle's
+// writer is replaced by one over a sink whose flush fails, so that its
+// close() allocates the error it returns and can be interrupted. A failure
+// that hit before the handle was closed leaves it open; it is closed again.
+TEST(CabiAlloc, InterruptedCloseReleasesTheWriter) {
+  blfx::test::scratch_dir dir;
+  const std::string name = blfx::test::narrow(dir / "c.blf");
+  cn::never_fail_size(debug_proxy_size());
+  bool completed = false;
+  int interrupted = 0;
+  for (int k = 0; k < 400; ++k) {
+    SCOPED_TRACE(k);
+    BLHANDLE w = BLCreateFile(name.c_str(), 0x40000000u);
+    ASSERT_NE(w, BLINVALID_HANDLE_VALUE);
+    const std::shared_ptr<blfx::detail::cabi::handle_entry> held = blfx::detail::cabi::registry().find(w);
+    ASSERT_NE(held, nullptr);
+    auto state = std::make_shared<blfx::test::sink_state>();
+    state->fail_flush = true;
+    auto made = blfx::writer::create(std::make_unique<blfx::test::failing_sink>(state));
+    ASSERT_TRUE(made.has_value());
+    {
+      const std::lock_guard<std::mutex> lock(held->mutex);
+      ASSERT_TRUE(held->write.has_value());
+      held->write.emplace(std::move(made).value());
+    }
+    VBLCANMessage2 m;
+    std::memset(&m, 0, sizeof m);
+    m.mHeader.mBase.mSignature = BL_OBJ_SIGNATURE;
+    m.mHeader.mBase.mHeaderSize = 32;
+    m.mHeader.mBase.mHeaderVersion = 1;
+    m.mHeader.mBase.mObjectSize = sizeof m;
+    m.mHeader.mBase.mObjectType = BL_OBJ_TYPE_CAN_MESSAGE2;
+    m.mHeader.mObjectFlags = BL_OBJ_FLAG_TIME_ONE_NANS;
+    ASSERT_EQ(BLWriteObject(w, &m.mHeader.mBase), 1);
+    const int before = cn::injected_failures();
+    cn::fail_after(k);
+    const int closed = BLCloseHandle(w);
+    cn::fail_after(-1);
+    EXPECT_EQ(closed, 0);  // the sink's flush fails
+    if (cn::injected_failures() == before) {
+      completed = true;
+      break;
+    }
+    bool was_closed = false;
+    {
+      const std::lock_guard<std::mutex> lock(held->mutex);
+      was_closed = held->closed;
+      if (was_closed) {
+        EXPECT_FALSE(held->write.has_value());
+        ++interrupted;
+      }
+    }
+    if (!was_closed) {
+      EXPECT_EQ(BLCloseHandle(w), 0);
+    }
+  }
+  cn::never_fail_size(0);
+  EXPECT_TRUE(completed) << "the close never ran without a failure";
+  EXPECT_GE(interrupted, 1) << "no failure interrupted the writer's close";
 }
 
 // Registering a handle allocates only when its value is reserved, before

@@ -161,27 +161,40 @@ result<container_reader> container_reader::open(byte_source& source, std::uint32
   if (data_end >= (std::uint64_t{1} << 63)) {
     return fail(errc::invalid_argument, "the data end is at or beyond 2^63");
   }
+  container_reader reader(source, header_length, data_end, options);
   if (header_length > min_header_length) {
     // A longer header is accepted only when a container starts at its end;
     // the observed library read garbage after one (docs/format-notes.md §5).
     // The container may lie past the data end: a valid closing tail right
     // after the header leaves an empty data region (docs/format-notes.md
-    // §15). header_length <= data_end <= the source's size.
+    // §15). header_length <= data_end <= the source's size. In recovery
+    // mode a damaged first container does not refuse the header when the
+    // recovery search finds a container at or after its end within the
+    // data region: the read starts at the header's end and reports the
+    // damage there, as for a damaged first container after a 144-byte
+    // header.
     std::array<std::byte, base_header_size> head{};
-    if (source.size() - header_length < base_header_size) {
-      return fail(errc::bad_header,
-                  "header length " + std::to_string(header_length) + " is not followed by a container", 4);
+    bool followed = false;
+    if (source.size() - header_length >= base_header_size) {
+      auto read = source.read_at(header_length, head);
+      if (!read) {
+        return fail(std::move(read).error());
+      }
+      followed = is_container_header(head);
     }
-    auto read = source.read_at(header_length, head);
-    if (!read) {
-      return fail(std::move(read).error());
+    if (!followed && reader.recover_) {
+      auto found = reader.search(header_length);
+      if (!found) {
+        return fail(std::move(found).error());
+      }
+      followed = found.value().has_value();
     }
-    if (!is_container_header(head)) {
+    if (!followed) {
       return fail(errc::bad_header,
                   "header length " + std::to_string(header_length) + " is not followed by a container", 4);
     }
   }
-  return container_reader(source, header_length, data_end, options);
+  return reader;
 }
 
 result<container_reader> container_reader::open_region(byte_source& source, std::uint64_t start,

@@ -464,7 +464,7 @@ struct app_text {
 
   // The channel information of a db_channel_info text: bits 0..7 the version
   // of the data, 8..15 the channel number, 16..23 the bus type (the document
-  // prints "15-23", which overlaps the channel number), bit 24 set for a CAN
+  // starts that range at bit 15, inside the channel number), bit 24 set for a CAN
   // FD channel (format-notes §12.1). Empty unless `source` is
   // db_channel_info and `reserved` is present.
   constexpr std::optional<std::uint8_t> db_channel_version() const noexcept { return db_byte(0); }

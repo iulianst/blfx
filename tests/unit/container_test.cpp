@@ -314,6 +314,55 @@ TEST(Container, HeaderLength160WithoutContainer) {
   }
 }
 
+// In recovery mode a longer header whose first container is damaged is
+// accepted when the recovery search finds a container at or after its end
+// (format-notes §5): the scan starts at the header's end, reports the damage
+// there and goes on at the container found. Where the search finds none
+// (zeros, an object of another type), the header is still bad, and strict
+// mode refuses the damaged case as before.
+TEST(Container, HeaderLength160RecoveryFindsContainer) {
+  blfx::reader_options recover;
+  recover.recovery = blfx::recovery_mode::recover;
+  {
+    SCOPED_TRACE("container one byte late");
+    blf_builder b(160);
+    b.zeros(1);
+    const auto p = noise(40, 62);
+    b.container(p);
+    const auto strict = scan_containers(b.bytes());
+    ASSERT_TRUE(strict.open_error);
+    EXPECT_EQ(strict.open_error->code, errc::bad_header);
+    const auto out = scan_containers(b.bytes(), recover);
+    ASSERT_FALSE(out.open_error) << out.open_error->message;
+    ASSERT_TRUE(out.ended);
+    ASSERT_EQ(out.events.size(), 2u);
+    ASSERT_TRUE(out.events[0].is_error);
+    EXPECT_EQ(out.events[0].error.code, errc::corrupt_container);
+    EXPECT_EQ(out.events[0].error.file_offset, 160u);
+    ASSERT_FALSE(out.events[1].is_error);
+    EXPECT_EQ(out.events[1].file_offset, 161u);
+    EXPECT_EQ(out.events[1].payload, p);
+  }
+  {
+    SCOPED_TRACE("zeros");
+    blf_builder b(160);
+    b.zeros(64);
+    const auto out = scan_containers(b.bytes(), recover);
+    ASSERT_TRUE(out.open_error);
+    EXPECT_EQ(out.open_error->code, errc::bad_header);
+  }
+  {
+    SCOPED_TRACE("an object of type 1");
+    blf_builder b(160);
+    container_options o;
+    o.type = 1;
+    b.container(noise(40, 63), o);
+    const auto out = scan_containers(b.bytes(), recover);
+    ASSERT_TRUE(out.open_error);
+    EXPECT_EQ(out.open_error->code, errc::bad_header);
+  }
+}
+
 namespace {
 
 // A source that reports `size` bytes and fails every read: only its size is

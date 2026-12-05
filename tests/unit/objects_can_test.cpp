@@ -319,7 +319,7 @@ TEST(CanMessage, Dlc15ValidData8) {
   EXPECT_EQ(encode(m2), bytes2);
 }
 
-// The DLC of types 1 and 86 is "number of valid data bytes, max. 8"
+// The DLC of types 1 and 86 counts the valid data bytes, at most 8
 // (CAN_and_General §3.2.1, §3.3). It is reported as found and cuts nothing:
 // the 8-byte data array is held whole and the object comes back byte for
 // byte. A DLC above 8 flags exceeds_documented_max; 8 and below do not
@@ -442,7 +442,7 @@ TEST(AppTrigger, U64Times) {
   EXPECT_EQ(encode(s), bytes);
 }
 
-// The change type's -1 ("invalid") is the 8-bit value 0xFF.
+// The change type's -1 (no valid change) is the 8-bit value 0xFF.
 TEST(CanSettingsChanged, ChangeTypeInvalid) {
   EXPECT_EQ(blfx::can_settings_changed::change_type_invalid, 0xFF);
   auto bytes = image(129, 48, can_settings_changed_case::members());

@@ -31,7 +31,12 @@
 //   slot `size` cuts holds zeros within `size`;
 // - a read of any other type registers no block;
 // - a header that names no announced object is refused;
-// - a free returns 1 for a type without pointers, and otherwise exactly
+// - every sized read, of any type and size, whatever its outcome, records
+//   its buffer's address with the size it was given, one record per
+//   distinct address read into (a later read there replaces it);
+// - a free returns 0 and reads nothing when a read recorded at that
+//   address (refused ones included) was given fewer than 16 bytes; else
+//   it returns 1 for a type without pointers, and otherwise exactly
 //   when a slot it may read (every slot of the type, or those within the
 //   size of the read recorded at that address) names a registered block or
 //   the sentinel; it frees exactly the blocks those slots name;
@@ -351,6 +356,15 @@ private:
     const int r = BLReadObjectSecure(h_, buf->object(), size);
     check(buf->guard_intact());
     const auto blocks_after = block_keys(*entry_);
+    // Every sized read, of any type, refused or not, records its address
+    // with the size it was given; one record per distinct address (§18).
+    read_addresses_.insert(reinterpret_cast<std::uintptr_t>(buf->data()));
+    {
+      const std::lock_guard<std::mutex> lock(entry_->mutex);
+      const auto record = entry_->reading.read_records.find(reinterpret_cast<std::uintptr_t>(buf->data()));
+      check(record != entry_->reading.read_records.end() && record->second == size);
+      check(entry_->reading.read_records.size() == read_addresses_.size());
+    }
     if (wrong_header) {
       check(r == 0);
     }
@@ -393,16 +407,22 @@ private:
       for (const auto& b : entry_->reading.blocks) {
         blocks_before.insert(b.first);
       }
+      // A read recorded at this address limits the slots to its size (it
+      // may be an earlier, dropped buffer's record, a refused read's
+      // included: the address decides); below 16 bytes nothing is read.
+      std::optional<std::size_t> limit;
+      const auto record = entry_->reading.read_records.find(reinterpret_cast<std::uintptr_t>(object));
+      if (record != entry_->reading.read_records.end()) {
+        limit = record->second;
+      }
       std::uint32_t type = 0;
-      std::memcpy(&type, object + 12, 4);
-      if (const memory_layout* layout = blfx::detail::cabi::find_memory_layout(type)) {
-        // A read recorded at this address limits the slots to its size (it
-        // may be an earlier, dropped buffer's record: the address decides).
-        std::optional<std::size_t> limit;
-        const auto record = entry_->reading.read_records.find(reinterpret_cast<std::uintptr_t>(object));
-        if (record != entry_->reading.read_records.end()) {
-          limit = record->second;
-        }
+      if (limit && *limit < 16) {
+        expected = 0;
+      } else {
+        std::memcpy(&type, object + 12, 4);
+      }
+      if (const memory_layout* layout =
+              limit && *limit < 16 ? nullptr : blfx::detail::cabi::find_memory_layout(type)) {
         const auto sentinel = reinterpret_cast<std::uintptr_t>(blfx::detail::cabi::empty_part_sentinel());
         expected = 0;
         for (std::size_t j = 0; j < layout->parts.size(); ++j) {
@@ -632,6 +652,8 @@ private:
   std::uint32_t type_ = 0;
   std::uint64_t last_time_ = 0;
   std::vector<read_done> reads_;
+  // Every buffer address a sized read was given on this handle.
+  std::set<std::uintptr_t> read_addresses_;
   bool attributes_checked_ = false;
   std::vector<expected_attribute> last_checked_;
 };

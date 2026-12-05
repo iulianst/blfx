@@ -79,6 +79,11 @@ struct writer::impl {
   // failure, and the truncate's own error when it was not.
   bool truncated = false;
   std::optional<error> truncate_error;
+  // The failure was the sink's flush, which tears nothing: the sink holds
+  // every container written whole and the current container is still held
+  // whole, so close() writes it (format-notes §8). Cleared once close() has
+  // tried that write.
+  bool held_kept = false;
 
   // close() has written the header and flushed: the sink is not written
   // again, and only the closing of the writer's own file and close()'s
@@ -136,6 +141,18 @@ struct writer::impl {
     return failure();
   }
 
+  // A failed sink flush: the writer is failed, but nothing was torn, so
+  // nothing is cut and the held container is kept for close().
+  error on_flush_error(error e) {
+    if (!failed) {
+      failed = true;
+      first_error = std::move(e);
+      truncated = true;  // nothing to cut: the sink ends at the last whole container
+      held_kept = true;
+    }
+    return failure();
+  }
+
   // An exception leaving a call that had begun to write: as an I/O error.
   // The truncate is tried here and, if it throws too, again by close().
   // Nothing once close() has finished with the sink.
@@ -147,6 +164,7 @@ struct writer::impl {
       failed = true;
       failed_by_exception = true;
     }
+    held_kept = false;  // the current container is dropped with the cut
     try {
       try_truncate();
     } catch (...) {
@@ -167,7 +185,11 @@ struct writer::impl {
 
   // The objects the header counts: all of them, or after a failure those
   // whose last byte lies in a container written whole.
-  detail::object_tally tally() const noexcept { return failed ? objects.committed() : objects.placed(); }
+  // A writer whose failure kept the held container counts it too: close()
+  // writes it.
+  detail::object_tally tally() const noexcept {
+    return failed && !held_kept ? objects.committed() : objects.placed();
+  }
 
   // The header as close() writes it now (with_held: the current container's
   // payload counted in 0x18, as statistics() reports it).
@@ -185,7 +207,7 @@ struct writer::impl {
     // These sums wrap only in the case container_writer describes (more
     // than about 4 PiB of containers written).
     h.uncompressed_size = detail::file_header_size + objects.containers_size();
-    if (with_held && !failed && objects.held() != 0) {
+    if (with_held && (!failed || held_kept) && objects.held() != 0) {
       h.uncompressed_size += detail::container_header_size + objects.held();
     }
     const detail::object_tally t = tally();
@@ -453,7 +475,7 @@ result<void> writer::flush(flush_mode mode) {
     if ((bits & static_cast<unsigned>(flush_mode::file)) != 0) {
       auto r = s.sink->flush();
       if (!r) {
-        return detail::fail(s.on_io_error(std::move(r).error()));
+        return detail::fail(s.on_flush_error(std::move(r).error()));
       }
     }
     return {};
@@ -492,11 +514,21 @@ result<void> writer::close() {
   }
   return s.guarded([&]() -> result<void> {
     if (!s.finished) {
-      // 1. The last container, with its pad (format-notes §8).
+      // 1. The last container, with its pad (format-notes §8); also after a
+      // failed flush, which tore nothing and kept it (its write error, if
+      // any, is named in the message).
+      std::optional<error> held_error;
       if (!s.failed) {
         auto r = s.objects.end_container(*s.sink);
         if (!r) {
           (void)s.on_io_error(std::move(r).error());
+        }
+      } else if (s.held_kept) {
+        s.held_kept = false;  // tried once: a throw below drops it with the cut
+        auto r = s.objects.end_container(*s.sink);
+        if (!r) {
+          held_error = std::move(r).error();
+          s.try_truncate();
         }
       } else if (!s.truncated) {
         // 2. A failed writer whose truncate failed, or was interrupted: once
@@ -516,6 +548,9 @@ result<void> writer::close() {
       std::optional<error> outcome;
       if (s.failed) {
         outcome = s.failure();
+      }
+      if (held_error) {
+        note_step(outcome, std::move(*held_error), "writing the container a failed flush kept");
       }
       if (!rewritten) {
         note_step(outcome, std::move(rewritten).error(), "rewriting the file header");

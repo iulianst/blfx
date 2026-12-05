@@ -6,7 +6,7 @@
 // members of its fixed part (the 32-bit structure up to its first pointer
 // member, 56 bytes, no gap), then its three qualifiers back to back in the
 // document's order: ECU, variant, service. Each length member counts its
-// qualifier "without terminating null"; no terminator is stored, and the
+// qualifier without a terminator; no terminator is stored, and the
 // qualifiers are held as bytes (8-bit characters of no stated encoding). A
 // length member is decoded as found and written from its qualifier's size.
 //

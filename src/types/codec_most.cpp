@@ -60,8 +60,8 @@ BLFX_ROWS_OK(most_system_event);
 BLFX_ROWS_OK(most_ecl);
 #undef BLFX_ROWS_OK
 
-// Type 35: "mRegDataLen ... Number of valid bytes in mRegData" beside the
-// 16-byte "mRegData[16]" (MOST §3.9). A present length above 16 flags
+// Type 35: mRegDataLen counts the valid bytes of the 16-byte mRegData[16]
+// beside it (MOST §3.9). A present length above 16 flags
 // exceeds_documented_max (format-notes §12.5); the array is held whole and
 // the length kept as found.
 template <>

@@ -263,6 +263,7 @@ else()
   blfx_add_skipped_test(blfx_cabi_c_macros "BLFX_WITH_C_ABI is OFF")
   blfx_add_skipped_test(blfx_cabi_layout_tests "BLFX_WITH_C_ABI is OFF")
   blfx_add_skipped_test(blfx_cabi_layout_c "BLFX_WITH_C_ABI is OFF")
+  blfx_add_skipped_test(blfx_cabi_export_tests "BLFX_WITH_C_ABI is OFF")
 endif()
 
 # Replaces the global operator new (support/counting_new) to record and to
@@ -364,80 +365,101 @@ if(WIN32)
 endif()
 
 # Installs blfx to a scratch prefix under the build tree and builds a small
-# consumer against it with find_package(blfx CONFIG).
-string(REPLACE ";" "," _blfx_sanitize_csv "${BLFX_SANITIZE}")
-set(_blfx_consumer_args
-  "-DBLFX_BUILD_DIR=${PROJECT_BINARY_DIR}"
-  "-DCONSUMER_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/package"
-  "-DGENERATOR=${CMAKE_GENERATOR}"
-  "-DC_COMPILER=${CMAKE_C_COMPILER}"
-  "-DCXX_COMPILER=${CMAKE_CXX_COMPILER}"
-  "-DBUILD_TYPE=${CMAKE_BUILD_TYPE}"
-  "-DCONFIG=$<CONFIG>"
-  "-DTOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}"
-  "-DTRIPLET=${VCPKG_TARGET_TRIPLET}"
-  "-DSANITIZE=${_blfx_sanitize_csv}"
-  "-DC_ABI=${BLFX_WITH_C_ABI}"
-  "-DCOMPILER_IS_MSVC=${MSVC}")
-add_test(NAME blfx_package_consumer
-  COMMAND ${CMAKE_COMMAND} ${_blfx_consumer_args}
-          "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/package_consumer"
-          -DMODE=build
-          -P ${CMAKE_CURRENT_SOURCE_DIR}/package/run_consumer.cmake)
-set_tests_properties(blfx_package_consumer PROPERTIES LABELS heavy)
-
-# Installs blfx to a scratch prefix and checks the licence texts in it.
-add_test(NAME blfx_install_licences
-  COMMAND ${CMAKE_COMMAND}
-          "-DBLFX_BUILD_DIR=${PROJECT_BINARY_DIR}"
-          "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/install_licences"
-          "-DCONFIG=$<CONFIG>"
-          "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}"
-          "-DDATAROOTDIR=${CMAKE_INSTALL_DATAROOTDIR}"
-          "-DVENDORED_ZLIB=${BLFX_USE_VENDORED_ZLIB}"
-          -P ${CMAKE_CURRENT_SOURCE_DIR}/package/check_licences.cmake)
-# Both run cmake --install on this build tree (install_manifest.txt).
-set_tests_properties(blfx_package_consumer blfx_install_licences PROPERTIES
-  RESOURCE_LOCK blfx_install_tree)
-
-if(BLFX_CXX_STANDARD STREQUAL "23")
-  # A consumer compiled as C++20 against a C++23-configured blfx must stop at
-  # config.hpp's #error. The regex alone decides (no WILL_FAIL, which would
-  # invert it).
-  add_test(NAME blfx_package_consumer_cxx20_refused
-    COMMAND ${CMAKE_COMMAND} ${_blfx_consumer_args}
-            "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/package_consumer_cxx20"
-            -DMODE=force_cxx20
-            -P ${CMAKE_CURRENT_SOURCE_DIR}/package/run_consumer.cmake)
-  set_tests_properties(blfx_package_consumer_cxx20_refused PROPERTIES
-    LABELS heavy
-    PASS_REGULAR_EXPRESSION "blfx was configured for C[+][+]23")
-endif()
-
-if(BLFX_USE_VENDORED_ZLIB AND NOT BLFX_BUILD_SHARED)
-  # A program that links a static blfx with its vendored zlib AND the system
-  # zlib must link, and each side must call its own zlib.
-  add_test(NAME blfx_package_consumer_system_zlib
-    COMMAND ${CMAKE_COMMAND} ${_blfx_consumer_args}
-            "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/package_consumer_system_zlib"
-            -DMODE=system_zlib
-            -P ${CMAKE_CURRENT_SOURCE_DIR}/package/run_consumer.cmake)
-  set_tests_properties(blfx_package_consumer_system_zlib PROPERTIES LABELS heavy)
-  if(NOT WIN32 AND CMAKE_VERSION VERSION_LESS 3.24)
-    # FindZLIB's ZLIB_USE_STATIC_LIBS arrived in CMake 3.24.
-    blfx_add_skipped_test(blfx_package_consumer_static_system_zlib
-      "CMake ${CMAKE_VERSION} cannot ask FindZLIB for a static zlib (needs 3.24)")
-  elseif(NOT WIN32)
-    # The same with the system zlib's static library: both zlib copies then
-    # end up in one executable.
-    add_test(NAME blfx_package_consumer_static_system_zlib
-      COMMAND ${CMAKE_COMMAND} ${_blfx_consumer_args}
-              "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/package_consumer_static_system_zlib"
-              -DMODE=system_zlib_static
-              -P ${CMAKE_CURRENT_SOURCE_DIR}/package/run_consumer.cmake)
-    set_tests_properties(blfx_package_consumer_static_system_zlib PROPERTIES LABELS heavy)
+# consumer against it with find_package(blfx CONFIG). Every test here runs
+# cmake --install on this build tree (install_manifest.txt), so they share
+# one resource lock; without install rules (BLFX_INSTALL OFF) they are
+# registered as skipped, each where it would otherwise be registered.
+if(NOT BLFX_INSTALL)
+  set(_blfx_install_tests blfx_package_consumer blfx_install_licences)
+  if(BLFX_CXX_STANDARD STREQUAL "23")
+    list(APPEND _blfx_install_tests blfx_package_consumer_cxx20_refused)
   endif()
-endif()
+  if(BLFX_USE_VENDORED_ZLIB AND NOT BLFX_BUILD_SHARED)
+    list(APPEND _blfx_install_tests blfx_package_consumer_system_zlib)
+    if(NOT WIN32)
+      list(APPEND _blfx_install_tests blfx_package_consumer_static_system_zlib)
+    endif()
+  endif()
+  foreach(_name IN LISTS _blfx_install_tests)
+    blfx_add_skipped_test(${_name} "BLFX_INSTALL is OFF: no install rules to test")
+  endforeach()
+else()
+  string(REPLACE ";" "," _blfx_sanitize_csv "${BLFX_SANITIZE}")
+  set(_blfx_consumer_args
+    "-DBLFX_BUILD_DIR=${PROJECT_BINARY_DIR}"
+    "-DCONSUMER_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/package"
+    "-DGENERATOR=${CMAKE_GENERATOR}"
+    "-DC_COMPILER=${CMAKE_C_COMPILER}"
+    "-DCXX_COMPILER=${CMAKE_CXX_COMPILER}"
+    "-DBUILD_TYPE=${CMAKE_BUILD_TYPE}"
+    "-DCONFIG=$<CONFIG>"
+    "-DTOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}"
+    "-DTRIPLET=${VCPKG_TARGET_TRIPLET}"
+    "-DSANITIZE=${_blfx_sanitize_csv}"
+    "-DC_ABI=${BLFX_WITH_C_ABI}"
+    "-DCOMPILER_IS_MSVC=${MSVC}")
+  add_test(NAME blfx_package_consumer
+    COMMAND ${CMAKE_COMMAND} ${_blfx_consumer_args}
+            "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/package_consumer"
+            -DMODE=build
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/package/run_consumer.cmake)
+  set_tests_properties(blfx_package_consumer PROPERTIES LABELS heavy)
+
+  # Installs blfx to a scratch prefix and checks the licence texts in it.
+  add_test(NAME blfx_install_licences
+    COMMAND ${CMAKE_COMMAND}
+            "-DBLFX_BUILD_DIR=${PROJECT_BINARY_DIR}"
+            "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/install_licences"
+            "-DCONFIG=$<CONFIG>"
+            "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}"
+            "-DDATAROOTDIR=${CMAKE_INSTALL_DATAROOTDIR}"
+            "-DVENDORED_ZLIB=${BLFX_USE_VENDORED_ZLIB}"
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/package/check_licences.cmake)
+  set_tests_properties(blfx_package_consumer blfx_install_licences PROPERTIES
+    RESOURCE_LOCK blfx_install_tree)
+
+  if(BLFX_CXX_STANDARD STREQUAL "23")
+    # A consumer compiled as C++20 against a C++23-configured blfx must stop at
+    # config.hpp's #error. The regex alone decides (no WILL_FAIL, which would
+    # invert it).
+    add_test(NAME blfx_package_consumer_cxx20_refused
+      COMMAND ${CMAKE_COMMAND} ${_blfx_consumer_args}
+              "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/package_consumer_cxx20"
+              -DMODE=force_cxx20
+              -P ${CMAKE_CURRENT_SOURCE_DIR}/package/run_consumer.cmake)
+    set_tests_properties(blfx_package_consumer_cxx20_refused PROPERTIES
+      LABELS heavy
+      RESOURCE_LOCK blfx_install_tree
+      PASS_REGULAR_EXPRESSION "blfx was configured for C[+][+]23")
+  endif()
+
+  if(BLFX_USE_VENDORED_ZLIB AND NOT BLFX_BUILD_SHARED)
+    # A program that links a static blfx with its vendored zlib AND the system
+    # zlib must link, and each side must call its own zlib.
+    add_test(NAME blfx_package_consumer_system_zlib
+      COMMAND ${CMAKE_COMMAND} ${_blfx_consumer_args}
+              "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/package_consumer_system_zlib"
+              -DMODE=system_zlib
+              -P ${CMAKE_CURRENT_SOURCE_DIR}/package/run_consumer.cmake)
+    set_tests_properties(blfx_package_consumer_system_zlib PROPERTIES
+      LABELS heavy RESOURCE_LOCK blfx_install_tree)
+    if(NOT WIN32 AND CMAKE_VERSION VERSION_LESS 3.24)
+      # FindZLIB's ZLIB_USE_STATIC_LIBS arrived in CMake 3.24.
+      blfx_add_skipped_test(blfx_package_consumer_static_system_zlib
+        "CMake ${CMAKE_VERSION} cannot ask FindZLIB for a static zlib (needs 3.24)")
+    elseif(NOT WIN32)
+      # The same with the system zlib's static library: both zlib copies then
+      # end up in one executable.
+      add_test(NAME blfx_package_consumer_static_system_zlib
+        COMMAND ${CMAKE_COMMAND} ${_blfx_consumer_args}
+                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/package_consumer_static_system_zlib"
+                -DMODE=system_zlib_static
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/package/run_consumer.cmake)
+      set_tests_properties(blfx_package_consumer_static_system_zlib PROPERTIES
+        LABELS heavy RESOURCE_LOCK blfx_install_tree)
+    endif()
+  endif()
+endif()  # BLFX_INSTALL
 
 if(BLFX_USE_VENDORED_ZLIB)
   find_package(Git REQUIRED)
