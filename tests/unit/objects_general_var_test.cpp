@@ -1,8 +1,8 @@
 // The variable-length general objects (types 6 to 9, 65, 72, 92, 93, 96, 97,
 // 128; CAN_and_General §3.14, §3.15, §3.17, §3.19, §3.21 to §3.24) through the
 // public API, with the shared checks of variable_object_checks.hpp: typed
-// encode against byte images written here by hand from the measured 32-bit
-// offsets and the fixed part's end (docs/format-notes.md §11, §12.1), decode
+// encode against byte images written by hand (expected_images.hpp) from the
+// measured 32-bit offsets and the fixed part's end (docs/format-notes.md §11, §12.1), decode
 // of those images, short objects cut at every member boundary, byte
 // identity around the fixed part's end, visit() dispatch and round trips
 // through the writer and the reader. Then the per-type rules: the four
@@ -10,6 +10,7 @@
 // parts, the system variable's element widths, the application text's
 // channel information bits, the stated maxima, the 2-byte lengths, the
 // trigger condition's static size, and in-place encoding.
+#include "expected_images.hpp"
 #include "variable_object_checks.hpp"
 
 #include <blfx/objects/general.hpp>
@@ -37,19 +38,15 @@ using blfx_fixed_checks::pat_bytes;
 std::span<const std::byte> span_of(const std::vector<std::byte>& v) { return {v.data(), v.size()}; }
 
 // ---------------------------------------------------------------------------
-// One case per struct: its number, where its fixed part ends, its members'
-// offsets and widths (by hand, format-notes §12.1; a length member names its
-// part), how many gap and pointer-slot bytes the fixed part holds, the
-// struct holding each member's pattern and the parts, and its members,
-// length members and parts as tuples.
+// One case per struct: its image's description (expected_images.hpp: its
+// number, where its fixed part ends, its members' offsets and widths by
+// hand, format-notes §12.1, a length member naming its part, how many gap
+// and pointer-slot bytes the fixed part holds), the struct holding each
+// member's pattern and the parts, and its members, length members and parts
+// as tuples.
 
-struct env_var_case {
+struct env_var_case : blfx_expected_images::environment_variable_image {
   using type = blfx::environment_variable;
-  static constexpr std::uint32_t number = 8;  // a string variable
-  static constexpr std::size_t start = 48;
-  static constexpr std::size_t part_count = 2;
-  static constexpr std::size_t gap_bytes = 8;  // 40..47, the two pointer slots
-  static std::vector<var_member> members() { return {{32, 4, 0}, {36, 4, 1}}; }
   static type value(const part_bytes& p) {
     type s;
     s.header = header_value<env_var_case>();
@@ -74,13 +71,8 @@ struct env_var_case {
   }
 };
 
-struct app_text_case {
+struct app_text_case : blfx_expected_images::app_text_image {
   using type = blfx::app_text;
-  static constexpr std::uint32_t number = 65;
-  static constexpr std::size_t start = 48;
-  static constexpr std::size_t part_count = 1;
-  static constexpr std::size_t gap_bytes = 4;  // 44..47, the pointer slot
-  static std::vector<var_member> members() { return {{32, 4}, {36, 4}, {40, 4, 0}}; }
   static type value(const part_bytes& p) {
     type s;
     s.header = header_value<app_text_case>();
@@ -104,13 +96,8 @@ struct app_text_case {
   }
 };
 
-struct sys_var_case {
+struct sys_var_case : blfx_expected_images::system_variable_image {
   using type = blfx::system_variable;
-  static constexpr std::uint32_t number = 72;
-  static constexpr std::size_t start = 64;
-  static constexpr std::size_t part_count = 2;
-  static constexpr std::size_t gap_bytes = 8;  // 56..63, the two pointer slots
-  static std::vector<var_member> members() { return {{32, 4}, {36, 4}, {40, 8}, {48, 4, 0}, {52, 4, 1}}; }
   static type value(const part_bytes& p) {
     type s;
     s.header = header_value<sys_var_case>();
@@ -137,13 +124,8 @@ struct sys_var_case {
   }
 };
 
-struct event_comment_case {
+struct event_comment_case : blfx_expected_images::event_comment_image {
   using type = blfx::event_comment;
-  static constexpr std::uint32_t number = 92;
-  static constexpr std::size_t start = 48;
-  static constexpr std::size_t part_count = 1;
-  static constexpr std::size_t gap_bytes = 8;  // 40..43 the pointer slot, 44..47 tail padding
-  static std::vector<var_member> members() { return {{32, 4}, {36, 4, 0}}; }
   static type value(const part_bytes& p) {
     type s;
     s.header = header_value<event_comment_case>();
@@ -166,15 +148,8 @@ struct event_comment_case {
   }
 };
 
-struct wlan_frame_case {
+struct wlan_frame_case : blfx_expected_images::wlan_frame_image {
   using type = blfx::wlan_frame;
-  static constexpr std::uint32_t number = 93;
-  static constexpr std::size_t start = 48;
-  static constexpr std::size_t part_count = 1;
-  static constexpr std::size_t gap_bytes = 4;  // 44..47, the pointer slot
-  static std::vector<var_member> members() {
-    return {{32, 2}, {34, 2}, {36, 1}, {37, 1}, {38, 2}, {40, 2}, {42, 2, 0}};
-  }
   static type value(const part_bytes& p) {
     type s;
     s.header = header_value<wlan_frame_case>();
@@ -202,15 +177,8 @@ struct wlan_frame_case {
   }
 };
 
-struct global_marker_case {
+struct global_marker_case : blfx_expected_images::global_marker_image {
   using type = blfx::global_marker;
-  static constexpr std::uint32_t number = 96;
-  static constexpr std::size_t start = 72;
-  static constexpr std::size_t part_count = 3;
-  static constexpr std::size_t gap_bytes = 15;  // 45..47 alignment, 60..71 the three pointer slots
-  static std::vector<var_member> members() {
-    return {{32, 4}, {36, 4}, {40, 4}, {44, 1}, {48, 4, 0}, {52, 4, 1}, {56, 4, 2}};
-  }
   static type value(const part_bytes& p) {
     type s;
     s.header = header_value<global_marker_case>();
@@ -241,16 +209,8 @@ struct global_marker_case {
   }
 };
 
-struct afdx_frame_case {
+struct afdx_frame_case : blfx_expected_images::afdx_frame_image {
   using type = blfx::afdx_frame;
-  static constexpr std::uint32_t number = 97;
-  static constexpr std::size_t start = 72;
-  static constexpr std::size_t part_count = 1;
-  static constexpr std::size_t gap_bytes = 9;  // 55, 58..59, 66..67 alignment, 68..71 the pointer slot
-  static std::vector<var_member> members() {
-    return {{32, 6}, {38, 2}, {40, 6}, {46, 2}, {48, 2}, {50, 2},
-            {52, 2}, {54, 1}, {56, 2}, {60, 4}, {64, 2, 0}};
-  }
   static type value(const part_bytes& p) {
     type s;
     s.header = header_value<afdx_frame_case>();
@@ -283,14 +243,8 @@ struct afdx_frame_case {
   }
 };
 
-struct trigger_condition_case {
+struct trigger_condition_case : blfx_expected_images::trigger_condition_image {
   using type = blfx::trigger_condition;
-  static constexpr std::uint32_t number = 128;
-  static constexpr std::size_t start = 44;
-  static constexpr std::size_t part_count = 2;
-  static constexpr std::uint16_t header_version = 3;
-  static constexpr std::uint16_t word20 = 12;  // the static part's size
-  static std::vector<var_member> members() { return {{32, 4}, {36, 4, 0}, {40, 4, 1}}; }
   static type value(const part_bytes& p) {
     type s;
     s.header = header_value<trigger_condition_case>();

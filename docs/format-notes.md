@@ -2067,9 +2067,11 @@ x86-64 and 32-bit Windows).
 never be used. The reference library nevertheless handles type 32 as a
 variable-length object: its structure holds a length member and a pointer
 to that many data bytes, and the library writes and reads the data part
-like that of the other variable-length MOST objects (§12.5). blfx reads
-and writes the object as an opaque object, its bytes as they are; the C
-interface declares its structure, VBLMOSTPkt, with the member names of the
+like that of the other variable-length MOST objects (§12.5). blfx's C++
+interface reads and writes the object as an opaque object, its bytes as
+they are; the C interface's write converts its structure like those of
+the other variable-length objects (§18). The C interface declares its
+structure, VBLMOSTPkt, with the member names of the
 identifier list and the offsets and widths of the compiler measurement
 (§17). By position, after the 32-byte version-1 header (it is the only
 variable-length MOST object with that header): a 2-byte value at 32
@@ -3007,8 +3009,8 @@ pointers (§11); the header does not declare them yet.
 ## 18. C interface: pointer members, reads, freeing and statistics
 
 This section covers what the C interface's functions do beyond their
-types (§17). Its parts on writing objects, reading them and freeing what a
-read handed out are filled in later changes.
+types (§17). Its parts on reading objects and freeing what a read handed
+out are filled in later changes.
 
 **Handles.** The reference library's handle is an opaque pointer-sized
 value; a create function that fails returns the all-ones value, not a
@@ -3074,6 +3076,106 @@ on a read handle they return 0 (observed on the reference library).
 Compression levels above 9 act as 9 (§4), up to the largest 32-bit value.
 The setter's flags argument was accepted with a non-zero value by the
 reference library, its effect not explored; blfx accepts and ignores it.
+
+**Writing objects.** BLWriteObject takes the caller's object in its
+in-memory form, the interface's structure (§17). It reads the 16-byte base
+header first and refuses (returns 0, writes nothing) an object whose
+signature is not "LOBJ", whose size field is below 16, or whose type is 10
+(a log container), whatever its type, as blfx's C++ writer refuses them
+(§8 records what the reference library did with such objects). Then:
+
+- **Variable-length types** (6 to 9, 32, 33, 65, 69, 71, 72, 76 to 81, 83
+  to 85, 92, 93, 96, 97, 102, 118 to 123 and 128): the structure holds
+  pointers to the parts, so blfx builds the disk form of §11 from it. In
+  every one of these structures the members that are not pointers come
+  first, at the same offsets in the 64-bit structure, the 32-bit one and
+  the disk form (§17), so the fixed part keeps them where they are; every
+  other byte of the fixed part (pointer slots, alignment gaps, tail
+  padding) is zero; each part is read from its pointer for exactly its
+  length member and the parts follow back to back, in the order of §11.
+  The object size is computed from the fixed part and the lengths. The
+  size field of the caller's structure is not used, neither as the size
+  written nor as a limit on what is read (a caller of the reference
+  library passes the disk size for types 102, 120 to 123 and 128, such as
+  69 for a type 120 with 5 frame bytes, smaller than the 72-byte
+  structure). The reference library computed the size itself for
+  most of these types too; for 102, 120 to 123 and 128 it checked the
+  caller's size instead, and when it was not the disk size returned 0
+  after writing the caller's header and fewer body bytes, which left the
+  stream malformed. blfx writes the well-formed object and returns 1
+  (a deliberate difference). The structure length of types 120 to 123 is
+  written as 30, as the reference library wrote it whatever the caller
+  gave; type 102 keeps the caller's value (§12.2). Type 128's static size
+  at +20 is written as 12, as blfx's typed writer writes it (§12.1; the
+  reference library's file held 12, and what its caller had put there was
+  not recorded, so what it does with another value is not known). The
+  signature and the type number are written as checked ("LOBJ", the
+  type the conversion was chosen for), not read from the structure a
+  second time. Every other header field
+  (header size and version, flags, client index or the version-2 status
+  bytes, object version, timestamps) is written as given.
+- **What is read of the caller's memory** for these types: each part's
+  length member, first; then the pointer slot of each part whose length
+  is not 0 (the slot of an empty part is never read); the other members
+  that are not pointers, the header included; and each part, for exactly
+  its length, never before the checks below (type 118's text, where it is
+  converted, is read twice: once to count and check its units, once to
+  convert them). Nothing else is read: no pointer slot of an empty part, no
+  alignment gap or tail padding after the last member that is not a
+  pointer, no byte past a part's length. So the caller must own the
+  structure up to its last member that is not a pointer, and up to the end
+  of the pointer slot of each part that is not empty, as the documents'
+  examples do with a structure variable. A buffer of exactly the disk size
+  holding an object whose parts are all empty is enough (the fixed part
+  of type 8 is 48 bytes, its 64-bit structure 56, the second pointer slot
+  at 48 to 55); a buffer shorter than the members is the caller's error,
+  as a length larger than its part is.
+- **Refused before any part is read:** a part whose pointer is null while
+  its length is not 0 (a null pointer with length 0 is an empty part); and
+  an object whose size, summed in 64 bits, would pass 2^32 - 1 bytes (the
+  largest its size field holds) or the largest object blfx's reader takes
+  (64 MiB, §8). Nothing is read from the parts or allocated before these
+  checks, with one exception: type 118's text, where it is converted, is
+  checked on a lower bound (2 bytes a unit) before any of it is read, and
+  on its exact converted size after its units are counted (the count reads
+  each text only within its length member); nothing is allocated before
+  either check. A length larger than the memory behind its pointer cannot be
+  detected: that is the caller's error, as with the reference library.
+- **Type 118's text** is in the caller's wchar_t units, 4 bytes on Linux
+  and 2 on Windows, its length members counting those units. It is written
+  at the C interface's disk width, 2 bytes. Where the widths differ (Linux)
+  the text is converted as blfx's C++ writer converts it (§14): a unit that
+  is not a valid character (a surrogate value, or a value above 0x10FFFF)
+  fails the write, which returns 0 and writes nothing; it is never
+  replaced with U+FFFD, a replacement made only when text is read. Each
+  length member then counts the units written, so a character above
+  U+FFFF, one wchar_t on Linux, counts 2 on disk. Where the widths are
+  equal (Windows) the units are copied as they are, invalid ones included,
+  as the C++ writer does at equal widths. So the C interface writes type
+  118's text in 2-byte units on every platform, where the reference
+  library's Linux build writes 4-byte units (§14): a deliberate
+  difference (the C interface has no width setting). blfx's reader takes
+  either width, read from the size (§14); a file meant to hold the Linux
+  library's 4-byte units needs blfx's C++ writer set to them.
+- **Every other type** (fixed-size, the types without a documented layout
+  such as 29, 30, 45 and 100, type 115, unknown numbers, and the CAN FD 64
+  objects 101 and 104 in whatever form the caller's bytes hold, the full
+  structure or a shorter form, §13) is written as exactly its size field's
+  bytes, as given, and no byte past them is read. So a last object shorter
+  than 32 bytes adds nothing to the header's last object time (§3), where
+  the reference library read flags and a timestamp from the caller's
+  memory past the object. Such an object above 64 MiB is refused.
+
+Established by: the reference library's size handling, by writing each
+variable-length type through the documented API once with the disk size in
+its size field and once with the structure size, and
+inspecting the files; for the structure length at +32, see §12.2. The
+conversion uses
+the measured layouts (§17) and the disk forms the reference library wrote
+(§11); tests write every converted
+type's structure with a distinct value in every member, its other bytes
+non-zero, through BLWriteObject, and compare the file's object with an
+image written by hand.
 
 **Flushing.** Bit 0 of the flush flags closes the current container: the
 next object starts a new one (the reference library writes the closed

@@ -30,11 +30,13 @@
 #include <blfx/reader.hpp>
 #include <blfx/writer.hpp>
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <unordered_map>
+#include <vector>
 
 namespace blfx::detail::cabi {
 
@@ -46,6 +48,13 @@ struct handle_entry {
   std::optional<reader> read;
   std::optional<writer> write;
   bool closed = false;  // set (under `mutex`) when the handle is closed
+  // A write handle's buffer for the disk form of a converted object, kept
+  // for the next write so that writing allocates only when an object is
+  // larger than every one before it. It keeps its largest size until the
+  // handle is closed: at most the largest object the reader takes (64 MiB,
+  // the default reader_options), since a larger one is refused before
+  // anything is allocated.
+  std::vector<std::byte> write_buffer;
 };
 
 class handle_registry {

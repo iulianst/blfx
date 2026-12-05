@@ -1,14 +1,16 @@
 // The objects of the Ethernet document (types 71, 102, 103, 114, 120 to 123,
 // 133; Ethernet §3.1 to §3.9) through the public API, with the shared checks
 // of fixed_object_checks.hpp and variable_object_checks.hpp: typed encode
-// against byte images written here by hand from the measured offsets
-// (docs/format-notes.md §11, §12.2), decode of those images, short objects
+// against byte images written by hand from the measured offsets (here, and
+// in expected_images.hpp for the variable-length objects;
+// docs/format-notes.md §11, §12.2), decode of those images, short objects
 // cut at every member boundary, byte identity of a decode then encode at
 // every object size, visit() dispatch and round trips through the writer and
 // the reader. Then the per-type rules: the 48- and 56-byte status objects,
 // the structure length (30 for 120 to 123, the caller's for 102, 18 by
 // default), the shared structs of 120/121 and 122/123, the stated maxima,
 // the observed object sizes and in-place encoding.
+#include "expected_images.hpp"
 #include "variable_object_checks.hpp"
 
 #include <blfx/objects/ethernet.hpp>
@@ -153,11 +155,12 @@ TEST(EthernetStatus, Version48And56) {
 
 // ---------------------------------------------------------------------------
 // The variable-length objects (71, 102, 120 to 123): one case per struct (per
-// number for the two shared structs), its number, where its fixed part ends,
-// its members' offsets and widths (by hand, format-notes §12.2; a length
-// member names its part, the structure length of 120 to 123 holds 30, the
-// value the encoder writes), how many gap and pointer-slot bytes the fixed
-// part holds, and its members, length members and parts as tuples.
+// number for the two shared structs), its image's description
+// (expected_images.hpp: its number, where its fixed part ends, its members'
+// offsets and widths by hand, format-notes §12.2, a length member naming its
+// part, the structure length of 120 to 123 holding 30, the value the
+// encoder writes, how many gap and pointer-slot bytes the fixed part
+// holds), and its members, length members and parts as tuples.
 
 namespace eth_var {
 
@@ -167,15 +170,8 @@ using blfx_fixed_checks::pat_bytes;
 
 std::span<const std::byte> span_of(const std::vector<std::byte>& v) { return {v.data(), v.size()}; }
 
-struct ethernet_frame_case {
+struct ethernet_frame_case : blfx_expected_images::ethernet_frame_image {
   using type = blfx::ethernet_frame;
-  static constexpr std::uint32_t number = 71;
-  static constexpr std::size_t start = 64;
-  static constexpr std::size_t part_count = 1;
-  static constexpr std::size_t gap_bytes = 8;  // 56..59 the pointer slot, 60..63 tail padding
-  static std::vector<var_member> members() {
-    return {{32, 6}, {38, 2}, {40, 6}, {46, 2}, {48, 2}, {50, 2}, {52, 2}, {54, 2, 0}};
-  }
   static type value(const part_bytes& p) {
     type s;
     s.header = header_value<ethernet_frame_case>();
@@ -205,14 +201,8 @@ struct ethernet_frame_case {
   }
 };
 
-struct ethernet_rx_error_case {
+struct ethernet_rx_error_case : blfx_expected_images::ethernet_rx_error_image {
   using type = blfx::ethernet_rx_error;
-  static constexpr std::uint32_t number = 102;
-  static constexpr std::size_t start = 52;
-  static constexpr std::size_t part_count = 1;
-  static std::vector<var_member> members() {
-    return {{32, 2}, {34, 2}, {36, 2}, {38, 2}, {40, 4}, {44, 2, 0}, {46, 2}, {48, 4}};
-  }
   static type value(const part_bytes& p) {
     type s;
     s.header = header_value<ethernet_rx_error_case>();
@@ -245,14 +235,8 @@ struct ethernet_rx_error_case {
 // Types 120 to 123: the frame-ex structure (120, 121) holds the reserved
 // member at 60, the error-ex structure (122, 123) the error code there.
 template <class T, std::uint32_t Number>
-struct frame_ex_case {
+struct frame_ex_case : blfx_expected_images::frame_ex_image<Number> {
   using type = T;
-  static constexpr std::uint32_t number = Number;
-  static constexpr std::size_t start = 64;
-  static constexpr std::size_t part_count = 1;
-  static std::vector<var_member> members() {
-    return {{32, 2, -1, 30}, {34, 2}, {36, 2}, {38, 2}, {40, 8}, {48, 4}, {52, 2}, {54, 2, 0}, {56, 4}, {60, 4}};
-  }
   static auto& last(type& s) {
     if constexpr (std::is_same_v<T, blfx::ethernet_frame_ex>) {
       return s.reserved;

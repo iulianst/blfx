@@ -1,10 +1,12 @@
 // The object of the TPDiag document (type 119; TPDiag §3.1) through the
 // public API, with the shared checks of variable_object_checks.hpp: typed
-// encode against byte images written here by hand from the measured 32-bit
-// offsets and the fixed part's end (docs/format-notes.md §11, §12.6), decode
-// of those images, short objects cut at every member boundary, byte identity
-// around the fixed part's end, visit() dispatch, the header check and round
-// trips through the writer and the reader. Then the qualifiers' order.
+// encode against byte images written by hand (expected_images.hpp) from
+// the measured 32-bit offsets and the fixed part's end (docs/format-notes.md
+// §11, §12.6), decode of those images, short objects cut at every member
+// boundary, byte identity around the fixed part's end, visit() dispatch,
+// the header check and round trips through the writer and the reader. Then
+// the qualifiers' order.
+#include "expected_images.hpp"
 #include "variable_object_checks.hpp"
 
 #include <blfx/objects/tpdiag.hpp>
@@ -28,14 +30,8 @@ std::span<const std::byte> span_of(const std::vector<std::byte>& v) { return {v.
 
 // Type 119: version-1 header, fixed part 56 bytes with no gap (the 32-bit
 // structure up to its first pointer), three qualifiers (format-notes §12.6).
-struct diag_case {
+struct diag_case : blfx_expected_images::diag_request_interpretation_image {
   using type = blfx::diag_request_interpretation;
-  static constexpr std::uint32_t number = 119;
-  static constexpr std::size_t start = 56;
-  static constexpr std::size_t part_count = 3;
-  static std::vector<var_member> members() {
-    return {{32, 4}, {36, 4}, {40, 4}, {44, 4, 0}, {48, 4, 1}, {52, 4, 2}};
-  }
   static type value(const part_bytes& p) {
     type s;
     s.header = header_value<diag_case>();
