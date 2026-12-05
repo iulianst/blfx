@@ -2870,10 +2870,60 @@ pointers, so the 32-bit Windows structures are the same):
 | VBLFLEXRAYVFrStatus (48, §3.10) | 104 / 8 | mHeader 0/32, mChannel 32/2, mVersion 34/2, mChannelMask 36/2, mCycle 38/1, mClientIndex 40/4, mClusterNo 44/4, mWus 48/4, mCcSyncState 52/4, mTag 56/4, mData 60/8 (two u32), mReserved 68/32 (sixteen u16, §12.3) |
 | VBLFLEXRAYVFrError (47, §3.11) | 72 / 8 | mHeader 0/32, mChannel 32/2, mVersion 34/2, mChannelMask 36/2, mCycle 38/1, mClientIndex 40/4, mClusterNo 44/4, mTag 48/4, mData 52/16 (four u32), mReserved 68/2 |
 
+LIN structures (64-bit: offset/width; member types as above; no pointers,
+so the 32-bit Windows structures are the same). The four common event
+structures (§12.4) are structures of their own, each held by its users as
+one member of that structure type, and each nests the one before it at its
+start:
+
+| Structure (type, LIN §) | Size / alignment | Members |
+|---|---|---|
+| VBLLINBusEvent (§3.1.4) | 16 / 8 | mSOF 0/8, mEventBaudrate 8/4, mChannel 12/2, mReserved 14/2 (two bytes) |
+| VBLLINSynchFieldEvent (§3.1.5) | 32 / 8 | mLinBusEvent 0/16 (VBLLINBusEvent), mSynchBreakLength 16/8, mSynchDelLength 24/8 |
+| VBLLINMessageDescriptor (§3.1.6) | 40 / 8 | mLinSynchFieldEvent 0/32 (VBLLINSynchFieldEvent), mSupplierID 32/2, mMessageID 34/2, mNAD 36/1, mID 37/1, mDLC 38/1, mChecksumModel 39/1 |
+| VBLLINDatabyteTimestampEvent (§3.1.7) | 112 / 8 | mLinMsgDescrEvent 0/40 (VBLLINMessageDescriptor), mDatabyteTimestamps 40/72 (nine u64) |
+| VBLLINMessage (11, §3.2.1) | 56 / 8 | mHeader 0/32, mChannel 32/2, mID 34/1, mDLC 35/1, mData 36/8, mFSMId 44/1, mFSMState 45/1, mHeaderTime 46/1, mFullTime 47/1, mCRC 48/2, mDir 50/1, mReserved 51/1 |
+| VBLLINCRCError (12, §3.2.2) | 56 / 8 | as VBLLINMessage (a structure type of its own) |
+| VBLLINReceiveError (14, §3.2.3) | 48 / 8 | mHeader 0/32, mChannel 32/2, mID 34/1, mDLC 35/1, mFSMId 36/1, mFSMState 37/1, mHeaderTime 38/1, mFullTime 39/1, mStateReason 40/1, mOffendingByte 41/1, mShortError 42/1, mTimeoutDuringDlcDetection 43/1 |
+| VBLLINSendError (15, §3.2.4) | 40 / 8 | as VBLLINReceiveError to mFullTime |
+| VBLLINSyncError (18, §3.2.5) | 48 / 8 | mHeader 0/32, mChannel 32/2, mDummy 34/2, mTimeDiff 36/8 (four u16) |
+| VBLLINWakeupEvent (21, §3.2.6) | 40 / 8 | mHeader 0/32, mChannel 32/2, mSignal 34/1, mExternal 35/1 |
+| VBLLINSpikeEvent (43, §3.2.7) | 40 / 8 | mHeader 0/32, mChannel 32/2, mWidth 36/4 |
+| VBLLINLongDomSignalEvent (64, §3.2.8) | 56 / 8 | mHeader 0/32, mLinBusEvent 32/16, mType 48/1, mReserved 49/3 |
+| VBLLINStatisticEvent (54, §3.2.9) | 72 / 8 | mHeader 0/32, mChannel 32/2, mBusLoad 40/8 (double), mBurstsTotal 48/4, mBurstsOverrun 52/4, mFramesSent 56/4, mFramesReceived 60/4, mFramesUnanswered 64/4 |
+| VBLLINMessage2 (57, §3.3) | 184 / 8 | mHeader 0/32, mLinTimestampEvent 32/112 (VBLLINDatabyteTimestampEvent), mData 144/8, mCRC 152/2, mDir 154/1, mSimulated 155/1, mIsETF 156/1, mETFAssocIndex 157/1, mETFAssocETFId 158/1, mFSMId 159/1, mFSMState 160/1, mReserved 161/3, mRespBaudrate 164/4, mExactHeaderBaudrate 168/8 (double), mEarlyStopbitOffset 176/4, mEarlyStopbitOffsetResponse 180/4 |
+| VBLLINCRCError2 (60, §3.4) | 184 / 8 | mHeader 0/32, mLinTimestampEvent 32/112, mData 144/8, mCRC 152/2, mDir 154/1, mFSMId 155/1, mFSMState 156/1, mSimulated 157/1, mReserved 158/2, mRespBaudrate 160/4, mReserved2 164/4, mExactHeaderBaudrate 168/8, mEarlyStopbitOffset 176/4, mEarlyStopbitOffsetResponse 180/4 |
+| VBLLINReceiveError2 (61, §3.5) | 184 / 8 | mHeader 0/32, mLinTimestampEvent 32/112, mData 144/8, mFSMId 152/1, mFSMState 153/1, mStateReason 154/1, mOffendingByte 155/1, mShortError 156/1, mTimeoutDuringDlcDetection 157/1, mIsETF 158/1, mHasDatabytes 159/1, mRespBaudrate 160/4, mReserved 164/4, mExactHeaderBaudrate 168/8, mEarlyStopbitOffset 176/4, mEarlyStopbitOffsetResponse 180/4 |
+| VBLLINSendError2 (58, §3.6) | 104 / 8 | mHeader 0/32, mLinMsgDescrEvent 32/40 (VBLLINMessageDescriptor), mEOH 72/8, mIsETF 80/1, mFSMId 81/1, mFSMState 82/1, mReserved 83/1, mReserved2 84/4, mExactHeaderBaudrate 88/8, mEarlyStopbitOffset 96/4 |
+| VBLLINSyncError2 (59, §3.7) | 72 / 8 | mHeader 0/32, mLinSynchFieldEvent 32/32 (VBLLINSynchFieldEvent), mTimeDiff 64/8 (four u16) |
+| VBLLINWakeupEvent2 (62, §3.8) | 56 / 8 | mHeader 0/32, mLinBusEvent 32/16, mLengthInfo 48/1, mSignal 49/1, mExternal 50/1, mReserved 51/1 |
+| VBLLINSpikeEvent2 (63, §3.9) | 56 / 8 | mHeader 0/32, mLinBusEvent 32/16, mWidth 48/4, mInternal 52/1, mReserved 53/3 |
+| VBLLINLongDomSignalEvent2 (75, §3.10) | 64 / 8 | mHeader 0/32, mLinBusEvent 32/16, mType 48/1, mReserved 49/7, mLength 56/8 |
+| VBLLINDLCInfo (13, §3.11) | 40 / 8 | mHeader 0/32, mChannel 32/2, mID 34/1, mDLC 35/1 |
+| VBLLINChecksumInfo (42, §3.12) | 40 / 8 | mHeader 0/32, mChannel 32/2, mID 34/1, mChecksumModel 35/1 |
+| VBLLINSlaveTimeout (16, §3.13) | 40 / 8 | mHeader 0/32, mChannel 32/2, mSlaveID 34/1, mStateID 35/1, mFollowStateID 36/4 |
+| VBLLINSchedulerModeChange (17, §3.14) | 40 / 8 | mHeader 0/32, mChannel 32/2, mOldMode 34/1, mNewMode 35/1, mOldSlot 36/1, mNewSlot 37/1, mFirstEventAfterWakeUp 38/1 |
+| VBLLINBaudrateEvent (19, §3.15) | 40 / 8 | mHeader 0/32, mChannel 32/2, mDummy 34/2, mBaudrate 36/4 (int, signed) |
+| VBLLINSleepModeEvent (20, §3.16) | 40 / 8 | mHeader 0/32, mChannel 32/2, mReason 34/1, mFlags 35/1 |
+| VBLLINUnexpectedWakeup (87, §3.17) | 64 / 8 | mHeader 0/32, mLinBusEvent 32/16, mWidth 48/8, mSignal 56/1, mReserved 57/7 |
+| VBLLINShortOrSlowResponse (88, §3.18) | 160 / 8 | mHeader 0/32, mLinTimestampEvent 32/112, mNumberOfRespBytes 144/4, mRespBytes 148/9, mSlowResponse 157/1, mInterruptedByBreak 158/1, mReserved 159/1 (a one-byte array) |
+| VBLLINDisturbanceEvent (89, §3.19) | 56 / 8 | mHeader 0/32, mChannel 32/2, mID 34/1, mDisturbingFrameID 35/1, mDisturbanceType 36/4, mByteIndex 40/4, mBitIndex 44/4, mBitOffsetInSixteenthBits 48/4, mDisturbanceLengthInSixteenthBits 52/4 |
+| VBLLINShortOrSlowResponse2 (105, §3.20) | 176 / 8 | as VBLLINShortOrSlowResponse, then mExactHeaderBaudrate 160/8, mEarlyStopbitOffset 168/4 |
+
+A versioned object's structure is its newest layout; the older versions
+are byte prefixes of it (§12.4). The interface's spellings are the only
+ones declared: the second reserved member of types 58 and 60, which the
+document also prints as mReserved, is mReserved2; the response byte count
+of types 88 and 105 is mNumberOfRespBytes (the document prints
+mNumberOrRespBytes); the names the document's tables wrap over two lines
+are declared whole (mEarlyStopbitOffsetResponse, mTimeoutDuringDlcDetection,
+mExactHeaderBaudrate, mBitOffsetInSixteenthBits,
+mDisturbanceLengthInSixteenthBits). Types 11 and 12 have the same layout
+but two structure types, each with its own tag.
+
 The 32-bit Windows structures differ only where a structure holds
-pointers (§11); the header does not declare them yet. The structures of
-the other documents follow in this section as they are declared by later
-changes.
+pointers (§11); the header does not declare them yet. The MOST and
+TPDiag structures follow in this section when they are declared.
 
 ## 18. C interface: pointer members, reads, freeing and statistics
 

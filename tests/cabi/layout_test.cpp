@@ -59,6 +59,7 @@ namespace {
 
 #include "layout_expected_can_general.h"
 #include "layout_expected_eth_fr.h"
+#include "layout_expected_lin.h"
 
 // One name per direct member: BLFX_BIND_<n> is m0, ..., m<n-1>.
 #define BLFX_BIND_1 m0
@@ -104,7 +105,8 @@ namespace {
   }
 
 // The measured number of direct members of each structure, in the order of
-// layout_expected_can_general.h and layout_expected_eth_fr.h.
+// layout_expected_can_general.h, layout_expected_eth_fr.h and
+// layout_expected_lin.h.
 BLFX_LAYOUT_ARITY(VBLCANFDExtFrameData, 2)
 BLFX_LAYOUT_ARITY(VBLCANMessage, 6)
 BLFX_LAYOUT_ARITY(VBLCANMessage2, 10)
@@ -162,5 +164,36 @@ BLFX_LAYOUT_ARITY(VBLFLEXRAYVFrReceiveMsgEx, 25)
 BLFX_LAYOUT_ARITY(VBLFLEXRAYVFrStartCycle, 13)
 BLFX_LAYOUT_ARITY(VBLFLEXRAYVFrStatus, 12)
 BLFX_LAYOUT_ARITY(VBLFLEXRAYVFrError, 10)
+BLFX_LAYOUT_ARITY(VBLLINBusEvent, 4)
+BLFX_LAYOUT_ARITY(VBLLINSynchFieldEvent, 3)
+BLFX_LAYOUT_ARITY(VBLLINMessageDescriptor, 7)
+BLFX_LAYOUT_ARITY(VBLLINDatabyteTimestampEvent, 2)
+BLFX_LAYOUT_ARITY(VBLLINMessage, 12)
+BLFX_LAYOUT_ARITY(VBLLINCRCError, 12)
+BLFX_LAYOUT_ARITY(VBLLINReceiveError, 12)
+BLFX_LAYOUT_ARITY(VBLLINSendError, 8)
+BLFX_LAYOUT_ARITY(VBLLINSyncError, 4)
+BLFX_LAYOUT_ARITY(VBLLINWakeupEvent, 4)
+BLFX_LAYOUT_ARITY(VBLLINSpikeEvent, 3)
+BLFX_LAYOUT_ARITY(VBLLINLongDomSignalEvent, 4)
+BLFX_LAYOUT_ARITY(VBLLINStatisticEvent, 8)
+BLFX_LAYOUT_ARITY(VBLLINMessage2, 16)
+BLFX_LAYOUT_ARITY(VBLLINCRCError2, 14)
+BLFX_LAYOUT_ARITY(VBLLINReceiveError2, 16)
+BLFX_LAYOUT_ARITY(VBLLINSendError2, 10)
+BLFX_LAYOUT_ARITY(VBLLINSyncError2, 3)
+BLFX_LAYOUT_ARITY(VBLLINWakeupEvent2, 6)
+BLFX_LAYOUT_ARITY(VBLLINSpikeEvent2, 5)
+BLFX_LAYOUT_ARITY(VBLLINLongDomSignalEvent2, 5)
+BLFX_LAYOUT_ARITY(VBLLINDLCInfo, 4)
+BLFX_LAYOUT_ARITY(VBLLINChecksumInfo, 4)
+BLFX_LAYOUT_ARITY(VBLLINSlaveTimeout, 5)
+BLFX_LAYOUT_ARITY(VBLLINSchedulerModeChange, 7)
+BLFX_LAYOUT_ARITY(VBLLINBaudrateEvent, 4)
+BLFX_LAYOUT_ARITY(VBLLINSleepModeEvent, 4)
+BLFX_LAYOUT_ARITY(VBLLINUnexpectedWakeup, 5)
+BLFX_LAYOUT_ARITY(VBLLINShortOrSlowResponse, 7)
+BLFX_LAYOUT_ARITY(VBLLINDisturbanceEvent, 9)
+BLFX_LAYOUT_ARITY(VBLLINShortOrSlowResponse2, 9)
 
 }  // namespace
