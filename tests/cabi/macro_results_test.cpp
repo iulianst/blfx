@@ -13,18 +13,54 @@
 
 namespace {
 
-// A stand-in for the CAN FD 64 objects (types 101 and 104): the two members
-// the extension-block macros read, under the same names and paths.
-struct ext_frame_holder {
-  VBLObjectHeader mHeader;
-  std::uint8_t mExtDataOffset;
-};
-
-ext_frame_holder holder(std::uint8_t offset, std::uint32_t object_size) {
-  ext_frame_holder h{};
+// The two structures the extension-block macros serve: CAN FD 64 message
+// (type 101) and CAN FD 64 error frame (type 104), with the offset and the
+// object size field set.
+template <typename T>
+T holder(std::uint8_t offset, std::uint32_t object_size) {
+  T h{};
   h.mHeader.mBase.mObjectSize = object_size;
   h.mExtDataOffset = offset;
   return h;
+}
+
+template <typename T>
+void expect_has_ext(std::uint8_t offset, std::uint32_t object_size, bool expected) {
+  T h = holder<T>(offset, object_size);
+  const T c = holder<T>(offset, object_size);
+  EXPECT_EQ(BLHasExtFrameData(&h), expected) << int{offset} << " " << object_size;
+  EXPECT_EQ(BLHasExtFrameData(&c), expected) << int{offset} << " " << object_size;
+}
+
+template <typename T>
+void expect_has_ext_vectors() {
+  expect_has_ext<T>(76, 80, false);
+  expect_has_ext<T>(76, 84, true);
+  expect_has_ext<T>(136, 144, true);
+  expect_has_ext<T>(136, 88, false);
+  expect_has_ext<T>(144, 152, true);
+  expect_has_ext<T>(0, 0, false);
+  expect_has_ext<T>(0, 144, false);
+  expect_has_ext<T>(0, 0xFFFFFFFFu, false);
+  // The largest offset against the largest size: computed without overflow.
+  expect_has_ext<T>(255, 0xFFFFFFFFu, true);
+  expect_has_ext<T>(255, 262, false);
+  expect_has_ext<T>(255, 263, true);
+}
+
+template <typename T>
+void expect_ext_ptr() {
+  for (const std::uint8_t offset : {std::uint8_t{0}, std::uint8_t{76}, std::uint8_t{136},
+                                    std::uint8_t{255}}) {
+    T h = holder<T>(offset, 0);
+    VBLCANFDExtFrameData* p = BLExtFrameDataPtr(&h);
+    EXPECT_EQ(reinterpret_cast<std::uintptr_t>(p), reinterpret_cast<std::uintptr_t>(&h) + offset)
+        << int{offset};
+    const T c = holder<T>(offset, 0);
+    EXPECT_EQ(reinterpret_cast<std::uintptr_t>(BLExtFrameDataPtr(&c)),
+              reinterpret_cast<std::uintptr_t>(&c) + offset)
+        << int{offset};
+  }
 }
 
 }  // namespace
@@ -160,46 +196,24 @@ TEST(CabiMacros, TraceLine) {
 }
 
 TEST(CabiMacros, HasExtFrameData) {
-  ext_frame_holder h = holder(76, 80);
-  EXPECT_FALSE(BLHasExtFrameData(&h));
-  h = holder(76, 84);
-  EXPECT_TRUE(BLHasExtFrameData(&h));
-  h = holder(136, 144);
-  EXPECT_TRUE(BLHasExtFrameData(&h));
-  h = holder(136, 88);
-  EXPECT_FALSE(BLHasExtFrameData(&h));
-  h = holder(144, 152);
-  EXPECT_TRUE(BLHasExtFrameData(&h));
-  h = holder(0, 0);
-  EXPECT_FALSE(BLHasExtFrameData(&h));
-  h = holder(0, 144);
-  EXPECT_FALSE(BLHasExtFrameData(&h));
-  h = holder(0, 0xFFFFFFFFu);
-  EXPECT_FALSE(BLHasExtFrameData(&h));
-  // The largest offset against the largest size: computed without overflow.
-  h = holder(255, 0xFFFFFFFFu);
-  EXPECT_TRUE(BLHasExtFrameData(&h));
-  h = holder(255, 262);
-  EXPECT_FALSE(BLHasExtFrameData(&h));
-  h = holder(255, 263);
-  EXPECT_TRUE(BLHasExtFrameData(&h));
-  const ext_frame_holder c = holder(76, 84);
-  EXPECT_TRUE(BLHasExtFrameData(&c));
+  expect_has_ext_vectors<VBLCANFDMessage64>();
+  expect_has_ext_vectors<VBLCANFDErrorFrame64>();
 }
 
-// The object's address plus the offset, whatever the offset.
+// The object's address plus the offset, whatever the offset; at the
+// structure's own extension block (136 in type 101, 140 in type 104) it is
+// that block.
 TEST(CabiMacros, ExtFrameDataPtr) {
-  for (const std::uint8_t offset : {std::uint8_t{0}, std::uint8_t{76}, std::uint8_t{136},
-                                    std::uint8_t{255}}) {
-    ext_frame_holder h = holder(offset, 0);
-    VBLCANFDExtFrameData* p = BLExtFrameDataPtr(&h);
-    EXPECT_EQ(reinterpret_cast<std::uintptr_t>(p), reinterpret_cast<std::uintptr_t>(&h) + offset)
-        << int{offset};
-    const ext_frame_holder c = holder(offset, 0);
-    EXPECT_EQ(reinterpret_cast<std::uintptr_t>(BLExtFrameDataPtr(&c)),
-              reinterpret_cast<std::uintptr_t>(&c) + offset)
-        << int{offset};
-  }
+  expect_ext_ptr<VBLCANFDMessage64>();
+  expect_ext_ptr<VBLCANFDErrorFrame64>();
+  VBLCANFDMessage64 m = holder<VBLCANFDMessage64>(136, 144);
+  m.mExtFrameData.mBTRExtArb = 0x11223344u;
+  EXPECT_EQ(BLExtFrameDataPtr(&m), &m.mExtFrameData);
+  EXPECT_EQ(BLExtFrameDataPtr(&m)->mBTRExtArb, 0x11223344u);
+  VBLCANFDErrorFrame64 e = holder<VBLCANFDErrorFrame64>(140, 152);
+  e.mExtFrameData.mBTRExtData = 0x55667788u;
+  EXPECT_EQ(BLExtFrameDataPtr(&e), &e.mExtFrameData);
+  EXPECT_EQ(BLExtFrameDataPtr(&e)->mBTRExtData, 0x55667788u);
 }
 
 // The measured result types: unsigned char for the CAN, CAN FD and app text
@@ -209,8 +223,8 @@ TEST(CabiMacros, ExtFrameDataPtr) {
 // argument's type does not change them.
 TEST(CabiMacros, ResultTypes) {
   using std::is_same_v;
-  const ext_frame_holder c = holder(76, 84);
-  ext_frame_holder h = holder(76, 84);
+  const auto c = holder<VBLCANFDErrorFrame64>(76, 84);
+  auto h = holder<VBLCANFDMessage64>(76, 84);
   static_assert(is_same_v<decltype(CAN_MSG_DIR(0)), unsigned char>);
   static_assert(is_same_v<decltype(CAN_MSG_RTR(0ull)), unsigned char>);
   static_assert(is_same_v<decltype(CAN_MSG_WU(std::uint8_t{0})), unsigned char>);
@@ -246,7 +260,7 @@ TEST(CabiMacros, ResultTypes) {
 // the CAN composers and BLHasExtFrameData (in C++), four bytes for the two
 // app text composers.
 TEST(CabiMacros, ResultWidths) {
-  const ext_frame_holder h = holder(76, 84);
+  const auto h = holder<VBLCANFDMessage64>(76, 84);
   EXPECT_EQ(sizeof(CAN_MSG_DIR(0)), 1u);
   EXPECT_EQ(sizeof(CAN_MSG_RTR(0)), 1u);
   EXPECT_EQ(sizeof(CAN_MSG_WU(0)), 1u);

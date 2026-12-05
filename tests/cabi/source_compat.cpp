@@ -334,12 +334,6 @@ enum {
   blfx_sc_tl = APPTEXT_TRACELINE_FLAGS(1, 1, 1)
 };
 
-// The two members the CAN FD 64 extension-block macros read.
-struct blfx_sc_fd64 {
-  VBLObjectHeader mHeader;
-  uint8_t mExtDataOffset;
-};
-
 namespace {
 
 int blfx_sc_progress(void* argument, float progress) {
@@ -452,7 +446,7 @@ void blfx_source_compat_cpp() {
   struct VBLVarObjectHeader_t* var_header_tag = &var_header;
   struct VBLFileStatistics_t* statistics_tag = &statistics;
   struct VBLFileStatisticsEx_t* statistics_ex_tag = &statistics_ex;
-  struct blfx_sc_fd64 fd64;
+  VBLCANFDMessage64 fd64;
   VBLCANFDExtFrameData* ext = nullptr;
   uint64_t timestamp = 0;
   uint32_t count = 0;
@@ -519,6 +513,7 @@ void blfx_source_compat_cpp() {
   fd64.mExtDataOffset = 76;
   if (BLHasExtFrameData(&fd64)) {
     ext = BLExtFrameDataPtr(&fd64);
+    fd64.mExtFrameData.mBTRExtArb = BLExtFrameDataPtr(&fd64)->mBTRExtArb;
   }
 
   if (handle == BLINVALID_HANDLE_VALUE) {

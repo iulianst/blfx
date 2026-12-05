@@ -332,12 +332,6 @@ enum {
   blfx_sc_tl = APPTEXT_TRACELINE_FLAGS(1, 1, 1)
 };
 
-/* The two members the CAN FD 64 extension-block macros read. */
-struct blfx_sc_fd64 {
-  VBLObjectHeader mHeader;
-  uint8_t mExtDataOffset;
-};
-
 /* The macros' C expansions, checked at compile time with the vectors of the
  * C++ tests (macro_results_test.cpp): an array of negative size stops the
  * compile when a check is false. Values, widths and signedness: the CAN, CAN
@@ -426,7 +420,7 @@ BLFX_SC_CHECK(promoted_to_int,
 BLFX_SC_CHECK(composers_unsigned,
               APPTEXT_DBCHANNELINFO_FLAGS(0, 0, 0, 0) - 1 > 0 && APPTEXT_TRACELINE_FLAGS(0, 0, 0) - 1 > 0);
 /* Not evaluated: sizeof only. */
-BLFX_SC_CHECK(has_ext_int, sizeof(BLHasExtFrameData((const struct blfx_sc_fd64*)0)) == sizeof(int));
+BLFX_SC_CHECK(has_ext_int, sizeof(BLHasExtFrameData((const VBLCANFDMessage64*)0)) == sizeof(int));
 /* The constants are int (0 - 1 is negative, the sizes are an int's). */
 BLFX_SC_CHECK(constants_int, sizeof(BL_OBJ_SIGNATURE) == sizeof(int) && BL_OBJ_TYPE_UNKNOWN - 1 < 0 &&
                                  sizeof(BL_KLINE_TYPE_TOECU) == sizeof(int) && BL_TC_STATUS_UNKNOWN - 1 < 0);
@@ -465,7 +459,7 @@ void blfx_source_compat_c(void) {
   struct VBLVarObjectHeader_t* var_header_tag = &var_header;
   struct VBLFileStatistics_t* statistics_tag = &statistics;
   struct VBLFileStatisticsEx_t* statistics_ex_tag = &statistics_ex;
-  struct blfx_sc_fd64 fd64;
+  VBLCANFDMessage64 fd64;
   VBLCANFDExtFrameData* ext = NULL;
   uint64_t timestamp = 0;
   uint32_t count = 0;
@@ -532,6 +526,7 @@ void blfx_source_compat_c(void) {
   fd64.mExtDataOffset = 76;
   if (BLHasExtFrameData(&fd64)) {
     ext = BLExtFrameDataPtr(&fd64);
+    fd64.mExtFrameData.mBTRExtArb = BLExtFrameDataPtr(&fd64)->mBTRExtArb;
   }
 
   if (handle == BLINVALID_HANDLE_VALUE) {

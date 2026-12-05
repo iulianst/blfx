@@ -144,9 +144,30 @@ if(BLFX_WITH_C_ABI)
   blfx_set_warnings(blfx_cabi_c_macros)
   blfx_enable_sanitizers(blfx_cabi_c_macros)
   add_test(NAME blfx_cabi_c_macros COMMAND blfx_cabi_c_macros)
+
+  # The object structures' sizes, alignments and member offsets against the
+  # hand-written tables in cabi/layout_expected_*.h, in C++ (CabiLayout.*,
+  # each member's exact type and each structure's member count too) and in C (blfx_cabi_layout_c: C99 with -pedantic on GCC
+  # and Clang, the default C on MSVC and clang-cl; exits non-zero on the
+  # first mismatch). Both spell every member of every structure, so they are
+  # also the structures' part of the source-compatibility test: compiled, as
+  # a binlog user would, with no NOMINMAX or WIN32_LEAN_AND_MEAN. They call
+  # no blfx function.
+  blfx_add_test_executable(blfx_cabi_layout_tests cabi/layout_test.cpp)
+  add_executable(blfx_cabi_layout_c cabi/layout_test.c)
+  target_link_libraries(blfx_cabi_layout_c PRIVATE blfx::blfx)
+  if(NOT MSVC)
+    set_target_properties(blfx_cabi_layout_c PROPERTIES
+      C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+  endif()
+  blfx_set_warnings(blfx_cabi_layout_c)
+  blfx_enable_sanitizers(blfx_cabi_layout_c)
+  add_test(NAME blfx_cabi_layout_c COMMAND blfx_cabi_layout_c)
 else()
   blfx_add_skipped_test(blfx_cabi_tests "BLFX_WITH_C_ABI is OFF")
   blfx_add_skipped_test(blfx_cabi_c_macros "BLFX_WITH_C_ABI is OFF")
+  blfx_add_skipped_test(blfx_cabi_layout_tests "BLFX_WITH_C_ABI is OFF")
+  blfx_add_skipped_test(blfx_cabi_layout_c "BLFX_WITH_C_ABI is OFF")
 endif()
 
 # Replaces the global operator new (support/counting_new) to record and to
