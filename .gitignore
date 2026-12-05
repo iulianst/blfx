@@ -7,3 +7,11 @@ CMakeUserPresets.json
 *.user
 Testing/
 *.blf
+# libFuzzer's crash, leak, out-of-memory, timeout and slow-input files and
+# its job logs, should a run be started from inside the tree
+crash-*
+leak-*
+oom-*
+timeout-*
+slow-unit-*
+fuzz-*.log
