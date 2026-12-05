@@ -1,9 +1,9 @@
 // The binlog-compatible C interface's functions (docs/format-notes.md §16,
 // §17, §18): opening and closing handles, the writer's setters, writing
 // objects (with the memory-to-disk conversion of memory_form.hpp),
-// flushing, peeking, skipping and reading objects (read_state.hpp),
-// statistics and the comment-attribute count. Freeing, seeking and the
-// comment-attribute getters follow in later changes.
+// flushing, peeking, skipping, reading and freeing objects
+// (read_state.hpp), seeking by time, statistics and reading the comment
+// attributes.
 //
 // Every function looks its handle up in the registry (handles.hpp) and
 // refuses one the registry does not hold, checks its pointers for null,
@@ -12,6 +12,8 @@
 // function writes past a size the caller gave.
 #include <blfx/binlog_compat.h>
 
+#include "../api/reader_access.hpp"
+#include "../types/wide.hpp"
 #include "handles.hpp"
 #include "memory_form.hpp"
 #include "read_state.hpp"
@@ -23,6 +25,7 @@
 #include <blfx/system_time.hpp>
 #include <blfx/writer.hpp>
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -33,7 +36,10 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
+#include <thread>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -48,16 +54,40 @@ constexpr std::uint32_t access_read_write = access_read | access_write;  // open
 
 enum class handle_kind { any, reader, writer };
 
+// Whether this thread is running a seek on `entry`, so that a call on it is
+// the seek's progress callback calling back in (handles.hpp): such a call
+// fails without taking the entry's mutex, which this thread holds.
+bool reentered(const handle_entry& entry) noexcept {
+  return entry.seeking.load() == std::this_thread::get_id();
+}
+
+// Names the calling thread as `entry`'s seeking thread for its lifetime
+// (taken under the entry's mutex): cleared on every way out of the seek, a
+// throw included, so no later call from this thread is refused.
+class seeking_scope {
+public:
+  explicit seeking_scope(handle_entry& entry) noexcept : entry_(entry) {
+    entry_.seeking.store(std::this_thread::get_id());
+  }
+  seeking_scope(const seeking_scope&) = delete;
+  seeking_scope& operator=(const seeking_scope&) = delete;
+  ~seeking_scope() { entry_.seeking.store(std::thread::id{}); }
+
+private:
+  handle_entry& entry_;
+};
+
 // Runs `fn(entry)` on the open entry `handle` names, holding the entry's
 // mutex; 0 when the handle names no open entry of `kind`, when `fn` returns
-// false, and when anything throws. An entry holding neither a reader nor a
+// false, when anything throws, and, without locking, when this thread is
+// running a seek on the entry (a call from the seek's callback). An entry holding neither a reader nor a
 // writer counts as closed whatever its mark says (defence in depth: a
 // `handle_kind::any` call reads whichever one is set).
 template <class F>
 int with_entry(BLHANDLE handle, handle_kind kind, F&& fn) {
   try {
     const std::shared_ptr<handle_entry> entry = registry().find(handle);
-    if (!entry) {
+    if (!entry || reentered(*entry)) {
       return 0;
     }
     const std::lock_guard<std::mutex> lock(entry->mutex);
@@ -324,6 +354,107 @@ int fill_statistics(BLHANDLE handle, void* out, std::uint32_t own_size) {
   });
 }
 
+// ---------------------------------------------------------------------------
+// Seeking (docs/format-notes.md §16)
+
+using seek_callback = int(BLFX_CALLBACK_CALL*)(void*, float);
+
+// The caller's progress callback, called at most once per `period_ms`
+// milliseconds (0: no limit): always at the scan's start, then when the
+// period has passed since the last call.
+struct seek_progress {
+  seek_callback callback = nullptr;
+  void* argument = nullptr;
+  std::uint16_t period_ms = 0;
+  bool called = false;
+  std::chrono::steady_clock::time_point last{};
+};
+
+bool report_progress(void* context, double progress) {
+  auto& p = *static_cast<seek_progress*>(context);
+  if (p.callback == nullptr) {
+    return false;
+  }
+  const auto now = std::chrono::steady_clock::now();
+  if (p.called && p.period_ms != 0 && now - p.last < std::chrono::milliseconds(p.period_ms)) {
+    return false;
+  }
+  p.called = true;
+  p.last = now;
+  // The reader reports values in [0, 1], which a float keeps in [0, 1].
+  return p.callback(p.argument, static_cast<float>(progress)) != 0;
+}
+
+// ---------------------------------------------------------------------------
+// Comment attributes (docs/format-notes.md §15, §18)
+
+// The platform's wide character, the unit the getters return.
+constexpr int wchar_width = static_cast<int>(sizeof(wchar_t));
+static_assert(wchar_width == 2 || wchar_width == 4);
+
+// `part` (the attribute's name or value) in the platform's wchar_t units,
+// converted by the one converter (format-notes §14): how many there are,
+// the terminator not counted. Empty for a malformed attribute, whose width
+// is unknown: it has no text to convert (give_text() gives it empty text).
+std::optional<std::uint64_t> wide_units_of(const blfx::comment_attribute& a, const std::vector<std::byte>& part) {
+  if (a.malformed || (a.width != 2 && a.width != 4)) {
+    return std::nullopt;
+  }
+  return blfx::detail::count_converted({part, a.width}, wchar_width);
+}
+
+// Gives `part` to the caller: with `*bytes` at least the size it needs
+// (its units and a terminator, in bytes) and a buffer, writes them and that
+// size to `*bytes` and returns true; with a smaller `*bytes` (or no
+// buffer) writes only the needed size to `*bytes` and returns false. A
+// malformed attribute gives empty text, the terminator alone (one
+// wchar_t), so that a caller enumerating by index with a size probe and a
+// retry at the size given back always gets an answer and goes on to the
+// next index; name_is() still never finds it. A size past 32 bits fails
+// with nothing written. The units are written little-endian (convert_into),
+// which is the platform's own wchar_t order: blfx builds for little-endian
+// hosts only (blfx/endian.hpp).
+bool give_text(const blfx::comment_attribute& a, const std::vector<std::byte>& part, wchar_t* out,
+               std::uint32_t* bytes) {
+  const std::optional<std::uint64_t> converted = wide_units_of(a, part);
+  const std::uint64_t units = converted.value_or(0);  // malformed: empty
+  // The units count at most the part's bytes / 2, which fits; the product
+  // is checked against 32 bits below.
+  const std::uint64_t needed = (units + 1) * sizeof(wchar_t);
+  if (needed > std::numeric_limits<std::uint32_t>::max()) {
+    return false;
+  }
+  if (out == nullptr || *bytes < needed) {
+    *bytes = static_cast<std::uint32_t>(needed);
+    return false;
+  }
+  if (converted) {
+    const std::size_t text_bytes = static_cast<std::size_t>(units) * sizeof(wchar_t);
+    blfx::detail::convert_into({part, a.width}, wchar_width,
+                               std::span<std::byte>(reinterpret_cast<std::byte*>(out), text_bytes));
+  }
+  out[static_cast<std::size_t>(units)] = L'\0';
+  *bytes = static_cast<std::uint32_t>(needed);
+  return true;
+}
+
+// Whether the attribute's name, converted to wchar_t, is exactly `name`.
+// A malformed attribute never matches, the empty name included. Names are
+// compared after conversion, so invalid units compare as the U+FFFD they
+// become: a `name` holding U+FFFD, or two names that differ only in their
+// invalid units, match the first such attribute in file order.
+bool name_is(const blfx::comment_attribute& a, std::wstring_view name) {
+  const std::optional<std::uint64_t> units = wide_units_of(a, a.name);
+  if (!units || *units != name.size()) {  // no units: malformed
+    return false;
+  }
+  std::wstring converted(name.size(), L'\0');
+  blfx::detail::convert_into({a.name, a.width}, wchar_width,
+                             std::span<std::byte>(reinterpret_cast<std::byte*>(converted.data()),
+                                                  converted.size() * sizeof(wchar_t)));
+  return converted == name;
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------------
@@ -351,6 +482,12 @@ BLHANDLE BLFX_CALL BLCreateFileExW(const wchar_t* fileName, uint32_t access, con
 
 int BLFX_CALL BLCloseHandle(BLHANDLE handle) {
   try {
+    // A close from the seek's callback on the handle being sought fails and
+    // leaves the handle open: checked before the handle is removed, since
+    // the seek holds the entry's mutex on this thread.
+    if (const std::shared_ptr<handle_entry> found = registry().find(handle); found && reentered(*found)) {
+      return 0;
+    }
     // Removed first: from here on no call finds the handle, and a call
     // already holding the entry sees `closed` once it gets the mutex.
     const std::shared_ptr<handle_entry> entry = registry().remove(handle);
@@ -530,6 +667,41 @@ int BLFX_CALL BLReadObject(BLHANDLE handle, VBLObjectHeaderBase* object) {
   return 0;
 }
 
+int BLFX_CALL BLFreeObject(BLHANDLE handle, VBLObjectHeaderBase* object) {
+  if (object == nullptr) {
+    return 0;
+  }
+  return with_entry(handle, handle_kind::reader, [&](handle_entry& e) {
+    return blfx::detail::cabi::free_object(e.reading, reinterpret_cast<const unsigned char*>(object));
+  });
+}
+
+int BLFX_CALL BLSeekTime(BLHANDLE handle, uint64_t timestampNs, void* argument,
+                         int(BLFX_CALLBACK_CALL* callback)(void*, float), uint16_t periodMs) {
+  return with_entry(handle, handle_kind::reader, [&](handle_entry& e) {
+    // While the seek runs, a call on this handle from this thread (the
+    // callback calling back in) fails at once instead of locking again.
+    const seeking_scope scope(e);
+    // Every outcome drops the announced object, and the reader is about to
+    // move: the held view (read_state::taken) goes first. A seek that
+    // throws (an allocation failure) leaves the reader where it was, but
+    // the seek's start has invalidated the held view, so an object a
+    // refused read held is lost then too: the next peek names the object
+    // after it (docs/format-notes.md §16, §18).
+    e.reading.forget();
+    seek_progress progress;
+    progress.callback = callback;
+    progress.argument = argument;
+    progress.period_ms = periodMs;
+    const blfx::detail::seek_hook hook{report_progress, &progress};
+    auto sought = blfx::detail::reader_access::seek_time(*e.read, timestampNs, hook);
+    // Found: 1. No object at or after the target, a cancel (positioned
+    // where the scan started) and an error (the strict reader at its end):
+    // 0.
+    return sought.has_value() && sought.value() == blfx::detail::hooked_seek::found;
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Statistics and comment attributes
 // ---------------------------------------------------------------------------
@@ -551,5 +723,40 @@ int BLFX_CALL BLGetNumCommentAttributes(BLHANDLE handle, uint32_t* count) {
     constexpr std::size_t most = std::numeric_limits<std::uint32_t>::max();
     *count = static_cast<std::uint32_t>(n < most ? n : most);
     return true;
+  });
+}
+
+int BLFX_CALL BLGetCommentAttributeName(BLHANDLE handle, uint32_t index, wchar_t* name, uint32_t* sizeInBytes) {
+  if (sizeInBytes == nullptr) {
+    return 0;
+  }
+  return with_entry(handle, handle_kind::reader, [&](handle_entry& e) {
+    // File order, the reverse of the order set (format-notes §15).
+    const auto attributes = e.read->tail().comment_attributes();
+    if (index >= attributes.size()) {
+      *sizeInBytes = 0;
+      return false;
+    }
+    const blfx::comment_attribute& a = attributes[index];
+    return give_text(a, a.name, name, sizeInBytes);
+  });
+}
+
+int BLFX_CALL BLGetCommentAttributeString(BLHANDLE handle, const wchar_t* name, wchar_t* value,
+                                          uint32_t* sizeInBytes) {
+  if (name == nullptr || sizeInBytes == nullptr) {
+    return 0;
+  }
+  return with_entry(handle, handle_kind::reader, [&](handle_entry& e) {
+    const std::wstring_view wanted(name);
+    // The first attribute in file order with that name; a malformed one
+    // (empty by index) never matches, not even the empty name. An unknown name leaves *sizeInBytes as it
+    // was.
+    for (const blfx::comment_attribute& a : e.read->tail().comment_attributes()) {
+      if (name_is(a, wanted)) {
+        return give_text(a, a.value, value, sizeInBytes);
+      }
+    }
+    return false;
   });
 }

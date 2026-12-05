@@ -2290,6 +2290,14 @@ BLFX_API int BLFX_CALL BLReadObjectSecure(BLHANDLE handle, VBLObjectHeaderBase* 
                                           size_t size);
 BLFX_API int BLFX_CALL BLReadObject(BLHANDLE handle, VBLObjectHeaderBase* object);
 BLFX_API int BLFX_CALL BLFreeObject(BLHANDLE handle, VBLObjectHeaderBase* object);
+/* The seek's progress callback receives `argument` and a progress value from
+ * 0 to 1, and returns 0 to go on or anything else to cancel. It is a C
+ * callback: it must not throw. The handle is busy until the seek returns:
+ * any function the callback calls on the same handle returns 0 at once and
+ * does nothing (BLCloseHandle included, which leaves the handle open);
+ * other handles can be used, as long as no other thread's seek calls back
+ * into this handle at the same time, which would deadlock both
+ * (docs/format-notes.md section 16). */
 BLFX_API int BLFX_CALL BLSeekTime(BLHANDLE handle, uint64_t timestampNs, void* argument,
                                   int(BLFX_CALLBACK_CALL* callback)(void*, float),
                                   uint16_t periodMs);

@@ -12,6 +12,7 @@
 #include "../result_util.hpp"
 #include "../types/seek_key.hpp"
 #include "../types/type_table.hpp"
+#include "reader_access.hpp"
 #include "view_access.hpp"
 
 #include <algorithm>
@@ -222,6 +223,20 @@ struct reader::impl {
     return i < final_objects.size() ? &final_objects[i] : nullptr;
   }
 
+  // How far into the data region (the header's end to data_end) a scan
+  // that has reached the container at `container_offset` has come, from 0
+  // to 1 (0 for an empty region).
+  [[nodiscard]] double progress_at(std::uint64_t container_offset) const noexcept {
+    const std::uint64_t first = info.header_length;
+    if (data_end <= first || container_offset <= first) {
+      return 0.0;
+    }
+    if (container_offset >= data_end) {
+      return 1.0;
+    }
+    return static_cast<double>(container_offset - first) / static_cast<double>(data_end - first);
+  }
+
   // seek_time() (blfx/reader.hpp; docs/format-notes.md §16). The scan
   // runs on a stream of its own, which becomes the reader's on every return,
   // a value or an error; a throw (an allocation failure, a throwing source)
@@ -229,10 +244,24 @@ struct reader::impl {
   // objects' cursor as they were, so a retried call starts from the same
   // state. What the scan learnt about the file stays: entries verified, an
   // index dropped.
-  result<bool> seek(std::uint64_t ns, const seek_options& opts) {
+  //
+  // With a hook (reader_access.hpp) the scan reports its progress before
+  // its first frame and before comparing each object it frames; when the
+  // hook cancels, the reader is positioned where the scan started (a fresh
+  // stream at the verified entry, or at the first object once the scan
+  // started or went back there), `*cancelled` is set and false returned.
+  result<bool> seek(std::uint64_t ns, const seek_options& opts, const detail::seek_hook* hook = nullptr,
+                    bool* cancelled = nullptr) {
     const bool recover = options.recovery == recovery_mode::recover;
     std::optional<detail::object_stream> work;
     bool from_index = false;
+    // The furthest progress reported so far: a scan that goes back to the
+    // first object never reports less.
+    double reached = 0.0;
+    const auto report = [&](double progress) -> bool {
+      reached = (std::max)(reached, progress);
+      return hook != nullptr && hook->call != nullptr && hook->call(hook->context, reached);
+    };
     // Every outcome repositions: no skip is pending, and the tail's objects
     // come after the data again (`serve` of them already passed).
     const auto commit = [&](std::size_t serve) noexcept {
@@ -256,22 +285,46 @@ struct reader::impl {
       work.emplace(std::move(fresh).value());
       return {};
     };
-    if (!opts.exact && claim_held && index.usable()) {
-      const detail::index_place place{source.get(), info.header_length, data_end, &options, &claim};
-      auto started = index.start(ns, place);
-      if (!started) {
-        return end_with(std::move(started).error());
+    // A stream where the scan starts: at a verified index entry when the
+    // index serves the target, else at the first object.
+    const auto start_scan = [&]() -> result<void> {
+      from_index = false;
+      if (!opts.exact && claim_held && index.usable()) {
+        const detail::index_place place{source.get(), info.header_length, data_end, &options, &claim};
+        auto started = index.start(ns, place);
+        if (!started) {
+          return detail::fail(std::move(started).error());
+        }
+        if (started.value()) {
+          work.emplace(std::move(*started.value()));
+          from_index = true;
+        }
       }
-      if (started.value()) {
-        work.emplace(std::move(*started.value()));
-        from_index = true;
+      if (!from_index) {
+        return start_linear();
       }
+      return {};
+    };
+    // A cancel: back to where the scan started (a stream made afresh, since
+    // the scan's own has moved on), as the reader's position.
+    const auto cancel = [&](bool moved) -> result<bool> {
+      if (moved) {
+        auto again = from_index ? start_scan() : start_linear();
+        if (!again) {
+          return end_with(std::move(again).error());
+        }
+      }
+      commit(0);
+      if (cancelled != nullptr) {
+        *cancelled = true;
+      }
+      return false;
+    };
+    if (auto started = start_scan(); !started) {
+      return end_with(std::move(started).error());
     }
-    if (!from_index) {
-      auto fresh = start_linear();
-      if (!fresh) {
-        return end_with(std::move(fresh).error());
-      }
+    if (report(0.0)) {
+      return cancel(false);
     }
     for (;;) {
       if (from_index && work->crossing_pending()) {
@@ -319,6 +372,9 @@ struct reader::impl {
         }
         commit(0);
         return false;
+      }
+      if (report(progress_at(s.framed().file_offset))) {
+        return cancel(true);
       }
       auto first = s.header_bytes();
       if (from_index && s.crossing_pending()) {
@@ -651,6 +707,23 @@ result<bool> reader::seek_time(std::uint64_t ns, seek_options options) {
   impl_->invalidate();
   const impl::claim_sync sync{*impl_};
   return impl_->seek(ns, options);
+}
+
+result<detail::hooked_seek> detail::reader_access::seek_time(reader& r, std::uint64_t ns, const seek_hook& hook) {
+  if (!r.impl_) {
+    return detail::fail(invalid_state());
+  }
+  r.impl_->invalidate();
+  const reader::impl::claim_sync sync{*r.impl_};
+  bool cancelled = false;
+  auto sought = r.impl_->seek(ns, seek_options{}, &hook, &cancelled);
+  if (!sought) {
+    return detail::fail(std::move(sought).error());
+  }
+  if (cancelled) {
+    return hooked_seek::cancelled;
+  }
+  return sought.value() ? hooked_seek::found : hooked_seek::none;
 }
 
 const tail_info& reader::tail() {

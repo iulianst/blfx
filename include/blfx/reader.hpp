@@ -65,6 +65,7 @@ namespace blfx {
 
 namespace detail {
 struct tail_access;
+struct reader_access;
 }
 
 // One comment attribute: a type-65 object of the final container whose
@@ -215,6 +216,7 @@ public:
   const tail_info& tail();
 
 private:
+  friend struct detail::reader_access;
   struct impl;
   explicit reader(std::unique_ptr<impl> state) noexcept;
   std::unique_ptr<impl> impl_;

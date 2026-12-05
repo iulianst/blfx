@@ -545,7 +545,7 @@ memory_plan plan_memory_form(const memory_layout& layout, const checked_object& 
     }
     p.mem_bytes[j] = layout.wide_text ? p.units[j] * wchar_unit : e.bytes;
     variable_bytes += p.mem_bytes[j];
-    p.slot_fits[j] = std::uint64_t{pointer_offset(layout.parts[j])} + pointer_bytes <= size;
+    p.slot_fits[j] = slot_within(layout, j, size);
   }
   std::uint64_t end = 0;
   bool first = true;
@@ -651,5 +651,13 @@ void write_memory_form(const memory_layout& layout, const memory_plan& plan, std
 }
 
 const void* empty_part_sentinel() noexcept { return sentinel_bytes; }
+
+std::uint32_t slot_offset(const memory_layout& layout, std::size_t part) noexcept {
+  return pointer_offset(layout.parts[part]);
+}
+
+bool slot_within(const memory_layout& layout, std::size_t part, std::uint64_t size) noexcept {
+  return std::uint64_t{slot_offset(layout, part)} + pointer_bytes <= size;
+}
 
 }  // namespace blfx::detail::cabi

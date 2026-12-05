@@ -122,15 +122,16 @@ target_link_libraries(blfx_roundtrip_tests PRIVATE blfx_test_support)
 
 # The binlog-compatible C interface: its header's constants, macros and
 # header layouts against hand-written values, and its handle, file and
-# statistics calls, object writes, peeks, skips and reads (public header only, so a shared blfx
-# runs them too, apart from the internal tests below). On Windows the tests set NOMINMAX and
-# WIN32_LEAN_AND_MEAN for themselves, as blfx's own sources do. The sized read's shared cases
-# (cabi/secure_read_cases.inc) are compiled here without the counting allocator and into
-# blfx_alloc_tests with it.
+# statistics calls, object writes, peeks, skips, reads, frees, seeks and comment-attribute reads
+# (public header only, so a shared blfx runs them too, apart from the internal tests below). On
+# Windows the tests set NOMINMAX and WIN32_LEAN_AND_MEAN for themselves, as blfx's own sources
+# do. The shared cases of the sized read and the free (cabi/secure_read_cases.inc) are compiled
+# here without the counting allocator and into blfx_alloc_tests with it.
 if(BLFX_WITH_C_ABI)
   blfx_add_test_executable(blfx_cabi_tests cabi/constants_test.cpp cabi/macro_results_test.cpp
     cabi/header_layout_test.cpp cabi/handles_test.cpp cabi/file_calls_test.cpp cabi/statistics_test.cpp
-    cabi/write_test.cpp cabi/read_test.cpp cabi/read_pointer_test.cpp cabi/peek_timestamp_test.cpp)
+    cabi/write_test.cpp cabi/read_test.cpp cabi/read_pointer_test.cpp cabi/peek_timestamp_test.cpp
+    cabi/free_test.cpp cabi/seek_test.cpp cabi/attributes_test.cpp)
   target_link_libraries(blfx_cabi_tests PRIVATE blfx_test_support)
   target_compile_definitions(blfx_cabi_tests PRIVATE BLFX_TEST_COUNTING_NEW=0)
   if(WIN32)
@@ -210,7 +211,8 @@ if(NOT BLFX_BUILD_SHARED AND "${BLFX_SANITIZE}" STREQUAL "")
   target_include_directories(blfx_alloc_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
   target_link_libraries(blfx_alloc_tests PRIVATE blfx_test_support)
   if(BLFX_WITH_C_ABI)
-    target_sources(blfx_alloc_tests PRIVATE alloc/cabi_alloc_test.cpp alloc/cabi_read_alloc_test.cpp)
+    target_sources(blfx_alloc_tests PRIVATE alloc/cabi_alloc_test.cpp alloc/cabi_read_alloc_test.cpp
+      alloc/cabi_free_alloc_test.cpp)
     target_compile_definitions(blfx_alloc_tests PRIVATE BLFX_TEST_COUNTING_NEW=1)
     if(WIN32)
       target_compile_definitions(blfx_alloc_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)

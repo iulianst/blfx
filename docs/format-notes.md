@@ -2652,6 +2652,73 @@ that meets the crossing decides again. In strict mode it ends at the
 first damage, as next() would, so damage before 0x48 leaves the claim
 standing even where the read from the entry came back whole past it.
 
+**The seek through the C interface.** It is the same seek as
+reader::seek_time(), with the same key, so the two land on the same
+object; it returns 1 when it found one and 0 when no object is at or after
+the target, when the reader meets an error (the strict reader is then at
+its end), and when the caller cancels it. Whatever the outcome, an object
+a peek announced is dropped before the reader moves: the next peek frames
+the object at the new position, or finds none after a seek past the end.
+The reference library's seek takes a progress callback, an argument for it
+and a period in milliseconds. It called the callback with that argument
+and a progress value between 0 and 1 (0 first, then values near 0.7 for a
+15-s target in a 20-s file of 1-ms objects), one to three times with
+periods of 0, 1 and 1000 ms. A return of 0 let the seek go on; any other
+value (1 and -1 were tried) cancelled it: the seek returned 0 and the
+stream stayed usable, positioned at the last index point the scan had
+reached (the 14.014-s object for a 15-s target; the first object for a
+0.5-s target). The next peek after a
+cancelled seek named that object. On 32-bit Windows the library calls the
+callback with the C calling convention, the caller removing the
+arguments, although its own functions use the standard-call convention: a
+callback declared with the latter lost 8 bytes of stack on each call and
+the process crashed after the seek returned.
+
+blfx calls the callback, when one is given, once as the scan starts
+(progress 0) and then before it compares each object it frames, but at
+most once per period (0: no limit), so a period longer than the seek
+gives exactly the first call. The progress is how far into the data
+region the container holding the object lies, as a share of the region
+from 0 to 1; within one seek it never decreases, even when a seek that
+started at an index entry goes back to the first object. A non-zero
+return cancels the seek: it returns 0, positioned where its scan started,
+at the object of the index entry it started from, or at the first object
+when it started there or went back there. When calls come and what
+progress values they carry are blfx's own; only the argument, the range
+and the cancel's meaning follow the reference library. Progress is
+reported only as the scan frames an object to compare: in a file whose
+data is one container every report is 0, since every object lies in the
+container at the region's start. The reader's hook behind it also reports
+nothing while a scan in recovery mode passes over a damaged run (the next
+object framed after it reports) or compares a valid tail's objects after
+the data; a C handle reads in strict mode and does not return the tail's
+objects, so neither case arises through the C interface today.
+
+The callback runs while the seek holds the handle, on the thread that
+called the seek. It must not throw. A call it makes on the same handle,
+any function of the C interface, returns 0 at once and does nothing: the
+handle records the seeking thread while the seek runs, and a call from
+that thread on that handle fails without waiting for the handle (which
+that thread holds already: waiting would never end). A close from the
+callback fails the same way and leaves the handle open; the seek then
+goes on and returns as it would have. Other handles can be used from the
+callback, and calls on the same handle from other threads wait for the
+seek, as calls on one handle always do. The guard covers the seeking
+thread only: two threads whose seeks' callbacks each call the other's
+handle wait for each other for ever, so a callback should not call a
+handle that another thread may be seeking.
+
+A seek that fails by an exception inside blfx (an allocation failure)
+returns 0, and leaves the reader where it was before the call (above); an
+exception escaping the callback is not promised to be caught at all. The
+object a peek announced is dropped all the same, since the C seek forgets
+it before the reader moves and cannot keep it: the seek's start invalidates the bytes a refused read of
+a pointer type held (§18). When only a peek announced it, the reader's
+own peek is still pending, so the next peek names that object again;
+when a refused read had taken its bytes, the reader is already past it,
+so the next peek names the object after it, and the refused object is
+lost to the C interface.
+
 Established by: files written through the documented API with known
 objects, then sought through it with no progress callback, a fresh handle
 per seek: three-object files of flags and header-version cases (§9's
@@ -2660,7 +2727,12 @@ experiment); three-object files around a flags-1 object of raw
 raw 2^64 - 1, with targets on both sides of each key, the same on Linux
 x86-64, 64-bit Windows and 32-bit Windows; short objects between timed
 ones; a 20000-object file with an index, peeked, sought to 15 s and 99 s,
-and peeked again. The index layout: §15.
+and peeked again. The callback: the same 20000-object file sought to 15 s
+and 0.5 s on 64-bit Windows with callbacks that recorded their argument
+and progress and returned 0, 1 or -1, with periods of 0, 1 and 1000 ms;
+on 32-bit Windows, callbacks of both conventions that recorded the stack
+pointer at each entry, over three seeks in one process. The index
+layout: §15.
 
 ## 17. C interface: identifiers, constants, struct layouts, macros
 
@@ -3029,12 +3101,9 @@ pointers (§11); the header does not declare them yet.
 ## 18. C interface: pointer members, reads, freeing and statistics
 
 This section covers what the C interface's functions do beyond their
-types (§17). Its part on freeing what a read of an object whose structure
-holds pointers hands out is filled in a later change. Until the free call
-exists, every block and read record such a read makes is held until the
-handle is closed, so a handle that reads many of these objects keeps all
-of their parts. BLFreeObject is declared (§17) but not yet defined: a
-program that calls it does not link yet.
+types (§17): handles, writing, flushing, the comment attributes, peeking,
+skipping, reading, freeing what a read hands out, and the statistics.
+Seeking is in §16.
 
 **Handles.** The reference library's handle is an opaque pointer-sized
 value; a create function that fails returns the all-ones value, not a
@@ -3222,6 +3291,45 @@ the file's final container (§15). The reference library returned 1 with a
 count of 0 for a file holding two attributes; blfx returns the real count
 (a deliberate difference). On a write handle the count call returns 0.
 
+The reference library gives an attribute's name by index and its value by
+name, each into a wide-character buffer whose size in bytes the caller
+passes and gets back. Observed: the index order is the reverse of the
+order the attributes were set, which is the order the file holds them
+(§15); a buffer too small returned 0 with the size set to the bytes
+needed, the terminator included (6 for a two-character name on 64-bit
+Windows); an index past the last attribute returned 0 with the size set
+to 0; a value came back with its byte size, the terminator included; an
+unknown name returned 0 and changed the size to a small value (16 on
+64-bit Windows, 32 on Linux).
+
+blfx gives the names in file order and the values by exact name, both in
+the platform's wchar_t (2 bytes on Windows, 4 on Linux), converted from
+the width the file holds by the one converter of §14 (each invalid unit
+one U+FFFD). Sizes are bytes and count the terminator. When the size
+passed is at least the size needed and a buffer is given, the text and
+its terminator are written and the size is set to the bytes written; when
+it is smaller, or no buffer is given, nothing is written, the call
+returns 0 and the size is set to the bytes needed. An index past the last
+attribute returns 0 and sets the size to 0. An unknown name returns 0 and
+leaves the size as it was (a harmless difference: the reference library's
+value there carries no meaning). Of two attributes with the same name, the
+first in file order gives the value. Names are compared after the
+conversion, so each invalid unit compares as the U+FFFD it becomes: a name
+given with U+FFFD in it finds an attribute whose name held an invalid
+unit there, and of attributes whose names differ only in their invalid
+units, the first in file order answers for all of them. A malformed
+attribute (§15) counts and keeps its index, and gives an empty name: the
+name call for its index answers as for any name of no characters (with a
+size of at least one wchar_t and a buffer, the terminator alone, return 1
+and the size set to one wchar_t; otherwise 0 with that size), so that a
+caller enumerating the names with a size probe and a retry at the size
+given back reaches every index. No name finds it, the empty name
+included: its value is never given. The units are written into the
+caller's buffer as the platform's wchar_t values in its own byte order;
+blfx builds only for little-endian hosts, where that order is the
+little-endian one the converter writes. A null
+size pointer or name, and a write handle, return 0 with nothing changed.
+
 **Peeking.** A peek announces the next object: it writes the object's
 16-byte base header (signature, header size, header version, object size,
 type) into the caller's buffer, and nothing past those 16 bytes. While an
@@ -3365,8 +3473,8 @@ at the block's start, each later one at the next multiple of 8 after the end
 of the one before (the reference library placed 3-, 5- and 7-byte parts at
 +0, +8 and +16 of one block). No block is made when no such part exists, and
 a part whose slot is cut is never copied. A block stays valid and unchanged
-through every later call on the handle until the handle is closed (or, once
-the free call exists, until it is freed; see the start of this section).
+through every later call on the handle, seeks included, until it is freed
+or the handle is closed (freeing, below).
 Each read of one of these types also records the buffer address it wrote and
 its size. An empty part's slot names one shared address, the same for every
 empty part of every read: a static object aligned to 8 bytes, so it is a
@@ -3419,6 +3527,54 @@ function, which takes no buffer size, returned 0 for an object announced by
 a peek and left the stream unusable (the next peek failed). blfx's returns
 0 and leaves the stream as it was: an announced object stays announced (a
 deliberate difference).
+
+**Freeing.** The reference library's free call takes a structure a read
+filled and releases the memory its pointer members name; it returned 1
+after successful reads of every type, and it left the pointer members, and
+every other byte of the structure, as they were (the members pointing at
+released memory), not nulled. How it finds that memory was not examined.
+
+blfx keeps, per read handle, the blocks its reads handed out, known by
+their addresses, and the read records (the buffer address of each read of
+one of these types and that read's size). The free reads the type number
+in the structure's header and, for a type whose structure holds pointers,
+the pointer members of that type at the target's offsets (§17): when a
+read was recorded at the structure's address, only the members that lay
+wholly within that read's size, so a read with a small buffer never leads
+the free to read past it; otherwise every pointer member of the type (the
+structure is then the caller's, of the type's full size). Each value read
+is only looked up, never followed: a block of the handle is released, the
+empty-part address counts as released, and any other value (memory blfx
+did not hand out, an address inside a block, a block already released) is
+ignored. The free returns 1 for a type without pointers, and when at least
+one member named a block or the empty-part address; otherwise 0. So the
+free of a read whose parts were all empty returns 1, and returns 1 again
+when repeated. The free never writes the structure: its members keep
+naming what was released, as with the reference library. It keeps the
+read record of the structure's address and does not touch the stream: a
+second free of the same buffer is limited by the same size, so it never
+reads past a small buffer either (with no record it would read every
+member, past that buffer's end), and returns 0 as any free that finds
+nothing does (1 again when every part was empty).
+
+Blocks are known by address, not by the buffer read into: a byte copy of a
+read structure frees the same block, and a later free of the original
+then finds nothing and returns 0. A free of a structure whose block was
+already released finds nothing, unless a later read on the handle was
+given a block at the same address: the free then releases that newer
+block, leaving the structure that received it pointing at released
+memory. That is a caller's double free; blfx's own memory stays sound,
+since it never follows a member's value, but a caller should free each
+read once, through one structure.
+
+A read record is replaced only by a later read of one of these types into
+the same address, and dropped only when the handle closes: one small entry
+per distinct buffer address read into, whether that buffer is freed or
+not. A free never changes it. So a full structure copied into a buffer
+whose record came from a small read (a read whose size left some members
+out) is freed through the members within that small size only: the
+blocks its other members name are not released by that free, and stay
+until the handle closes, which releases every block and record still held.
 
 **Statistics.** The two statistics structures (§17) start with a 32-bit
 size the caller sets. Observed: the basic call fills, after that size, the

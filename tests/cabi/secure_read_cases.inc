@@ -1,6 +1,7 @@
 // Shared cases of the C interface's sized read, BLReadObjectSecure
 // (docs/format-notes.md §18), for the types copied as stored and for the
-// types whose structure holds pointers. Compiled into two executables: the C
+// types whose structure holds pointers, and of freeing what such a read
+// hands out, BLFreeObject. Compiled into two executables: the C
 // interface tests (BLFX_TEST_COUNTING_NEW=0), which run under
 // AddressSanitizer on the sanitizer builds, where the caller's buffers of
 // an exact size make every read or write past them a report; and the
@@ -16,6 +17,9 @@
 #include "read_files.hpp"
 
 #include <blfx/binlog_compat.h>
+#include <blfx/object.hpp>
+#include <blfx/options.hpp>
+#include <blfx/writer.hpp>
 
 #include <gtest/gtest.h>
 
@@ -61,6 +65,7 @@ public:
     const auto seen = blfx::test::counting_new::snapshot();
     arrays_ = seen.array_count;
     array_bytes_ = seen.array_total;
+    array_live_ = seen.array_live;
     return seen.count;
 #else
     return 0;
@@ -70,10 +75,15 @@ public:
   // their bytes (always 0 without the counting allocator).
   std::uint64_t arrays() const noexcept { return arrays_; }
   std::uint64_t array_bytes() const noexcept { return array_bytes_; }
+  // After close(): array-form allocations minus deallocations in the
+  // window, earlier allocations freed in it included (always 0 without the
+  // counting allocator).
+  std::int64_t array_live() const noexcept { return array_live_; }
 
 private:
   std::uint64_t arrays_ = 0;
   std::uint64_t array_bytes_ = 0;
+  std::int64_t array_live_ = 0;
 };
 
 // Whether this build counts allocations.
@@ -810,6 +820,153 @@ TEST(CabiReadPtr, PartsEightByteAligned) {
     }
     expect_next_is(h.get(), id_s);
   }
+}
+
+// ---------------------------------------------------------------------------
+// Freeing what the reads handed out (format-notes §18).
+
+// A type-96 global marker (CAN_and_General §3.23) whose first text is empty
+// and whose others hold 5 and 7 bytes, read with a buffer that ends inside
+// the second text's slot: the first slot names the empty-part sentinel,
+// the second and third are cut, so no part is copied and no block is made.
+// The free (the read record limits it to the first slot) finds the
+// sentinel and returns 1; no block was allocated across the read and the
+// free (the allocation tests count it), so none is left for the close.
+TEST(CabiFree, CutSlotNoOrphanBlock) {
+  scratch_dir dir;
+  const std::array<std::size_t, 3> slots = win32 ? std::array<std::size_t, 3>{60, 64, 68}
+                                                 : std::array<std::size_t, 3>{64, 72, 80};
+  const std::array<std::uint32_t, 3> lengths = {0, 5, 7};
+  const std::uint32_t osz = 72 + 5 + 7;
+  auto o = blfx::test::case_object(96, osz);
+  std::size_t at = 72;
+  for (std::size_t j = 0; j < 3; ++j) {
+    blfx::test::put_field(o, 48 + 4 * j, lengths[j], 4);
+    for (std::uint32_t i = 0; i < lengths[j]; ++i) {
+      o.at(at++) = static_cast<std::byte>(0xB0 + 0x10 * j + i);
+    }
+  }
+  read_handle h(dir, "cut_marker.blf", blfx::test::around_padded(o, osz % 4));  // 96 is padded
+  expect_next_is(h.get(), id_a);
+  VBLObjectHeaderBase base;
+  ASSERT_TRUE(blfx::test::peek(h.get(), base));
+  const std::size_t size = slots[1] + slot_bytes - 2;  // cuts the second slot
+  guarded_buffer b(size);
+  b.put_base(base);
+  allocation_window w;
+  ASSERT_EQ(BLReadObjectSecure(h.get(), b.object(), size), 1);
+  const unsigned char* first = blfx::test::slot_at(b, slots[0]);
+  EXPECT_NE(first, nullptr);  // the sentinel
+  EXPECT_EQ(BLFreeObject(h.get(), b.object()), 1);
+  w.close();
+  if (counting) {
+    EXPECT_EQ(w.arrays(), 0u);
+    EXPECT_EQ(w.array_live(), 0);
+  }
+  EXPECT_TRUE(b.guard_intact());
+  expect_next_is(h.get(), id_s);
+}
+
+// A read of the type-120 reference object into X, X copied byte for byte
+// into X2: freeing through the copy finds X's block (blocks are known by
+// their address, not by the buffer read into) and frees it, 1; freeing X
+// afterwards finds nothing, 0, and frees nothing more. Neither free writes
+// the structure it is given.
+TEST(CabiFree, ThroughCopy) {
+  scratch_dir dir;
+  read_handle h(dir, "copy.blf", blfx::test::one_container_file(around(blfx::test::ethernet_frame_ex_reference())));
+  expect_next_is(h.get(), id_a);
+  constexpr std::size_t size = 72;  // the type-120 structure on every target
+  VBLObjectHeaderBase base;
+  ASSERT_TRUE(blfx::test::peek(h.get(), base));
+  guarded_buffer x(size);
+  x.put_base(base);
+  ASSERT_EQ(BLReadObjectSecure(h.get(), x.object(), size), 1);
+  ASSERT_NE(blfx::test::slot_at(x, 64), nullptr);
+  guarded_buffer x2(size);
+  std::memcpy(x2.data(), x.data(), size);
+  const std::vector<unsigned char> image(x.data(), x.data() + size + 64);
+
+  allocation_window first;
+  EXPECT_EQ(BLFreeObject(h.get(), x2.object()), 1);
+  EXPECT_EQ(first.close(), 0u);  // a free allocates nothing
+  if (counting) {
+    EXPECT_EQ(first.array_live(), -1);  // the block
+  }
+  allocation_window second;
+  EXPECT_EQ(BLFreeObject(h.get(), x.object()), 0);
+  EXPECT_EQ(second.close(), 0u);
+  if (counting) {
+    EXPECT_EQ(second.array_live(), 0);
+  }
+  EXPECT_EQ(std::vector<unsigned char>(x.data(), x.data() + size + 64), image);
+  EXPECT_EQ(std::vector<unsigned char>(x2.data(), x2.data() + size + 64), image);
+  expect_next_is(h.get(), id_s);
+}
+
+// The parts outlive the reader's buffers and a seek: a file written by
+// blfx at level 0 holding R (the type-120 reference at 1 ms), F (an object
+// of an unknown type, 300000 bytes, 2 ms, so it spans three containers)
+// and S (3 ms). Peek R and read it into X; peek F and skip it; peek S and
+// read it; seek to 0 (R, the first object with a key at or after 0); peek
+// R and read it into Y. X's part still holds A0..A9 although every
+// container buffer was replaced and the reader started again; Y's part is
+// another block with the same bytes; both frees return 1. On the sanitizer
+// builds each object the reader hands out is its own allocation, freed when
+// the reader moves on, so a part that pointed into the reader's bytes would
+// be reported.
+TEST(CabiFree, Lifetime) {
+  scratch_dir dir;
+  auto r = blfx::test::ethernet_frame_ex_reference();
+  blfx::test::put_field(r, 24, 1000000, 8);
+  blfx::test::object_options fo;
+  fo.flags = 2;
+  fo.timestamp = 2000000;
+  const auto f = blfx::test::make_object(200, 300000, 9, fo);
+  const auto s = blfx::test::can_at(3000000, id_s, 3);
+  const auto path = dir / "lifetime.blf";
+  {
+    blfx::writer_options wo;
+    wo.compression_level = 0;
+    auto w = blfx::writer::create(path, wo);
+    ASSERT_TRUE(w.has_value());
+    for (const std::vector<std::byte>* o : {static_cast<const std::vector<std::byte>*>(&r), &f, &s}) {
+      auto view = blfx::object_view::from_bytes(*o);
+      ASSERT_TRUE(view.has_value());
+      ASSERT_TRUE(w.value().write(view.value()).has_value());
+    }
+    ASSERT_TRUE(w.value().close().has_value());
+  }
+  BLHANDLE h = BLCreateFile(blfx::test::narrow(path).c_str(), blfx::test::cabi_read_mode);
+  ASSERT_NE(h, BLINVALID_HANDLE_VALUE);
+  constexpr std::size_t size = 72;
+  const std::vector<unsigned char> frame = {0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7, 0xA8, 0xA9};
+
+  VBLObjectHeaderBase base;
+  ASSERT_TRUE(blfx::test::peek(h, base));
+  ASSERT_EQ(base.mObjectType, 120u);
+  guarded_buffer x(size);
+  x.put_base(base);
+  ASSERT_EQ(BLReadObjectSecure(h, x.object(), size), 1);
+  ASSERT_TRUE(blfx::test::peek(h, base));
+  ASSERT_EQ(base.mObjectSize, 300000u);
+  ASSERT_EQ(BLSkipObject(h, &base), 1);
+  expect_next_is(h, id_s);
+  ASSERT_EQ(BLSeekTime(h, 0, nullptr, nullptr, 0), 1);
+  ASSERT_TRUE(blfx::test::peek(h, base));
+  ASSERT_EQ(base.mObjectType, 120u);
+  guarded_buffer y(size);
+  y.put_base(base);
+  ASSERT_EQ(BLReadObjectSecure(h, y.object(), size), 1);
+
+  const unsigned char* xp = blfx::test::slot_at(x, 64);
+  const unsigned char* yp = blfx::test::slot_at(y, 64);
+  EXPECT_EQ(blfx::test::part_bytes(xp, frame.size()), frame);
+  EXPECT_EQ(blfx::test::part_bytes(yp, frame.size()), frame);
+  EXPECT_NE(xp, yp);
+  EXPECT_EQ(BLFreeObject(h, x.object()), 1);
+  EXPECT_EQ(BLFreeObject(h, y.object()), 1);
+  EXPECT_EQ(BLCloseHandle(h), 1);
 }
 
 }  // namespace secure_read_cases

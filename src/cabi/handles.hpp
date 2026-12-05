@@ -24,6 +24,13 @@
 // is marked closed under the entry's mutex, so that call either finishes
 // before the close or sees the mark and fails; a call also fails on an
 // entry holding neither a reader nor a writer, mark or no mark.
+//
+// Re-entry: while a seek runs, the entry names the thread running it
+// (`seeking`), and every call on that handle from that thread (the seek's
+// progress callback calling back into it) returns 0 at once, without
+// taking the entry's mutex, which that thread already holds; a close from
+// there leaves the handle open (docs/format-notes.md §16). Calls from other
+// threads wait for the seek as for any call.
 #ifndef BLFX_SRC_CABI_HANDLES_HPP
 #define BLFX_SRC_CABI_HANDLES_HPP
 
@@ -32,11 +39,13 @@
 #include <blfx/reader.hpp>
 #include <blfx/writer.hpp>
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -50,6 +59,11 @@ struct handle_entry {
   std::optional<reader> read;
   std::optional<writer> write;
   bool closed = false;  // set (under `mutex`) when the handle is closed
+  // The thread running a seek on this handle, while it runs (set and
+  // cleared under `mutex`, by that thread); a default id otherwise. Read
+  // without the mutex, by a call on this handle before it locks: a call
+  // from that thread is the seek's callback calling back in, and fails.
+  std::atomic<std::thread::id> seeking{};
   // A write handle's buffer for the disk form of a converted object, kept
   // for the next write so that writing allocates only when an object is
   // larger than every one before it. It keeps its largest size until the

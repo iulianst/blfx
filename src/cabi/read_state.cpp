@@ -198,4 +198,42 @@ bool read_object_secure(reader& r, read_state& s, unsigned char* object, std::si
   return read_as_stored(r, s, object, size);
 }
 
+bool free_object(read_state& s, const unsigned char* object) noexcept {
+  // The read record limits which slots may be read: a read with a small
+  // buffer never leads the free past that buffer's size. The free keeps it,
+  // so a second free of the same buffer is limited the same way (dropping
+  // it would let that free read every slot, past a small buffer's end); a
+  // later read into this address replaces it, the close drops it.
+  std::optional<std::size_t> limit;
+  if (const auto record = s.read_records.find(reinterpret_cast<std::uintptr_t>(object));
+      record != s.read_records.end()) {
+    limit = record->second;
+  }
+  std::uint32_t type = 0;
+  std::memcpy(&type, object + type_at, sizeof type);
+  const memory_layout* layout = find_memory_layout(type);
+  if (layout == nullptr) {
+    return true;  // nothing to release
+  }
+  bool released = false;
+  for (std::size_t j = 0; j < layout->parts.size(); ++j) {
+    if (limit && !slot_within(*layout, j, *limit)) {
+      continue;
+    }
+    const void* part = nullptr;
+    std::memcpy(&part, object + slot_offset(*layout, j), sizeof part);
+    // Looked up, never dereferenced: a value blfx did not hand out (or no
+    // longer holds) is ignored.
+    if (part == empty_part_sentinel()) {
+      released = true;
+      continue;
+    }
+    if (const auto block = s.blocks.find(reinterpret_cast<std::uintptr_t>(part)); block != s.blocks.end()) {
+      s.blocks.erase(block);
+      released = true;
+    }
+  }
+  return released;
+}
+
 }  // namespace blfx::detail::cabi
