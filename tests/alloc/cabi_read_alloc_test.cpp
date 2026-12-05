@@ -245,3 +245,84 @@ TEST(CabiReadPtrAlloc, FailedAllocationKeepsTheObject) {
     EXPECT_GE(failures, 1) << "no failure hit the read";
   }
 }
+
+// A seek that throws after a refused read (docs/format-notes.md §16, §18).
+// The type-120 reference with a length of 100 is refused by the object
+// check after the reader gave its bytes: it stays announced, its bytes held
+// by the handle, the reader past it. Each allocation of a seek to 0 made to
+// fail in turn: the seek returns 0, and the object the refused read held is
+// gone (the seek's own entry invalidates the held view, so the handle
+// cannot keep it): nothing is announced (the timestamp peek fails, its
+// output untouched), and the reader, which a throwing seek leaves where it
+// was, gives S next. Once no allocation fails, the seek lands on A (1).
+// The same with the object only peeked: the handle forgets it too (the
+// timestamp peek fails), but the reader's own peek is still pending, so the
+// next peek names the same object again.
+TEST(CabiSeekAlloc, ThrowingSeekDropsARefusedRead) {
+  exempt_guard exempt;
+  scratch_dir dir;
+  const auto refused = secure_read_cases::with(blfx::test::ethernet_frame_ex_reference(), 54, 100, 2);
+  int failures = 0;
+  bool completed = false;
+  for (int k = 0; k < 400; ++k) {
+    SCOPED_TRACE(k);
+    read_handle h(dir, "seek_refused.blf", blfx::test::one_container_file(blfx::test::around(refused)));
+    expect_next_is(h.get(), id_a);
+    VBLObjectHeaderBase base;
+    ASSERT_TRUE(blfx::test::peek(h.get(), base));
+    constexpr std::size_t size = 200;
+    guarded_buffer b(size);
+    b.put_base(base);
+    ASSERT_EQ(BLReadObjectSecure(h.get(), b.object(), size), 0);
+    const int before = cn::injected_failures();
+    cn::fail_after(k);
+    const int returned = BLSeekTime(h.get(), 0, nullptr, nullptr, 0);
+    cn::fail_after(-1);
+    if (cn::injected_failures() == before) {
+      ASSERT_EQ(returned, 1);
+      expect_next_is(h.get(), id_a);
+      completed = true;
+      break;
+    }
+    ++failures;
+    EXPECT_EQ(returned, 0);
+    std::uint64_t ts = canary;
+    EXPECT_EQ(BLPeekTimestamp(h.get(), &base, &ts), 0);
+    EXPECT_EQ(ts, canary);
+    expect_next_is(h.get(), id_s);
+  }
+  EXPECT_TRUE(completed) << "the seek never ran without a failure";
+  EXPECT_GE(failures, 1) << "no failure hit the seek";
+
+  failures = 0;
+  completed = false;
+  for (int k = 0; k < 400; ++k) {
+    SCOPED_TRACE(k);
+    read_handle h(dir, "seek_peeked.blf", blfx::test::one_container_file(blfx::test::around(refused)));
+    expect_next_is(h.get(), id_a);
+    VBLObjectHeaderBase base;
+    ASSERT_TRUE(blfx::test::peek(h.get(), base));
+    const int before = cn::injected_failures();
+    cn::fail_after(k);
+    const int returned = BLSeekTime(h.get(), 0, nullptr, nullptr, 0);
+    cn::fail_after(-1);
+    if (cn::injected_failures() == before) {
+      ASSERT_EQ(returned, 1);
+      expect_next_is(h.get(), id_a);
+      completed = true;
+      break;
+    }
+    ++failures;
+    EXPECT_EQ(returned, 0);
+    std::uint64_t ts = canary;
+    EXPECT_EQ(BLPeekTimestamp(h.get(), &base, &ts), 0);
+    EXPECT_EQ(ts, canary);
+    VBLObjectHeaderBase again = blfx::test::filled_base();
+    ASSERT_EQ(BLPeekObject(h.get(), &again), 1);
+    EXPECT_EQ(std::memcmp(&again, &base, sizeof base), 0);
+    EXPECT_EQ(BLSkipObject(h.get(), &again), 1);
+    expect_next_is(h.get(), id_s);
+  }
+  EXPECT_TRUE(completed) << "the seek never ran without a failure (peeked)";
+  EXPECT_GE(failures, 1) << "no failure hit the seek (peeked)";
+}

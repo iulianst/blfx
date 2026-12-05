@@ -48,12 +48,16 @@ struct read_state {
   // is set, and the close clears it before it destroys the reader.
   std::optional<object_view> taken;
   // The blocks the reads handed out, keyed by their address (each block
-  // holds the parts of one read); freed by the close (before the reader
-  // goes, even while another call still holds the entry), or by a later
-  // free.
+  // holds the parts of one read); freed by a free whose structure names the
+  // block's address in a slot it may read (free_object), or by the close
+  // (before the reader goes, even while another call still holds the
+  // entry).
   std::unordered_map<std::uintptr_t, std::unique_ptr<std::byte[]>> blocks;
   // The read records: for each buffer address a pointer type was read into,
-  // the buffer size of the latest such read.
+  // the buffer size of the latest such read. A free of that address keeps
+  // it (so a second free is limited by the same size); only a later read of
+  // a pointer type into the same address replaces it, and the close drops
+  // it. One entry per distinct buffer address read into.
   std::unordered_map<std::uintptr_t, std::size_t> read_records;
 
   // Nothing announced any more.
@@ -119,6 +123,21 @@ bool skip_object(reader& r, read_state& s, const unsigned char* base);
 // caller), nothing is written, nothing allocated stays, and the object
 // stays announced, so that a retry reads it.
 bool read_object_secure(reader& r, read_state& s, unsigned char* object, std::size_t size);
+
+// BLFreeObject (docs/format-notes.md §18). Reads the type number at +12 of
+// `object` (whose 16 header bytes the caller owns: a recorded read wrote at
+// least 16) and, for a type whose structure holds pointers, the pointer
+// slots of that type at the target's offsets: when a read was recorded at
+// `object`'s address, only the slots that lay wholly within that read's
+// size; otherwise every slot (the caller's structure is the type's). Each
+// slot value is only looked up, never dereferenced: a registered block is
+// freed and unregistered, the empty-part sentinel counts as released, any
+// other value is ignored. The read record of `object`'s address is kept, so
+// a repeated free reads within the same size (a later read into that
+// address replaces it; the close drops it). True for a type without pointers, or when at least one slot named a
+// registered block or the sentinel. Never writes `object`, never calls the
+// reader, allocates nothing.
+bool free_object(read_state& s, const unsigned char* object) noexcept;
 
 }  // namespace blfx::detail::cabi
 

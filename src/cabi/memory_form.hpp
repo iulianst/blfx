@@ -176,6 +176,14 @@ void write_memory_form(const memory_layout& layout, const memory_plan& plan, std
 // aligned to 8 bytes, so that it is a valid char*, uint8_t* and wchar_t*.
 [[nodiscard]] const void* empty_part_sentinel() noexcept;
 
+// Where part `part`'s pointer slot lies in the target's structure.
+[[nodiscard]] std::uint32_t slot_offset(const memory_layout& layout, std::size_t part) noexcept;
+
+// Whether part `part`'s pointer slot lies wholly within the first `size`
+// bytes of the structure: the slots a read with that buffer size fills,
+// and the only ones the free of that read looks at (format-notes §18).
+[[nodiscard]] bool slot_within(const memory_layout& layout, std::size_t part, std::uint64_t size) noexcept;
+
 }  // namespace blfx::detail::cabi
 
 #endif
