@@ -3213,12 +3213,27 @@ signature is not "LOBJ", whose size field is below 16, or whose type is 10
   written nor as a limit on what is read (a caller of the reference
   library passes the disk size for types 102, 120 to 123 and 128, such as
   69 for a type 120 with 5 frame bytes, smaller than the 72-byte
-  structure). The reference library computed the size itself for
-  most of these types too; for 102, 120 to 123 and 128 it checked the
-  caller's size instead, and when it was not the disk size returned 0
-  after writing the caller's header and fewer body bytes, which left the
-  stream malformed. blfx writes the well-formed object and returns 1
-  (a deliberate difference). The structure length of types 120 to 123 is
+  structure). The reference library does use the field: it takes each
+  of these objects with one value there only, and refuses it (returns
+  0) with any other. For 102, 120 to 123 and 128 that value is the disk
+  size; when it was not, it returned 0 after writing the caller's header
+  and fewer body bytes, which left the stream malformed. For 71, 78, 83
+  and 92 it is the disk size too, which for these types equals the
+  64-bit structure's size plus the parts' bytes. For every other type
+  (6 to 9, 32, 33, 65, 69, 72, 76, 77, 79 to 81, 84, 85, 93, 96, 97, 118
+  and 119) it is the structure's size plus the parts' bytes in memory,
+  the value its sized read returns in the field (below; type 118: the
+  characters times the size of wchar_t), and the disk size is refused:
+  a type 6 with a 3-byte name and 5 data bytes was taken only with 64
+  (56 + 3 + 5), not with its disk size 56 nor with 64 minus or plus 1
+  or 8, or plus 64; with both parts empty it was taken with 56. This
+  split was observed on Windows x64, each object written alone into a
+  fresh file; on Linux it was not probed, so the size there for type
+  118's 4-byte text is the same rule applied, not an observation. blfx
+  takes the object whatever the field holds, from 16 up, writes the
+  well-formed object and returns 1 (a deliberate difference). A caller
+  that also targets the reference library puts the value above in the
+  field. The structure length of types 120 to 123 is
   written as 30, as the reference library wrote it whatever the caller
   gave; type 102 keeps the caller's value (§12.2). Type 128's static size
   at +20 is written as 12, as blfx's typed writer writes it (§12.1; the
@@ -3284,7 +3299,12 @@ signature is not "LOBJ", whose size field is below 16, or whose type is 10
 Established by: the reference library's size handling, by writing each
 variable-length type through the documented API once with the disk size in
 its size field and once with the structure size, and
-inspecting the files; for the structure length at +32, see §12.2. The
+inspecting the files, then by writing each object of the differential
+test alone into a fresh file with the disk size, the structure size plus
+the parts, and values near them, and reading the write's result (the
+first probe had read the disk size as taken for most of these types; the
+second, recorded above, found it refused for the types whose value is
+the structure plus the parts; why the two differ was not determined); for the structure length at +32, see §12.2. The
 conversion uses
 the measured layouts (§17) and the disk forms the reference library wrote
 (§11); tests write every converted
@@ -3484,6 +3504,17 @@ observed with buffers of 16 and 32 bytes, the fixed part minus one and the
 structure size minus one, all of which returned 1, wrote exactly that many
 bytes and consumed the object (a deliberate difference: a partial pointer is
 of no use and points at memory no read record covers).
+
+An alignment gap of the structure may hold any value in the reference
+library when the buffer size cuts the structure. Observed for type 102
+(gap 52..55) read with 56 and 60 bytes, late in a process that had made
+many earlier reads: the reference library left a nonzero value there that
+changed from run to run, the same at both sizes within one run, and was
+neither the caller's bytes nor any byte of the object; read with the
+full 64 bytes, or as the first reads of a fresh process, it wrote zeros.
+Where the value comes from was not determined. blfx writes zero in every
+gap at every buffer size. A caller reads no meaning into a gap, and the
+differential test compares every member byte but no gap byte.
 
 The parts are copies, never views into the reader's buffers, which later
 calls reuse. The parts whose slot lies within the buffer size and that are

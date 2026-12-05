@@ -326,9 +326,11 @@ VBLEnvironmentVariable env_var(const void* name, std::uint32_t name_length, cons
 
 // ---------------------------------------------------------------------------
 // The caller's size field is not used for a converted type: the reference
-// library checks it for 102, 120 to 123 and 128 (and writes a malformed
-// object when it differs); blfx writes the well-formed object whatever it
-// says (format-notes §18).
+// library takes one value only (the disk size for 71, 78, 83, 92, 102, 120
+// to 123 and 128, writing a malformed object for 102, 120 to 123 and 128
+// when it differs; the structure's size plus the parts' bytes for the
+// others); blfx writes the well-formed object whatever it says
+// (format-notes §18).
 TEST(CabiWrite, CallerSizeIgnoredForVariableTypes) {
   const std::uint32_t sizes[] = {16, 69, 72, 0x7FFFFFFFu, 0xFFFFFFFFu};
   for (const std::uint32_t size : sizes) {
