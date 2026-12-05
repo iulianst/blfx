@@ -80,6 +80,19 @@ if("undefined" IN_LIST BLFX_SANITIZE)
   target_sources(blfx_unit_tests PRIVATE unit/sanitizer_selftest.cpp)
 endif()
 
+# The inputs of the differential test (tests/oracle/), checked through the C
+# interface in every build, where that test itself is off by default.
+if(BLFX_WITH_C_ABI)
+  target_sources(blfx_unit_tests PRIVATE unit/oracle_inputs_test.cpp support/oracle_inputs.cpp)
+  if(WIN32)
+    set_source_files_properties(unit/oracle_inputs_test.cpp support/oracle_inputs.cpp
+      PROPERTIES COMPILE_DEFINITIONS "NOMINMAX;WIN32_LEAN_AND_MEAN")
+  endif()
+  if(MSVC)
+    set_property(SOURCE support/oracle_inputs.cpp APPEND PROPERTY COMPILE_OPTIONS /bigobj)
+  endif()
+endif()
+
 # Tests of blfx's internal functions include headers from src/. A shared blfx
 # hides its internal symbols, so they are built against a static blfx only.
 if(NOT BLFX_BUILD_SHARED)

@@ -1,0 +1,938 @@
+// The differential test: blfx's C interface against the licensed library
+// named by BLFX_ORACLE_LIBRARY (local only; off by default and refused in
+// CI; never installed or released). Each check does the same calls on both
+// libraries and compares what they give. Every file goes to a directory of
+// its own under the system's temporary directory, removed at the end.
+//
+// Inputs: every object handed to the other library's read calls comes from
+// oracle_files() (tests/support/oracle_inputs.hpp), whose objects the
+// default build checks against blfx's object check
+// (tests/unit/oracle_inputs_test.cpp): an object that fails it is one the
+// other library reads past (docs/format-notes.md §18). Its BLFreeObject is
+// called only after a read whose size covered every pointer member: a
+// smaller read leaves partial pointers there, so those blocks are left to
+// the process's end.
+//
+// The documented differences are asserted as differences, not compared
+// (docs/format-notes.md §3, §16, §18): an object shorter than 32 bytes has
+// no timestamp in blfx, where the other library peeks a value left over on
+// the handle (only its return value is looked at) and its seek can stop on
+// such an object, so a seek's landing is compared only where no such object
+// precedes, in file order, the object blfx lands on; a skip without a peek
+// is not compared; a pointer member a read's size cuts is excluded; the
+// header time of a file closed with no object is not compared, and a short
+// last object is handed to the other writer inside a zeroed 32-byte buffer,
+// since it reads 32 bytes there whatever the size.
+#include "oracle_inputs.hpp"
+#include "oracle_library.hpp"
+
+#include "blf_builder.hpp"
+#include "failing_sink.hpp"
+#include "seek_file.hpp"
+
+#include <blfx/binlog_compat.h>
+#include <blfx/object.hpp>
+#include <blfx/options.hpp>
+#include <blfx/writer.hpp>
+
+#include <gtest/gtest.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <memory>
+#include <optional>
+#include <random>
+#include <stdexcept>
+#include <string>
+#include <system_error>
+#include <utility>
+#include <vector>
+
+namespace {
+
+namespace fs = std::filesystem;
+namespace oracle = blfx::test::oracle;
+using oracle::api;
+using oracle::file_entry;
+using oracle::file_kind;
+using oracle::object_entry;
+
+constexpr std::uint32_t read_mode = 0x80000000u;   // GENERIC_READ
+constexpr std::uint32_t write_mode = 0x40000000u;  // GENERIC_WRITE
+constexpr std::uint64_t canary = 0xDEADBEEFDEADBEEFull;
+constexpr std::size_t guard = 64;
+constexpr unsigned char fill = 0xCC;
+
+#if defined(_WIN32)
+constexpr int platform_width = 2;  // the Windows library's wchar_t
+constexpr bool compare_on_windows = true;
+#else
+constexpr int platform_width = 4;  // the Linux library's wchar_t
+constexpr bool compare_on_windows = false;
+#endif
+static_assert(sizeof(wchar_t) == static_cast<std::size_t>(platform_width), "wide width of the platform");
+static_assert(sizeof(void*) == 8, "the differential test runs on 64-bit targets");
+
+// ---------------------------------------------------------------------------
+// The run's directory and files.
+
+const fs::path* created_dir = nullptr;
+
+const fs::path& run_dir() {
+  static const fs::path dir = [] {
+    std::random_device rd;
+    const fs::path p = fs::temp_directory_path() /
+                       ("blfx_oracle_" + std::to_string(rd()) + "_" + std::to_string(rd()));
+    fs::create_directories(p);
+    return p;
+  }();
+  created_dir = &dir;
+  return dir;
+}
+
+// A file name in the run's directory, as the narrow name both libraries
+// take (the temporary directory's path is ASCII on the test machines).
+std::string path_of(const std::string& name) {
+  const std::string s = (run_dir() / name).string();
+  for (const char c : s) {
+    if (static_cast<unsigned char>(c) >= 0x80) {
+      throw std::runtime_error("the temporary path is not ASCII: " + s);
+    }
+  }
+  return s;
+}
+
+void write_bytes(const std::string& path, const std::vector<std::byte>& bytes) {
+  std::ofstream out(path, std::ios::binary | std::ios::trunc);
+  out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+  if (!out) {
+    throw std::runtime_error("cannot write " + path);
+  }
+}
+
+std::vector<unsigned char> read_bytes(const std::string& path) {
+  std::ifstream in(path, std::ios::binary);
+  return std::vector<unsigned char>((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+
+// ---------------------------------------------------------------------------
+// The two libraries.
+
+const api& own() {
+  static const api a = oracle::blfx_api();
+  return a;
+}
+
+// The other library's functions, or null after a failure naming why (the
+// library could not be loaded, or the guard found blfx's own functions).
+const api* reference() {
+  std::string problem;
+  const oracle::loaded_library* lib = oracle::loaded_library::get(problem);
+  if (lib == nullptr) {
+    ADD_FAILURE() << "the licensed library is not available: " << problem;
+    return nullptr;
+  }
+  return &lib->functions();
+}
+
+#define BLFX_REQUIRE_REFERENCE(name) \
+  const api* name##_ptr = reference(); \
+  if (name##_ptr == nullptr) {         \
+    return;                            \
+  }                                    \
+  const api& name = *name##_ptr
+
+// A handle of one library, closed when the object goes.
+class handle {
+public:
+  handle(const api& a, const std::string& path, std::uint32_t mode) : a_(a), h_(a.create_file(path.c_str(), mode)) {}
+  handle(const handle&) = delete;
+  handle& operator=(const handle&) = delete;
+  ~handle() {
+    if (open()) {
+      a_.close_handle(h_);
+    }
+  }
+  bool open() const noexcept { return h_ != BLINVALID_HANDLE_VALUE && h_ != nullptr; }
+  BLHANDLE get() const noexcept { return h_; }
+  int close() {
+    const int r = a_.close_handle(h_);
+    h_ = BLINVALID_HANDLE_VALUE;
+    return r;
+  }
+
+private:
+  const api& a_;
+  BLHANDLE h_;
+};
+
+// ---------------------------------------------------------------------------
+// Objects in memory, as a caller hands them to BLWriteObject.
+
+struct memory_form {
+  std::vector<std::uint64_t> storage;  // the structure, 8-byte aligned
+  std::vector<std::vector<unsigned char>> parts;
+  VBLObjectHeaderBase* object() { return reinterpret_cast<VBLObjectHeaderBase*>(storage.data()); }
+};
+
+std::uint64_t le(const std::vector<std::byte>& b, std::size_t at, std::size_t width) {
+  std::uint64_t v = 0;
+  for (std::size_t i = 0; i < width; ++i) {
+    v |= std::uint64_t{std::to_integer<std::uint8_t>(b.at(at + i))} << (8 * i);
+  }
+  return v;
+}
+
+// The entry's structure: an object whose structure holds no pointer as its
+// bytes, followed by zeros up to at least 32 bytes (so that a writer that
+// reads +16 and +24 of a short object reads zeros there); otherwise the
+// members before the first pointer, the parts behind the pointers (type
+// 118's text in the platform's wchar_t units), and the size field the
+// object's size on disk.
+memory_form to_memory(const object_entry& e) {
+  memory_form m;
+  if (e.pointers.empty()) {
+    const std::size_t size = e.bytes.size() < 32 ? 32 : e.bytes.size();
+    m.storage.assign((size + 7) / 8, 0);
+    std::memcpy(m.storage.data(), e.bytes.data(), e.bytes.size());
+    return m;
+  }
+  m.storage.assign((e.memory_size + 7) / 8, 0);
+  auto* base = reinterpret_cast<unsigned char*>(m.storage.data());
+  const std::uint32_t type = static_cast<std::uint32_t>(le(e.bytes, 12, 4));
+  std::uint64_t counted = 0;
+  for (const auto& p : e.pointers) {
+    counted += le(e.bytes, p.length_at, p.length_width);
+  }
+  std::size_t disk_unit = 1;
+  std::size_t start = e.bytes.size() - static_cast<std::size_t>(counted);
+  if (type == 118) {
+    start = 60;
+    disk_unit = counted == 0 ? 2 : (e.bytes.size() - 60) / static_cast<std::size_t>(counted);
+  }
+  const std::size_t members = start < e.pointers.front().slot ? start : e.pointers.front().slot;
+  std::memcpy(base, e.bytes.data(), members);
+  std::size_t at = start;
+  for (const auto& p : e.pointers) {
+    const auto n = static_cast<std::size_t>(le(e.bytes, p.length_at, p.length_width));
+    std::vector<unsigned char> part;
+    for (std::size_t i = 0; i < n; ++i) {
+      const std::uint64_t unit = le(e.bytes, at + i * disk_unit, disk_unit);
+      for (std::size_t k = 0; k < p.unit; ++k) {
+        part.push_back(static_cast<unsigned char>((unit >> (8 * k)) & 0xFF));
+      }
+    }
+    at += n * disk_unit;
+    m.parts.push_back(std::move(part));
+    unsigned char* data = n == 0 ? nullptr : m.parts.back().data();
+    std::memcpy(base + p.slot, &data, sizeof data);
+  }
+  m.object()->mObjectSize = static_cast<uint32_t>(e.bytes.size());
+  return m;
+}
+
+// ---------------------------------------------------------------------------
+// Reading through one library.
+
+struct read_result {
+  int peeked = 0;
+  VBLObjectHeaderBase base{};
+  int returned = -1;
+  std::vector<unsigned char> buffer;  // size + guard bytes, 0xCC before the read
+};
+
+// Whether a peeked header is the entry's: its 16 bytes as the entry holds
+// them (signature, header size and version, size, type).
+bool names_entry(const VBLObjectHeaderBase& base, const object_entry& e) {
+  static_assert(sizeof base == 16, "the base header's 16 bytes");
+  return e.bytes.size() >= 16 && std::memcmp(&base, e.bytes.data(), 16) == 0;
+}
+
+// Reads the object announced on `h`, whose peeked header is `base`, as the
+// entry `e`, with a buffer of `size` bytes. When the header is not the
+// entry's, the failure is recorded and nothing is read: an object that is
+// not one of the list's (a wrong size field, a stream out of step) is
+// never handed to a read call (docs/format-notes.md §5, §18). Nothing is
+// freed here: see release().
+read_result read_announced(const api& a, BLHANDLE h, const VBLObjectHeaderBase& base, const object_entry& e,
+                           std::size_t size) {
+  read_result r;
+  r.peeked = 1;
+  r.base = base;
+  if (!names_entry(base, e)) {
+    ADD_FAILURE() << "the peeked header is not the one of the object expected next (" << e.name
+                  << "): not read";
+    return r;
+  }
+  r.buffer.assign(size + guard, fill);
+  std::memcpy(r.buffer.data(), &r.base, sizeof r.base);
+  r.returned = a.read_object_secure(h, reinterpret_cast<VBLObjectHeaderBase*>(r.buffer.data()), size);
+  return r;
+}
+
+// Peeks the next object of `h` and reads it, the entry it must be, with a
+// buffer of `size` bytes (see read_announced).
+read_result read_entry(const api& a, BLHANDLE h, const object_entry& e, std::size_t size) {
+  VBLObjectHeaderBase base;
+  std::memset(&base, fill, sizeof base);
+  const int peeked = a.peek_object(h, &base);
+  if (peeked != 1) {
+    read_result r;
+    r.peeked = peeked;
+    r.base = base;
+    return r;
+  }
+  return read_announced(a, h, base, e, size);
+}
+
+// Frees what a read of `e` with `size` bytes handed out, when the size
+// covered every pointer member; a smaller read is left alone (in the other
+// library its pointer members hold partial pointers), its blocks to the
+// handle's close (blfx) or the process's end.
+void release(const api& a, BLHANDLE h, const object_entry& e, std::size_t size, read_result& r) {
+  if (r.returned != 1 || e.pointers.empty()) {
+    return;
+  }
+  for (const auto& p : e.pointers) {
+    if (p.slot + 8 > size) {
+      return;
+    }
+  }
+  EXPECT_EQ(a.free_object(h, reinterpret_cast<VBLObjectHeaderBase*>(r.buffer.data())), 1) << e.name;
+}
+
+std::uint64_t le_at(const unsigned char* p, std::size_t width) {
+  std::uint64_t v = 0;
+  for (std::size_t i = 0; i < width; ++i) {
+    v |= std::uint64_t{p[i]} << (8 * i);
+  }
+  return v;
+}
+
+// The first difference between two reads of `e` with `size` bytes: the
+// bytes outside the pointer members, then each pointer member the size
+// holds whole by the bytes it points to (its length member's units); a
+// pointer member the size cuts is excluded. Empty when they agree.
+std::string difference(const object_entry& e, std::size_t size, const read_result& mine,
+                       const read_result& theirs) {
+  if (mine.peeked != theirs.peeked) {
+    return "peek returned " + std::to_string(mine.peeked) + " in blfx, " + std::to_string(theirs.peeked);
+  }
+  if (mine.peeked != 1) {
+    return {};  // neither has an object here: the caller says so
+  }
+  if (mine.returned != theirs.returned) {
+    return "read returned " + std::to_string(mine.returned) + " in blfx, " + std::to_string(theirs.returned);
+  }
+  if (std::memcmp(&mine.base, &theirs.base, sizeof mine.base) != 0) {
+    return "the peeked headers differ";
+  }
+  const unsigned char* a = mine.buffer.data();
+  const unsigned char* b = theirs.buffer.data();
+  for (std::size_t i = size; i < size + guard; ++i) {
+    if (a[i] != fill || b[i] != fill) {
+      return "a byte past the buffer's size was written (" + std::string(a[i] != fill ? "blfx" : "the other library") +
+             ")";
+    }
+  }
+  if (mine.returned != 1) {
+    return {};
+  }
+  for (std::size_t i = 0; i < size; ++i) {
+    bool in_slot = false;
+    for (const auto& p : e.pointers) {
+      in_slot = in_slot || (i >= p.slot && i < p.slot + 8);
+    }
+    if (!in_slot && a[i] != b[i]) {
+      return "byte " + std::to_string(i) + " differs";
+    }
+  }
+  for (const auto& p : e.pointers) {
+    if (p.slot + 8 > size || p.length_at + p.length_width > size) {
+      continue;
+    }
+    const unsigned char* pa = nullptr;
+    const unsigned char* pb = nullptr;
+    std::memcpy(&pa, a + p.slot, sizeof pa);
+    std::memcpy(&pb, b + p.slot, sizeof pb);
+    const std::uint64_t n = le_at(a + p.length_at, p.length_width) * p.unit;
+    if (n == 0) {
+      continue;  // an empty part: what its pointer holds is not looked at
+    }
+    if (pa == nullptr || pb == nullptr) {
+      return "the pointer at " + std::to_string(p.slot) + " is null in one read";
+    }
+    if (std::memcmp(pa, pb, static_cast<std::size_t>(n)) != 0) {
+      return "the part behind the pointer at " + std::to_string(p.slot) + " differs";
+    }
+  }
+  return {};
+}
+
+// Both libraries read the file at `path` (each its own copy), which holds
+// `objects` in order, each with a buffer of `size(entry)` bytes; every read
+// is compared, and the statistics before and after; then neither has
+// another object. Each object goes to the other library only after blfx
+// read it, as the entry, at that size (every size here is at least 16
+// bytes, at which blfx reads every listed object: format-notes §18).
+template <class Size>
+void compare_reads(const api& ref, const std::string& path, const std::vector<object_entry>& objects, Size size) {
+  // Each library opens its own copy, so neither's sharing mode can keep the
+  // other out.
+  const std::string copy = path + ".copy";
+  fs::copy_file(path, copy, fs::copy_options::overwrite_existing);
+  handle mine(own(), path, read_mode);
+  handle theirs(ref, copy, read_mode);
+  ASSERT_TRUE(mine.open());
+  ASSERT_TRUE(theirs.open());
+  const auto statistics = [&](const char* when) {
+    VBLFileStatisticsEx sa;
+    VBLFileStatisticsEx sb;
+    std::memset(&sa, 0, sizeof sa);
+    std::memset(&sb, 0, sizeof sb);
+    sa.mStatisticsSize = sb.mStatisticsSize = static_cast<uint32_t>(sizeof sa);
+    EXPECT_EQ(own().get_file_statistics_ex(mine.get(), &sa), ref.get_file_statistics_ex(theirs.get(), &sb)) << when;
+    EXPECT_EQ(std::memcmp(&sa, &sb, sizeof sa), 0) << "statistics " << when;
+    VBLFileStatistics ta;
+    VBLFileStatistics tb;
+    std::memset(&ta, 0, sizeof ta);
+    std::memset(&tb, 0, sizeof tb);
+    ta.mStatisticsSize = tb.mStatisticsSize = static_cast<uint32_t>(sizeof ta);
+    EXPECT_EQ(own().get_file_statistics(mine.get(), &ta), ref.get_file_statistics(theirs.get(), &tb)) << when;
+    EXPECT_EQ(std::memcmp(&ta, &tb, sizeof ta), 0) << "short statistics " << when;
+  };
+  statistics("after opening");
+  for (const auto& e : objects) {
+    SCOPED_TRACE(e.name);
+    const std::size_t n = size(e);
+    read_result a = read_entry(own(), mine.get(), e, n);
+    ASSERT_EQ(a.peeked, 1) << "blfx found no object";
+    ASSERT_EQ(a.returned, 1) << "blfx did not read the object (buffer of " << n
+                             << " bytes): the other library is not given it";
+    read_result b = read_entry(ref, theirs.get(), e, n);
+    const std::string diff = difference(e, n, a, b);
+    release(own(), mine.get(), e, n, a);
+    release(ref, theirs.get(), e, n, b);
+    ASSERT_EQ(b.peeked, 1) << "the other library found no object";
+    if (n >= e.memory_size) {
+      EXPECT_EQ(b.returned, 1) << "the other library did not read the object at its structure's size";
+    }
+    ASSERT_TRUE(diff.empty()) << diff << " (buffer of " << n << " bytes)";
+  }
+  VBLObjectHeaderBase end;
+  EXPECT_EQ(own().peek_object(mine.get(), &end), 0);
+  EXPECT_EQ(ref.peek_object(theirs.get(), &end), 0);
+  statistics("after reading");
+}
+
+// ---------------------------------------------------------------------------
+// Writing.
+
+const file_entry& file_named(const std::vector<file_entry>& files, const char* name) {
+  for (const auto& f : files) {
+    if (f.name == name) {
+      return f;
+    }
+  }
+  throw std::logic_error(std::string("no input file ") + name);
+}
+
+struct write_pattern {
+  int level;
+  unsigned flush_every;  // 0: never
+  unsigned flush_flags;  // 1 container, 2 file, 3 both
+};
+
+const write_pattern patterns[] = {{0, 0, 0}, {1, 0, 0}, {6, 0, 0}, {9, 0, 0}, {6, 1, 1}, {0, 7, 3}, {9, 5, 2}};
+
+std::string pattern_name(const write_pattern& p) {
+  return "level" + std::to_string(p.level) + "_flush" + std::to_string(p.flush_every) + "_" +
+         std::to_string(p.flush_flags);
+}
+
+// blfx's C++ writer writes the objects as they are.
+void blfx_writes(const std::string& path, const std::vector<object_entry>& objects, const write_pattern& p) {
+  blfx::writer_options options;
+  options.compression_level = p.level;
+  auto made = blfx::writer::create(fs::path(path), options);
+  ASSERT_TRUE(made.has_value());
+  blfx::writer w = std::move(made).value();
+  unsigned count = 0;
+  for (const auto& o : objects) {
+    auto view = blfx::object_view::from_bytes(o.bytes);
+    ASSERT_TRUE(view.has_value()) << o.name;
+    ASSERT_TRUE(w.write(view.value()).has_value()) << o.name;
+    if (p.flush_every != 0 && ++count % p.flush_every == 0) {
+      ASSERT_TRUE(w.flush(static_cast<blfx::flush_mode>(p.flush_flags)).has_value());
+    }
+  }
+  ASSERT_TRUE(w.close().has_value());
+}
+
+// A library writes the objects through its C interface, each in memory form.
+void c_writes(const api& a, const std::string& path, const std::vector<object_entry>& objects, const write_pattern& p) {
+  handle h(a, path, write_mode);
+  ASSERT_TRUE(h.open());
+  ASSERT_EQ(a.set_write_options(h.get(), static_cast<uint32_t>(p.level), 0), 1);
+  unsigned count = 0;
+  for (const auto& o : objects) {
+    memory_form m = to_memory(o);
+    ASSERT_EQ(a.write_object(h.get(), m.object()), 1) << o.name;
+    if (p.flush_every != 0 && ++count % p.flush_every == 0) {
+      ASSERT_EQ(a.flush_file_buffers(h.get(), p.flush_flags), 1);
+    }
+  }
+  ASSERT_EQ(h.close(), 1);
+}
+
+std::size_t at_memory_size(const object_entry& e) { return e.memory_size; }
+
+// ---------------------------------------------------------------------------
+// Timestamp peeks and seeks.
+
+struct timestamp_peek {
+  int first = -1;
+  int second = -1;
+  std::uint64_t first_out = 0;
+  std::uint64_t second_out = 0;
+};
+
+// The objects one library gives next on a handle, each read with its
+// structure's size, until a peek finds none. A read that fails, or a peek
+// naming another object than the entry expected, is recorded as a failure
+// and ends the run, with `failed` set: two runs that both failed never
+// compare equal as a pass.
+struct run_of_reads {
+  std::vector<std::vector<unsigned char>> objects;
+  bool failed = false;
+};
+
+// The run on `h` of the entries from `from` on.
+run_of_reads rest_of(const api& a, BLHANDLE h, const std::vector<object_entry>& objects, std::size_t from) {
+  run_of_reads out;
+  for (std::size_t i = from; i < objects.size(); ++i) {
+    read_result r = read_entry(a, h, objects[i], objects[i].memory_size);
+    if (r.peeked != 1) {
+      break;
+    }
+    if (r.returned != 1) {
+      ADD_FAILURE() << "the read of " << objects[i].name << " failed";
+      out.failed = true;
+      break;
+    }
+    out.objects.emplace_back(r.buffer.begin(),
+                             r.buffer.begin() + static_cast<std::ptrdiff_t>(objects[i].memory_size));
+    release(a, h, objects[i], objects[i].memory_size, r);
+  }
+  return out;
+}
+
+// A seek on a fresh handle on `path` to `target` in one library: its
+// result, and the index of the object the next peek names (matched by its
+// bytes), none when the peek finds no object; `ok` false when something
+// failed (recorded), so that two failed seeks never compare equal.
+struct seek_outcome {
+  int returned = -1;
+  std::optional<std::size_t> landed;
+  bool ok = false;
+};
+
+seek_outcome seek_once(const api& a, const std::string& path, const std::vector<object_entry>& objects,
+                       std::uint64_t target) {
+  seek_outcome o;
+  handle h(a, path, read_mode);
+  if (!h.open()) {
+    ADD_FAILURE() << "cannot open " << path;
+    return o;
+  }
+  o.returned = a.seek_time(h.get(), target, nullptr, nullptr, 0);
+  VBLObjectHeaderBase base;
+  std::memset(&base, fill, sizeof base);
+  if (a.peek_object(h.get(), &base) != 1) {
+    o.ok = true;  // past the last object
+    return o;
+  }
+  // The landing object is read as a list entry: the first entry whose 16
+  // header bytes are the peeked ones (read_announced), at its own size.
+  // The seek files hold only objects whose structure has no pointer
+  // member, read as they are stored (format-notes §18), so the entries
+  // that share a header differ only in bytes the read copies, compared
+  // below.
+  const object_entry* named = nullptr;
+  for (const auto& e : objects) {
+    if (names_entry(base, e)) {
+      named = &e;
+      break;
+    }
+  }
+  if (named == nullptr) {
+    ADD_FAILURE() << "the peeked header is none of the file's objects': not read";
+    return o;
+  }
+  if (!named->pointers.empty()) {
+    ADD_FAILURE() << "a seek file holds an object with pointer members: " << named->name;
+    return o;
+  }
+  const std::size_t size = named->bytes.size();
+  const read_result r = read_announced(a, h.get(), base, *named, size);
+  if (r.returned != 1) {
+    ADD_FAILURE() << "the landing object does not read";
+    return o;
+  }
+  for (std::size_t i = 0; i < objects.size(); ++i) {
+    const auto& e = objects[i];
+    if (e.bytes.size() == size && std::memcmp(e.bytes.data(), r.buffer.data(), size) == 0) {
+      o.landed = i;
+      break;
+    }
+  }
+  EXPECT_TRUE(o.landed.has_value()) << "the landing object is none of the file's";
+  o.ok = o.landed.has_value();
+  return o;
+}
+
+bool short_object_before(const std::vector<object_entry>& objects, std::optional<std::size_t> landed) {
+  const std::size_t end = landed ? *landed : objects.size();
+  for (std::size_t i = 0; i < end; ++i) {
+    if (objects[i].bytes.size() < 32) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// The file the hand assembler makes of `objects`: one stored container.
+std::vector<std::byte> assembled(const std::vector<object_entry>& objects) {
+  std::vector<std::byte> stream;
+  for (const auto& o : objects) {
+    blfx::test::append(stream, o.bytes, o.pad);
+  }
+  blfx::test::blf_builder b;
+  b.container(stream);
+  return b.bytes();
+}
+
+// ---------------------------------------------------------------------------
+// Seek progress.
+
+struct progress {
+  int calls = 0;
+  int cancel_at = 0;  // cancel on this call (1 = the first); 0 never
+};
+
+int BLFX_CALLBACK_CALL on_progress(void* argument, float) {
+  auto* p = static_cast<progress*>(argument);
+  ++p->calls;
+  return p->cancel_at != 0 && p->calls >= p->cancel_at ? 1 : 0;
+}
+
+// After a peek of the first object (left pending), a seek to `target` with
+// the callback (or none); the seek's result and the object the next peek
+// and read give (`failed` set when something failed, recorded).
+std::pair<int, run_of_reads> seek_with_pending_peek(const api& a, const std::string& path,
+                                                    const std::vector<object_entry>& objects, std::uint64_t target,
+                                                    bool callback, int cancel_at) {
+  run_of_reads failed;
+  failed.failed = true;
+  handle h(a, path, read_mode);
+  if (!h.open()) {
+    ADD_FAILURE() << "cannot open " << path;
+    return {-1, failed};
+  }
+  VBLObjectHeaderBase base;
+  std::memset(&base, fill, sizeof base);
+  if (a.peek_object(h.get(), &base) != 1) {
+    ADD_FAILURE() << "the first object is not announced";
+    return {-1, failed};
+  }
+  progress p;
+  p.cancel_at = cancel_at;
+  const int r = a.seek_time(h.get(), target, callback ? &p : nullptr, callback ? &on_progress : nullptr, 0);
+  // The next object, whichever it is: read as the first entry (every
+  // object of the series is a 56-byte CAN message, all with the same 16
+  // header bytes, so the header check holds for any of them).
+  return {r, rest_of(a, h.get(), {objects.front()}, 0)};
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------------------
+
+// Checked first: every function resolves in the loaded file and none is
+// blfx's own (otherwise every comparison below would be with blfx itself).
+TEST(Oracle, ResolvesOutsideBlfx) {
+  BLFX_REQUIRE_REFERENCE(ref);
+  // loaded_library::get() refuses a library that fails the guard; these
+  // two spot checks say so again in this test's own words.
+  const api mine = oracle::blfx_api();
+  EXPECT_TRUE(ref.create_file != mine.create_file);
+  EXPECT_TRUE(ref.read_object_secure != mine.read_object_secure);
+}
+
+// The other library reads every file blfx writes, at every level and flush
+// pattern, as blfx does: every object at its structure's size, and at
+// smaller and larger sizes for the stored file.
+TEST(Oracle, ReferenceReadsBlfxFiles) {
+  BLFX_REQUIRE_REFERENCE(ref);
+  const auto files = oracle::oracle_files();
+  const auto objects = oracle::written_objects(files);
+  for (const auto& p : patterns) {
+    SCOPED_TRACE(pattern_name(p));
+    const std::string path = path_of("blfx_" + pattern_name(p) + ".blf");
+    ASSERT_NO_FATAL_FAILURE(blfx_writes(path, objects, p));
+    compare_reads(ref, path, objects, at_memory_size);
+  }
+  const std::string path = path_of("blfx_sizes.blf");
+  ASSERT_NO_FATAL_FAILURE(blfx_writes(path, objects, patterns[0]));
+  for (const std::size_t delta : {std::size_t{0}, std::size_t{64}}) {
+    compare_reads(ref, path, objects, [delta](const object_entry& e) { return e.memory_size + delta; });
+  }
+  // Smaller: up to the last pointer member (excluded whole), into it (cut),
+  // the header alone, 32 bytes, and one byte less than the structure.
+  compare_reads(ref, path, objects, [](const object_entry& e) {
+    return e.pointers.empty() ? e.memory_size - 1 : e.pointers.back().slot;
+  });
+  compare_reads(ref, path, objects, [](const object_entry& e) {
+    return e.pointers.empty() ? e.memory_size - 1 : e.pointers.back().slot + 4;
+  });
+  compare_reads(ref, path, objects, [](const object_entry&) { return std::size_t{16}; });
+  compare_reads(ref, path, objects, [](const object_entry&) { return std::size_t{32}; });
+}
+
+// blfx reads every file the other library writes as that library does.
+TEST(Oracle, BlfxReadsReferenceFiles) {
+  BLFX_REQUIRE_REFERENCE(ref);
+  const auto files = oracle::oracle_files();
+  const auto objects = oracle::written_objects(files);
+  for (const auto& p : patterns) {
+    SCOPED_TRACE(pattern_name(p));
+    const std::string path = path_of("ref_" + pattern_name(p) + ".blf");
+    ASSERT_NO_FATAL_FAILURE(c_writes(ref, path, objects, p));
+    compare_reads(ref, path, objects, at_memory_size);
+  }
+}
+
+// Header 0x38 (docs/format-notes.md §3): the same calls on both writers,
+// compared on the platform's library where the case says so; a file closed
+// with no object is checked on blfx's side alone.
+TEST(Oracle, HeaderLastObjectTime) {
+  BLFX_REQUIRE_REFERENCE(ref);
+  for (const auto& c : oracle::header_time_cases()) {
+    SCOPED_TRACE(c.name);
+    std::vector<std::vector<unsigned char>> header;
+    for (const api* a : {&own(), &ref}) {
+      const std::string path = path_of(std::string(a == &ref ? "ref" : "blfx") + "_time_" + c.name + ".blf");
+      {
+        handle h(*a, path, write_mode);
+        ASSERT_TRUE(h.open());
+        SYSTEMTIME start;
+        static_assert(sizeof start == 16 && sizeof c.start == 16, "the 16 bytes of a start time");
+        std::memcpy(&start, &c.start, sizeof start);
+        ASSERT_EQ(a->set_measurement_start_time(h.get(), &start), 1);
+        if (c.has_object) {
+          object_entry first;
+          first.bytes = blfx::test::timed_object(2, 1000000, 1, 56);
+          memory_form f = to_memory(first);
+          ASSERT_EQ(a->write_object(h.get(), f.object()), 1);
+          blfx::test::object_options o;
+          o.header_version = c.header_version;
+          o.flags = c.flags;
+          o.timestamp = c.raw;
+          object_entry last;
+          last.bytes = blfx::test::make_object(86, c.last_size, 2, o);
+          memory_form l = to_memory(last);  // zeros past a short object, up to 32 bytes
+          ASSERT_EQ(a->write_object(h.get(), l.object()), 1);
+        }
+        ASSERT_EQ(h.close(), 1);
+      }
+      const auto bytes = read_bytes(path);
+      ASSERT_GE(bytes.size(), 0x48u);
+      header.emplace_back(bytes.begin() + 0x38, bytes.begin() + 0x48);
+    }
+    if (!c.has_object) {
+      std::vector<unsigned char> want(16);
+      std::memcpy(want.data(), &c.blfx_expected, 16);
+      EXPECT_EQ(header[0], want) << "blfx's own value";
+      continue;
+    }
+    if (compare_on_windows ? c.compare_windows : c.compare_linux) {
+      EXPECT_EQ(header[0], header[1]);
+    }
+  }
+}
+
+// The timestamp peek and the seek on the case files (docs/format-notes.md
+// §16): the same results for objects of 32 bytes or more, the flags-1
+// overflow included; for a 16- or 24-byte object blfx fails the peek with
+// the output unchanged while the other library returns 1 (its value is not
+// looked at).
+TEST(Oracle, TimestampPeekAndSeek) {
+  BLFX_REQUIRE_REFERENCE(ref);
+  for (const auto& f : oracle::oracle_files()) {
+    if (f.kind != file_kind::timestamp_case && f.kind != file_kind::wrapping_seek) {
+      continue;
+    }
+    SCOPED_TRACE(f.name);
+    const std::string path = path_of(f.name + ".blf");
+    write_bytes(path, assembled(f.objects));
+    if (f.kind == file_kind::timestamp_case) {
+      timestamp_peek peeks[2];
+      std::vector<std::vector<unsigned char>> reads[2];
+      int side = 0;
+      for (const api* a : {&own(), &ref}) {
+        handle h(*a, path, read_mode);
+        ASSERT_TRUE(h.open());
+        // blfx's side runs first: a failure there ends the test before the
+        // other library reads anything.
+        const run_of_reads first = rest_of(*a, h.get(), {f.objects.front()}, 0);
+        ASSERT_FALSE(first.failed);
+        ASSERT_EQ(first.objects.size(), 1u) << "the first object";
+        reads[side] = first.objects;
+        VBLObjectHeaderBase base;
+        std::memset(&base, fill, sizeof base);
+        ASSERT_EQ(a->peek_object(h.get(), &base), 1);
+        timestamp_peek& p = peeks[side];
+        std::uint64_t out = canary;
+        p.first = a->peek_timestamp(h.get(), &base, &out);
+        p.first_out = out;
+        out = canary;
+        p.second = a->peek_timestamp(h.get(), &base, &out);
+        p.second_out = out;
+        // The case object is still announced: read it as its entry, with
+        // the header the peek gave (read_announced reads nothing when that
+        // header is not the entry's), then what follows.
+        const object_entry& pending = f.objects[f.case_index];
+        const read_result r = read_announced(*a, h.get(), base, pending, pending.memory_size);
+        ASSERT_EQ(r.returned, 1) << "the case object's read";
+        reads[side].emplace_back(r.buffer.begin(), r.buffer.begin() + static_cast<std::ptrdiff_t>(pending.memory_size));
+        const run_of_reads rest = rest_of(*a, h.get(), f.objects, f.case_index + 1);
+        ASSERT_FALSE(rest.failed);
+        for (const auto& o : rest.objects) {
+          reads[side].push_back(o);
+        }
+        ASSERT_EQ(reads[side].size(), f.objects.size()) << "objects read";
+        ++side;
+      }
+      EXPECT_EQ(reads[0], reads[1]) << "the objects read";
+      const object_entry& c = f.objects[f.case_index];
+      if (c.bytes.size() >= 32) {
+        EXPECT_EQ(peeks[0].first, peeks[1].first);
+        EXPECT_EQ(peeks[0].second, peeks[1].second);
+        EXPECT_EQ(peeks[0].first_out, peeks[1].first_out);
+        EXPECT_EQ(peeks[0].second_out, peeks[1].second_out);
+      } else {
+        EXPECT_EQ(peeks[0].first, 0);
+        EXPECT_EQ(peeks[0].second, 0);
+        EXPECT_EQ(peeks[0].first_out, canary);
+        EXPECT_EQ(peeks[0].second_out, canary);
+        EXPECT_EQ(peeks[1].first, 1);
+        EXPECT_EQ(peeks[1].second, 1);
+      }
+    }
+    for (const std::uint64_t target : oracle::seek_targets(f)) {
+      SCOPED_TRACE(target);
+      const seek_outcome mine = seek_once(own(), path, f.objects, target);
+      if (!mine.ok) {
+        continue;  // recorded; the other library is not given this seek
+      }
+      if (short_object_before(f.objects, mine.landed)) {
+        continue;  // the other library may stop on the short object
+      }
+      const seek_outcome theirs = seek_once(ref, path, f.objects, target);
+      EXPECT_TRUE(theirs.ok);
+      EXPECT_EQ(mine.returned, theirs.returned);
+      EXPECT_EQ(mine.landed, theirs.landed);
+    }
+  }
+}
+
+// A seek with a pending peek, with and without a progress callback, a
+// cancelled one and one past the last object, on the series written by
+// each library: the same result and the same next object.
+TEST(Oracle, SeekPendingPeekAndCancel) {
+  BLFX_REQUIRE_REFERENCE(ref);
+  const auto files = oracle::oracle_files();
+  const file_entry& series = file_named(files, "series");
+  const std::string by_blfx = path_of("series_blfx.blf");
+  const std::string by_ref = path_of("series_ref.blf");
+  ASSERT_NO_FATAL_FAILURE(blfx_writes(by_blfx, series.objects, {6, 0, 0}));
+  ASSERT_NO_FATAL_FAILURE(c_writes(ref, by_ref, series.objects, {6, 0, 0}));
+  const auto targets = oracle::seek_targets(series);
+  for (const std::string& path : {by_blfx, by_ref}) {
+    SCOPED_TRACE(path);
+    for (const std::uint64_t target : targets) {
+      SCOPED_TRACE(target);
+      for (const int mode : {0, 1, 2}) {  // no callback; one returning 0; one cancelling at its first call
+        SCOPED_TRACE(mode);
+        const auto mine = seek_with_pending_peek(own(), path, series.objects, target, mode != 0, mode == 2 ? 1 : 0);
+        if (mine.second.failed) {
+          continue;  // recorded; the other library is not given this seek
+        }
+        const auto theirs = seek_with_pending_peek(ref, path, series.objects, target, mode != 0, mode == 2 ? 1 : 0);
+        EXPECT_FALSE(theirs.second.failed);
+        EXPECT_EQ(mine.first, theirs.first);
+        EXPECT_EQ(mine.second.objects, theirs.second.objects);
+      }
+    }
+  }
+}
+
+// The file a writer leaves when its sink fails part-way (the torn container
+// cut back, docs/format-notes.md §8): the other library opens and reads it
+// without crashing, and gives the objects blfx gives.
+TEST(Oracle, ReferenceReadsTruncatedFile) {
+  BLFX_REQUIRE_REFERENCE(ref);
+  const auto files = oracle::oracle_files();
+  const file_entry& series = file_named(files, "series");
+  auto state = std::make_shared<blfx::test::sink_state>();
+  state->fail_write = 3;  // the header, two containers, then the third fails
+  {
+    blfx::writer_options options;
+    options.compression_level = 0;
+    auto made = blfx::writer::create(std::make_unique<blfx::test::failing_sink>(state), options);
+    ASSERT_TRUE(made.has_value());
+    blfx::writer w = std::move(made).value();
+    for (const auto& o : series.objects) {
+      auto view = blfx::object_view::from_bytes(o.bytes);
+      ASSERT_TRUE(view.has_value());
+      if (!w.write(view.value())) {
+        break;
+      }
+    }
+    EXPECT_FALSE(w.close().has_value());
+  }
+  ASSERT_GE(state->writes, 4) << "the failure was never reached";
+  const std::string path = path_of("truncated.blf");
+  write_bytes(path, state->bytes);
+  std::vector<std::vector<unsigned char>> got[2];
+  int side = 0;
+  for (const api* a : {&own(), &ref}) {
+    handle h(*a, path, read_mode);
+    ASSERT_TRUE(h.open());
+    // blfx's side runs first: a failed read there ends the test before the
+    // other library reads anything.
+    const run_of_reads run = rest_of(*a, h.get(), series.objects, 0);
+    ASSERT_FALSE(run.failed);
+    got[side++] = run.objects;
+    ASSERT_FALSE(got[0].empty()) << "blfx read no object of the torn file";
+  }
+  EXPECT_EQ(got[0], got[1]);
+}
+
+int main(int argc, char** argv) {
+  ::testing::InitGoogleTest(&argc, argv);
+  const int result = RUN_ALL_TESTS();
+  if (created_dir != nullptr) {
+    std::error_code ec;
+    fs::remove_all(*created_dir, ec);
+    if (ec) {
+      std::cerr << "cannot remove " << created_dir->string() << ": " << ec.message() << '\n';
+    }
+  }
+  return result;
+}
