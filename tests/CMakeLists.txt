@@ -386,6 +386,20 @@ add_test(NAME blfx_package_consumer
           -P ${CMAKE_CURRENT_SOURCE_DIR}/package/run_consumer.cmake)
 set_tests_properties(blfx_package_consumer PROPERTIES LABELS heavy)
 
+# Installs blfx to a scratch prefix and checks the licence texts in it.
+add_test(NAME blfx_install_licences
+  COMMAND ${CMAKE_COMMAND}
+          "-DBLFX_BUILD_DIR=${PROJECT_BINARY_DIR}"
+          "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/install_licences"
+          "-DCONFIG=$<CONFIG>"
+          "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}"
+          "-DDATAROOTDIR=${CMAKE_INSTALL_DATAROOTDIR}"
+          "-DVENDORED_ZLIB=${BLFX_USE_VENDORED_ZLIB}"
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/package/check_licences.cmake)
+# Both run cmake --install on this build tree (install_manifest.txt).
+set_tests_properties(blfx_package_consumer blfx_install_licences PROPERTIES
+  RESOURCE_LOCK blfx_install_tree)
+
 if(BLFX_CXX_STANDARD STREQUAL "23")
   # A consumer compiled as C++20 against a C++23-configured blfx must stop at
   # config.hpp's #error. The regex alone decides (no WILL_FAIL, which would

@@ -307,6 +307,17 @@ install(FILES
   ${PROJECT_BINARY_DIR}/blfxConfigVersion.cmake
   DESTINATION ${BLFX_INSTALL_CMAKEDIR})
 
+# Licence texts: blfx's own, and zlib's whenever the vendored zlib is built
+# in. That is every vendored install: a static blfx ships blfx_zlib beside
+# it, and a shared blfx links the static blfx_zlib privately, so zlib's code
+# is inside the installed library.
+set(BLFX_INSTALL_LICENSEDIR ${CMAKE_INSTALL_DATAROOTDIR}/licenses/blfx)
+install(FILES LICENSE DESTINATION ${BLFX_INSTALL_LICENSEDIR})
+if(BLFX_USE_VENDORED_ZLIB)
+  install(FILES vendors/zlib/LICENSE DESTINATION ${BLFX_INSTALL_LICENSEDIR}
+    RENAME zlib-LICENSE)
+endif()
+
 # ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
