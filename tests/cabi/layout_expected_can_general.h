@@ -2,7 +2,10 @@
  * the binlog-compatible C header (CAN_and_General sections 3.2 to 3.37, and
  * type 100, which no document describes; docs/format-notes.md sections 12.7
  * and 17), written out by hand from the reference interface's compiler
- * measurements, the same on 64-bit Windows and Linux. Independent of the
+ * measurements, the same on 64-bit Windows and Linux; where a pointer
+ * makes the 32-bit Windows layout differ, the number is written
+ * BLFX_LAYOUT_W32(64-bit, 32-bit Windows) (docs/format-notes.md section
+ * 20). Independent of the
  * header and of blfx's internal layout tables: a wrong number in either
  * makes a test fail. The sizes, alignments, offsets and member types are
  * measured. The type column is the exact type the reference interface's
@@ -175,22 +178,22 @@ BLFX_LAYOUT_STRUCT(VBLCANSettingsChanged, 48, 8,
   BLFX_LAYOUT_MEMBER(VBLCANSettingsChanged, mChangedType, 34, 1, unsigned char)
   BLFX_LAYOUT_MEMBER(VBLCANSettingsChanged, mBitTimings, 36, 8, VBLCANFDExtFrameData))
 
-BLFX_LAYOUT_STRUCT(VBLEnvironmentVariable, 56, 8,
+BLFX_LAYOUT_STRUCT(VBLEnvironmentVariable, BLFX_LAYOUT_W32(56, 48), 8,
   BLFX_LAYOUT_MEMBER(VBLEnvironmentVariable, mHeader, 0, 32, VBLObjectHeader)
   BLFX_LAYOUT_MEMBER(VBLEnvironmentVariable, mNameLength, 32, 4, unsigned int)
   BLFX_LAYOUT_MEMBER(VBLEnvironmentVariable, mDataLength, 36, 4, unsigned int)
-  BLFX_LAYOUT_MEMBER(VBLEnvironmentVariable, mName, 40, 8, char*)
-  BLFX_LAYOUT_MEMBER(VBLEnvironmentVariable, mData, 48, 8, unsigned char*))
+  BLFX_LAYOUT_MEMBER(VBLEnvironmentVariable, mName, 40, BLFX_LAYOUT_W32(8, 4), char*)
+  BLFX_LAYOUT_MEMBER(VBLEnvironmentVariable, mData, BLFX_LAYOUT_W32(48, 44), BLFX_LAYOUT_W32(8, 4), unsigned char*))
 
-BLFX_LAYOUT_STRUCT(VBLSystemVariable, 72, 8,
+BLFX_LAYOUT_STRUCT(VBLSystemVariable, BLFX_LAYOUT_W32(72, 64), 8,
   BLFX_LAYOUT_MEMBER(VBLSystemVariable, mHeader, 0, 32, VBLObjectHeader)
   BLFX_LAYOUT_MEMBER(VBLSystemVariable, mType, 32, 4, unsigned int)
   BLFX_LAYOUT_MEMBER(VBLSystemVariable, mRepresentation, 36, 4, unsigned int)
   BLFX_LAYOUT_MEMBER(VBLSystemVariable, mReserved, 40, 8, unsigned int[2])
   BLFX_LAYOUT_MEMBER(VBLSystemVariable, mNameLength, 48, 4, unsigned int)
   BLFX_LAYOUT_MEMBER(VBLSystemVariable, mDataLength, 52, 4, unsigned int)
-  BLFX_LAYOUT_MEMBER(VBLSystemVariable, mName, 56, 8, char*)
-  BLFX_LAYOUT_MEMBER(VBLSystemVariable, mData, 64, 8, unsigned char*))
+  BLFX_LAYOUT_MEMBER(VBLSystemVariable, mName, 56, BLFX_LAYOUT_W32(8, 4), char*)
+  BLFX_LAYOUT_MEMBER(VBLSystemVariable, mData, BLFX_LAYOUT_W32(64, 60), BLFX_LAYOUT_W32(8, 4), unsigned char*))
 
 BLFX_LAYOUT_STRUCT(VBLGPSEvent, 80, 8,
   BLFX_LAYOUT_MEMBER(VBLGPSEvent, mHeader, 0, 32, VBLObjectHeader)
@@ -203,7 +206,7 @@ BLFX_LAYOUT_STRUCT(VBLGPSEvent, 80, 8,
   BLFX_LAYOUT_MEMBER(VBLGPSEvent, mSpeed, 64, 8, double)
   BLFX_LAYOUT_MEMBER(VBLGPSEvent, mCourse, 72, 8, double))
 
-BLFX_LAYOUT_STRUCT(VBLWlanFrame, 56, 8,
+BLFX_LAYOUT_STRUCT(VBLWlanFrame, BLFX_LAYOUT_W32(56, 48), 8,
   BLFX_LAYOUT_MEMBER(VBLWlanFrame, mHeader, 0, 32, VBLObjectHeader)
   BLFX_LAYOUT_MEMBER(VBLWlanFrame, mChannel, 32, 2, unsigned short)
   BLFX_LAYOUT_MEMBER(VBLWlanFrame, mFlags, 34, 2, unsigned short)
@@ -212,7 +215,7 @@ BLFX_LAYOUT_STRUCT(VBLWlanFrame, 56, 8,
   BLFX_LAYOUT_MEMBER(VBLWlanFrame, mSignalStrength, 38, 2, short)
   BLFX_LAYOUT_MEMBER(VBLWlanFrame, mSignalQuality, 40, 2, unsigned short)
   BLFX_LAYOUT_MEMBER(VBLWlanFrame, mFrameLength, 42, 2, unsigned short)
-  BLFX_LAYOUT_MEMBER(VBLWlanFrame, mFrameData, 48, 8, unsigned char*))
+  BLFX_LAYOUT_MEMBER(VBLWlanFrame, mFrameData, BLFX_LAYOUT_W32(48, 44), BLFX_LAYOUT_W32(8, 4), unsigned char*))
 
 BLFX_LAYOUT_STRUCT(VBLWlanStatistic, 64, 8,
   BLFX_LAYOUT_MEMBER(VBLWlanStatistic, mHeader, 0, 32, VBLObjectHeader)
@@ -225,15 +228,15 @@ BLFX_LAYOUT_STRUCT(VBLWlanStatistic, 64, 8,
   BLFX_LAYOUT_MEMBER(VBLWlanStatistic, mCollisionCount, 52, 4, unsigned int)
   BLFX_LAYOUT_MEMBER(VBLWlanStatistic, mErrorCount, 56, 4, unsigned int))
 
-BLFX_LAYOUT_STRUCT(VBLTriggerCondition, 64, 8,
+BLFX_LAYOUT_STRUCT(VBLTriggerCondition, BLFX_LAYOUT_W32(64, 56), 8,
   BLFX_LAYOUT_MEMBER(VBLTriggerCondition, mHeader, 0, 32, VBLVarObjectHeader)
   BLFX_LAYOUT_NESTED(VBLTriggerCondition, mStatic, 32, 12)
   BLFX_LAYOUT_MEMBER(VBLTriggerCondition, mStatic.mState, 32, 4, unsigned int)
   BLFX_LAYOUT_MEMBER(VBLTriggerCondition, mStatic.mTriggerBlockNameLength, 36, 4, unsigned int)
   BLFX_LAYOUT_MEMBER(VBLTriggerCondition, mStatic.mTriggerConditionLength, 40, 4, unsigned int)
-  BLFX_LAYOUT_NESTED(VBLTriggerCondition, mDynamic, 48, 16)
-  BLFX_LAYOUT_MEMBER(VBLTriggerCondition, mDynamic.mTriggerBlockName, 48, 8, char*)
-  BLFX_LAYOUT_MEMBER(VBLTriggerCondition, mDynamic.mTriggerCondition, 56, 8, char*))
+  BLFX_LAYOUT_NESTED(VBLTriggerCondition, mDynamic, BLFX_LAYOUT_W32(48, 44), BLFX_LAYOUT_W32(16, 8))
+  BLFX_LAYOUT_MEMBER(VBLTriggerCondition, mDynamic.mTriggerBlockName, BLFX_LAYOUT_W32(48, 44), BLFX_LAYOUT_W32(8, 4), char*)
+  BLFX_LAYOUT_MEMBER(VBLTriggerCondition, mDynamic.mTriggerCondition, BLFX_LAYOUT_W32(56, 48), BLFX_LAYOUT_W32(8, 4), char*))
 
 BLFX_LAYOUT_STRUCT(VBLAppTrigger, 56, 8,
   BLFX_LAYOUT_MEMBER(VBLAppTrigger, mHeader, 0, 32, VBLObjectHeader)
@@ -243,20 +246,20 @@ BLFX_LAYOUT_STRUCT(VBLAppTrigger, 56, 8,
   BLFX_LAYOUT_MEMBER(VBLAppTrigger, mFlags, 50, 2, unsigned short)
   BLFX_LAYOUT_MEMBER(VBLAppTrigger, mAppSecific2, 52, 4, unsigned int))
 
-BLFX_LAYOUT_STRUCT(VBLAppText, 56, 8,
+BLFX_LAYOUT_STRUCT(VBLAppText, BLFX_LAYOUT_W32(56, 48), 8,
   BLFX_LAYOUT_MEMBER(VBLAppText, mHeader, 0, 32, VBLObjectHeader)
   BLFX_LAYOUT_MEMBER(VBLAppText, mSource, 32, 4, unsigned int)
   BLFX_LAYOUT_MEMBER(VBLAppText, mReserved, 36, 4, unsigned int)
   BLFX_LAYOUT_MEMBER(VBLAppText, mTextLength, 40, 4, unsigned int)
-  BLFX_LAYOUT_MEMBER(VBLAppText, mText, 48, 8, char*))
+  BLFX_LAYOUT_MEMBER(VBLAppText, mText, BLFX_LAYOUT_W32(48, 44), BLFX_LAYOUT_W32(8, 4), char*))
 
 BLFX_LAYOUT_STRUCT(VBLEventComment, 48, 8,
   BLFX_LAYOUT_MEMBER(VBLEventComment, mHeader, 0, 32, VBLObjectHeader)
   BLFX_LAYOUT_MEMBER(VBLEventComment, mCommentedEventType, 32, 4, unsigned int)
   BLFX_LAYOUT_MEMBER(VBLEventComment, mTextLength, 36, 4, unsigned int)
-  BLFX_LAYOUT_MEMBER(VBLEventComment, mText, 40, 8, char*))
+  BLFX_LAYOUT_MEMBER(VBLEventComment, mText, 40, BLFX_LAYOUT_W32(8, 4), char*))
 
-BLFX_LAYOUT_STRUCT(VBLGlobalMarker, 88, 8,
+BLFX_LAYOUT_STRUCT(VBLGlobalMarker, BLFX_LAYOUT_W32(88, 72), 8,
   BLFX_LAYOUT_MEMBER(VBLGlobalMarker, mHeader, 0, 32, VBLObjectHeader)
   BLFX_LAYOUT_MEMBER(VBLGlobalMarker, mCommentedEventType, 32, 4, unsigned int)
   BLFX_LAYOUT_MEMBER(VBLGlobalMarker, mForegroundColor, 36, 4, unsigned int)
@@ -265,11 +268,11 @@ BLFX_LAYOUT_STRUCT(VBLGlobalMarker, 88, 8,
   BLFX_LAYOUT_MEMBER(VBLGlobalMarker, mGroupNameLength, 48, 4, unsigned int)
   BLFX_LAYOUT_MEMBER(VBLGlobalMarker, mMarkerNameLength, 52, 4, unsigned int)
   BLFX_LAYOUT_MEMBER(VBLGlobalMarker, mDescriptionLength, 56, 4, unsigned int)
-  BLFX_LAYOUT_MEMBER(VBLGlobalMarker, mGroupName, 64, 8, char*)
-  BLFX_LAYOUT_MEMBER(VBLGlobalMarker, mMarkerName, 72, 8, char*)
-  BLFX_LAYOUT_MEMBER(VBLGlobalMarker, mDescription, 80, 8, char*))
+  BLFX_LAYOUT_MEMBER(VBLGlobalMarker, mGroupName, BLFX_LAYOUT_W32(64, 60), BLFX_LAYOUT_W32(8, 4), char*)
+  BLFX_LAYOUT_MEMBER(VBLGlobalMarker, mMarkerName, BLFX_LAYOUT_W32(72, 64), BLFX_LAYOUT_W32(8, 4), char*)
+  BLFX_LAYOUT_MEMBER(VBLGlobalMarker, mDescription, BLFX_LAYOUT_W32(80, 68), BLFX_LAYOUT_W32(8, 4), char*))
 
-BLFX_LAYOUT_STRUCT(VBLAfdxFrame, 80, 8,
+BLFX_LAYOUT_STRUCT(VBLAfdxFrame, BLFX_LAYOUT_W32(80, 72), 8,
   BLFX_LAYOUT_MEMBER(VBLAfdxFrame, mHeader, 0, 32, VBLObjectHeader)
   BLFX_LAYOUT_MEMBER(VBLAfdxFrame, mSourceAddress, 32, 6, unsigned char[6])
   BLFX_LAYOUT_MEMBER(VBLAfdxFrame, mChannel, 38, 2, unsigned short)
@@ -282,7 +285,7 @@ BLFX_LAYOUT_STRUCT(VBLAfdxFrame, 80, 8,
   BLFX_LAYOUT_MEMBER(VBLAfdxFrame, mAfdxFlags, 56, 2, unsigned short)
   BLFX_LAYOUT_MEMBER(VBLAfdxFrame, mBAGusec, 60, 4, unsigned int)
   BLFX_LAYOUT_MEMBER(VBLAfdxFrame, mPayLoadLength, 64, 2, unsigned short)
-  BLFX_LAYOUT_MEMBER(VBLAfdxFrame, mPayLoad, 72, 8, unsigned char*))
+  BLFX_LAYOUT_MEMBER(VBLAfdxFrame, mPayLoad, BLFX_LAYOUT_W32(72, 68), BLFX_LAYOUT_W32(8, 4), unsigned char*))
 
 BLFX_LAYOUT_STRUCT(VBLAfdxStatistic, 88, 8,
   BLFX_LAYOUT_MEMBER(VBLAfdxStatistic, mHeader, 0, 32, VBLObjectHeader)
@@ -404,7 +407,7 @@ BLFX_LAYOUT_STRUCT(VBLA429BusStatistic, 584, 8,
   BLFX_LAYOUT_MEMBER(VBLA429BusStatistic, mLevelErrors, 70, 2, unsigned short)
   BLFX_LAYOUT_MEMBER(VBLA429BusStatistic, mLabelCount, 72, 512, unsigned short[256]))
 
-BLFX_LAYOUT_STRUCT(VBLTestStructure, 88, 8,
+BLFX_LAYOUT_STRUCT(VBLTestStructure, BLFX_LAYOUT_W32(88, 72), 8,
   BLFX_LAYOUT_MEMBER(VBLTestStructure, mHeader, 0, 32, VBLObjectHeader)
   BLFX_LAYOUT_MEMBER(VBLTestStructure, mExecutingObjectIdentity, 32, 4, unsigned int)
   BLFX_LAYOUT_MEMBER(VBLTestStructure, mType, 36, 2, unsigned short)
@@ -414,9 +417,9 @@ BLFX_LAYOUT_STRUCT(VBLTestStructure, 88, 8,
   BLFX_LAYOUT_MEMBER(VBLTestStructure, mExecutingObjectNameLength, 48, 4, unsigned int)
   BLFX_LAYOUT_MEMBER(VBLTestStructure, mNameLength, 52, 4, unsigned int)
   BLFX_LAYOUT_MEMBER(VBLTestStructure, mTextLength, 56, 4, unsigned int)
-  BLFX_LAYOUT_MEMBER(VBLTestStructure, mExecutingObjectName, 64, 8, wchar_t*)
-  BLFX_LAYOUT_MEMBER(VBLTestStructure, mName, 72, 8, wchar_t*)
-  BLFX_LAYOUT_MEMBER(VBLTestStructure, mText, 80, 8, wchar_t*))
+  BLFX_LAYOUT_MEMBER(VBLTestStructure, mExecutingObjectName, BLFX_LAYOUT_W32(64, 60), BLFX_LAYOUT_W32(8, 4), wchar_t*)
+  BLFX_LAYOUT_MEMBER(VBLTestStructure, mName, BLFX_LAYOUT_W32(72, 64), BLFX_LAYOUT_W32(8, 4), wchar_t*)
+  BLFX_LAYOUT_MEMBER(VBLTestStructure, mText, BLFX_LAYOUT_W32(80, 68), BLFX_LAYOUT_W32(8, 4), wchar_t*))
 
 BLFX_LAYOUT_STRUCT(VBLDataLostBegin, 40, 8,
   BLFX_LAYOUT_MEMBER(VBLDataLostBegin, mHeader, 0, 32, VBLObjectHeader)

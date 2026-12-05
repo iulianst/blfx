@@ -438,6 +438,12 @@ TEST(OracleInputs, NoRefusedCaseReachesBinlog) {
 }
 
 TEST(OracleInputs, PointerLayoutsAreTheStructures) {
+  if (sizeof(void*) != 8) {
+    // The inputs list the 64-bit structures: the differential test is
+    // configured for 64-bit targets only, so this header's 32-bit Windows
+    // structures are not theirs (docs/format-notes.md section 20).
+    GTEST_SKIP() << "the differential test's inputs hold the 64-bit structures";
+  }
   const auto expected = expected_layouts();
   std::map<std::uint32_t, std::size_t> seen;
   for (const auto& f : oracle::oracle_files()) {
@@ -495,6 +501,11 @@ TEST(OracleInputs, WideTextAtThePlatformWidth) {
 // the length members taken from the structures (offsetof, sizeof), not from
 // the list's layout table.
 TEST(OracleInputs, MemoryFormsCarryTheReferenceWritersSize) {
+  if (sizeof(void*) != 8) {
+    // Its tables and offsets are the 64-bit structures' (see
+    // PointerLayoutsAreTheStructures).
+    GTEST_SKIP() << "the differential test's inputs hold the 64-bit structures";
+  }
   const std::set<std::uint32_t> disk_size = {71, 78, 83, 92, 102, 120, 121, 122, 123, 128};
   const std::set<std::uint32_t> sizes_coincide = {71, 78, 83, 92};
   const auto layouts = expected_layouts();
@@ -546,6 +557,11 @@ TEST(OracleInputs, MemoryFormsCarryTheReferenceWritersSize) {
 // pointers: with the members taken from the structures, every byte of the
 // structure is a member's or a gap's, never both.
 TEST(OracleInputs, GapsAreTheBytesOfNoMember) {
+  if (sizeof(void*) != 8) {
+    // Its tables and offsets are the 64-bit structures' (see
+    // PointerLayoutsAreTheStructures).
+    GTEST_SKIP() << "the differential test's inputs hold the 64-bit structures";
+  }
   const auto lists = expected_member_lists();
   std::set<std::uint32_t> seen;
   for (const auto& f : oracle::oracle_files()) {
@@ -592,6 +608,11 @@ TEST(OracleInputs, GapsAreTheBytesOfNoMember) {
 // member (48/4) and its pointer (56/8), and holds no member's byte (the
 // header 0..31, the members 32..51).
 TEST(OracleInputs, EthernetRxErrorGap) {
+  if (sizeof(void*) != 8) {
+    // Its tables and offsets are the 64-bit structures' (see
+    // PointerLayoutsAreTheStructures).
+    GTEST_SKIP() << "the differential test's inputs hold the 64-bit structures";
+  }
   bool seen = false;
   for (const auto& o : oracle::written_objects(oracle::oracle_files())) {
     if (le(o.bytes, 12, 4) != 102) {

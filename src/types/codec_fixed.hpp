@@ -134,39 +134,56 @@ consteval bool nested_rows_check() {
   return nested_rows_check_impl<T>(std::make_index_sequence<std::tuple_size_v<nested_tuple<T>>>{});
 }
 
-// The value of type T held by `b`, which is exactly disk_width<T>() bytes
-// (member_bytes() gave it).
+// Stores into `out` the value of type T held by `b`, which is exactly
+// disk_width<T>() bytes (member_bytes() gave it). A double's bytes are
+// copied into `out` with memcpy, never through a function that returns a
+// double by value (load_le<T>(...).value_or is one, as is std::bit_cast in
+// a Debug build): on 32-bit Windows such a return goes through the x87
+// register stack, which sets a signalling NaN's quiet bit, so the bits
+// found would not be the bits kept. A double inside an optional or a
+// structure is returned through memory and keeps its bits
+// (docs/format-notes.md section 20).
 template <class T>
-T read_value(std::span<const std::byte> b) noexcept {
-  if constexpr (le_value<T>) {
-    return load_le<T>(b, 0).value_or(T{});
-  } else if constexpr (byte_array_value<T>) {
-    T a{};
-    if (b.size() >= a.size()) {
-      std::memcpy(a.data(), b.data(), a.size());
+void read_value_into(T& out, std::span<const std::byte> b) noexcept {
+  if constexpr (std::is_same_v<T, double>) {
+    if (b.size() >= sizeof(T)) {
+      std::memcpy(&out, b.data(), sizeof(T));
     }
-    return a;
+  } else if constexpr (le_value<T>) {
+    out = load_le<T>(b, 0).value_or(T{});
+  } else if constexpr (byte_array_value<T>) {
+    if (b.size() >= out.size()) {
+      std::memcpy(out.data(), b.data(), out.size());
+    }
   } else if constexpr (le_array_value<T>) {
     using E = typename array_traits<T>::element;
-    T a{};
-    for (std::size_t i = 0; i < a.size(); ++i) {
-      a[i] = load_le<E>(b, std::uint64_t{i} * sizeof(E)).value_or(E{});
+    for (std::size_t i = 0; i < out.size(); ++i) {
+      const std::uint64_t at = std::uint64_t{i} * sizeof(E);
+      if (at <= b.size() && b.size() - at >= sizeof(E)) {
+        read_value_into(out[i], b.subspan(static_cast<std::size_t>(at), sizeof(E)));
+      }
     }
-    return a;
   } else {
     static_assert(disk_width<T>() != 0);
-    T v{};
     std::apply(
         [b](auto&... m) {
           std::size_t i = 0;
-          ((m = read_value<std::remove_cvref_t<decltype(m)>>(
-                b.subspan(nested_binding<T>::rows[i].disk_offset, nested_binding<T>::rows[i].size)),
+          ((read_value_into(m, b.subspan(nested_binding<T>::rows[i].disk_offset, nested_binding<T>::rows[i].size)),
             ++i),
            ...);
         },
-        nested_binding<T>::members(v));
-    return v;
+        nested_binding<T>::members(out));
   }
+}
+
+// The value of type T held by `b` (as read_value_into). Not for a double:
+// returned by value, its bits may change on 32-bit Windows.
+template <class T>
+T read_value(std::span<const std::byte> b) noexcept {
+  static_assert(!std::is_same_v<T, double>, "read a double with read_value_into");
+  T v{};
+  read_value_into(v, b);
+  return v;
 }
 
 // Writes `v` at `offset` (inside `o`: check_output first; a store that did
@@ -332,7 +349,9 @@ std::optional<T> read_member(const typed_object& t, std::uint32_t offset) noexce
   if (!b) {
     return std::nullopt;
   }
-  return read_value<T>(*b);
+  std::optional<T> v{std::in_place};
+  read_value_into(*v, *b);
+  return v;
 }
 
 // Per-type additions to the fixed-size codec, specialised by a codec source

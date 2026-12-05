@@ -3,7 +3,8 @@
  * event structures of sections 3.1.4 to 3.1.7 and the objects of sections
  * 3.2.1 to 3.20; docs/format-notes.md sections 12.4 and 17), written out by
  * hand from the reference interface's compiler measurements, the same on
- * 64-bit Windows and Linux. Independent of the header and of blfx's internal
+ * 64-bit Windows and Linux, and on 32-bit Windows (no LIN structure holds a
+ * pointer). Independent of the header and of blfx's internal
  * layout tables: a wrong number in either makes a test fail. The type column
  * is the exact type the reference interface's compilers gave each member, the
  * same on 64-bit Windows, Linux x86-64 and 32-bit Windows, as in

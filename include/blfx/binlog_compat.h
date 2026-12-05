@@ -33,15 +33,31 @@
 #include <windows.h>
 #endif
 
-/* Calling conventions. Empty on 64-bit Windows and Linux, which have one
- * convention each. The 32-bit Windows conventions (the functions as
- * __stdcall, the seek progress callback as __cdecl) are not in place yet, so
- * the header refuses that target rather than declare a mismatched interface. */
+/* Calling conventions and exports. 64-bit Windows and Linux have one
+ * calling convention each, so both convention macros are empty there. On
+ * 32-bit Windows (an experimental target, docs/format-notes.md section 20)
+ * the functions are __stdcall and the seek's progress callback is called
+ * with the C convention, spelled out so that a program built with another
+ * default convention still declares it so.
+ *
+ * BLFX_C_API exports or imports the functions as BLFX_API does, except
+ * while a 32-bit Windows blfx DLL is built: there a dllexport exports a
+ * __stdcall function under its decorated name (_Name@N), so the functions
+ * are not marked and a module-definition file alone exports them, by their
+ * plain names. */
 #if defined(_WIN32) && !defined(_WIN64)
-#error "blfx: the C interface does not support 32-bit Windows yet; configure with BLFX_WITH_C_ABI=OFF"
+#define BLFX_CALL __stdcall
+#define BLFX_CALLBACK_CALL __cdecl
+#if defined(blfx_EXPORTS)
+#define BLFX_C_API
+#else
+#define BLFX_C_API BLFX_API
 #endif
+#else
 #define BLFX_CALL
 #define BLFX_CALLBACK_CALL
+#define BLFX_C_API BLFX_API
+#endif
 
 /* Casts the macros below use: static_cast in C++, a plain cast in C. Both
  * keep the macros usable in constant expressions. */
@@ -2264,34 +2280,34 @@ typedef struct VBLDiagRequestInterpretation_t {
 /* Opening and closing. The access mode is GENERIC_READ or GENERIC_WRITE.
  * uint32_t is unsigned int on every supported target. Only names, strings
  * and BLPeekTimestamp's header are const, as in the reference interface. */
-BLFX_API BLHANDLE BLFX_CALL BLCreateFile(const char* fileName, uint32_t access);
-BLFX_API BLHANDLE BLFX_CALL BLCreateFileW(const wchar_t* fileName, uint32_t access);
-BLFX_API BLHANDLE BLFX_CALL BLCreateFileEx(const char* fileName, uint32_t access,
-                                           const char* provider, const char* host);
-BLFX_API BLHANDLE BLFX_CALL BLCreateFileExW(const wchar_t* fileName, uint32_t access,
-                                            const wchar_t* provider, const wchar_t* host);
-BLFX_API int BLFX_CALL BLCloseHandle(BLHANDLE handle);
+BLFX_C_API BLHANDLE BLFX_CALL BLCreateFile(const char* fileName, uint32_t access);
+BLFX_C_API BLHANDLE BLFX_CALL BLCreateFileW(const wchar_t* fileName, uint32_t access);
+BLFX_C_API BLHANDLE BLFX_CALL BLCreateFileEx(const char* fileName, uint32_t access,
+                                             const char* provider, const char* host);
+BLFX_C_API BLHANDLE BLFX_CALL BLCreateFileExW(const wchar_t* fileName, uint32_t access,
+                                              const wchar_t* provider, const wchar_t* host);
+BLFX_C_API int BLFX_CALL BLCloseHandle(BLHANDLE handle);
 
 /* Writing. */
-BLFX_API int BLFX_CALL BLSetApplication(BLHANDLE handle, uint8_t applicationId, uint8_t major,
-                                        uint8_t minor, uint8_t build);
-BLFX_API int BLFX_CALL BLSetWriteOptions(BLHANDLE handle, uint32_t compressionLevel,
-                                         uint32_t flags);
-BLFX_API int BLFX_CALL BLSetMeasurementStartTime(BLHANDLE handle, SYSTEMTIME* startTime);
-BLFX_API int BLFX_CALL BLWriteObject(BLHANDLE handle, VBLObjectHeaderBase* object);
-BLFX_API int BLFX_CALL BLFlushFileBuffers(BLHANDLE handle, uint32_t flags);
-BLFX_API int BLFX_CALL BLSetCommentAttributeString(BLHANDLE handle, const wchar_t* name,
-                                                   const wchar_t* value);
+BLFX_C_API int BLFX_CALL BLSetApplication(BLHANDLE handle, uint8_t applicationId, uint8_t major,
+                                          uint8_t minor, uint8_t build);
+BLFX_C_API int BLFX_CALL BLSetWriteOptions(BLHANDLE handle, uint32_t compressionLevel,
+                                           uint32_t flags);
+BLFX_C_API int BLFX_CALL BLSetMeasurementStartTime(BLHANDLE handle, SYSTEMTIME* startTime);
+BLFX_C_API int BLFX_CALL BLWriteObject(BLHANDLE handle, VBLObjectHeaderBase* object);
+BLFX_C_API int BLFX_CALL BLFlushFileBuffers(BLHANDLE handle, uint32_t flags);
+BLFX_C_API int BLFX_CALL BLSetCommentAttributeString(BLHANDLE handle, const wchar_t* name,
+                                                     const wchar_t* value);
 
 /* Reading. */
-BLFX_API int BLFX_CALL BLPeekObject(BLHANDLE handle, VBLObjectHeaderBase* base);
-BLFX_API int BLFX_CALL BLPeekTimestamp(BLHANDLE handle, const VBLObjectHeaderBase* base,
-                                       uint64_t* timestampNs);
-BLFX_API int BLFX_CALL BLSkipObject(BLHANDLE handle, VBLObjectHeaderBase* base);
-BLFX_API int BLFX_CALL BLReadObjectSecure(BLHANDLE handle, VBLObjectHeaderBase* object,
-                                          size_t size);
-BLFX_API int BLFX_CALL BLReadObject(BLHANDLE handle, VBLObjectHeaderBase* object);
-BLFX_API int BLFX_CALL BLFreeObject(BLHANDLE handle, VBLObjectHeaderBase* object);
+BLFX_C_API int BLFX_CALL BLPeekObject(BLHANDLE handle, VBLObjectHeaderBase* base);
+BLFX_C_API int BLFX_CALL BLPeekTimestamp(BLHANDLE handle, const VBLObjectHeaderBase* base,
+                                         uint64_t* timestampNs);
+BLFX_C_API int BLFX_CALL BLSkipObject(BLHANDLE handle, VBLObjectHeaderBase* base);
+BLFX_C_API int BLFX_CALL BLReadObjectSecure(BLHANDLE handle, VBLObjectHeaderBase* object,
+                                            size_t size);
+BLFX_C_API int BLFX_CALL BLReadObject(BLHANDLE handle, VBLObjectHeaderBase* object);
+BLFX_C_API int BLFX_CALL BLFreeObject(BLHANDLE handle, VBLObjectHeaderBase* object);
 /* The seek's progress callback receives `argument` and a progress value from
  * 0 to 1, and returns 0 to go on or anything else to cancel. It is a C
  * callback: it must not throw. The handle is busy until the seek returns:
@@ -2300,18 +2316,18 @@ BLFX_API int BLFX_CALL BLFreeObject(BLHANDLE handle, VBLObjectHeaderBase* object
  * other handles can be used, as long as no other thread's seek calls back
  * into this handle at the same time, which would deadlock both
  * (docs/format-notes.md section 16). */
-BLFX_API int BLFX_CALL BLSeekTime(BLHANDLE handle, uint64_t timestampNs, void* argument,
-                                  int(BLFX_CALLBACK_CALL* callback)(void*, float),
-                                  uint16_t periodMs);
+BLFX_C_API int BLFX_CALL BLSeekTime(BLHANDLE handle, uint64_t timestampNs, void* argument,
+                                    int(BLFX_CALLBACK_CALL* callback)(void*, float),
+                                    uint16_t periodMs);
 
 /* Statistics and comment attributes. */
-BLFX_API int BLFX_CALL BLGetFileStatistics(BLHANDLE handle, VBLFileStatistics* statistics);
-BLFX_API int BLFX_CALL BLGetFileStatisticsEx(BLHANDLE handle, VBLFileStatisticsEx* statistics);
-BLFX_API int BLFX_CALL BLGetNumCommentAttributes(BLHANDLE handle, uint32_t* count);
-BLFX_API int BLFX_CALL BLGetCommentAttributeName(BLHANDLE handle, uint32_t index,
-                                                 wchar_t* name, uint32_t* sizeInBytes);
-BLFX_API int BLFX_CALL BLGetCommentAttributeString(BLHANDLE handle, const wchar_t* name,
-                                                   wchar_t* value, uint32_t* sizeInBytes);
+BLFX_C_API int BLFX_CALL BLGetFileStatistics(BLHANDLE handle, VBLFileStatistics* statistics);
+BLFX_C_API int BLFX_CALL BLGetFileStatisticsEx(BLHANDLE handle, VBLFileStatisticsEx* statistics);
+BLFX_C_API int BLFX_CALL BLGetNumCommentAttributes(BLHANDLE handle, uint32_t* count);
+BLFX_C_API int BLFX_CALL BLGetCommentAttributeName(BLHANDLE handle, uint32_t index,
+                                                   wchar_t* name, uint32_t* sizeInBytes);
+BLFX_C_API int BLFX_CALL BLGetCommentAttributeString(BLHANDLE handle, const wchar_t* name,
+                                                     wchar_t* value, uint32_t* sizeInBytes);
 
 #ifdef __cplusplus
 }
@@ -2341,12 +2357,12 @@ extern "C" {
 /* As BLCreateFileEx and BLCreateFileExW. The callback may be null; the
  * handle keeps it while open and blfx never calls it, as the reference
  * library was never seen to (docs/format-notes.md section 19). */
-BLFX_API BLHANDLE BLFX_CALL BLCreateFileEx2(const char* fileName, uint32_t access,
-                                            const char* provider, const char* host,
-                                            IBLCallback* callback);
-BLFX_API BLHANDLE BLFX_CALL BLCreateFileEx2W(const wchar_t* fileName, uint32_t access,
-                                             const wchar_t* provider, const wchar_t* host,
-                                             IBLCallback* callback);
+BLFX_C_API BLHANDLE BLFX_CALL BLCreateFileEx2(const char* fileName, uint32_t access,
+                                              const char* provider, const char* host,
+                                              IBLCallback* callback);
+BLFX_C_API BLHANDLE BLFX_CALL BLCreateFileEx2W(const wchar_t* fileName, uint32_t access,
+                                               const wchar_t* provider, const wchar_t* host,
+                                               IBLCallback* callback);
 }
 #endif
 

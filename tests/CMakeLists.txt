@@ -154,7 +154,7 @@ if(BLFX_WITH_C_ABI)
   # or read state include headers from src/: a static blfx only.
   if(NOT BLFX_BUILD_SHARED)
     target_sources(blfx_cabi_tests PRIVATE cabi/handles_internal_test.cpp cabi/write_internal_test.cpp
-      cabi/read_internal_test.cpp)
+      cabi/read_internal_test.cpp cabi/x86_arith_test.cpp)
     target_include_directories(blfx_cabi_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
   endif()
 
@@ -163,8 +163,35 @@ if(BLFX_WITH_C_ABI)
   # WIN32_LEAN_AND_MEAN, the C file as C99 with -pedantic on GCC and Clang
   # and as the compiler's default C on MSVC and clang-cl. A build that fails
   # here is the test failing.
+  # source_compat.cpp also checks that the function list the 32-bit Windows
+  # DLL's exports are made from (cmake/cabi_exports.cmake) names each
+  # function the header declares exactly once, and nothing else. The
+  # header's set is read here from the header itself (each line
+  # "BLFX_C_API <type> BLFX_CALL <Name>("), independently of that list.
   add_library(blfx_source_compat OBJECT cabi/source_compat.c cabi/source_compat.cpp)
   target_link_libraries(blfx_source_compat PRIVATE blfx::blfx)
+  blfx_write_cabi_function_list(${CMAKE_CURRENT_BINARY_DIR}/generated/blfx_cabi_functions.inc)
+  set(blfx_cabi_header ${PROJECT_SOURCE_DIR}/include/blfx/binlog_compat.h)
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${blfx_cabi_header})
+  file(STRINGS ${blfx_cabi_header} blfx_cabi_declarations REGEX "^BLFX_C_API .* BLFX_CALL [A-Za-z0-9_]+\\(")
+  # Fail closed: every line starting with BLFX_C_API must be a declaration
+  # read above, so a wrapped or differently written one cannot slip past.
+  file(STRINGS ${blfx_cabi_header} blfx_cabi_api_lines REGEX "^BLFX_C_API[ \t]")
+  list(LENGTH blfx_cabi_api_lines blfx_cabi_api_count)
+  list(LENGTH blfx_cabi_declarations blfx_cabi_declared_count)
+  if(NOT blfx_cabi_api_count EQUAL blfx_cabi_declared_count)
+    message(FATAL_ERROR "blfx: ${blfx_cabi_api_count} lines of binlog_compat.h start with "
+      "BLFX_C_API but ${blfx_cabi_declared_count} read as declarations; write each as "
+      "\"BLFX_C_API <type> BLFX_CALL <Name>(\" on one line.")
+  endif()
+  set(blfx_cabi_declared "")
+  foreach(line IN LISTS blfx_cabi_declarations)
+    string(REGEX REPLACE "^BLFX_C_API .* BLFX_CALL ([A-Za-z0-9_]+)\\(.*$" "\\1" name "${line}")
+    string(APPEND blfx_cabi_declared "BLFX_CABI_DECLARED(${name})\n")
+  endforeach()
+  file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/generated/blfx_cabi_declared.inc
+       CONTENT "${blfx_cabi_declared}" @ONLY)
+  target_include_directories(blfx_source_compat PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
   if(NOT MSVC)
     set_target_properties(blfx_source_compat PROPERTIES
       C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
@@ -178,6 +205,25 @@ if(BLFX_WITH_C_ABI)
   add_library(blfx_cabi_callback_compile OBJECT cabi/callback_compile_test.cpp)
   target_link_libraries(blfx_cabi_callback_compile PRIVATE blfx::blfx)
   blfx_set_warnings(blfx_cabi_callback_compile)
+
+  # The seek's progress callback as a binlog user passes it (a function with
+  # no convention keyword): compiled only, never linked or run. On 32-bit
+  # Windows it fails to build if the callback parameter is __stdcall.
+  add_library(blfx_cabi_seek_callback_compile OBJECT cabi/seek_callback_compile_test.cpp)
+  target_link_libraries(blfx_cabi_seek_callback_compile PRIVATE blfx::blfx)
+  blfx_set_warnings(blfx_cabi_seek_callback_compile)
+
+  # The names a shared blfx exports the C functions under on Windows: each
+  # by its plain name only (on 32-bit Windows through the module-definition
+  # file, never as _Name@N). It loads the DLL this build made.
+  if(WIN32 AND BLFX_BUILD_SHARED)
+    blfx_add_test_executable(blfx_cabi_export_tests cabi/export_names_test.cpp)
+    target_compile_definitions(blfx_cabi_export_tests PRIVATE
+      "BLFX_TEST_DLL_PATH=\"$<TARGET_FILE:blfx>\"" NOMINMAX WIN32_LEAN_AND_MEAN)
+    target_include_directories(blfx_cabi_export_tests PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
+  else()
+    blfx_add_skipped_test(blfx_cabi_export_tests "the export names are checked on a Windows shared build only")
+  endif()
 
   # The extension-block macros' C expansions, run: their results read the
   # object, so source_compat.c cannot check them at compile time. C99 like

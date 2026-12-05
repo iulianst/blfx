@@ -77,12 +77,14 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 4 AND NOT (WIN32 AND BLFX_EXPERIMENTAL_WIN32))
     "blfx: 32-bit builds are not supported. 32-bit Windows is an experimental target; "
     "configure with -DBLFX_EXPERIMENTAL_WIN32=ON to build it on purpose.")
 endif()
-if(CMAKE_SIZEOF_VOID_P EQUAL 4 AND BLFX_WITH_C_ABI)
-  # blfx/binlog_compat.h refuses this target too (#error); stopping here says
-  # so before anything is built.
+# The 32-bit Windows target asked for (the option, or vcpkg's x86-windows
+# triplet) needs a 32-bit compiler: from a 64-bit developer environment
+# MSVC would build 64-bit code against 32-bit libraries.
+if((BLFX_EXPERIMENTAL_WIN32 OR VCPKG_TARGET_TRIPLET MATCHES "^x86-windows") AND NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
   message(FATAL_ERROR
-    "blfx: the C interface does not support 32-bit Windows yet; configure the experimental "
-    "32-bit build with -DBLFX_WITH_C_ABI=OFF.")
+    "blfx: BLFX_EXPERIMENTAL_WIN32=ON or the x86-windows triplet asks for the 32-bit Windows target, "
+    "but the compiler builds ${CMAKE_SIZEOF_VOID_P}-byte pointers. Configure from an x86 developer "
+    "environment (vcvars32.bat, or the x86 Native Tools Command Prompt) in a fresh build directory.")
 endif()
 if(CMAKE_CXX_BYTE_ORDER STREQUAL "BIG_ENDIAN")
   message(FATAL_ERROR "blfx: big-endian hosts are not supported.")
@@ -122,6 +124,7 @@ include(CMakePackageConfigHelpers)
 include(GenerateExportHeader)
 include(${PROJECT_SOURCE_DIR}/cmake/warnings.cmake)
 include(${PROJECT_SOURCE_DIR}/cmake/sanitizers.cmake)
+include(${PROJECT_SOURCE_DIR}/cmake/cabi_exports.cmake)
 
 # ---------------------------------------------------------------------------
 # blfx::result is std::expected only when blfx itself is built as C++23 and the
@@ -213,6 +216,13 @@ if(BLFX_WITH_C_ABI)
     # blfx/binlog_compat.h includes <windows.h> and leaves these two to its
     # includer; blfx's own sources set them for themselves only.
     target_compile_definitions(blfx PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+  endif()
+  if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 4 AND BLFX_BUILD_SHARED)
+    # A 32-bit Windows DLL exports the C functions under their plain names
+    # through a module-definition file made from the one function list
+    # (BLFX_C_API is empty there; docs/format-notes.md section 20).
+    blfx_write_cabi_def(${PROJECT_BINARY_DIR}/blfx_cabi.def)
+    target_sources(blfx PRIVATE ${PROJECT_BINARY_DIR}/blfx_cabi.def)
   endif()
 endif()
 target_include_directories(blfx

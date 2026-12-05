@@ -13,6 +13,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <optional>
 #include <span>
 #include <type_traits>
@@ -39,6 +40,17 @@ constexpr bool le_range_fits(std::uint64_t size, std::uint64_t offset, std::uint
 
 // The little-endian value of type T at `offset` in `bytes`, or empty when
 // sizeof(T) bytes do not lie inside the span there.
+//
+// A double keeps every bit found, a signalling NaN's included: at run time
+// its bytes are copied into the returned optional, never returned from a
+// function as a double. On 32-bit Windows (x86) a function returning a
+// double by value returns it on the x87 register stack, and loading a
+// signalling NaN there sets its quiet bit (0x7FF0000000000001 becomes
+// 0x7FF8000000000001); std::bit_cast is such a function in a Debug build.
+// The optional itself is returned through memory. A caller that takes the
+// double out and passes it through its own function returning a double by
+// value on x86 (value_or is one) may see the quiet bit set; read
+// std::bit_cast<std::uint64_t>(*v) or memcpy from &*v to keep the bits.
 template <detail::le_value T>
 [[nodiscard]] constexpr std::optional<T> load_le(std::span<const std::byte> bytes,
                                                  std::uint64_t offset) noexcept {
@@ -49,6 +61,13 @@ template <detail::le_value T>
   std::array<std::byte, sizeof(T)> raw{};
   for (std::size_t i = 0; i < sizeof(T); ++i) {
     raw[i] = bytes[start + i];
+  }
+  if constexpr (std::is_floating_point_v<T>) {
+    if (!std::is_constant_evaluated()) {
+      std::optional<T> v{std::in_place};
+      std::memcpy(&*v, raw.data(), sizeof(T));
+      return v;
+    }
   }
   return std::bit_cast<T>(raw);
 }

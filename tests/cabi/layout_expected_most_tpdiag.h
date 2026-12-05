@@ -3,7 +3,9 @@
  * 3.1; the MOST packet, type 32, has no member table:
  * docs/format-notes.md sections 12.5, 12.6, 12.7 and 17), written out by
  * hand from the reference interface's compiler measurements, the same on
- * 64-bit Windows and Linux. Independent of the header and of blfx's internal
+ * 64-bit Windows and Linux; a number the 32-bit Windows layout differs in
+ * is written BLFX_LAYOUT_W32(64-bit, 32-bit Windows) (docs/format-notes.md
+ * section 20). Independent of the header and of blfx's internal
  * layout tables: a wrong number in either makes a test fail. The type column
  * is the exact type the reference interface's compilers gave each member, the
  * same on 64-bit Windows, Linux x86-64 and 32-bit Windows, as in
@@ -66,7 +68,7 @@ BLFX_LAYOUT_STRUCT(VBLMOSTStatistic, 48, 8,
   BLFX_LAYOUT_MEMBER(VBLMOSTStatistic, mLightCnt, 40, 4, int)
   BLFX_LAYOUT_MEMBER(VBLMOSTStatistic, mBufferLevel, 44, 4, int))
 
-BLFX_LAYOUT_STRUCT(VBLMOSTPkt, 72, 8,
+BLFX_LAYOUT_STRUCT(VBLMOSTPkt, BLFX_LAYOUT_W32(72, 64), 8,
   BLFX_LAYOUT_MEMBER(VBLMOSTPkt, mHeader, 0, 32, VBLObjectHeader)
   BLFX_LAYOUT_MEMBER(VBLMOSTPkt, mChannel, 32, 2, unsigned short)
   BLFX_LAYOUT_MEMBER(VBLMOSTPkt, mDir, 34, 1, unsigned char)
@@ -81,9 +83,9 @@ BLFX_LAYOUT_STRUCT(VBLMOSTPkt, 72, 8,
   BLFX_LAYOUT_MEMBER(VBLMOSTPkt, mTransferType, 51, 1, unsigned char)
   BLFX_LAYOUT_MEMBER(VBLMOSTPkt, mState, 52, 1, unsigned char)
   BLFX_LAYOUT_MEMBER(VBLMOSTPkt, mPktDataLength, 56, 4, unsigned int)
-  BLFX_LAYOUT_MEMBER(VBLMOSTPkt, mPktData, 64, 8, unsigned char*))
+  BLFX_LAYOUT_MEMBER(VBLMOSTPkt, mPktData, BLFX_LAYOUT_W32(64, 60), BLFX_LAYOUT_W32(8, 4), unsigned char*))
 
-BLFX_LAYOUT_STRUCT(VBLMOSTPkt2, 80, 8,
+BLFX_LAYOUT_STRUCT(VBLMOSTPkt2, BLFX_LAYOUT_W32(80, 72), 8,
   BLFX_LAYOUT_MEMBER(VBLMOSTPkt2, mHeader, 0, 40, VBLObjectHeader2)
   BLFX_LAYOUT_MEMBER(VBLMOSTPkt2, mChannel, 40, 2, unsigned short)
   BLFX_LAYOUT_MEMBER(VBLMOSTPkt2, mDir, 42, 1, unsigned char)
@@ -98,7 +100,7 @@ BLFX_LAYOUT_STRUCT(VBLMOSTPkt2, 80, 8,
   BLFX_LAYOUT_MEMBER(VBLMOSTPkt2, mTransferType, 59, 1, unsigned char)
   BLFX_LAYOUT_MEMBER(VBLMOSTPkt2, mState, 60, 1, unsigned char)
   BLFX_LAYOUT_MEMBER(VBLMOSTPkt2, mPktDataLength, 64, 4, unsigned int)
-  BLFX_LAYOUT_MEMBER(VBLMOSTPkt2, mPktData, 72, 8, unsigned char*))
+  BLFX_LAYOUT_MEMBER(VBLMOSTPkt2, mPktData, BLFX_LAYOUT_W32(72, 68), BLFX_LAYOUT_W32(8, 4), unsigned char*))
 
 BLFX_LAYOUT_STRUCT(VBLMOSTHWMode, 48, 8,
   BLFX_LAYOUT_MEMBER(VBLMOSTHWMode, mHeader, 0, 40, VBLObjectHeader2)
@@ -167,11 +169,11 @@ BLFX_LAYOUT_STRUCT(VBLMOSTTxLight, 48, 8,
   BLFX_LAYOUT_MEMBER(VBLMOSTTxLight, mChannel, 40, 2, unsigned short)
   BLFX_LAYOUT_MEMBER(VBLMOSTTxLight, mState, 42, 2, unsigned short))
 
-BLFX_LAYOUT_STRUCT(VBLMOSTAllocTab, 56, 8,
+BLFX_LAYOUT_STRUCT(VBLMOSTAllocTab, BLFX_LAYOUT_W32(56, 48), 8,
   BLFX_LAYOUT_MEMBER(VBLMOSTAllocTab, mHeader, 0, 40, VBLObjectHeader2)
   BLFX_LAYOUT_MEMBER(VBLMOSTAllocTab, mChannel, 40, 2, unsigned short)
   BLFX_LAYOUT_MEMBER(VBLMOSTAllocTab, mLength, 42, 2, unsigned short)
-  BLFX_LAYOUT_MEMBER(VBLMOSTAllocTab, mTableData, 48, 8, unsigned char*))
+  BLFX_LAYOUT_MEMBER(VBLMOSTAllocTab, mTableData, BLFX_LAYOUT_W32(48, 44), BLFX_LAYOUT_W32(8, 4), unsigned char*))
 
 BLFX_LAYOUT_STRUCT(VBLMOSTStress, 48, 8,
   BLFX_LAYOUT_MEMBER(VBLMOSTStress, mHeader, 0, 40, VBLObjectHeader2)
@@ -180,7 +182,7 @@ BLFX_LAYOUT_STRUCT(VBLMOSTStress, 48, 8,
   BLFX_LAYOUT_MEMBER(VBLMOSTStress, mMode, 44, 2, unsigned short)
   BLFX_LAYOUT_MEMBER(VBLMOSTStress, mDummy1, 46, 2, unsigned short))
 
-BLFX_LAYOUT_STRUCT(VBLMOST150Message, 80, 8,
+BLFX_LAYOUT_STRUCT(VBLMOST150Message, BLFX_LAYOUT_W32(80, 72), 8,
   BLFX_LAYOUT_MEMBER(VBLMOST150Message, mHeader, 0, 40, VBLObjectHeader2)
   BLFX_LAYOUT_MEMBER(VBLMOST150Message, mChannel, 40, 2, unsigned short)
   BLFX_LAYOUT_MEMBER(VBLMOST150Message, mDir, 42, 1, unsigned char)
@@ -197,9 +199,9 @@ BLFX_LAYOUT_STRUCT(VBLMOST150Message, 80, 8,
   BLFX_LAYOUT_MEMBER(VBLMOST150Message, mPriority, 62, 1, unsigned char)
   BLFX_LAYOUT_MEMBER(VBLMOST150Message, mPIndex, 63, 1, unsigned char)
   BLFX_LAYOUT_MEMBER(VBLMOST150Message, mMsgLen, 64, 4, unsigned int)
-  BLFX_LAYOUT_MEMBER(VBLMOST150Message, mMsg, 72, 8, unsigned char*))
+  BLFX_LAYOUT_MEMBER(VBLMOST150Message, mMsg, BLFX_LAYOUT_W32(72, 68), BLFX_LAYOUT_W32(8, 4), unsigned char*))
 
-BLFX_LAYOUT_STRUCT(VBLMOST150Pkt, 80, 8,
+BLFX_LAYOUT_STRUCT(VBLMOST150Pkt, BLFX_LAYOUT_W32(80, 72), 8,
   BLFX_LAYOUT_MEMBER(VBLMOST150Pkt, mHeader, 0, 40, VBLObjectHeader2)
   BLFX_LAYOUT_MEMBER(VBLMOST150Pkt, mChannel, 40, 2, unsigned short)
   BLFX_LAYOUT_MEMBER(VBLMOST150Pkt, mDir, 42, 1, unsigned char)
@@ -216,7 +218,7 @@ BLFX_LAYOUT_STRUCT(VBLMOST150Pkt, 80, 8,
   BLFX_LAYOUT_MEMBER(VBLMOST150Pkt, mPriority, 62, 1, unsigned char)
   BLFX_LAYOUT_MEMBER(VBLMOST150Pkt, mPIndex, 63, 1, unsigned char)
   BLFX_LAYOUT_MEMBER(VBLMOST150Pkt, mPktDataLength, 64, 4, unsigned int)
-  BLFX_LAYOUT_MEMBER(VBLMOST150Pkt, mPktData, 72, 8, unsigned char*))
+  BLFX_LAYOUT_MEMBER(VBLMOST150Pkt, mPktData, BLFX_LAYOUT_W32(72, 68), BLFX_LAYOUT_W32(8, 4), unsigned char*))
 
 BLFX_LAYOUT_STRUCT(VBLMOSTEthernetPkt, 88, 8,
   BLFX_LAYOUT_MEMBER(VBLMOSTEthernetPkt, mHeader, 0, 40, VBLObjectHeader2)
@@ -234,9 +236,9 @@ BLFX_LAYOUT_STRUCT(VBLMOSTEthernetPkt, 88, 8,
   BLFX_LAYOUT_MEMBER(VBLMOSTEthernetPkt, mCAck, 73, 1, unsigned char)
   BLFX_LAYOUT_MEMBER(VBLMOSTEthernetPkt, mDummy3, 74, 2, unsigned short)
   BLFX_LAYOUT_MEMBER(VBLMOSTEthernetPkt, mPktDataLength, 76, 4, unsigned int)
-  BLFX_LAYOUT_MEMBER(VBLMOSTEthernetPkt, mPktData, 80, 8, unsigned char*))
+  BLFX_LAYOUT_MEMBER(VBLMOSTEthernetPkt, mPktData, 80, BLFX_LAYOUT_W32(8, 4), unsigned char*))
 
-BLFX_LAYOUT_STRUCT(VBLMOST150MessageFragment, 88, 8,
+BLFX_LAYOUT_STRUCT(VBLMOST150MessageFragment, BLFX_LAYOUT_W32(88, 80), 8,
   BLFX_LAYOUT_MEMBER(VBLMOST150MessageFragment, mHeader, 0, 40, VBLObjectHeader2)
   BLFX_LAYOUT_MEMBER(VBLMOST150MessageFragment, mChannel, 40, 2, unsigned short)
   BLFX_LAYOUT_MEMBER(VBLMOST150MessageFragment, mDummy1, 42, 1, unsigned char)
@@ -252,9 +254,9 @@ BLFX_LAYOUT_STRUCT(VBLMOST150MessageFragment, 88, 8,
   BLFX_LAYOUT_MEMBER(VBLMOST150MessageFragment, mDataLen, 64, 4, unsigned int)
   BLFX_LAYOUT_MEMBER(VBLMOST150MessageFragment, mDataLenAnnounced, 68, 4, unsigned int)
   BLFX_LAYOUT_MEMBER(VBLMOST150MessageFragment, mFirstDataLen, 72, 4, unsigned int)
-  BLFX_LAYOUT_MEMBER(VBLMOST150MessageFragment, mFirstData, 80, 8, unsigned char*))
+  BLFX_LAYOUT_MEMBER(VBLMOST150MessageFragment, mFirstData, BLFX_LAYOUT_W32(80, 76), BLFX_LAYOUT_W32(8, 4), unsigned char*))
 
-BLFX_LAYOUT_STRUCT(VBLMOST150PktFragment, 88, 8,
+BLFX_LAYOUT_STRUCT(VBLMOST150PktFragment, BLFX_LAYOUT_W32(88, 80), 8,
   BLFX_LAYOUT_MEMBER(VBLMOST150PktFragment, mHeader, 0, 40, VBLObjectHeader2)
   BLFX_LAYOUT_MEMBER(VBLMOST150PktFragment, mChannel, 40, 2, unsigned short)
   BLFX_LAYOUT_MEMBER(VBLMOST150PktFragment, mDummy1, 42, 1, unsigned char)
@@ -270,9 +272,9 @@ BLFX_LAYOUT_STRUCT(VBLMOST150PktFragment, 88, 8,
   BLFX_LAYOUT_MEMBER(VBLMOST150PktFragment, mDataLen, 64, 4, unsigned int)
   BLFX_LAYOUT_MEMBER(VBLMOST150PktFragment, mDataLenAnnounced, 68, 4, unsigned int)
   BLFX_LAYOUT_MEMBER(VBLMOST150PktFragment, mFirstDataLen, 72, 4, unsigned int)
-  BLFX_LAYOUT_MEMBER(VBLMOST150PktFragment, mFirstData, 80, 8, unsigned char*))
+  BLFX_LAYOUT_MEMBER(VBLMOST150PktFragment, mFirstData, BLFX_LAYOUT_W32(80, 76), BLFX_LAYOUT_W32(8, 4), unsigned char*))
 
-BLFX_LAYOUT_STRUCT(VBLMOSTEthernetPktFragment, 96, 8,
+BLFX_LAYOUT_STRUCT(VBLMOSTEthernetPktFragment, BLFX_LAYOUT_W32(96, 88), 8,
   BLFX_LAYOUT_MEMBER(VBLMOSTEthernetPktFragment, mHeader, 0, 40, VBLObjectHeader2)
   BLFX_LAYOUT_MEMBER(VBLMOSTEthernetPktFragment, mChannel, 40, 2, unsigned short)
   BLFX_LAYOUT_MEMBER(VBLMOSTEthernetPktFragment, mDummy1, 42, 1, unsigned char)
@@ -287,7 +289,7 @@ BLFX_LAYOUT_STRUCT(VBLMOSTEthernetPktFragment, 96, 8,
   BLFX_LAYOUT_MEMBER(VBLMOSTEthernetPktFragment, mDataLen, 72, 4, unsigned int)
   BLFX_LAYOUT_MEMBER(VBLMOSTEthernetPktFragment, mDataLenAnnounced, 76, 4, unsigned int)
   BLFX_LAYOUT_MEMBER(VBLMOSTEthernetPktFragment, mFirstDataLen, 80, 4, unsigned int)
-  BLFX_LAYOUT_MEMBER(VBLMOSTEthernetPktFragment, mFirstData, 88, 8, unsigned char*))
+  BLFX_LAYOUT_MEMBER(VBLMOSTEthernetPktFragment, mFirstData, BLFX_LAYOUT_W32(88, 84), BLFX_LAYOUT_W32(8, 4), unsigned char*))
 
 BLFX_LAYOUT_STRUCT(VBLMOSTSystemEvent, 56, 8,
   BLFX_LAYOUT_MEMBER(VBLMOSTSystemEvent, mHeader, 0, 40, VBLObjectHeader2)
@@ -302,9 +304,9 @@ BLFX_LAYOUT_STRUCT(VBLMOST150AllocTab, 56, 8,
   BLFX_LAYOUT_MEMBER(VBLMOST150AllocTab, mEventModeFlags, 42, 2, unsigned short)
   BLFX_LAYOUT_MEMBER(VBLMOST150AllocTab, mFreeBytes, 44, 2, unsigned short)
   BLFX_LAYOUT_MEMBER(VBLMOST150AllocTab, mLength, 46, 2, unsigned short)
-  BLFX_LAYOUT_MEMBER(VBLMOST150AllocTab, mTableData, 48, 8, unsigned char*))
+  BLFX_LAYOUT_MEMBER(VBLMOST150AllocTab, mTableData, 48, BLFX_LAYOUT_W32(8, 4), unsigned char*))
 
-BLFX_LAYOUT_STRUCT(VBLMOST50Message, 80, 8,
+BLFX_LAYOUT_STRUCT(VBLMOST50Message, BLFX_LAYOUT_W32(80, 72), 8,
   BLFX_LAYOUT_MEMBER(VBLMOST50Message, mHeader, 0, 40, VBLObjectHeader2)
   BLFX_LAYOUT_MEMBER(VBLMOST50Message, mChannel, 40, 2, unsigned short)
   BLFX_LAYOUT_MEMBER(VBLMOST50Message, mDir, 42, 1, unsigned char)
@@ -321,9 +323,9 @@ BLFX_LAYOUT_STRUCT(VBLMOST50Message, 80, 8,
   BLFX_LAYOUT_MEMBER(VBLMOST50Message, mPriority, 62, 1, unsigned char)
   BLFX_LAYOUT_MEMBER(VBLMOST50Message, mDummy5, 63, 1, unsigned char)
   BLFX_LAYOUT_MEMBER(VBLMOST50Message, mMsgLen, 64, 4, unsigned int)
-  BLFX_LAYOUT_MEMBER(VBLMOST50Message, mMsg, 72, 8, unsigned char*))
+  BLFX_LAYOUT_MEMBER(VBLMOST50Message, mMsg, BLFX_LAYOUT_W32(72, 68), BLFX_LAYOUT_W32(8, 4), unsigned char*))
 
-BLFX_LAYOUT_STRUCT(VBLMOST50Pkt, 80, 8,
+BLFX_LAYOUT_STRUCT(VBLMOST50Pkt, BLFX_LAYOUT_W32(80, 72), 8,
   BLFX_LAYOUT_MEMBER(VBLMOST50Pkt, mHeader, 0, 40, VBLObjectHeader2)
   BLFX_LAYOUT_MEMBER(VBLMOST50Pkt, mChannel, 40, 2, unsigned short)
   BLFX_LAYOUT_MEMBER(VBLMOST50Pkt, mDir, 42, 1, unsigned char)
@@ -340,7 +342,7 @@ BLFX_LAYOUT_STRUCT(VBLMOST50Pkt, 80, 8,
   BLFX_LAYOUT_MEMBER(VBLMOST50Pkt, mPriority, 62, 1, unsigned char)
   BLFX_LAYOUT_MEMBER(VBLMOST50Pkt, mDummy5, 63, 1, unsigned char)
   BLFX_LAYOUT_MEMBER(VBLMOST50Pkt, mPktDataLength, 64, 4, unsigned int)
-  BLFX_LAYOUT_MEMBER(VBLMOST50Pkt, mPktData, 72, 8, unsigned char*))
+  BLFX_LAYOUT_MEMBER(VBLMOST50Pkt, mPktData, BLFX_LAYOUT_W32(72, 68), BLFX_LAYOUT_W32(8, 4), unsigned char*))
 
 BLFX_LAYOUT_STRUCT(VBLMOSTEcl, 48, 8,
   BLFX_LAYOUT_MEMBER(VBLMOSTEcl, mHeader, 0, 40, VBLObjectHeader2)
@@ -351,7 +353,7 @@ BLFX_LAYOUT_STRUCT(VBLMOSTEcl, 48, 8,
 
 /* TPDiag */
 
-BLFX_LAYOUT_STRUCT(VBLDiagRequestInterpretation, 80, 8,
+BLFX_LAYOUT_STRUCT(VBLDiagRequestInterpretation, BLFX_LAYOUT_W32(80, 72), 8,
   BLFX_LAYOUT_MEMBER(VBLDiagRequestInterpretation, mHeader, 0, 32, VBLObjectHeader)
   BLFX_LAYOUT_MEMBER(VBLDiagRequestInterpretation, mDiagDescriptionHandle, 32, 4, unsigned int)
   BLFX_LAYOUT_MEMBER(VBLDiagRequestInterpretation, mDiagVariantHandle, 36, 4, unsigned int)
@@ -359,6 +361,6 @@ BLFX_LAYOUT_STRUCT(VBLDiagRequestInterpretation, 80, 8,
   BLFX_LAYOUT_MEMBER(VBLDiagRequestInterpretation, mEcuQualifierLength, 44, 4, unsigned int)
   BLFX_LAYOUT_MEMBER(VBLDiagRequestInterpretation, mVariantQualifierLength, 48, 4, unsigned int)
   BLFX_LAYOUT_MEMBER(VBLDiagRequestInterpretation, mServiceQualifierLength, 52, 4, unsigned int)
-  BLFX_LAYOUT_MEMBER(VBLDiagRequestInterpretation, mEcuQualifier, 56, 8, char*)
-  BLFX_LAYOUT_MEMBER(VBLDiagRequestInterpretation, mVariantQualifier, 64, 8, char*)
-  BLFX_LAYOUT_MEMBER(VBLDiagRequestInterpretation, mServiceQualifier, 72, 8, char*))
+  BLFX_LAYOUT_MEMBER(VBLDiagRequestInterpretation, mEcuQualifier, 56, BLFX_LAYOUT_W32(8, 4), char*)
+  BLFX_LAYOUT_MEMBER(VBLDiagRequestInterpretation, mVariantQualifier, BLFX_LAYOUT_W32(64, 60), BLFX_LAYOUT_W32(8, 4), char*)
+  BLFX_LAYOUT_MEMBER(VBLDiagRequestInterpretation, mServiceQualifier, BLFX_LAYOUT_W32(72, 64), BLFX_LAYOUT_W32(8, 4), char*))

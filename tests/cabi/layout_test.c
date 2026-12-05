@@ -18,6 +18,15 @@
 #include <stddef.h>
 #include <stdio.h>
 
+/* A number the tables give per target: the 64-bit one (Windows x64 and
+ * Linux x86-64) or the 32-bit Windows one (docs/format-notes.md section
+ * 20). */
+#if defined(_WIN32) && !defined(_WIN64)
+#define BLFX_LAYOUT_W32(n64, n32) (n32)
+#else
+#define BLFX_LAYOUT_W32(n64, n32) (n64)
+#endif
+
 /* First pass: one alignment holder per structure. Its member is declared
  * through the structure tag <type>_t, which a misspelled tag would leave
  * incomplete, so the tag is spelled and checked too. */
