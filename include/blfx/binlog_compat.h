@@ -1050,6 +1050,321 @@ typedef struct VBLWaterMarkEvent_t {
 } VBLWaterMarkEvent;
 
 /* ------------------------------------------------------------------------ */
+/* Ethernet object structures (Ethernet sections 3.1 to 3.9;               */
+/* docs/format-notes.md sections 12.2 and 17)                               */
+/* ------------------------------------------------------------------------ */
+
+/* Type 71, Ethernet frame (Ethernet section 3.1): mPayLoadLength bytes of
+ * payload. 64 bytes. */
+typedef struct VBLEthernetFrame_t {
+  VBLObjectHeader mHeader;        /* +0 */
+  uint8_t mSourceAddress[6];      /* +32 */
+  uint16_t mChannel;              /* +38 */
+  uint8_t mDestinationAddress[6]; /* +40 */
+  uint16_t mDir;                  /* +46 */
+  uint16_t mType;                 /* +48 */
+  uint16_t mTPID;                 /* +50 */
+  uint16_t mTCI;                  /* +52 */
+  uint16_t mPayLoadLength;        /* +54 */
+  uint8_t* mPayLoad;              /* +56 */
+} VBLEthernetFrame;
+
+/* Type 103, Ethernet status (Ethernet section 3.2). 56 bytes. */
+typedef struct VBLEthernetStatus_t {
+  VBLObjectHeader mHeader;  /* +0 */
+  uint16_t mChannel;        /* +32 */
+  uint16_t mFlags;          /* +34 */
+  uint8_t mLinkStatus;      /* +36 */
+  uint8_t mEthernetPhy;     /* +37 */
+  uint8_t mDuplex;          /* +38 */
+  uint8_t mMdi;             /* +39 */
+  uint8_t mConnector;       /* +40 */
+  uint8_t mClockMode;       /* +41 */
+  uint8_t mPairs;           /* +42 */
+  uint8_t mHardwareChannel; /* +43 */
+  uint32_t mBitrate;        /* +44 */
+  uint64_t mLinkUpDuration; /* +48 */
+} VBLEthernetStatus;
+
+/* Type 133, Ethernet PHY state (Ethernet section 3.3). 40 bytes, 39 tail
+ * padding. */
+typedef struct VBLEthernetPhyState_t {
+  VBLObjectHeader mHeader;  /* +0 */
+  uint16_t mChannel;        /* +32 */
+  uint16_t mFlags;          /* +34 */
+  uint8_t mPhyState;        /* +36 */
+  uint8_t mPhyEvent;        /* +37 */
+  uint8_t mHardwareChannel; /* +38 */
+} VBLEthernetPhyState;
+
+/* Type 114, Ethernet statistic (Ethernet section 3.4; the interface spells
+ * the Tx byte counter mXmitBytes_HW). 104 bytes; 34..39 an alignment gap,
+ * 100..103 tail padding. */
+typedef struct VBLEthernetStatistic_t {
+  VBLObjectHeader mHeader;   /* +0 */
+  uint16_t mChannel;         /* +32 */
+  uint64_t mRcvOk_HW;        /* +40 */
+  uint64_t mXmitOk_HW;       /* +48 */
+  uint64_t mRcvError_HW;     /* +56 */
+  uint64_t mXmitError_HW;    /* +64 */
+  uint64_t mRcvBytes_HW;     /* +72 */
+  uint64_t mXmitBytes_HW;    /* +80 */
+  uint64_t mRcvNoBuffer_HW;  /* +88 */
+  int16_t mSQI;              /* +96, signed */
+  uint16_t mHardwareChannel; /* +98 */
+} VBLEthernetStatistic;
+
+/* Type 102, Ethernet Rx error (Ethernet section 3.5): mFrameDataLength bytes
+ * of frame data, and a reserved member at 46 the document does not list
+ * (docs/format-notes.md section 12.2). 64 bytes, 52..55 an alignment gap. */
+typedef struct VBLEthernetRxError_t {
+  VBLObjectHeader mHeader;   /* +0 */
+  uint16_t mStructLength;    /* +32 */
+  uint16_t mChannel;         /* +34 */
+  uint16_t mDir;             /* +36 */
+  uint16_t mHardwareChannel; /* +38 */
+  uint32_t mFcs;             /* +40 */
+  uint16_t mFrameDataLength; /* +44 */
+  uint16_t mReserved2;       /* +46 */
+  uint32_t mError;           /* +48 */
+  uint8_t* mFrameData;       /* +56 */
+} VBLEthernetRxError;
+
+/* Type 120, Ethernet frame ex (Ethernet section 3.6): mFrameLength bytes of
+ * frame data. 72 bytes. */
+typedef struct VBLEthernetFrameEx_t {
+  VBLObjectHeader mHeader;   /* +0 */
+  uint16_t mStructLength;    /* +32 */
+  uint16_t mFlags;           /* +34 */
+  uint16_t mChannel;         /* +36 */
+  uint16_t mHardwareChannel; /* +38 */
+  uint64_t mFrameDuration;   /* +40 */
+  uint32_t mFrameChecksum;   /* +48 */
+  uint16_t mDir;             /* +52 */
+  uint16_t mFrameLength;     /* +54 */
+  uint32_t mFrameHandle;     /* +56 */
+  uint32_t mReserved;        /* +60 */
+  uint8_t* mFrameData;       /* +64 */
+} VBLEthernetFrameEx;
+
+/* Type 121, Ethernet frame forwarded (Ethernet section 3.7): the same
+ * structure type as type 120's. */
+typedef VBLEthernetFrameEx VBLEthernetFrameForwarded;
+
+/* Type 122, Ethernet error ex (Ethernet section 3.8): as type 120, the
+ * error code at 60 in place of the reserved member. 72 bytes. */
+typedef struct VBLEthernetErrorEx_t {
+  VBLObjectHeader mHeader;   /* +0 */
+  uint16_t mStructLength;    /* +32 */
+  uint16_t mFlags;           /* +34 */
+  uint16_t mChannel;         /* +36 */
+  uint16_t mHardwareChannel; /* +38 */
+  uint64_t mFrameDuration;   /* +40 */
+  uint32_t mFrameChecksum;   /* +48 */
+  uint16_t mDir;             /* +52 */
+  uint16_t mFrameLength;     /* +54 */
+  uint32_t mFrameHandle;     /* +56 */
+  uint32_t mError;           /* +60 */
+  uint8_t* mFrameData;       /* +64 */
+} VBLEthernetErrorEx;
+
+/* Type 123, Ethernet error forwarded (Ethernet section 3.9): the same
+ * structure type as type 122's. */
+typedef VBLEthernetErrorEx VBLEthernetErrorForwarded;
+
+/* ------------------------------------------------------------------------ */
+/* FlexRay object structures (FlexRay sections 3.4 to 3.11;                 */
+/* docs/format-notes.md sections 12.3, 12.7 and 17)                         */
+/* ------------------------------------------------------------------------ */
+
+/* Type 29, FlexRay data: an obsolete type without a member table (FlexRay
+ * section 3.4); members by position (docs/format-notes.md section 12.7). 56
+ * bytes. */
+typedef struct VBLFLEXRAYData_t {
+  VBLObjectHeader mHeader; /* +0 */
+  uint16_t mChannel;       /* +32 */
+  uint8_t mMUX;            /* +34 */
+  uint8_t mLen;            /* +35 */
+  uint16_t mMessageID;     /* +36 */
+  uint16_t mCRC;           /* +38 */
+  uint8_t mDir;            /* +40 */
+  uint8_t mDummy1;         /* +41 */
+  uint16_t mDummy2;        /* +42 */
+  uint8_t mDataBytes[12];  /* +44 */
+} VBLFLEXRAYData;
+
+/* Type 30, FlexRay sync: an obsolete type without a member table (FlexRay
+ * section 3.4); members by position (docs/format-notes.md section 12.7). 56
+ * bytes. */
+typedef struct VBLFLEXRAYSync_t {
+  VBLObjectHeader mHeader; /* +0 */
+  uint16_t mChannel;       /* +32 */
+  uint8_t mMUX;            /* +34 */
+  uint8_t mLen;            /* +35 */
+  uint16_t mMessageID;     /* +36 */
+  uint16_t mCRC;           /* +38 */
+  uint8_t mDir;            /* +40 */
+  uint8_t mDummy1;         /* +41 */
+  uint16_t mDummy2;        /* +42 */
+  uint8_t mDataBytes[11];  /* +44 */
+  uint8_t mCycle;          /* +55 */
+} VBLFLEXRAYSync;
+
+/* Type 45, FlexRay status event: an obsolete type without a member table
+ * (FlexRay section 3.4); members by position (docs/format-notes.md section
+ * 12.7). 80 bytes, 76..79 tail padding. */
+typedef struct VBLFLEXRAYStatusEvent_t {
+  VBLObjectHeader mHeader; /* +0 */
+  uint16_t mChannel;       /* +32 */
+  uint16_t mVersion;       /* +34 */
+  uint16_t mStatusType;    /* +36 */
+  uint16_t mInfoMask1;     /* +38 */
+  uint16_t mInfoMask2;     /* +40 */
+  uint16_t mInfoMask3;     /* +42 */
+  uint16_t mReserved[16];  /* +44 */
+} VBLFLEXRAYStatusEvent;
+
+/* Type 40, FlexRay V6 start cycle event (FlexRay section 3.5). 56 bytes. */
+typedef struct VBLFLEXRAYV6StartCycleEvent_t {
+  VBLObjectHeader mHeader;    /* +0 */
+  uint16_t mChannel;          /* +32 */
+  uint8_t mDir;               /* +34 */
+  uint8_t mLowTime;           /* +35 */
+  uint32_t mFPGATick;         /* +36 */
+  uint32_t mFPGATickOverflow; /* +40 */
+  uint32_t mClientIndex;      /* +44 */
+  uint32_t mClusterTime;      /* +48 */
+  uint8_t mDataBytes[2];      /* +52 */
+  uint16_t mReserved;         /* +54 */
+} VBLFLEXRAYV6StartCycleEvent;
+
+/* Type 41, FlexRay V6 message (FlexRay section 3.6). 128 bytes. */
+typedef struct VBLFLEXRAYV6Message_t {
+  VBLObjectHeader mHeader;    /* +0 */
+  uint16_t mChannel;          /* +32 */
+  uint8_t mDir;               /* +34 */
+  uint8_t mLowTime;           /* +35 */
+  uint32_t mFPGATick;         /* +36 */
+  uint32_t mFPGATickOverflow; /* +40 */
+  uint32_t mClientIndex;      /* +44 */
+  uint32_t mClusterTime;      /* +48 */
+  uint16_t mFrameId;          /* +52 */
+  uint16_t mHeaderCRC;        /* +54 */
+  uint16_t mFrameState;       /* +56 */
+  uint8_t mLength;            /* +58 */
+  uint8_t mCycle;             /* +59 */
+  uint8_t mHeaderBitMask;     /* +60 */
+  uint8_t mReserved1;         /* +61 */
+  uint16_t mReserved2;        /* +62 */
+  uint8_t mDataBytes[64];     /* +64 */
+} VBLFLEXRAYV6Message;
+
+/* Type 50, FlexRay VFr receive message (FlexRay section 3.7); direction and
+ * cycle are one byte wide here. 336 bytes; 39 and 59 alignment gaps,
+ * 330..335 tail padding. */
+typedef struct VBLFLEXRAYVFrReceiveMsg_t {
+  VBLObjectHeader mHeader; /* +0 */
+  uint16_t mChannel;       /* +32 */
+  uint16_t mVersion;       /* +34 */
+  uint16_t mChannelMask;   /* +36 */
+  uint8_t mDir;            /* +38 */
+  uint32_t mClientIndex;   /* +40 */
+  uint32_t mClusterNo;     /* +44 */
+  uint16_t mFrameId;       /* +48 */
+  uint16_t mHeaderCRC1;    /* +50 */
+  uint16_t mHeaderCRC2;    /* +52 */
+  uint16_t mByteCount;     /* +54 */
+  uint16_t mDataCount;     /* +56 */
+  uint8_t mCycle;          /* +58 */
+  uint32_t mTag;           /* +60 */
+  uint32_t mData;          /* +64 */
+  uint32_t mFrameFlags;    /* +68 */
+  uint32_t mAppParameter;  /* +72 */
+  uint8_t mDataBytes[254]; /* +76 */
+} VBLFLEXRAYVFrReceiveMsg;
+
+/* Type 66, FlexRay VFr receive message ex (FlexRay section 3.8); direction
+ * and cycle are two bytes wide here. 376 bytes, 370..375 tail padding. */
+typedef struct VBLFLEXRAYVFrReceiveMsgEx_t {
+  VBLObjectHeader mHeader; /* +0 */
+  uint16_t mChannel;       /* +32 */
+  uint16_t mVersion;       /* +34 */
+  uint16_t mChannelMask;   /* +36 */
+  uint16_t mDir;           /* +38 */
+  uint32_t mClientIndex;   /* +40 */
+  uint32_t mClusterNo;     /* +44 */
+  uint16_t mFrameId;       /* +48 */
+  uint16_t mHeaderCRC1;    /* +50 */
+  uint16_t mHeaderCRC2;    /* +52 */
+  uint16_t mByteCount;     /* +54 */
+  uint16_t mDataCount;     /* +56 */
+  uint16_t mCycle;         /* +58 */
+  uint32_t mTag;           /* +60 */
+  uint32_t mData;          /* +64 */
+  uint32_t mFrameFlags;    /* +68 */
+  uint32_t mAppParameter;  /* +72 */
+  uint32_t mFrameCRC;      /* +76 */
+  uint32_t mFrameLengthNS; /* +80 */
+  uint16_t mFrameId1;      /* +84 */
+  uint16_t mPDUOffset;     /* +86 */
+  uint16_t mBlfLogMask;    /* +88 */
+  uint16_t mReservedW;     /* +90 */
+  uint32_t mReserved[6];   /* +92 */
+  uint8_t mDataBytes[254]; /* +116 */
+} VBLFLEXRAYVFrReceiveMsgEx;
+
+/* Type 49, FlexRay VFr start cycle (FlexRay section 3.9). 96 bytes; 62..63
+ * an alignment gap, 90..95 tail padding. */
+typedef struct VBLFLEXRAYVFrStartCycle_t {
+  VBLObjectHeader mHeader; /* +0 */
+  uint16_t mChannel;       /* +32 */
+  uint16_t mVersion;       /* +34 */
+  uint16_t mChannelMask;   /* +36 */
+  uint8_t mDir;            /* +38 */
+  uint8_t mCycle;          /* +39 */
+  uint32_t mClientIndex;   /* +40 */
+  uint32_t mClusterNo;     /* +44 */
+  uint16_t mNmSize;        /* +48 */
+  uint8_t mDataBytes[12];  /* +50 */
+  uint32_t mTag;           /* +64 */
+  uint32_t mData[5];       /* +68 */
+  uint16_t mReserved;      /* +88 */
+} VBLFLEXRAYVFrStartCycle;
+
+/* Type 48, FlexRay VFr status (FlexRay section 3.10); the reserved member is
+ * one array of sixteen 2-byte values (docs/format-notes.md section 12.3).
+ * 104 bytes; 39 an alignment gap, 100..103 tail padding. */
+typedef struct VBLFLEXRAYVFrStatus_t {
+  VBLObjectHeader mHeader; /* +0 */
+  uint16_t mChannel;       /* +32 */
+  uint16_t mVersion;       /* +34 */
+  uint16_t mChannelMask;   /* +36 */
+  uint8_t mCycle;          /* +38 */
+  uint32_t mClientIndex;   /* +40 */
+  uint32_t mClusterNo;     /* +44 */
+  uint32_t mWus;           /* +48 */
+  uint32_t mCcSyncState;   /* +52 */
+  uint32_t mTag;           /* +56 */
+  uint32_t mData[2];       /* +60 */
+  uint16_t mReserved[16];  /* +68 */
+} VBLFLEXRAYVFrStatus;
+
+/* Type 47, FlexRay VFr error (FlexRay section 3.11). 72 bytes; 39 an
+ * alignment gap, 70..71 tail padding. */
+typedef struct VBLFLEXRAYVFrError_t {
+  VBLObjectHeader mHeader; /* +0 */
+  uint16_t mChannel;       /* +32 */
+  uint16_t mVersion;       /* +34 */
+  uint16_t mChannelMask;   /* +36 */
+  uint8_t mCycle;          /* +38 */
+  uint32_t mClientIndex;   /* +40 */
+  uint32_t mClusterNo;     /* +44 */
+  uint32_t mTag;           /* +48 */
+  uint32_t mData[4];       /* +52 */
+  uint16_t mReserved;      /* +68 */
+} VBLFLEXRAYVFrError;
+
+/* ------------------------------------------------------------------------ */
 /* Function-like macros (docs/format-notes.md section 17)                   */
 /* ------------------------------------------------------------------------ */
 

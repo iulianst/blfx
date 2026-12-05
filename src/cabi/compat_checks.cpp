@@ -2,14 +2,16 @@
 // tables (internal): the object type constants against blfx::object_type,
 // the object header structures against the header sizes the object stream
 // frames with and the codecs' header rows, and the system time structure
-// against blfx::system_time, and the CAN and general object structures
-// against the layout rows of their codecs. The tests check the header against
-// hand-written values independently of these tables (docs/format-notes.md
-// §17).
+// against blfx::system_time, and the CAN and general, Ethernet and FlexRay
+// object structures against the layout rows of their codecs. The tests check
+// the header against hand-written values independently of these tables
+// (docs/format-notes.md §17).
 #include <blfx/binlog_compat.h>
 
 #include "../format/object_stream.hpp"
 #include "../types/layouts/can_general.inc"
+#include "../types/layouts/ethernet.inc"
+#include "../types/layouts/flexray.inc"
 #include "../types/layouts/most.inc"
 
 #include <blfx/object_type.hpp>
@@ -612,6 +614,180 @@ constexpr std::size_t test_structure_pointers[] = {offsetof(VBLTestStructure, mE
                                                    offsetof(VBLTestStructure, mName),
                                                    offsetof(VBLTestStructure, mText)};
 static_assert(parts_match(layouts::test_structure_parts, test_structure_pointers));
+
+// ---------------------------------------------------------------------------
+// The Ethernet object structures against src/types/layouts/ethernet.inc, by
+// position as above (the rows name type 102's unlisted member reserved_46 and
+// type 114's Tx byte counter as the document spells it). Types 121 and 123
+// use the structures of 120 and 122 (docs/format-notes.md §12.2).
+
+constexpr field ethernet_status_fields[] = {
+    BLFX_FIELD(VBLEthernetStatus, mHeader),         BLFX_FIELD(VBLEthernetStatus, mChannel),
+    BLFX_FIELD(VBLEthernetStatus, mFlags),          BLFX_FIELD(VBLEthernetStatus, mLinkStatus),
+    BLFX_FIELD(VBLEthernetStatus, mEthernetPhy),    BLFX_FIELD(VBLEthernetStatus, mDuplex),
+    BLFX_FIELD(VBLEthernetStatus, mMdi),            BLFX_FIELD(VBLEthernetStatus, mConnector),
+    BLFX_FIELD(VBLEthernetStatus, mClockMode),      BLFX_FIELD(VBLEthernetStatus, mPairs),
+    BLFX_FIELD(VBLEthernetStatus, mHardwareChannel), BLFX_FIELD(VBLEthernetStatus, mBitrate),
+    BLFX_FIELD(VBLEthernetStatus, mLinkUpDuration),
+};
+static_assert(rows_match(layouts::ethernet_status, ethernet_status_fields));
+
+constexpr field ethernet_phy_state_fields[] = {
+    BLFX_FIELD(VBLEthernetPhyState, mHeader),   BLFX_FIELD(VBLEthernetPhyState, mChannel),
+    BLFX_FIELD(VBLEthernetPhyState, mFlags),    BLFX_FIELD(VBLEthernetPhyState, mPhyState),
+    BLFX_FIELD(VBLEthernetPhyState, mPhyEvent), BLFX_FIELD(VBLEthernetPhyState, mHardwareChannel),
+};
+static_assert(rows_match(layouts::ethernet_phy_state, ethernet_phy_state_fields));
+
+constexpr field ethernet_statistic_fields[] = {
+    BLFX_FIELD(VBLEthernetStatistic, mHeader),          BLFX_FIELD(VBLEthernetStatistic, mChannel),
+    BLFX_FIELD(VBLEthernetStatistic, mRcvOk_HW),        BLFX_FIELD(VBLEthernetStatistic, mXmitOk_HW),
+    BLFX_FIELD(VBLEthernetStatistic, mRcvError_HW),     BLFX_FIELD(VBLEthernetStatistic, mXmitError_HW),
+    BLFX_FIELD(VBLEthernetStatistic, mRcvBytes_HW),     BLFX_FIELD(VBLEthernetStatistic, mXmitBytes_HW),
+    BLFX_FIELD(VBLEthernetStatistic, mRcvNoBuffer_HW),  BLFX_FIELD(VBLEthernetStatistic, mSQI),
+    BLFX_FIELD(VBLEthernetStatistic, mHardwareChannel),
+};
+static_assert(rows_match(layouts::ethernet_statistic, ethernet_statistic_fields));
+
+constexpr field ethernet_frame_fields[] = {
+    BLFX_FIELD(VBLEthernetFrame, mHeader),        BLFX_FIELD(VBLEthernetFrame, mSourceAddress),
+    BLFX_FIELD(VBLEthernetFrame, mChannel),       BLFX_FIELD(VBLEthernetFrame, mDestinationAddress),
+    BLFX_FIELD(VBLEthernetFrame, mDir),           BLFX_FIELD(VBLEthernetFrame, mType),
+    BLFX_FIELD(VBLEthernetFrame, mTPID),          BLFX_FIELD(VBLEthernetFrame, mTCI),
+    BLFX_FIELD(VBLEthernetFrame, mPayLoadLength), BLFX_FIELD(VBLEthernetFrame, mPayLoad),
+};
+static_assert(rows_match(layouts::ethernet_frame, ethernet_frame_fields));
+constexpr std::size_t ethernet_frame_pointers[] = {offsetof(VBLEthernetFrame, mPayLoad)};
+static_assert(parts_match(layouts::ethernet_frame_parts, ethernet_frame_pointers));
+
+constexpr field ethernet_rx_error_fields[] = {
+    BLFX_FIELD(VBLEthernetRxError, mHeader),          BLFX_FIELD(VBLEthernetRxError, mStructLength),
+    BLFX_FIELD(VBLEthernetRxError, mChannel),         BLFX_FIELD(VBLEthernetRxError, mDir),
+    BLFX_FIELD(VBLEthernetRxError, mHardwareChannel), BLFX_FIELD(VBLEthernetRxError, mFcs),
+    BLFX_FIELD(VBLEthernetRxError, mFrameDataLength), BLFX_FIELD(VBLEthernetRxError, mReserved2),
+    BLFX_FIELD(VBLEthernetRxError, mError),           BLFX_FIELD(VBLEthernetRxError, mFrameData),
+};
+static_assert(rows_match(layouts::ethernet_rx_error, ethernet_rx_error_fields));
+constexpr std::size_t ethernet_rx_error_pointers[] = {offsetof(VBLEthernetRxError, mFrameData)};
+static_assert(parts_match(layouts::ethernet_rx_error_parts, ethernet_rx_error_pointers));
+
+constexpr field ethernet_frame_ex_fields[] = {
+    BLFX_FIELD(VBLEthernetFrameEx, mHeader),          BLFX_FIELD(VBLEthernetFrameEx, mStructLength),
+    BLFX_FIELD(VBLEthernetFrameEx, mFlags),           BLFX_FIELD(VBLEthernetFrameEx, mChannel),
+    BLFX_FIELD(VBLEthernetFrameEx, mHardwareChannel), BLFX_FIELD(VBLEthernetFrameEx, mFrameDuration),
+    BLFX_FIELD(VBLEthernetFrameEx, mFrameChecksum),   BLFX_FIELD(VBLEthernetFrameEx, mDir),
+    BLFX_FIELD(VBLEthernetFrameEx, mFrameLength),     BLFX_FIELD(VBLEthernetFrameEx, mFrameHandle),
+    BLFX_FIELD(VBLEthernetFrameEx, mReserved),        BLFX_FIELD(VBLEthernetFrameEx, mFrameData),
+};
+static_assert(rows_match(layouts::ethernet_frame_ex, ethernet_frame_ex_fields));
+constexpr std::size_t ethernet_frame_ex_pointers[] = {offsetof(VBLEthernetFrameEx, mFrameData)};
+static_assert(parts_match(layouts::ethernet_frame_ex_parts, ethernet_frame_ex_pointers));
+static_assert(std::is_same_v<VBLEthernetFrameForwarded, VBLEthernetFrameEx>);
+
+constexpr field ethernet_error_ex_fields[] = {
+    BLFX_FIELD(VBLEthernetErrorEx, mHeader),          BLFX_FIELD(VBLEthernetErrorEx, mStructLength),
+    BLFX_FIELD(VBLEthernetErrorEx, mFlags),           BLFX_FIELD(VBLEthernetErrorEx, mChannel),
+    BLFX_FIELD(VBLEthernetErrorEx, mHardwareChannel), BLFX_FIELD(VBLEthernetErrorEx, mFrameDuration),
+    BLFX_FIELD(VBLEthernetErrorEx, mFrameChecksum),   BLFX_FIELD(VBLEthernetErrorEx, mDir),
+    BLFX_FIELD(VBLEthernetErrorEx, mFrameLength),     BLFX_FIELD(VBLEthernetErrorEx, mFrameHandle),
+    BLFX_FIELD(VBLEthernetErrorEx, mError),           BLFX_FIELD(VBLEthernetErrorEx, mFrameData),
+};
+static_assert(rows_match(layouts::ethernet_error_ex, ethernet_error_ex_fields));
+constexpr std::size_t ethernet_error_ex_pointers[] = {offsetof(VBLEthernetErrorEx, mFrameData)};
+static_assert(parts_match(layouts::ethernet_error_ex_parts, ethernet_error_ex_pointers));
+static_assert(std::is_same_v<VBLEthernetErrorForwarded, VBLEthernetErrorEx>);
+
+// ---------------------------------------------------------------------------
+// The FlexRay object structures against src/types/layouts/flexray.inc, by
+// position as above. The obsolete types 29, 30 and 45 have no rows (no
+// member table, docs/format-notes.md §12.7): only the tests check them.
+
+constexpr field flexray_v6_start_cycle_event_fields[] = {
+    BLFX_FIELD(VBLFLEXRAYV6StartCycleEvent, mHeader),
+    BLFX_FIELD(VBLFLEXRAYV6StartCycleEvent, mChannel),
+    BLFX_FIELD(VBLFLEXRAYV6StartCycleEvent, mDir),
+    BLFX_FIELD(VBLFLEXRAYV6StartCycleEvent, mLowTime),
+    BLFX_FIELD(VBLFLEXRAYV6StartCycleEvent, mFPGATick),
+    BLFX_FIELD(VBLFLEXRAYV6StartCycleEvent, mFPGATickOverflow),
+    BLFX_FIELD(VBLFLEXRAYV6StartCycleEvent, mClientIndex),
+    BLFX_FIELD(VBLFLEXRAYV6StartCycleEvent, mClusterTime),
+    BLFX_FIELD(VBLFLEXRAYV6StartCycleEvent, mDataBytes),
+    BLFX_FIELD(VBLFLEXRAYV6StartCycleEvent, mReserved),
+};
+static_assert(rows_match(layouts::flexray_v6_start_cycle_event, flexray_v6_start_cycle_event_fields));
+
+constexpr field flexray_v6_message_fields[] = {
+    BLFX_FIELD(VBLFLEXRAYV6Message, mHeader),           BLFX_FIELD(VBLFLEXRAYV6Message, mChannel),
+    BLFX_FIELD(VBLFLEXRAYV6Message, mDir),              BLFX_FIELD(VBLFLEXRAYV6Message, mLowTime),
+    BLFX_FIELD(VBLFLEXRAYV6Message, mFPGATick),         BLFX_FIELD(VBLFLEXRAYV6Message, mFPGATickOverflow),
+    BLFX_FIELD(VBLFLEXRAYV6Message, mClientIndex),      BLFX_FIELD(VBLFLEXRAYV6Message, mClusterTime),
+    BLFX_FIELD(VBLFLEXRAYV6Message, mFrameId),          BLFX_FIELD(VBLFLEXRAYV6Message, mHeaderCRC),
+    BLFX_FIELD(VBLFLEXRAYV6Message, mFrameState),       BLFX_FIELD(VBLFLEXRAYV6Message, mLength),
+    BLFX_FIELD(VBLFLEXRAYV6Message, mCycle),            BLFX_FIELD(VBLFLEXRAYV6Message, mHeaderBitMask),
+    BLFX_FIELD(VBLFLEXRAYV6Message, mReserved1),        BLFX_FIELD(VBLFLEXRAYV6Message, mReserved2),
+    BLFX_FIELD(VBLFLEXRAYV6Message, mDataBytes),
+};
+static_assert(rows_match(layouts::flexray_v6_message, flexray_v6_message_fields));
+
+constexpr field flexray_vfr_receive_msg_fields[] = {
+    BLFX_FIELD(VBLFLEXRAYVFrReceiveMsg, mHeader),      BLFX_FIELD(VBLFLEXRAYVFrReceiveMsg, mChannel),
+    BLFX_FIELD(VBLFLEXRAYVFrReceiveMsg, mVersion),     BLFX_FIELD(VBLFLEXRAYVFrReceiveMsg, mChannelMask),
+    BLFX_FIELD(VBLFLEXRAYVFrReceiveMsg, mDir),         BLFX_FIELD(VBLFLEXRAYVFrReceiveMsg, mClientIndex),
+    BLFX_FIELD(VBLFLEXRAYVFrReceiveMsg, mClusterNo),   BLFX_FIELD(VBLFLEXRAYVFrReceiveMsg, mFrameId),
+    BLFX_FIELD(VBLFLEXRAYVFrReceiveMsg, mHeaderCRC1),  BLFX_FIELD(VBLFLEXRAYVFrReceiveMsg, mHeaderCRC2),
+    BLFX_FIELD(VBLFLEXRAYVFrReceiveMsg, mByteCount),   BLFX_FIELD(VBLFLEXRAYVFrReceiveMsg, mDataCount),
+    BLFX_FIELD(VBLFLEXRAYVFrReceiveMsg, mCycle),       BLFX_FIELD(VBLFLEXRAYVFrReceiveMsg, mTag),
+    BLFX_FIELD(VBLFLEXRAYVFrReceiveMsg, mData),        BLFX_FIELD(VBLFLEXRAYVFrReceiveMsg, mFrameFlags),
+    BLFX_FIELD(VBLFLEXRAYVFrReceiveMsg, mAppParameter), BLFX_FIELD(VBLFLEXRAYVFrReceiveMsg, mDataBytes),
+};
+static_assert(rows_match(layouts::flexray_vfr_receive_msg, flexray_vfr_receive_msg_fields));
+
+constexpr field flexray_vfr_receive_msg_ex_fields[] = {
+    BLFX_FIELD(VBLFLEXRAYVFrReceiveMsgEx, mHeader),       BLFX_FIELD(VBLFLEXRAYVFrReceiveMsgEx, mChannel),
+    BLFX_FIELD(VBLFLEXRAYVFrReceiveMsgEx, mVersion),      BLFX_FIELD(VBLFLEXRAYVFrReceiveMsgEx, mChannelMask),
+    BLFX_FIELD(VBLFLEXRAYVFrReceiveMsgEx, mDir),          BLFX_FIELD(VBLFLEXRAYVFrReceiveMsgEx, mClientIndex),
+    BLFX_FIELD(VBLFLEXRAYVFrReceiveMsgEx, mClusterNo),    BLFX_FIELD(VBLFLEXRAYVFrReceiveMsgEx, mFrameId),
+    BLFX_FIELD(VBLFLEXRAYVFrReceiveMsgEx, mHeaderCRC1),   BLFX_FIELD(VBLFLEXRAYVFrReceiveMsgEx, mHeaderCRC2),
+    BLFX_FIELD(VBLFLEXRAYVFrReceiveMsgEx, mByteCount),    BLFX_FIELD(VBLFLEXRAYVFrReceiveMsgEx, mDataCount),
+    BLFX_FIELD(VBLFLEXRAYVFrReceiveMsgEx, mCycle),        BLFX_FIELD(VBLFLEXRAYVFrReceiveMsgEx, mTag),
+    BLFX_FIELD(VBLFLEXRAYVFrReceiveMsgEx, mData),         BLFX_FIELD(VBLFLEXRAYVFrReceiveMsgEx, mFrameFlags),
+    BLFX_FIELD(VBLFLEXRAYVFrReceiveMsgEx, mAppParameter), BLFX_FIELD(VBLFLEXRAYVFrReceiveMsgEx, mFrameCRC),
+    BLFX_FIELD(VBLFLEXRAYVFrReceiveMsgEx, mFrameLengthNS), BLFX_FIELD(VBLFLEXRAYVFrReceiveMsgEx, mFrameId1),
+    BLFX_FIELD(VBLFLEXRAYVFrReceiveMsgEx, mPDUOffset),    BLFX_FIELD(VBLFLEXRAYVFrReceiveMsgEx, mBlfLogMask),
+    BLFX_FIELD(VBLFLEXRAYVFrReceiveMsgEx, mReservedW),    BLFX_FIELD(VBLFLEXRAYVFrReceiveMsgEx, mReserved),
+    BLFX_FIELD(VBLFLEXRAYVFrReceiveMsgEx, mDataBytes),
+};
+static_assert(rows_match(layouts::flexray_vfr_receive_msg_ex, flexray_vfr_receive_msg_ex_fields));
+
+constexpr field flexray_vfr_start_cycle_fields[] = {
+    BLFX_FIELD(VBLFLEXRAYVFrStartCycle, mHeader),     BLFX_FIELD(VBLFLEXRAYVFrStartCycle, mChannel),
+    BLFX_FIELD(VBLFLEXRAYVFrStartCycle, mVersion),    BLFX_FIELD(VBLFLEXRAYVFrStartCycle, mChannelMask),
+    BLFX_FIELD(VBLFLEXRAYVFrStartCycle, mDir),        BLFX_FIELD(VBLFLEXRAYVFrStartCycle, mCycle),
+    BLFX_FIELD(VBLFLEXRAYVFrStartCycle, mClientIndex), BLFX_FIELD(VBLFLEXRAYVFrStartCycle, mClusterNo),
+    BLFX_FIELD(VBLFLEXRAYVFrStartCycle, mNmSize),     BLFX_FIELD(VBLFLEXRAYVFrStartCycle, mDataBytes),
+    BLFX_FIELD(VBLFLEXRAYVFrStartCycle, mTag),        BLFX_FIELD(VBLFLEXRAYVFrStartCycle, mData),
+    BLFX_FIELD(VBLFLEXRAYVFrStartCycle, mReserved),
+};
+static_assert(rows_match(layouts::flexray_vfr_start_cycle, flexray_vfr_start_cycle_fields));
+
+constexpr field flexray_vfr_status_fields[] = {
+    BLFX_FIELD(VBLFLEXRAYVFrStatus, mHeader),      BLFX_FIELD(VBLFLEXRAYVFrStatus, mChannel),
+    BLFX_FIELD(VBLFLEXRAYVFrStatus, mVersion),     BLFX_FIELD(VBLFLEXRAYVFrStatus, mChannelMask),
+    BLFX_FIELD(VBLFLEXRAYVFrStatus, mCycle),       BLFX_FIELD(VBLFLEXRAYVFrStatus, mClientIndex),
+    BLFX_FIELD(VBLFLEXRAYVFrStatus, mClusterNo),   BLFX_FIELD(VBLFLEXRAYVFrStatus, mWus),
+    BLFX_FIELD(VBLFLEXRAYVFrStatus, mCcSyncState), BLFX_FIELD(VBLFLEXRAYVFrStatus, mTag),
+    BLFX_FIELD(VBLFLEXRAYVFrStatus, mData),        BLFX_FIELD(VBLFLEXRAYVFrStatus, mReserved),
+};
+static_assert(rows_match(layouts::flexray_vfr_status, flexray_vfr_status_fields));
+
+constexpr field flexray_vfr_error_fields[] = {
+    BLFX_FIELD(VBLFLEXRAYVFrError, mHeader),      BLFX_FIELD(VBLFLEXRAYVFrError, mChannel),
+    BLFX_FIELD(VBLFLEXRAYVFrError, mVersion),     BLFX_FIELD(VBLFLEXRAYVFrError, mChannelMask),
+    BLFX_FIELD(VBLFLEXRAYVFrError, mCycle),       BLFX_FIELD(VBLFLEXRAYVFrError, mClientIndex),
+    BLFX_FIELD(VBLFLEXRAYVFrError, mClusterNo),   BLFX_FIELD(VBLFLEXRAYVFrError, mTag),
+    BLFX_FIELD(VBLFLEXRAYVFrError, mData),        BLFX_FIELD(VBLFLEXRAYVFrError, mReserved),
+};
+static_assert(rows_match(layouts::flexray_vfr_error, flexray_vfr_error_fields));
 
 #undef BLFX_FIELD
 
