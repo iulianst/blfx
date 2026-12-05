@@ -6,6 +6,9 @@
 # system_zlib_static asks FindZLIB for its static library).
 # MODE=force_cxx20 compiles the consumer as C++20 and only prints the output;
 # the test's pass regex judges it.
+# C_ABI is the blfx build's BLFX_WITH_C_ABI: the install must hold
+# blfx/binlog_compat.h exactly when it is ON, and the consumer then also
+# compiles a C and a C++ file that include it.
 file(REMOVE_RECURSE ${WORK_DIR})
 set(_prefix ${WORK_DIR}/prefix)
 set(_build ${WORK_DIR}/build)
@@ -21,8 +24,21 @@ execute_process(
 if(NOT rc EQUAL 0)
   message(FATAL_ERROR "installing blfx failed (exit ${rc})")
 endif()
+set(_c_abi_header ${_prefix}/include/blfx/binlog_compat.h)
+if(C_ABI)
+  if(NOT EXISTS ${_c_abi_header})
+    message(FATAL_ERROR "BLFX_WITH_C_ABI is ON, but the install holds no blfx/binlog_compat.h")
+  endif()
+  set(_consumer_c_abi ON)
+else()
+  if(EXISTS ${_c_abi_header})
+    message(FATAL_ERROR "BLFX_WITH_C_ABI is OFF, but the install holds blfx/binlog_compat.h")
+  endif()
+  set(_consumer_c_abi OFF)
+endif()
 
-set(_args -S ${CONSUMER_SOURCE_DIR} -B ${_build} -G "${GENERATOR}" "-DCMAKE_PREFIX_PATH=${_prefix}")
+set(_args -S ${CONSUMER_SOURCE_DIR} -B ${_build} -G "${GENERATOR}" "-DCMAKE_PREFIX_PATH=${_prefix}"
+          "-DBLFX_CONSUMER_C_ABI=${_consumer_c_abi}")
 if(NOT "${C_COMPILER}" STREQUAL "")
   list(APPEND _args "-DCMAKE_C_COMPILER=${C_COMPILER}")
 endif()

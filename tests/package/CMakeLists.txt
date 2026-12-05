@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(blfx_package_consumer LANGUAGES CXX)
+project(blfx_package_consumer LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -11,6 +11,8 @@ option(BLFX_CONSUMER_SYSTEM_ZLIB
   "Also link the system zlib and check that it and blfx's own zlib stay apart" OFF)
 option(BLFX_CONSUMER_EXPECT_STATIC_ZLIB
   "Fail unless the system zlib found is a static library" OFF)
+option(BLFX_CONSUMER_C_ABI
+  "Also compile a C and a C++ file that include blfx/binlog_compat.h (blfx built with its C interface)" OFF)
 
 find_package(blfx CONFIG REQUIRED)
 
@@ -18,6 +20,10 @@ add_executable(blfx_consumer main.cpp)
 # One fixed output directory for every generator, so the driver can run it.
 set_target_properties(blfx_consumer PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin$<0:>)
 target_link_libraries(blfx_consumer PRIVATE blfx::blfx)
+if(BLFX_CONSUMER_C_ABI)
+  target_sources(blfx_consumer PRIVATE c_abi.c c_abi.cpp)
+  target_compile_definitions(blfx_consumer PRIVATE BLFX_CONSUMER_C_ABI=1)
+endif()
 if(BLFX_CONSUMER_SYSTEM_ZLIB)
   find_package(ZLIB REQUIRED)
   target_link_libraries(blfx_consumer PRIVATE ZLIB::ZLIB)

@@ -2009,7 +2009,7 @@ is class W, R and L (§10).
 
 ### 12.7 Types without a documented layout
 
-To be filled by T14b, T14c and T14d.
+To be filled in a later change.
 
 ## 13. CAN FD 64
 
@@ -2556,20 +2556,159 @@ and peeked again. The index layout: §15.
 
 ## 17. C interface: identifiers, constants, struct layouts, macros
 
-To be filled by T14a-T14d.
+blfx/binlog_compat.h is meant to let a program written for the reference
+library's C interface compile against blfx unchanged. What it shares with
+that interface was established as follows; everything else in it
+(declarations, comments, macro bodies) is blfx's own.
+
+**Identifiers and constant values.** A local program enumerated the names
+the reference library's C interface lets a caller spell (integer
+constants, type names, structure tags and typedefs, structure members,
+function-like macros with their argument counts, functions) and printed
+the value of every integer constant as the compiler evaluated it (Linux
+x86-64, g++ 13). Only those names and numbers were taken over, as
+identifiers. Every object-type constant equals the type number of §10 for
+the types the documents describe; type 124 has two names with the same
+value, and both are defined. The documents print a few names with another
+case or spelling (an ENV double constant, a system variable type and a few
+members); the header uses the interface's spelling only.
+
+**Types.** A second set of local probes compiled small programs against
+the reference interface's header and printed type identities (C++
+type traits, C _Generic and sizeof), never its text. They fixed the types
+below; blfx's header is written to give the same ones, and its tests pin
+them. All integer constants are macros whose expressions are int, except
+the four GENERIC_* bits and BLINVALID_HANDLE_VALUE (a void*).
+
+**Access modes and the system time.** On Linux the reference interface
+defines the four GENERIC_* access bits (0x80000000, 0x40000000,
+0x20000000, 0x10000000), each of type long (8 bytes there), and a system
+time structure SYSTEMTIME with the pointer names PSYSTEMTIME and
+LPSYSTEMTIME, guarded by SYSTEMTIME_DEFINED_FOR_LINUX (an int, value 1); on
+Windows the same names come from the Windows SDK with the same values
+(GENERIC_READ an unsigned long there, the other three long), and
+SYSTEMTIME_DEFINED_FOR_LINUX does not exist. blfx does the same: off Windows the
+header defines them, each guarded; on Windows it includes <windows.h> and
+defines neither WIN32_LEAN_AND_MEAN nor NOMINMAX, so the includer keeps
+control of those (blfx's own sources and tests set both for themselves;
+the source-compatibility test sets neither). The structure is 16 bytes with
+alignment 2: eight unsigned short fields in the order year, month, day of
+week, day, hour, minute, second, millisecond (the order of §2's header
+times), named as the Windows SDK names them (wYear, wMonth, wDayOfWeek,
+wDay, wHour, wMinute, wSecond, wMilliseconds) on Linux too, at offsets 0
+to 14 in steps of 2.
+
+**Handles and type names.** A handle is pointer-sized; the create
+functions return the all-ones pointer on failure (BLINVALID_HANDLE_VALUE,
+0xFFFFFFFFFFFFFFFF on 64-bit targets). BLHANDLE, BL_LPBYTE, BL_LPSTR,
+BL_LPWSTR and BL_PLONGLONG are type names provided as macros, so const
+in front of one qualifies the pointee (const BL_LPSTR is const char*).
+BLHANDLE names exactly void*, BL_LPBYTE unsigned char* (uint8_t*), BL_LPSTR
+char* and BL_LPWSTR wchar_t*. BL_PLONGLONG is the platform's int64_t*:
+long* on 64-bit Linux and long long* on Windows, so a long long* does not
+convert to it on Linux, in the reference interface as in blfx.
+
+**Header and statistics layouts.** The compiler-measured layouts, the same
+on 64-bit Windows and Linux and natural alignment throughout:
+
+| Structure | Size / alignment | Members (offset) |
+|---|---|---|
+| VBLObjectHeaderBase | 16 / 4 | mSignature 0, mHeaderSize 4, mHeaderVersion 6, mObjectSize 8, mObjectType 12 |
+| VBLObjectHeader (version 1) | 32 / 8 | mBase 0, mObjectFlags 16, mClientIndex 20, mObjectVersion 22, mObjectTimeStamp 24 |
+| VBLObjectHeader2 (version 2) | 40 / 8 | mBase 0, mObjectFlags 16, mTimeStampStatus 20, mReserved1 21, mObjectVersion 22, mObjectTimeStamp 24, mOriginalTimeStamp 32 |
+| VBLVarObjectHeader (version 3) | 32 / 8 | mBase 0, mObjectFlags 16, mObjectStaticSize 20, mObjectVersion 22, mObjectTimeStamp 24 |
+| VBLFileStatistics | 32 / 8 | mStatisticsSize 0 (u32), mApplicationID 4, mApplicationMajor 5, mApplicationMinor 6, mApplicationBuild 7 (u8 each), mFileSize 8, mUncompressedFileSize 16 (u64 each), mObjectCount 24, mObjectsRead 28 (u32 each) |
+| VBLFileStatisticsEx | 136 / 8 | the same 32 bytes, then mMeasurementStartTime 32, mLastObjectTime 48 (system time each), mReserved 64 (18 x u32) |
+
+The statistics structures have no table in the documents; their member
+names come from the identifier list and their offsets from the same
+measurement.
+
+**Function-like macros.** The reference macros' bodies were not taken
+over. A local program evaluated each one on 0, every single-bit input of
+32 bits, all ones, and the mixed values 0x5A, 0xA5, 0x0F, 0xF0, 0x12345678
+and 0xFFFFFFFF (composers: each argument alone over 0, 1, 2, 3, 0xF, 0x10,
+0xFF, 0x100, 0xFFFF, 0xFFFFFFFF, plus combinations), and the results were
+recorded as functions of the input. blfx's macros are written to give
+those results:
+
+- CAN message flags byte: direction = bits 0-3, error frame not sent
+  (NERR) = bit 5, wake-up = bit 6, remote frame = bit 7 (CAN_and_General
+  §3.2.1's bit table). CAN_MSG_DIR gives bits 0-3, CAN_MSG_NERR, CAN_MSG_WU and
+  CAN_MSG_RTR bits 5, 6 and 7 as 0 or 1. CAN_MSG_FLAGS(dir, rtr) and
+  CAN_MSG_FLAGS_EXT(dir, rtr, wu, nerr) compose the byte from those fields;
+  a direction above 15 and the higher bits of a one-bit argument are
+  dropped: rtr 2 gives 0 and rtr 3 gives 1; (1, 1, 1, 1) gives 0xE1, all
+  arguments 0xFF give 0xEF.
+- CAN FD flags: CAN_FD_MSG_EDL, _BRS and _ESI give bits 0, 1 and 2;
+  CAN_FD_MSG_FLAGS(edl, brs, esi) composes them, bit 0 of each argument
+  counting (the eight combinations of 0 and 1 give 0 to 7). No document
+  defines these.
+- App text flags of the database channel information (CAN_and_General
+  §3.21): version = bits 0-7, channel = bits 8-15, bus type = bits 16-23,
+  CAN FD = bit 24, each extracted shifted down. The composer's argument
+  order is (version, bus type, channel, CAN FD): the second argument goes
+  to bits 16-23 and the third to bits 8-15; (2, 0x0B, 3, 1) gives
+  0x010B0302.
+- App text flags of a trace line: source = bits 0-3, show in trace = bit
+  4, text only = bit 5; APPTEXT_TRACELINE_FLAGS(1, 1, 1) gives 0x31 and
+  (3, 1, 0) gives 0x13.
+- Result types, whatever the arguments' types: the CAN and CAN FD macros
+  and the app text extractors give an unsigned char (1 byte), the two app
+  text composers an unsigned int (4 bytes), in C and in C++.
+- BLHasExtFrameData(p), on a type-101 or type-104 structure (§13), is 1
+  exactly when the extension data offset is not zero and the object size
+  field is at least that offset plus 8, else 0, as a bool in C++ and an
+  int in C (the type of a logical and in each language): offset
+  76 with size 80 gives 0 and with 84 gives 1; offset 136 with 144 gives 1
+  and with 88 gives 0; offset 144 with 152 gives 1; offset 0 always gives
+  0. blfx computes the sum in 64 bits. BLExtFrameDataPtr(p) is the
+  structure's address plus the offset, whatever the offset, with no check,
+  as a VBLCANFDExtFrameData* in C and C++. The probes used non-const
+  structures only; for a const one blfx gives the same non-const pointer
+  in both languages (C cannot carry the const through a macro), computing
+  the address through an unsigned integer so that no cast drops a
+  qualifier. Both macros evaluate their argument more than once.
+
+blfx's composers and extractors use only casts and bit operations on their
+arguments, so they stay constant expressions in C and C++; a cast to
+unsigned char gives the 1-byte results, and the composers' bitwise result
+on unsigned int operands is already the 4-byte unsigned int.
+
+**Functions.** The header declares the interface's functions with C
+linkage and its own parameter names, with the parameter and return types
+the probes found, constness included: handles as void*; access modes,
+flags, write options and comment attribute indexes and sizes as unsigned
+int (uint32_t; not unsigned long, so not DWORD on Windows); application
+fields as unsigned char; names and strings as const char* or const
+wchar_t*, attribute output buffers as wchar_t*; the object pointer of
+BLWriteObject, BLPeekObject, BLSkipObject, BLReadObject,
+BLReadObjectSecure and BLFreeObject non-const, and of BLPeekTimestamp
+const, with its timestamp output a uint64_t* (unsigned long* on Linux);
+BLReadObjectSecure's buffer size a size_t; BLSeekTime's time a uint64_t and
+its period an unsigned short, its progress callback an int(void*, float);
+the system time of BLSetMeasurementStartTime a non-const SYSTEMTIME*. Each
+returns an int, 1 on success and 0 on failure, the create functions
+(void*) excepted. On 64-bit Windows and Linux there is one calling
+convention; the header refuses 32-bit Windows until that target's
+conventions are in place, and configuration with the C interface stops
+there too.
+
+The structures of the object types follow in this section as they are
+declared by later changes.
 
 ## 18. C interface: pointer members, reads, freeing and statistics
 
-To be filled by T14e, T14f, T15a, T15a2 and T15b.
+To be filled in a later change.
 
 ## 19. Ex2 callback interface
 
-To be filled by T20.
+To be filled in a later change.
 
 ## 20. 32-bit Windows (experimental)
 
-To be filled by T21.
+To be filled in a later change.
 
 ## 21. Cautions
 
-To be filled by T19.
+To be filled in a later change.
