@@ -10,20 +10,268 @@ proprietary `binlog.dll` / `libbinlog.so`:
   TPDiag);
 - read any other object type as an opaque object (header plus raw bytes),
   so nothing in a file is refused or lost, and write it back unchanged;
-- a modern C++20 API, plus a C ABI with binlog-style function names, so code
-  written against binlog can switch with minimal changes;
+- a modern C++20 API, plus a C interface that uses binlog's own
+  identifiers, so source code written against binlog compiles against
+  blfx's `blfx/binlog_compat.h` unchanged apart from the include line
+  (with one exception, under "C interface notes");
 - zlib-compressed containers, using a system/vcpkg zlib (1.2.12 or later)
   or a vendored fallback;
 - Windows and Linux (MSVC, GCC, Clang), little-endian hosts; 32-bit
   Windows (MSVC, x86) as an experimental target.
 
-**Status:** in design. Nothing is usable yet. 32-bit Windows is
-experimental: it is built only when configured with
-`-DBLFX_EXPERIMENTAL_WIN32=ON` (presets `win-msvc-x86` and
-`win-msvc-x86-release`, from a 32-bit MSVC developer environment) and
-stays experimental until promoted (docs/format-notes.md §20).
+**Status:** usable. Version 0.1.0, as `CMakeLists.txt` states it; no
+release has been published yet. 32-bit Windows is experimental: it is
+built only when configured with `-DBLFX_EXPERIMENTAL_WIN32=ON` (presets
+`win-msvc-x86` and `win-msvc-x86-release`, from a 32-bit MSVC developer
+environment) and stays experimental until promoted
+([format notes](docs/format-notes.md) §20).
 
 Licence: [Apache-2.0](LICENSE).
+
+---
+
+## Building
+
+blfx builds with CMake 3.21 or later and Ninja. The tracked
+`CMakePresets.json` takes the vcpkg toolchain from `VCPKG_ROOT` and puts
+each build in `../blfx-build/<preset>`, beside the source tree. The
+library needs zlib; the tests need GoogleTest (vcpkg packages `zlib` and
+`gtest`).
+
+```sh
+# Windows, from an x64 MSVC developer command prompt
+cmake --preset win-msvc-debug
+cmake --build --preset win-msvc-debug
+ctest --preset win-msvc-debug
+
+# Linux (configure presets only: build and test by directory)
+cmake --preset linux-gcc-debug
+cmake --build ../blfx-build/linux-gcc-debug
+ctest --test-dir ../blfx-build/linux-gcc-debug
+```
+
+Options that matter:
+
+- `BLFX_WITH_C_ABI` (ON): the binlog-style C interface and its header.
+- `BLFX_BUILD_SHARED` (OFF): a shared library instead of a static one.
+- `BLFX_USE_VENDORED_ZLIB` (OFF): build zlib from the `vendors/zlib`
+  submodule (`git submodule update --init vendors/zlib`) instead of
+  `find_package(ZLIB)`.
+- `BLFX_CXX_STANDARD` (20): 20 or 23.
+- `BLFX_EXPERIMENTAL_WIN32` (OFF): allow the 32-bit Windows build.
+
+An installed blfx is used with `find_package(blfx CONFIG REQUIRED)` and the
+target `blfx::blfx`. The C++ API is in `blfx/blfx.hpp`, the C interface in
+`blfx/binlog_compat.h`.
+
+---
+
+## C interface notes
+
+- **Identifiers and layouts.** The C header declares binlog's functions,
+  constants, structures and structure members under binlog's own names,
+  so binlog source compiles against it unchanged apart from the include
+  line, and the structures have binlog's in-memory layout (sizes, member
+  offsets, alignment).
+- **The one exception: undocumented object types.** binlog's API also
+  names object types that Vector's published documents do not describe
+  (serial and K-Line, J1708, real-time clock, driver overrun,
+  communication and function-bus objects, distributed objects, attribute
+  events). blfx defines their constants, with binlog's values, but does
+  not declare their structures, whose members are not known. binlog source
+  that uses those structures does not compile against blfx. Objects of
+  those types are read and written as opaque objects. (A few undocumented
+  types whose layout was measured do have structures: format notes
+  §12.7.)
+- **Free each read once, through one structure.** `BLFreeObject` releases
+  the memory a read's pointer members name. blfx knows that memory by its
+  address, so a second free of the same structure, after a later read was
+  given memory at the same address, releases the newer read's memory.
+  That is a double free on the caller's side;
+  blfx's own memory stays sound, but the newer structure is left pointing
+  at released memory ([format notes](docs/format-notes.md) §18).
+- **The Ex2 callback is accepted but never called.** `BLCreateFileEx2` and
+  `BLCreateFileEx2W` (C++ only) take a callback object; blfx keeps the
+  pointer while the handle is open and never calls, deletes or releases
+  it. binlog was observed to make no callback call in any operation tried,
+  failures included; its callbacks evidently serve the external
+  logging-provider path, which blfx does not have (§19).
+- **External logging providers** are not supported: a create function
+  given a non-empty provider string fails, and the host string is ignored
+  (§18).
+- **The file header's version field** defaults to 5050600. That is a
+  compatibility value, the number the observed binlog library wrote, kept
+  so that readers which look at it accept blfx's files. It does not claim
+  that binlog wrote the file. The C++ writer's `version_field` option sets
+  another value.
+- **No closing tail is written.** blfx reads a file's closing tail, with
+  its seek index and comment attributes, but writes neither: setting a
+  comment attribute returns 0 (§15, §18).
+
+---
+
+## Differences from binlog
+
+Where blfx behaves differently from the binlog library on purpose, mostly
+on damaged input or misuse. Each is described, with the experiment that
+showed binlog's behaviour, in the [format notes](docs/format-notes.md)
+section given.
+
+1. **Damaged or unclosed files.** blfx returns every complete object it
+   can read and reports what it could not read. binlog returned no object
+   at all from a file whose tail pointer was wrong or whose pad bytes were
+   missing (§5).
+2. **A container object inside the object stream** (type 10) is handed out
+   as an ordinary object and reading goes on; binlog stopped there (§5).
+3. **What the writer refuses.** blfx refuses, writing nothing, an object
+   shorter than 16 bytes, one without the "LOBJ" signature, one whose size
+   field disagrees with its bytes, and a type-10 object (the C++ writer's
+   `allow_container_objects` option writes that one). binlog wrote objects
+   with a wrong signature, 16-byte objects and type-10 objects, and
+   reported success for an object of size 0 while writing
+   nothing (§8).
+4. **The size field of a variable-length object given to `BLWriteObject`.**
+   binlog takes each such object with one value there only and refuses any
+   other; for some types it first wrote part of the object, leaving the
+   file malformed. blfx builds the object from its members, writes it
+   well-formed and returns 1 whatever the field holds, from 16 up (§18).
+5. **Errors in the C interface's reads do not break the stream.** A sized
+   read without a pending peek, with a header that does not name the
+   pending object, or with a size below 16 returns 0 and leaves the stream
+   usable; binlog crashed in some of these cases. `BLReadObject` (the read
+   without a size) returns 0 and leaves the pending object pending;
+   binlog's left the stream unusable. A skip whose header does not name
+   the pending object fails and leaves it pending; binlog's failed too,
+   but its stream was unusable afterwards (§18).
+6. **Statistics with an unexpected size field.** blfx fills the members
+   that fit in the stated size; binlog returned success with counts of 0
+   (§18).
+7. **Comment attributes.** `BLGetNumCommentAttributes` returns the real
+   count (binlog returned 0 for a file holding two), and an unknown
+   attribute name leaves the caller's size unchanged (binlog set it to a
+   value with no meaning) (§18).
+8. **Unknown container compression methods** are refused as corrupt, not
+   read as stored data (§5).
+9. **Objects shorter than 32 bytes have no timestamp.** For such an object
+   `BLPeekTimestamp` returns 0 and leaves its output unchanged, and a seek
+   (in either API) never stops on it. binlog returned a value left over
+   from an earlier object there, and its seek could stop on such an
+   object. For objects of 32 bytes or more both give the same results
+   (§16).
+10. **`BLSkipObject` without a pending peek** skips exactly the next
+    object, returns 1 if there was one, keeps the stream usable, and
+    neither compares nor writes the header argument. binlog used that
+    header there: with a size of 0 it returned 0, and with the next
+    object's size it returned 1 but the next peek failed (§18).
+11. **The last-object time in the file header, at the extremes.** blfx
+    computes it as the Windows library does, on every platform. The Linux
+    library gives other results for very large timestamps, for results
+    before 1970, for a start on 1601-01-01 or outside the range the
+    Windows library accepts, and for invalid start fields, which it
+    normalises where the Windows library gives zeros. For ordinary values
+    the two agree (§3).
+12. **A last object shorter than 32 bytes** adds nothing to the start time
+    in that header field, and blfx reads nothing past the object. binlog
+    took a timestamp from the caller's memory past the object (§3).
+13. **`BLReadObjectSecure` on a malformed variable-length object** (shorter
+    than its fixed part, a length member reaching past the object, or a
+    wide-text object whose text fits neither character width exactly)
+    returns 0, writes nothing and leaves the object pending, so it can be
+    skipped and reading goes on. binlog read past the object into the
+    following bytes, every later peek failed, and some such objects
+    corrupted its heap (§18).
+14. **A pointer member cut by the size given to `BLReadObjectSecure`**
+    holds zeros, and no memory is allocated for it. binlog wrote the
+    leading bytes of a pointer there, which are of no use to the caller
+    (§18).
+15. **A file closed with no object** gets the start time as its
+    last-object time (zeros for an invalid start), every time. binlog's
+    value there varied from run to run (§3).
+
+Two cautions that are not differences (§21): the C interface's
+`BLExtFrameDataPtr(p)` macro adds the CAN FD extension offset to the
+structure's address without a check, as binlog's does, so it can point
+past the structure or past the buffer it was read into; test
+`BLHasExtFrameData(p)` first, and even then the pointer stays within the
+object's stated size, not necessarily within a buffer read with a smaller
+size. And the callback interfaces have no virtual destructor, as binlog's
+have none: never delete a callback through them.
+
+---
+
+## Local checks
+
+These run on a developer's machine. None is part of a release.
+
+**Fuzzing** (Linux, Clang). The preset `linux-clang-fuzz` builds four
+libFuzzer targets (`fuzz_reader`, `fuzz_decode`, `fuzz_cabi`,
+`fuzz_zlib_container`) with AddressSanitizer and UBSan, and a seed corpus
+written by blfx's own writer into the build tree:
+
+```sh
+cmake --preset linux-clang-fuzz -DBUILD_TESTING=OFF
+cmake --build ../blfx-build/linux-clang-fuzz
+cd ../blfx-build/linux-clang-fuzz
+mkdir -p work/fuzz_reader artifacts
+bin/fuzz_reader -max_total_time=60 -rss_limit_mb=2048 -artifact_prefix=artifacts/ \
+    work/fuzz_reader tests/fuzz/corpus/generated/fuzz_reader
+```
+
+The same targets build for AFL++ without code changes: configure the same
+preset into another directory with AFL++'s compilers and run `afl-fuzz`
+on the generated corpus (`-V` limits the run, in seconds; depending on the
+host's settings `afl-fuzz` may ask for `AFL_SKIP_CPUFREQ=1` or
+`AFL_I_DONT_CARE_ABOUT_MISSING_CRASHES=1` in the environment):
+
+```sh
+cmake --preset linux-clang-fuzz -B ../blfx-build/afl -DBUILD_TESTING=OFF \
+    -DCMAKE_C_COMPILER=afl-clang-fast -DCMAKE_CXX_COMPILER=afl-clang-fast++
+cmake --build ../blfx-build/afl
+cd ../blfx-build/afl
+afl-fuzz -V 60 -i tests/fuzz/corpus/generated/fuzz_reader -o afl-out -- bin/fuzz_reader
+```
+
+**Differential test** (optional). Where a licensed binlog library is
+available locally, `tests/oracle` compares blfx's C interface with it:
+each library reads what the other wrote, and the same calls on both give
+the same results, apart from the differences listed above. The library
+is loaded at run time from a path the user gives; nothing links to it and
+no Vector header is used. Every file the test writes goes to a temporary
+directory of its own, removed at the end. It needs a 64-bit static build
+without sanitizers, with the C interface; it is refused in CI and never
+built by default:
+
+```sh
+cmake --preset linux-gcc-release -B ../blfx-build/oracle -DBLFX_ORACLE_TESTS=ON
+cmake --build ../blfx-build/oracle --target blfx_oracle_tests
+BLFX_ORACLE_LIBRARY=/path/to/the/licensed/library \
+    ctest --test-dir ../blfx-build/oracle -R blfx_oracle_tests --output-on-failure
+```
+
+On Windows use the `win-msvc-release` preset and set `BLFX_ORACLE_LIBRARY`
+to the DLL's path. Without that variable the test fails, saying the
+library is not available.
+
+**Real-log structure check** (optional). Real measurement logs are often
+confidential, so this check prints counts only: objects per file (files
+named by number, never by name), objects per type, and PASS or the
+numbers of a failing file, object and type. For every `.blf` file in the
+directory named by `BLFX_REALFILE_DIR` (not recursive) it checks the file
+and container structure, decodes every object and encodes it back to the
+same bytes, and writes a copy with blfx, reads it back and compares it.
+The copy is written to a private temporary directory outside the source
+and build trees and deleted as soon as it has been compared, pass or
+fail. It needs a build without sanitizers; it is refused in CI and never
+built by default:
+
+```sh
+cmake --preset linux-gcc-release -B ../blfx-build/realfile -DBLFX_REALFILE_TESTS=ON
+cmake --build ../blfx-build/realfile --target blfx_realfile_tests
+BLFX_REALFILE_DIR=/path/to/logs ctest --test-dir ../blfx-build/realfile -R blfx_realfile_tests
+```
+
+In such a build a plain `ctest` runs it too; `ctest -LE realfile` leaves
+it out.
 
 ---
 
@@ -92,17 +340,30 @@ and wrote down facts only: offsets, sizes, values and behaviours, in its
 own words. The **implementers** and **reviewers** wrote and checked blfx
 from those facts and Vector's published documents alone. They never saw
 Vector's headers or the observer's test program. Every fact obtained this
-way is recorded, with the experiment that established it, in the format
-notes that accompany the code.
+way is recorded, with the experiment that established it, in the
+[format notes](docs/format-notes.md) that accompany the code.
 
 ### 3. Testing
 
 blfx's own tests use small synthetic files that the tests write. Where a
 licensed binlog library is available locally, an optional comparison test
-checks that each library reads what the other wrote. That test is never
-part of a release, and blfx never ships or links binlog.
+checks that each library reads what the other wrote and that both give
+the same results through the C interface. Its source is part of this
+repository (`tests/oracle`), off by default: it loads the library at run
+time and calls it through blfx's own C declarations, so no Vector header
+is included and nothing links to it. That test is never part of CI or a
+release, and blfx never ships or links binlog.
 
 No open-source BLF implementation or its documentation was consulted.
+
+---
+
+## Third-party code
+
+- **zlib** 1.3.1 ([madler/zlib](https://github.com/madler/zlib), tag
+  v1.3.1), vendored as the git submodule `vendors/zlib` and built only
+  with `BLFX_USE_VENDORED_ZLIB=ON`, is distributed under the zlib licence
+  (`vendors/zlib/LICENSE`).
 
 ---
 
