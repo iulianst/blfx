@@ -28,10 +28,13 @@
   };
 #define BLFX_LAYOUT_MEMBER(type, member, offset, size, member_type)
 #define BLFX_LAYOUT_NESTED(type, member, offset, size)
+#define BLFX_LAYOUT_SAME_TYPE(name, type)
 #include "layout_expected_can_general.h"
+#include "layout_expected_eth_fr.h"
 #undef BLFX_LAYOUT_STRUCT
 #undef BLFX_LAYOUT_MEMBER
 #undef BLFX_LAYOUT_NESTED
+#undef BLFX_LAYOUT_SAME_TYPE
 
 static int blfx_layout_check(const char* type, const char* member, const char* what, size_t got,
                              size_t expected) {
@@ -58,9 +61,25 @@ static int blfx_layout_check(const char* type, const char* member, const char* w
   }
 #define BLFX_LAYOUT_MEMBER(type, member, offset, size, member_type) \
   BLFX_LAYOUT_NESTED(type, member, offset, size)
+/* A typedef name that names another structure's type itself: one object
+ * declared twice, once with each, is valid only if the two types are
+ * compatible, which two distinct structure types never are (C99 6.7p4, a
+ * constraint the compiler must diagnose; GCC, Clang and MSVC refuse it as an
+ * error whatever the warning options). The object appears only under
+ * sizeof, which does not evaluate it, so nothing needs to define it. */
+#define BLFX_LAYOUT_SAME_TYPE(name, type)                                 \
+  {                                                                       \
+    extern name blfx_layout_same_##name;                                  \
+    extern type blfx_layout_same_##name;                                  \
+    if (blfx_layout_check(#name, "", "size",                              \
+                          sizeof(blfx_layout_same_##name), sizeof(type)) != 0) { \
+      return 1;                                                           \
+    }                                                                     \
+  }
 
 int main(void) {
 #include "layout_expected_can_general.h"
+#include "layout_expected_eth_fr.h"
   puts("every C layout as measured");
   return 0;
 }

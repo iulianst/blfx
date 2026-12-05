@@ -1559,9 +1559,8 @@ Further facts blfx relies on:
   (§11). Tail padding is part of the trailing bytes and written back as
   found.
 - The obsolete types 29, 30 and 45 (§3.4) have no member table in the
-  document. blfx reads and writes them as opaque objects (§12.7, still to
-  be filled); their measured positional layouts serve the C interface
-  only.
+  document. blfx reads and writes them as opaque objects; their measured
+  positional layouts (§12.7) serve the C interface only.
 - Type numbers: all seven are class C (§10). The document prints no type
   numbers or BL_OBJ_TYPE_* identifiers for its objects.
 
@@ -2031,9 +2030,39 @@ Established by: the compiler measurement of §17 (sizeof, alignof and
 offsetof of the reference interface's structure on 64-bit Windows, Linux
 x86-64 and 32-bit Windows).
 
-The other types without a member table (the obsolete FlexRay types 29, 30
-and 45, §12.3, and the MOST packet type 32) are described here when their
-structures are declared.
+**Types 29, 30 and 45, the obsolete FlexRay data, sync and status
+event.** The FlexRay document lists the three structures by name only, as
+types that current applications no longer write (FlexRay §3.4), with no
+member table. blfx reads and writes them as opaque objects, as type 100.
+The C interface declares their structures, VBLFLEXRAYData, VBLFLEXRAYSync
+and VBLFLEXRAYStatusEvent, with the member names of the identifier list and
+the offsets and widths of the compiler measurement (§17); none holds a
+pointer, so each is the same on 64-bit targets and 32-bit Windows. By
+position, after the 32-byte version-1 header:
+
+- Type 29 (VBLFLEXRAYData), 56 bytes with alignment 8, no padding: a
+  2-byte value at 32 (mChannel), single bytes at 34 (mMUX) and 35 (mLen),
+  2-byte values at 36 (mMessageID) and 38 (mCRC), single bytes at 40
+  (mDir) and 41 (mDummy1), a 2-byte value at 42 (mDummy2) and a 12-byte
+  array at 44 (mDataBytes).
+- Type 30 (VBLFLEXRAYSync), 56 bytes with alignment 8, no padding: as type
+  29 up to 43, then an 11-byte array at 44 (mDataBytes) and a single byte
+  at 55 (mCycle).
+- Type 45 (VBLFLEXRAYStatusEvent), 80 bytes with alignment 8: 2-byte
+  values at 32 (mChannel), 34 (mVersion), 36 (mStatusType), 38, 40 and 42
+  (mInfoMask1 to mInfoMask3), and an array of sixteen 2-byte values at 44
+  (mReserved, 32 bytes); 76..79 tail padding.
+
+Natural alignment gives every offset. As for type 100, the names are the
+only hint at what the members hold; blfx gives them no meaning beyond
+position and width.
+
+Established by: the compiler measurement of §17 (sizeof, alignof and
+offsetof of the reference interface's structures on 64-bit Windows, Linux
+x86-64 and 32-bit Windows).
+
+The MOST packet type 32, the last type without a member table, is
+described here when its structure is declared.
 
 ## 13. CAN FD 64
 
@@ -2804,6 +2833,42 @@ documents give them unless noted, member types as above):
 | VBLDataLostBegin (§3.35) | 40 / 8 | mHeader 0/32, mQueueIdentifier 32/4 |
 | VBLDataLostEnd (§3.36) | 56 / 8 | mHeader 0/32, mQueueIdentifier 32/4, mFirstObjectLostTimeStamp 40/8 (uint64_t; the document prints a 4-byte member, as §12.1 type 126), mNumberOfLostEvents 48/4 |
 | VBLWaterMarkEvent (§3.37) | 40 / 8 | mHeader 0/32, mQueueState 32/4 |
+
+Ethernet structures (64-bit: offset/width; member types as above):
+
+| Structure (type, Ethernet §) | Size / alignment | Members |
+|---|---|---|
+| VBLEthernetFrame (71, §3.1) | 64 / 8 | mHeader 0/32, mSourceAddress 32/6, mChannel 38/2, mDestinationAddress 40/6, mDir 46/2, mType 48/2, mTPID 50/2, mTCI 52/2, mPayLoadLength 54/2, mPayLoad 56/8 (uint8_t*) |
+| VBLEthernetStatus (103, §3.2) | 56 / 8 | as §12.2 (type 103): mChannel 32/2, mFlags 34/2, eight single bytes at 36 to 43 (mLinkStatus to mHardwareChannel), mBitrate 44/4, mLinkUpDuration 48/8 |
+| VBLEthernetPhyState (133, §3.3) | 40 / 8 | mHeader 0/32, mChannel 32/2, mFlags 34/2, mPhyState 36/1, mPhyEvent 37/1, mHardwareChannel 38/1 |
+| VBLEthernetStatistic (114, §3.4) | 104 / 8 | mHeader 0/32, mChannel 32/2, seven 8-byte counters mRcvOk_HW, mXmitOk_HW, mRcvError_HW, mXmitError_HW, mRcvBytes_HW, mXmitBytes_HW, mRcvNoBuffer_HW at 40 to 88, mSQI 96/2 (signed), mHardwareChannel 98/2 |
+| VBLEthernetRxError (102, §3.5) | 64 / 8 | mHeader 0/32, mStructLength 32/2, mChannel 34/2, mDir 36/2, mHardwareChannel 38/2, mFcs 40/4, mFrameDataLength 44/2, mReserved2 46/2 (not in the document, §12.2), mError 48/4, mFrameData 56/8 (uint8_t*) |
+| VBLEthernetFrameEx (120, §3.6) | 72 / 8 | mHeader 0/32, mStructLength 32/2, mFlags 34/2, mChannel 36/2, mHardwareChannel 38/2, mFrameDuration 40/8, mFrameChecksum 48/4, mDir 52/2, mFrameLength 54/2, mFrameHandle 56/4, mReserved 60/4, mFrameData 64/8 (uint8_t*) |
+| VBLEthernetErrorEx (122, §3.8) | 72 / 8 | as VBLEthernetFrameEx, mError 60/4 in place of mReserved |
+
+VBLEthernetFrameForwarded (type 121, §3.7) and VBLEthernetErrorForwarded
+(type 123, §3.9) are typedef names of the structure types of 120 and 122
+themselves, with no tag of their own: the measurement found each the same
+type as its counterpart, not merely one of the same layout, so a pointer to
+one is a pointer to the other in C and C++. The document spells type 114's
+Tx byte counter mtXmitBytes_HW; the header uses the interface's
+mXmitBytes_HW. Type 102's unlisted 2-byte member at 46 is mReserved2.
+
+FlexRay structures (64-bit: offset/width; member types as above; no
+pointers, so the 32-bit Windows structures are the same):
+
+| Structure (type, FlexRay §) | Size / alignment | Members |
+|---|---|---|
+| VBLFLEXRAYData (29, §3.4) | 56 / 8 | by position, §12.7 |
+| VBLFLEXRAYSync (30, §3.4) | 56 / 8 | by position, §12.7 |
+| VBLFLEXRAYStatusEvent (45, §3.4) | 80 / 8 | by position, §12.7 |
+| VBLFLEXRAYV6StartCycleEvent (40, §3.5) | 56 / 8 | as §12.3 (type 40): mChannel 32/2, mDir 34/1, mLowTime 35/1, mFPGATick 36/4, mFPGATickOverflow 40/4, mClientIndex 44/4, mClusterTime 48/4, mDataBytes 52/2, mReserved 54/2 |
+| VBLFLEXRAYV6Message (41, §3.6) | 128 / 8 | as type 40 to 51, then mFrameId 52/2, mHeaderCRC 54/2, mFrameState 56/2, mLength 58/1, mCycle 59/1, mHeaderBitMask 60/1, mReserved1 61/1, mReserved2 62/2, mDataBytes 64/64 |
+| VBLFLEXRAYVFrReceiveMsg (50, §3.7) | 336 / 8 | mHeader 0/32, mChannel 32/2, mVersion 34/2, mChannelMask 36/2, mDir 38/1, mClientIndex 40/4, mClusterNo 44/4, mFrameId 48/2, mHeaderCRC1 50/2, mHeaderCRC2 52/2, mByteCount 54/2, mDataCount 56/2, mCycle 58/1, mTag 60/4, mData 64/4, mFrameFlags 68/4, mAppParameter 72/4, mDataBytes 76/254 |
+| VBLFLEXRAYVFrReceiveMsgEx (66, §3.8) | 376 / 8 | as type 50 to mAppParameter, but mDir 38/2 and mCycle 58/2; then mFrameCRC 76/4, mFrameLengthNS 80/4, mFrameId1 84/2, mPDUOffset 86/2, mBlfLogMask 88/2, mReservedW 90/2, mReserved 92/24 (six u32), mDataBytes 116/254 |
+| VBLFLEXRAYVFrStartCycle (49, §3.9) | 96 / 8 | mHeader 0/32, mChannel 32/2, mVersion 34/2, mChannelMask 36/2, mDir 38/1, mCycle 39/1, mClientIndex 40/4, mClusterNo 44/4, mNmSize 48/2, mDataBytes 50/12, mTag 64/4, mData 68/20 (five u32), mReserved 88/2 |
+| VBLFLEXRAYVFrStatus (48, §3.10) | 104 / 8 | mHeader 0/32, mChannel 32/2, mVersion 34/2, mChannelMask 36/2, mCycle 38/1, mClientIndex 40/4, mClusterNo 44/4, mWus 48/4, mCcSyncState 52/4, mTag 56/4, mData 60/8 (two u32), mReserved 68/32 (sixteen u16, §12.3) |
+| VBLFLEXRAYVFrError (47, §3.11) | 72 / 8 | mHeader 0/32, mChannel 32/2, mVersion 34/2, mChannelMask 36/2, mCycle 38/1, mClientIndex 40/4, mClusterNo 44/4, mTag 48/4, mData 52/16 (four u32), mReserved 68/2 |
 
 The 32-bit Windows structures differ only where a structure holds
 pointers (§11); the header does not declare them yet. The structures of

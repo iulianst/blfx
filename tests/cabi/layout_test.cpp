@@ -48,7 +48,17 @@ namespace {
   BLFX_LAYOUT_NESTED(type, member, offset, size)                    \
   EXPECT_TRUE((std::is_same_v<BLFX_LAYOUT_MEMBER_TYPE(type, member), member_type>)) << #member;
 
+// A typedef name that names another structure's type itself. Types 120 and
+// 122 have the same size and offsets, so only the type identity tells a
+// forwarded name that names the wrong one.
+#define BLFX_LAYOUT_SAME_TYPE(name, type)               \
+  TEST(CabiLayout, name) {                              \
+    EXPECT_TRUE((std::is_same_v<name, type>)) << #type; \
+    EXPECT_EQ(sizeof(name), sizeof(type));              \
+  }
+
 #include "layout_expected_can_general.h"
+#include "layout_expected_eth_fr.h"
 
 // One name per direct member: BLFX_BIND_<n> is m0, ..., m<n-1>.
 #define BLFX_BIND_1 m0
@@ -72,6 +82,10 @@ namespace {
 #define BLFX_BIND_19 BLFX_BIND_18, m18
 #define BLFX_BIND_20 BLFX_BIND_19, m19
 #define BLFX_BIND_21 BLFX_BIND_20, m20
+#define BLFX_BIND_22 BLFX_BIND_21, m21
+#define BLFX_BIND_23 BLFX_BIND_22, m22
+#define BLFX_BIND_24 BLFX_BIND_23, m23
+#define BLFX_BIND_25 BLFX_BIND_24, m24
 #define BLFX_BIND_(n) BLFX_BIND_##n
 
 // The structure bound with exactly <n> names; a nested part is bound
@@ -90,7 +104,7 @@ namespace {
   }
 
 // The measured number of direct members of each structure, in the order of
-// layout_expected_can_general.h.
+// layout_expected_can_general.h and layout_expected_eth_fr.h.
 BLFX_LAYOUT_ARITY(VBLCANFDExtFrameData, 2)
 BLFX_LAYOUT_ARITY(VBLCANMessage, 6)
 BLFX_LAYOUT_ARITY(VBLCANMessage2, 10)
@@ -131,5 +145,22 @@ BLFX_LAYOUT_ARITY(VBLDataLostEnd, 4)
 BLFX_LAYOUT_ARITY(VBLWaterMarkEvent, 2)
 BLFX_LAYOUT_PART_ARITY(VBLTriggerConditionStatic, VBLTriggerCondition, mStatic, 3)
 BLFX_LAYOUT_PART_ARITY(VBLTriggerConditionDynamic, VBLTriggerCondition, mDynamic, 2)
+BLFX_LAYOUT_ARITY(VBLEthernetFrame, 10)
+BLFX_LAYOUT_ARITY(VBLEthernetStatus, 13)
+BLFX_LAYOUT_ARITY(VBLEthernetPhyState, 6)
+BLFX_LAYOUT_ARITY(VBLEthernetStatistic, 11)
+BLFX_LAYOUT_ARITY(VBLEthernetRxError, 10)
+BLFX_LAYOUT_ARITY(VBLEthernetFrameEx, 12)
+BLFX_LAYOUT_ARITY(VBLEthernetErrorEx, 12)
+BLFX_LAYOUT_ARITY(VBLFLEXRAYData, 10)
+BLFX_LAYOUT_ARITY(VBLFLEXRAYSync, 11)
+BLFX_LAYOUT_ARITY(VBLFLEXRAYStatusEvent, 8)
+BLFX_LAYOUT_ARITY(VBLFLEXRAYV6StartCycleEvent, 10)
+BLFX_LAYOUT_ARITY(VBLFLEXRAYV6Message, 17)
+BLFX_LAYOUT_ARITY(VBLFLEXRAYVFrReceiveMsg, 18)
+BLFX_LAYOUT_ARITY(VBLFLEXRAYVFrReceiveMsgEx, 25)
+BLFX_LAYOUT_ARITY(VBLFLEXRAYVFrStartCycle, 13)
+BLFX_LAYOUT_ARITY(VBLFLEXRAYVFrStatus, 12)
+BLFX_LAYOUT_ARITY(VBLFLEXRAYVFrError, 10)
 
 }  // namespace
