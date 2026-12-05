@@ -104,6 +104,15 @@
       "name": "linux-clang-asan",
       "inherits": "linux-clang-base",
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "BLFX_SANITIZE": "address;undefined" }
+    },
+    {
+      "name": "linux-clang-fuzz",
+      "inherits": "linux-clang-base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "BLFX_SANITIZE": "address;undefined",
+        "BLFX_BUILD_FUZZERS": "ON"
+      }
     }
   ],
   "buildPresets": [

@@ -48,6 +48,26 @@ endif()
 if(CMAKE_CXX_BYTE_ORDER STREQUAL "BIG_ENDIAN")
   message(FATAL_ERROR "blfx: big-endian hosts are not supported.")
 endif()
+# The fuzz targets are libFuzzer programs: Clang with its GCC-style driver
+# only, with the address sanitizer. They reach blfx's internal functions, so
+# blfx must be static.
+if(BLFX_BUILD_FUZZERS)
+  if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang" OR CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+    message(FATAL_ERROR
+      "blfx: BLFX_BUILD_FUZZERS needs Clang (libFuzzer), not ${CMAKE_CXX_COMPILER_ID}"
+      " (${CMAKE_CXX_COMPILER}); use the linux-clang-fuzz preset.")
+  endif()
+  if(BLFX_BUILD_SHARED)
+    message(FATAL_ERROR "blfx: BLFX_BUILD_FUZZERS needs a static blfx (BLFX_BUILD_SHARED=OFF).")
+  endif()
+  # fuzz_cabi measures blocks with the address sanitizer's allocator, and
+  # the overflows the targets exist to find are reported by it.
+  if(NOT "address" IN_LIST BLFX_SANITIZE)
+    message(FATAL_ERROR
+      "blfx: BLFX_BUILD_FUZZERS needs the address sanitizer (BLFX_SANITIZE containing address, as the "
+      "linux-clang-fuzz preset sets); BLFX_SANITIZE is '${BLFX_SANITIZE}'.")
+  endif()
+endif()
 
 set(CMAKE_CXX_STANDARD ${BLFX_CXX_STANDARD})
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -179,6 +199,10 @@ else()
 endif()
 blfx_set_warnings(blfx)
 blfx_enable_sanitizers(blfx)
+if(BLFX_BUILD_FUZZERS)
+  # Coverage feedback for the fuzzers comes from blfx's own code.
+  target_compile_options(blfx PRIVATE -fsanitize=fuzzer-no-link)
+endif()
 
 generate_export_header(blfx
   BASE_NAME BLFX
@@ -240,4 +264,7 @@ install(FILES
 include(CTest)
 if(BUILD_TESTING)
   add_subdirectory(tests)
+endif()
+if(BLFX_BUILD_FUZZERS)
+  add_subdirectory(tests/fuzz)
 endif()
