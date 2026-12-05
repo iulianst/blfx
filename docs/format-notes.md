@@ -2226,8 +2226,38 @@ it appends two more containers, compressed at the same level as the data:
 
 In every closed file 0x48 + 0x50 + 0x54 equalled the file's length (§2).
 Type-115 objects are followed by no inner pad, type-65 objects by osz mod 4
-pad bytes (§7). The contents of the type-115 objects are described with the
-seek index once blfx reads it; blfx keeps them as they are.
+pad bytes (§7). The type-115 objects are kept as they are; those that are
+a seek index of the layout below are also decoded (§16 says how blfx uses
+them).
+
+**The seek index.** A type-115 object of object version 0 (+22) is a seek
+index. Its body, after the 32-byte header of version 1, is a 24-byte prefix
+followed by n entries of 24 bytes. In the prefix, bytes 14..15 hold 8 +
+24n (2 bytes), bytes 16..17 hold 8, bytes 18..19 hold 24 and bytes 20..23
+an interval (1000 in the synthetic files, other values in real logs);
+the other prefix bytes were zero. An entry is a timestamp (8 bytes), the
+file offset of the container in which an object starts (8 bytes), that
+object's offset in the container's uncompressed payload (4 bytes), and 4
+bytes that are not specified. The library made one entry every 1001
+objects (objects 1000, 2001, 3002, ...) and none in files of 3 or 50
+objects. In a file of 5000 objects 1 ms apart, the first three entries
+were (1001000000, 0x90, 56000), (2002000000, 0x90, 112056) and (3003000000,
+0x3816, 37040): the objects 1000, 2001 and 3002, the last one 37040 bytes
+into the second container. The type-115 object of object version 1 that follows the index
+had a 28-byte body in the synthetic files (76 in real logs) and is not
+decoded. Real logs held several version-0 objects: the first had this
+layout; the later ones had a different, shorter prefix.
+
+blfx decodes, from a tail found valid, each type-115 object with header
+size 32, header version 1 and object version 0 whose size is at least 56,
+with the size less 56 a multiple of 24 (the size is compared with 56
+before anything is subtracted from it), and whose prefix holds 8 + 24n
+(compared in 64 bits), 8 and 24 at bytes 14, 16 and 18; the interval is not
+checked. Any other type-115 object, the later real-log ones included, is
+kept as it is and not used for seeking, so an index may cover a file only
+in part. The entries of every decoded object form one index, in order.
+tail().index_decoded() says whether one was decoded; the entries are not
+exposed.
 
 **Comment attributes.** A comment attribute is a type-65 object (the
 application text of CAN_and_General §3.21) with flags 0, time stamp 0,
@@ -2330,7 +2360,10 @@ cannot start such an object (zero bytes are trailing padding; "L", "LO" or
 (a corrupt size field). The data region's read then ends at 0x48 as a read
 of the region alone ends (errc::truncated, or the error the region gives),
 and the tail stays kept: a read of the whole file could only report the
-bytes as damage, and the tail would be lost to the caller for nothing. An
+bytes as damage, and the tail would be lost to the caller for nothing.
+A read that started at a seek-index entry never makes the claim fall
+itself; §16 says how such a read is decided, and where it ends when the
+claim stands. An
 error the source reports past 0x48 before the fall is recorded is returned
 and leaves the claim standing; it ends the read in both recovery modes, and
 no position at or past 0x48 starts a data object (the recovery search stops
@@ -2375,7 +2408,151 @@ a type-65 object, 0x48 + 0x50 + 0x54 equal to the file's length.
 
 ## 16. Seeking and timestamp peeking
 
-To be filled by T13b and T15a.
+**The seek key.** The reference library's seek by time compares each
+object by a key made from the flags at +16 and the raw timestamp at +24:
+with bit 0 of the flags set, the raw value times 10000; with any other
+flags value the raw value as nanoseconds (0, 4 and 0x80000002 act as 2; 3
+and 0xFFFFFFFF act as 1), the same unit rule as §9. It does so whatever the
+header version: objects with header versions 0, 4 and 0xFFFF were compared
+by the timestamp at +24, although the library's timestamp function gives
+no value for them. Its timestamp peek reports, for an object of 32 bytes or
+more with header version 1, 2 or 3, the same value as that key.
+
+**The product wraps.** When raw x 10000 does not fit 64 bits, the
+library's key, and the value its timestamp peek reports, is the product
+modulo 2^64: raw 1844674407370956 (2^64 / 10000 + 1) gives 8384, raw 2^64 -
+1 gives 2^64 - 10000 = 18446744073709541616. The object is neither skipped
+nor given the largest key. In [1 ms][that 8384 object][5 ms] a 2-ms target
+landed on the 5-ms object and a 6-ms target found nothing; in [that
+object][1 ms][2 ms] a 5-microsecond target landed on it and a 10-microsecond
+target on the 1-ms object. blfx's seek key is that same wrapped product,
+computed by a function of its own: object_header::timestamp_ns() still
+gives no value on that overflow (§9), and the two are kept apart on
+purpose. The wrap feeds a comparison and a reported value only; it never
+sizes, offsets or indexes anything.
+
+**Where a seek lands.** On the first object, in file order, whose key is
+at or after the target; timestamps are not assumed sorted (in a file of 1
+ms, a flags-1 object of raw 2000000, which reads 20 s, and 3 ms, the
+targets 2.5 ms and 3 ms landed on the 20-s object). A target after every
+key finds nothing: the seek reports failure and the next peek finds no
+object. A seek drops a pending peek: after a peek of the first object and a
+seek to 15 s, the next peek succeeded and named the object at 15 s. The
+seek worked without an index, on the Linux library too.
+
+**Objects shorter than 32 bytes.** The library's seek compares a short
+object by flags and a timestamp left over on the read handle (§9's model),
+so it can stop on one: in [1 ms][24 bytes, flags 1][5 ms] a 2-ms target
+landed on the 24-byte object, its left-over 1 ms read as 10 s under its own
+flags 1. blfx gives a short object no key: it is never the target, and a
+seek passes over it to the next object with a key at or after the target
+(the 5-ms object there). This is a deliberate deviation; in files where the
+left-over value puts the short object before the target (a 24-byte object
+between 1 ms and 3 ms objects with flags 2, say) the two land alike.
+
+**What blfx's reader does.** reader::seek_time() returns true positioned
+before the object found (the next peek() and next() give it) or false at
+the end. The objects compared are those next() returns: a valid tail's
+objects only when the reader returns them too, after the data. Every seek
+starts afresh: it drops a pending peek and a pending skip and invalidates
+every view. Objects passed over are not counted as read. The object found
+is read whole before the seek returns and kept for the next peek() and
+next(), so what a read of it meets is met by the seek: in strict mode its
+error is returned, the reader left as next() leaves it after the same
+error; in recovery mode it is passed over like other damage. In strict
+mode an error met while seeking is returned and the reader is at its end;
+in recovery mode a damaged container or object is passed over as next()
+would pass it (§5), unreported, and the seek goes on: a seek that returned
+it would meet the same damage on every retry and never land. A tail claim
+that falls during a scan from the first object (§15) falls as it would
+during next(); later seeks then compare the whole file. A seek that throws
+(an allocation failure, a caller's source) leaves the reader where it was
+before the call, a pending peek or skip included; only the views are
+invalidated, and what the seek verified of the index is kept.
+
+**Using the index.** Without a decoded index, or with seek_options::exact,
+the seek scans from the first object. With one, it takes the last entry,
+in index order, whose timestamp is below the target, and checks it before
+use:
+1. its container offset lies in the data region, after the header and
+   before the tail;
+2. a walk over the container headers, reading 16 bytes per container and
+   keeping nothing per container, from the nearest entry checked before
+   at or before it (else from the header's end) lands exactly on it, by
+   the scan's own pad rules (§4);
+3. that container's payload is longer than the entry's object offset;
+4. an object is framed there without error, it has a key (32 bytes or
+   more), and the entry's timestamp equals its raw timestamp or its key.
+The entry's unit is not known for 10-microsecond files: an entry that
+matches the raw timestamp only fixes the raw unit for the index, one that
+matches the key only the nanosecond unit; an entry that matches both says
+nothing. Once the unit is known, entries are compared with the target in
+it (raw x 10000, checked, for the raw unit). The timestamp the pick
+compared must equal the key of the object found there; and that object's
+header must not run past 0x48 into the tail in a way that would make the
+claim fall (below; an object whose header lies before 0x48 but whose body
+runs past it is met by the scan that reads it). Each checked entry keeps one
+bit and its container offset, so a later seek starts there without
+walking, and later walks start at the nearest checked container at or
+before theirs, found by a binary search; an entry is located through the
+index objects' first entry numbers, also by a binary search. The scan
+then reads on from that object. An entry that fails any check, or a pick
+whose compared time is not its object's key, makes the index unused for
+the reader's life: every later seek scans from the first object. Only an
+error the source reports while an entry is checked is returned.
+
+The checks cannot prove that an entry names an object of the file's
+object stream, the objects a read from the first object frames: proving
+it needs every object boundary before the entry, which a walk over
+container headers does not give (objects span containers). An entry that
+names bytes inside another object's body, where an object happens to be
+framed, passes every check, and a seek that starts there can land on an
+object of that body and pass over the real one, in a file whose keys never
+decrease. The index's result equals the exact scan's only for entries that
+name objects of the stream; seek_options::exact gives the file-order
+result from an index that is not trusted. Damage can make an honest entry
+such an entry: in recovery mode a corrupt size field can make the read
+from the first object take an object whose bytes hold the entry's object
+and the ones after it, and a seek from the entry then lands on an object
+that read never returns.
+
+Strict less-than in the pick keeps the result exact for a file whose keys
+do not decrease: every object before the entry's has a key at most the
+entry's, below the target. In a file where an earlier object's key is
+later than the target, the index can skip that object; seek_options::exact
+then finds it. When a seek started at an entry, the errors that follow
+count object indices from the entry's object and stream offsets from the
+start of its container's payload, flagged index_relative; rewind() and an
+exact seek count from the first object again. The index is used only while
+the tail claim stands, and a read that started at an entry never makes the
+claim fall itself, since its entry may not name an object of the stream
+(above): the objects it frames may not be the ones a read from the first
+object frames. When the seek's scan from an entry meets an object that
+would make the claim fall (§15), the index is not used again and the seek
+is made from the first object, whose read decides the claim. When a later
+peek(), next() or skip() of a read that started at an entry meets one, a
+read from the first object decides, passing over every object to 0x48: if
+it makes the claim fall too, the read goes on as a read of the whole file
+(the object whole, then the tail's objects as data); otherwise the index is
+not used again and the read ends there, as a read of the data region alone
+ends at an object cut by its end (errc::truncated, flagged
+index_relative), nothing past 0x48 handed out and the tail kept. That
+deciding read costs a scan of the data region, once unless the source
+fails during it: after it the claim has fallen or the index is no longer
+used; an error the source reports during it is returned and the next read
+that meets the crossing decides again. In strict mode it ends at the
+first damage, as next() would, so damage before 0x48 leaves the claim
+standing even where the read from the entry came back whole past it.
+
+Established by: files written through the documented API with known
+objects, then sought through it with no progress callback, a fresh handle
+per seek: three-object files of flags and header-version cases (§9's
+experiment); three-object files around a flags-1 object of raw
+1844674407370955, 1844674407370956 or 2^64 - 1 and a flags-2 object of
+raw 2^64 - 1, with targets on both sides of each key, the same on Linux
+x86-64, 64-bit Windows and 32-bit Windows; short objects between timed
+ones; a 20000-object file with an index, peeked, sought to 15 s and 99 s,
+and peeked again. The index layout: §15.
 
 ## 17. C interface: identifiers, constants, struct layouts, macros
 

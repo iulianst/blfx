@@ -1,6 +1,6 @@
 // View lifetime (blfx/object.hpp): a view and the spans it gives are valid
-// until the next next(), skip(), peek() or rewind(), or the reader's move or
-// destruction. With BLFX_DEBUG_VIEWS each object handed out lives in its own
+// until the next next(), skip(), peek(), seek_time() or rewind(), or the
+// reader's move or destruction. With BLFX_DEBUG_VIEWS each object handed out lives in its own
 // allocation, freed at the next such call, so AddressSanitizer reports a
 // span read after it; a view's own accessors check its stamp and abort.
 // Built only with AddressSanitizer and BLFX_DEBUG_VIEWS on.
@@ -101,6 +101,35 @@ TEST(ViewLifetimeDeathTest, CheckAfterPeek) {
         auto v = r.next();
         const blfx::object_view view = *v.value();
         (void)r.peek();
+        sink = view.type();
+      },
+      "stale object_view");
+}
+
+// seek_time() invalidates as next() does: a span read after it touches
+// freed storage, and a view's accessor aborts.
+TEST(ViewLifetimeDeathTest, StaleSpanAfterSeek) {
+  EXPECT_DEATH(
+      {
+        const auto file = two_objects(false);
+        blfx::reader r = open(file);
+        auto v = r.next();
+        const std::span<const std::byte> bytes = v.value()->bytes();
+        touch(bytes);  // valid here
+        (void)r.seek_time(0);
+        touch(bytes);
+      },
+      "heap-use-after-free");
+}
+
+TEST(ViewLifetimeDeathTest, CheckAfterSeek) {
+  EXPECT_DEATH(
+      {
+        const auto file = two_objects(false);
+        blfx::reader r = open(file);
+        auto v = r.next();
+        const blfx::object_view view = *v.value();
+        (void)r.seek_time(0);
         sink = view.type();
       },
       "stale object_view");

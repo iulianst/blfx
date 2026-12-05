@@ -129,6 +129,24 @@ public:
   // After take() or discard() returned: moves past the object.
   void release() noexcept;
 
+  // Starts the stream `offset` bytes into the payload of its first
+  // container, which must be the one at `container_offset` (a validated seek
+  // index entry, docs/format-notes.md §16): loads that container, before
+  // anything else is read. False, the stream then at its end, when the
+  // container reader gives no container, another one, or a payload of at
+  // most `offset` bytes. From here on stream offsets count from that
+  // payload's start and object indices from the object at `offset`, and
+  // every error is flagged index_relative.
+  [[nodiscard]] result<bool> start_inside(std::uint64_t container_offset, std::uint64_t offset);
+  // The stream is at its end: frame() gives false from now on.
+  [[nodiscard]] bool ended() const noexcept { return state_ == state::ended; }
+  // Puts the stream at its end (after an error the reader returns); a
+  // flagged crossing is dropped with the rest of the read.
+  void finish() noexcept {
+    state_ = state::ended;
+    crossed_ = false;
+  }
+
   // Positions the recovery search examined so far.
   [[nodiscard]] std::uint64_t search_positions() const noexcept { return search_positions_; }
 
@@ -157,6 +175,27 @@ public:
   }
   // The claim fell (see above); stays true.
   [[nodiscard]] bool claim_refuted() const noexcept { return refuted_; }
+  // A stream started by start_inside() never makes the claim fall: it
+  // started at a seek index entry, which may not name an object boundary of
+  // the file's object stream, so an object it frames may be one a read from
+  // the first object never frames (docs/format-notes.md §16). Where the
+  // claim would fall it is flagged instead, and the stream reads on as a
+  // stream whose claim fell (fenced()) until the caller decides before
+  // anything after the flag is handed out: adopt_crossing() makes the fall
+  // (when a read from the first object makes it too), end_at_claim() ends
+  // the stream there.
+  [[nodiscard]] bool crossing_pending() const noexcept { return crossed_ && !refuted_; }
+  void adopt_crossing() noexcept {
+    if (crossed_) {
+      refuted_ = true;
+    }
+  }
+  // crossing_pending() and the claim stands: the stream ends before the
+  // object that runs past 0x48, as a read of the data region alone ends at
+  // an object cut by its end; returns that error (errc::truncated, at the
+  // object), and the flag is cleared. The object's bytes, any taken
+  // included, are not handed out.
+  [[nodiscard]] error end_at_claim();
 
 private:
   static constexpr std::size_t carry_capacity = 64;
@@ -215,8 +254,11 @@ private:
   // whole (`whole`) or ends within the payload after 0x48.
   void note_crossing(bool whole) noexcept;
   // The move was made and the claim has not fallen: the stream offset of
-  // 0x48 is the data region's end for every object start.
-  [[nodiscard]] bool fenced() const noexcept { return fence_.has_value() && !refuted_; }
+  // 0x48 is the data region's end for every object start. A relative
+  // stream's flagged crossing counts as a fall here, so that until the
+  // caller decides it reads on exactly as after one (and ends before
+  // handing anything out when the claim stands: end_at_claim()).
+  [[nodiscard]] bool fenced() const noexcept { return fence_.has_value() && !refuted_ && !crossed_; }
   // fenced(), and the byte `i` positions from the front lies at or past 0x48.
   [[nodiscard]] bool past_fence(std::size_t i) const noexcept { return fenced() && stream_pos_ + i >= *fence_; }
   // The read meets 0x48 while fenced(): the pending container or source
@@ -334,6 +376,7 @@ private:
   std::array<std::byte, max_common_header> head_{};
 
   std::uint64_t search_positions_ = 0;
+  bool relative_ = false;  // started by start_inside(): errors are flagged index_relative
 
   // The closing tail claim (allow_extension()).
   claimed_tail claim_;                 // tail_offset 0: no claim
@@ -341,6 +384,7 @@ private:
   std::optional<std::uint64_t> fence_;  // 0x48's stream offset, once the move is made
   std::optional<std::uint64_t> claim_stream_offset_;  // where the payload at 0x48 starts, once loaded
   bool refuted_ = false;
+  bool crossed_ = false;  // a relative stream met an object that would make the claim fall
 };
 
 }  // namespace blfx::detail

@@ -50,6 +50,7 @@ blfx_add_test_executable(blfx_unit_tests
   unit/objects_tpdiag_test.cpp
   unit/wide_text_test.cpp
   unit/reader_test.cpp
+  unit/seek_test.cpp
   unit/tail_test.cpp
   unit/timestamp_test.cpp
   unit/writer_test.cpp)
@@ -82,7 +83,7 @@ if(NOT BLFX_BUILD_SHARED)
     unit/codec_framework_test.cpp unit/can_layout_rows_test.cpp
     unit/general_layout_rows_test.cpp unit/ethernet_layout_rows_test.cpp unit/flexray_layout_rows_test.cpp
     unit/lin_layout_rows_test.cpp unit/most_layout_rows_test.cpp unit/tpdiag_layout_rows_test.cpp
-    unit/wide_internal_test.cpp)
+    unit/wide_internal_test.cpp unit/seek_internal_test.cpp)
   if(WIN32)
     target_sources(blfx_unit_tests PRIVATE unit/file_kind_win32_test.cpp)
   endif()
@@ -92,7 +93,7 @@ endif()
 blfx_add_test_executable(blfx_hostile_tests hostile/io_hostile_test.cpp hostile/writer_hostile_test.cpp
   hostile/objects_general_var_hostile_test.cpp hostile/wide_hostile_test.cpp
   hostile/canfd64_hostile_test.cpp hostile/ethernet_hostile_test.cpp hostile/most_var_hostile_test.cpp
-  hostile/tail_hostile_test.cpp)
+  hostile/tail_hostile_test.cpp hostile/seek_hostile_test.cpp)
 target_link_libraries(blfx_hostile_tests PRIVATE blfx_test_support)
 if(NOT BLFX_BUILD_SHARED)
   target_sources(blfx_hostile_tests PRIVATE hostile/file_header_hostile_test.cpp
@@ -112,7 +113,7 @@ target_link_libraries(blfx_roundtrip_tests PRIVATE blfx_test_support)
 if(NOT BLFX_BUILD_SHARED AND "${BLFX_SANITIZE}" STREQUAL "")
   blfx_add_test_executable(blfx_alloc_tests support/counting_new.cpp hostile/io_alloc_test.cpp
     alloc/container_alloc_test.cpp alloc/object_alloc_test.cpp alloc/writer_alloc_test.cpp
-    alloc/tail_alloc_test.cpp)
+    alloc/tail_alloc_test.cpp alloc/seek_alloc_test.cpp)
   target_include_directories(blfx_alloc_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
   target_link_libraries(blfx_alloc_tests PRIVATE blfx_test_support)
 else()

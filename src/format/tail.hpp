@@ -94,6 +94,8 @@ struct tail_access {
     info.index_decoded_ = false;
     info.dropped_ = false;
   }
+  // A seek index was decoded from the tail's objects (seek_index).
+  static void set_index_decoded(tail_info& info, bool decoded) noexcept { info.index_decoded_ = decoded; }
   // A claim refuted after open(): the tail reports nothing from now on, its
   // storage kept until the reader's destruction.
   static void drop(tail_info& info) noexcept { info.dropped_ = true; }

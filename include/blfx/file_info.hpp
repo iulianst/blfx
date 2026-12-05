@@ -59,6 +59,8 @@ namespace blfx {
 // 0x48 and runs past it comes back whole when read on past 0x48: its end
 // lies within the payload bytes of the tail and final containers, which
 // open() read. The rule is the same with return_tail_objects either way.
+// (A read that started at a seek-index entry never makes the claim fall
+// itself; reader::seek_time says how such a read is decided and ends.)
 // The reader then reads on to the file's end exactly as a read of the whole
 // file does, so that object comes back whole and everything after it as
 // data, the tail and final containers' objects included; rewind() reads
