@@ -59,6 +59,19 @@ if(BLFX_ORACLE_TESTS)
     message(FATAL_ERROR "blfx: the differential test runs on 64-bit targets only.")
   endif()
 endif()
+# The structure check reads real logs from a directory named at run time; it
+# is local only, never part of CI, an install or a release.
+if(BLFX_REALFILE_TESTS AND (DEFINED ENV{CI} OR DEFINED ENV{GITHUB_ACTIONS}))
+  message(FATAL_ERROR
+    "blfx: BLFX_REALFILE_TESTS=ON is refused in CI (CI or GITHUB_ACTIONS is set): the structure "
+    "check over real logs runs only locally.")
+endif()
+# A sanitizer's report prints memory and paths, outside the check's fixed
+# output, so the check is built without sanitizers (as the differential test).
+if(BLFX_REALFILE_TESTS AND NOT "${BLFX_SANITIZE}" STREQUAL "")
+  message(FATAL_ERROR "blfx: the structure check over real logs needs a build without sanitizers "
+                      "(BLFX_SANITIZE is '${BLFX_SANITIZE}').")
+endif()
 if(CMAKE_SIZEOF_VOID_P EQUAL 4 AND NOT (WIN32 AND BLFX_EXPERIMENTAL_WIN32))
   message(FATAL_ERROR
     "blfx: 32-bit builds are not supported. 32-bit Windows is an experimental target; "
@@ -301,4 +314,12 @@ if(BLFX_ORACLE_TESTS)
     message(FATAL_ERROR "blfx: the differential test needs BUILD_TESTING=ON.")
   endif()
   add_subdirectory(tests/oracle)
+endif()
+# The structure check over real logs (local only, refused in CI above): never
+# installed or exported, and built only on request.
+if(BLFX_REALFILE_TESTS)
+  if(NOT BUILD_TESTING)
+    message(FATAL_ERROR "blfx: the structure check over real logs needs BUILD_TESTING=ON.")
+  endif()
+  add_subdirectory(tests/realfiles)
 endif()
