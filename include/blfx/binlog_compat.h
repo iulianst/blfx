@@ -9,10 +9,12 @@
  * own (docs/format-notes.md section 17).
  *
  * The header is valid C99 and C++. The functions have C linkage and return 1
- * on success and 0 on failure; the create functions return
- * BLINVALID_HANDLE_VALUE on failure. Their parameter types, constness
- * included, and the macros' result types are those of the reference
- * interface (docs/format-notes.md section 17).
+ * on success and 0 on failure; two create functions, BLCreateFileEx2 and
+ * BLCreateFileEx2W, are declared in C++ only, since they take a C++
+ * callback interface (docs/format-notes.md section 19). The create
+ * functions return BLINVALID_HANDLE_VALUE on failure. Their parameter
+ * types, constness included, and the macros' result types are those of the
+ * reference interface (docs/format-notes.md section 17).
  *
  * On Windows the header includes <windows.h>, which supplies SYSTEMTIME and
  * the GENERIC_* access bits, and it defines neither WIN32_LEAN_AND_MEAN nor
@@ -2312,6 +2314,39 @@ BLFX_API int BLFX_CALL BLGetCommentAttributeString(BLHANDLE handle, const wchar_
                                                    wchar_t* value, uint32_t* sizeInBytes);
 
 #ifdef __cplusplus
+}
+#endif
+
+#ifdef __cplusplus
+/* The callback interfaces of the Ex2 create functions (C++ only;
+ * docs/format-notes.md section 19). The caller implements one, owns the
+ * object and keeps it alive while the handle is open. Each is one
+ * virtual-table pointer: the message method is the first slot, the extended
+ * interface's event method the second. Neither declares a destructor, so
+ * deleting a derived object through an IBLCallback* is undefined: do not.
+ * An override takes exactly these parameter types and is not const; it may
+ * add noexcept. */
+struct IBLCallback {
+  enum BLMessageType { eDefault = 0, eSimple = 1, eAskStop = 2, eAskStopFurther = 3 };
+  enum BLMessageLevel { eInfo = 0, eWarning = 1, eError = 2 };
+  virtual void OutputMessage(BLMessageType type, BLMessageLevel level, const char* text) = 0;
+};
+
+struct IBLCallback2 : public IBLCallback {
+  enum BLEvent { eUnknownEvent = 0, eStreamConnected = 1, eStreamBroken = 2, eStreamInit = 3 };
+  virtual void SignalEvent(BLHANDLE handle, BLEvent event) = 0;
+};
+
+extern "C" {
+/* As BLCreateFileEx and BLCreateFileExW. The callback may be null; the
+ * handle keeps it while open and blfx never calls it, as the reference
+ * library was never seen to (docs/format-notes.md section 19). */
+BLFX_API BLHANDLE BLFX_CALL BLCreateFileEx2(const char* fileName, uint32_t access,
+                                            const char* provider, const char* host,
+                                            IBLCallback* callback);
+BLFX_API BLHANDLE BLFX_CALL BLCreateFileEx2W(const wchar_t* fileName, uint32_t access,
+                                             const wchar_t* provider, const wchar_t* host,
+                                             IBLCallback* callback);
 }
 #endif
 

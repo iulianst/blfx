@@ -49,6 +49,9 @@
 #include <unordered_map>
 #include <vector>
 
+// The Ex2 create functions' callback interface (blfx/binlog_compat.h).
+struct IBLCallback;
+
 namespace blfx::detail::cabi {
 
 // What a handle stands for: exactly one of `read` and `write` is set while
@@ -73,6 +76,10 @@ struct handle_entry {
   std::vector<std::byte> write_buffer;
   // A read handle's announced object (read_state.hpp).
   read_state reading;
+  // The callback an Ex2 create was given (null for every other create):
+  // kept while the handle is open; blfx never calls it and never releases
+  // it, the caller owns it (docs/format-notes.md §19).
+  IBLCallback* callback = nullptr;
 };
 
 class handle_registry {

@@ -24,6 +24,8 @@ namespace blfx::test::oracle {
   X(create_file_w, BLCreateFileW)                               \
   X(create_file_ex, BLCreateFileEx)                             \
   X(create_file_ex_w, BLCreateFileExW)                          \
+  X(create_file_ex2, BLCreateFileEx2)                           \
+  X(create_file_ex2_w, BLCreateFileEx2W)                        \
   X(close_handle, BLCloseHandle)                                \
   X(set_application, BLSetApplication)                          \
   X(set_write_options, BLSetWriteOptions)                       \

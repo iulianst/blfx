@@ -3629,7 +3629,66 @@ blfx's writer does for the header's object count.
 
 ## 19. Ex2 callback interface
 
-To be filled in a later change.
+The two Ex2 create functions take, after the Ex functions' four
+arguments, a pointer to an object the caller implements (it may be null).
+
+**Shape.** Observed: a hand-made object whose virtual-table pointer led to
+eight logging stubs was passed to the Ex2 create, and an implementation of
+the interface had its virtual table called slot by slot, on 64-bit
+Windows, Linux and 32-bit Windows. The object is one pointer in size, the
+virtual-table pointer at offset 0, with no destructor slot. Slot 0 is the
+message method: after the object pointer it takes a message type (a
+4-byte enumeration: 0 default, 1 simple, 2 ask-stop, 3 ask-stop-or-further),
+a message level (0 info, 1 warning, 2 error) and a NUL-terminated 8-bit
+text valid during the call, and returns nothing. Slot 1, in the extended
+interface only, is the event method: the file handle and an event (0
+unknown, 1 stream connected, 2 stream broken, 3 stream initialised);
+it returns nothing. The enumerations are nested in the interfaces, the
+event one in the extended interface only.
+
+**Names and overrides.** The interface, method and enumerator names were
+taken over as identifiers only (IBLCallback with OutputMessage,
+IBLCallback2 with SignalEvent). The shape an override must have was
+established by yes/no compile probes: small programs, each compiled
+against the reference interface with g++ 13, MSVC x64 and MSVC x86, that
+either compiled or did not. They showed: the extended interface derives
+publicly from the basic one (a pointer to it converts to the basic one
+without a cast); both are abstract and polymorphic and have no virtual
+destructor; the message method takes the two enumerations in that order
+and a const char*, returns void and is not const, and an override compiles
+with or without noexcept (so the base does not declare it); the event
+method takes the handle and the event enumeration, returns void and is not
+const; a class overriding only the event method stays abstract; the
+message enumerations are reachable through the extended interface, the
+event enumeration is not reachable through the basic one; both create
+functions' last parameter is exactly a pointer to the basic interface. On
+32-bit Windows an override declared with no calling-convention keyword or
+with the default member-function convention compiled, one declared
+__stdcall or __cdecl did not; blfx's declarations carry no keyword.
+
+blfx declares both interfaces in a C++-only part of its header, with these
+method and enumeration types, and both create functions there with C
+linkage: a further probe showed that a C-linkage redeclaration of each of
+the reference interface's functions compiles, these two included, and that
+these two are not declared at all when the header is compiled as C. All
+the interface's functions, these two included, were found by their plain
+names in the three libraries (each name looked up at run time).
+
+**Calls.** Observed: no slot was ever called, on any of the three
+libraries, during a 3000-object write with a flush and the close, a full
+read, an open of a missing file, reads of files with an early zlib error,
+a container cut short, an object of 200000 bytes and a tail offset past
+the end of the file, a create in a missing directory, a refused write and
+a create naming a provider that does not exist. Every failure was reported
+through return values only. The callbacks evidently serve the external
+logging-provider path, which blfx does not have (a create naming a
+provider fails, §18).
+
+blfx's rule: the Ex2 create functions behave exactly as the Ex ones, with
+any callback; the handle keeps the callback's pointer while it is open
+and blfx never calls it and never releases it. Reporting blfx's own errors
+through it would be behaviour no program written for the reference library
+has seen.
 
 ## 20. 32-bit Windows (experimental)
 

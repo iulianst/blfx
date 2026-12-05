@@ -144,7 +144,7 @@ if(BLFX_WITH_C_ABI)
   blfx_add_test_executable(blfx_cabi_tests cabi/constants_test.cpp cabi/macro_results_test.cpp
     cabi/header_layout_test.cpp cabi/handles_test.cpp cabi/file_calls_test.cpp cabi/statistics_test.cpp
     cabi/write_test.cpp cabi/read_test.cpp cabi/read_pointer_test.cpp cabi/peek_timestamp_test.cpp
-    cabi/free_test.cpp cabi/seek_test.cpp cabi/attributes_test.cpp)
+    cabi/free_test.cpp cabi/seek_test.cpp cabi/attributes_test.cpp cabi/ex2_test.cpp)
   target_link_libraries(blfx_cabi_tests PRIVATE blfx_test_support)
   target_compile_definitions(blfx_cabi_tests PRIVATE BLFX_TEST_COUNTING_NEW=0)
   if(WIN32)
@@ -170,6 +170,14 @@ if(BLFX_WITH_C_ABI)
       C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
   endif()
   blfx_set_warnings(blfx_source_compat)
+
+  # The Ex2 callback interfaces as a binlog user overrides them, and the
+  # interfaces' and the Ex2 functions' types: compiled only (never linked or
+  # run), with no NOMINMAX or WIN32_LEAN_AND_MEAN. A build that fails here is
+  # the test failing.
+  add_library(blfx_cabi_callback_compile OBJECT cabi/callback_compile_test.cpp)
+  target_link_libraries(blfx_cabi_callback_compile PRIVATE blfx::blfx)
+  blfx_set_warnings(blfx_cabi_callback_compile)
 
   # The extension-block macros' C expansions, run: their results read the
   # object, so source_compat.c cannot check them at compile time. C99 like
