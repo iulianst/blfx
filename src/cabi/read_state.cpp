@@ -2,14 +2,22 @@
 // §18).
 #include "read_state.hpp"
 
+#include "../internal_error.hpp"
 #include "../types/seek_key.hpp"
 #include "memory_form.hpp"
 
 #include <algorithm>
 #include <cstring>
+#include <memory>
+#include <optional>
 #include <span>
+#include <utility>
 
 namespace blfx::detail::cabi {
+
+// Blocks come from operator new[], whose alignment puts each part, at a
+// multiple of 8 from the block's start, at an address aligned for wchar_t.
+static_assert(__STDCPP_DEFAULT_NEW_ALIGNMENT__ >= 8);
 
 namespace {
 
@@ -39,26 +47,77 @@ bool read_as_stored(reader& r, read_state& s, unsigned char* object, std::size_t
     // The object announced could not be read (its bytes run into a damaged
     // container or past the end): the reader is at its end, so nothing is
     // announced any more. Nothing was written.
-    s.pending.reset();
+    s.forget();
     return false;
   }
   const std::span<const std::byte> bytes = next.value()->bytes();
   const std::size_t copied = std::min(size, bytes.size());
   std::memcpy(object, bytes.data(), copied);
   std::memset(object + copied, 0, size - copied);  // copied <= size
-  s.pending.reset();
+  s.forget();
   return true;
 }
 
-// The pointer types: the object check and the in-memory form are not part
-// of this version, so such an object is refused, nothing written and the
-// object still announced (it can be skipped).
-bool read_pointer_type(reader& r, read_state& s, unsigned char* object, std::size_t size) noexcept {
-  (void)r;
-  (void)s;
-  (void)object;
-  (void)size;
-  return false;
+// The pointer types (docs/format-notes.md §18): the object check, then the
+// in-memory form with its parts copied into a block the handle owns.
+bool read_pointer_type(reader& r, read_state& s, const memory_layout& layout, unsigned char* object,
+                       std::size_t size) {
+  if (!s.taken) {
+    // The object check's first comparison needs only the header: an object
+    // that does not hold its fixed part is refused before the reader moves.
+    if (!holds_fixed_part(layout, s.pending->object_size)) {
+      return false;
+    }
+    auto next = r.next();
+    if (!next || !next.value()) {
+      s.forget();  // as for the types read as stored
+      return false;
+    }
+    // Held until the object is read or skipped: a refusal below, or an
+    // allocation failure, leaves it announced with these bytes.
+    s.taken = *next.value();
+  }
+  const std::span<const std::byte> bytes = s.taken->bytes();
+  if (bytes.size() != s.pending->object_size) {
+    internal_error("the reader gave another object than it announced");
+  }
+  const std::optional<checked_object> checked = check_object(layout, bytes);
+  if (!checked) {
+    return false;  // refused; the object stays announced, its bytes held
+  }
+  const memory_plan plan = plan_memory_form(layout, *checked, bytes, size);
+
+  // Everything that allocates, before the caller's buffer is touched; a
+  // throw (std::bad_alloc) undoes what was done and leaves the object
+  // announced. The block is freed by its owner, whichever holds it.
+  std::unique_ptr<std::byte[]> block;
+  if (plan.block_size != 0) {
+    block = std::make_unique<std::byte[]>(static_cast<std::size_t>(plan.block_size));
+  }
+  std::byte* const block_address = block.get();
+  fill_block(layout, *checked, plan, bytes,
+             std::span<std::byte>(block_address, static_cast<std::size_t>(plan.block_size)));
+  const auto base_key = reinterpret_cast<std::uintptr_t>(object);
+  const auto [record, recorded] = s.read_records.try_emplace(base_key, size);
+  if (block) {
+    try {
+      const auto block_key = reinterpret_cast<std::uintptr_t>(block_address);
+      const bool inserted = s.blocks.try_emplace(block_key, std::move(block)).second;
+      if (!inserted) {
+        internal_error("a live block's address was handed out again");
+      }
+    } catch (...) {
+      if (recorded) {
+        s.read_records.erase(record);
+      }
+      throw;
+    }
+  }
+  record->second = size;  // the latest read into this buffer
+
+  write_memory_form(layout, plan, bytes, block_address, object, size);
+  s.forget();
+  return true;
 }
 
 }  // namespace
@@ -108,10 +167,16 @@ bool skip_object(reader& r, read_state& s, const unsigned char* base) {
   if (s.pending && !names(*s.pending, base)) {
     return false;  // the object stays announced and the stream usable
   }
+  if (s.taken) {
+    // A read took the object from the reader and did not finish: the
+    // reader is past it and its padding already.
+    s.forget();
+    return true;
+  }
   // Consumed before the reader moves: a skip the reader could not finish
   // (an allocation failure part-way) is finished by its next call, so the
   // object must not stay announced.
-  s.pending.reset();
+  s.forget();
   auto skipped = r.skip();
   return skipped && skipped.value();
 }
@@ -126,9 +191,9 @@ bool read_object_secure(reader& r, read_state& s, unsigned char* object, std::si
   if (!s.pending || !names(*s.pending, object)) {
     return false;
   }
-  // 3. The pointer types.
-  if (is_pointer_type(s.pending->object_type_raw)) {
-    return read_pointer_type(r, s, object, size);
+  // 3. The pointer types: the object check and the in-memory form.
+  if (const memory_layout* layout = find_memory_layout(s.pending->object_type_raw)) {
+    return read_pointer_type(r, s, *layout, object, size);
   }
   return read_as_stored(r, s, object, size);
 }

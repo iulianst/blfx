@@ -359,6 +359,12 @@ int BLFX_CALL BLCloseHandle(BLHANDLE handle) {
     }
     const std::lock_guard<std::mutex> lock(entry->mutex);
     entry->closed = true;
+    // The read state goes before the reader: no held view outlives the
+    // reader it points into, and the blocks and read records are freed here
+    // even while another call still holds the entry. Allocates nothing.
+    entry->reading.forget();
+    entry->reading.blocks.clear();
+    entry->reading.read_records.clear();
     int result = 1;
     if (entry->write) {
       result = entry->write->close() ? 1 : 0;

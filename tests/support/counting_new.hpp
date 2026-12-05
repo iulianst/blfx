@@ -21,6 +21,12 @@ struct stats {
   std::uint64_t count = 0;   // allocations made in the window
   std::int64_t live = 0;     // allocations minus deallocations in the window
   std::uint64_t total = 0;   // bytes requested by the allocations in the window
+  // The same counts for the array form (operator new[]) alone, the form
+  // blfx's buffers and the C interface's part blocks come through (standard
+  // containers use the plain form).
+  std::uint64_t array_count = 0;
+  std::int64_t array_live = 0;
+  std::uint64_t array_total = 0;
 };
 
 // Starts a window: zeroes the counters and starts recording.

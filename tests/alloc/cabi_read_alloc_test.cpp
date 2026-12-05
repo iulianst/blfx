@@ -10,7 +10,9 @@
 // so that a retry reads the same object; a failed skip has already
 // forgotten it, and the reader's next call finishes the skip, so the next
 // peek names the object after it and the old header is never paired with
-// that object.
+// that object. The same for a read of a pointer-type object, whose block
+// and records are allocated after the reader gave the object: the object
+// stays announced with its bytes held, and the retry reads it.
 #include "../cabi/secure_read_cases.inc"
 
 #include "blf_builder.hpp"
@@ -23,6 +25,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <string>
 #include <vector>
 
 namespace {
@@ -166,4 +169,79 @@ TEST(CabiReadAlloc, FailedSkipPassesOverTheObject) {
   }
   EXPECT_TRUE(completed) << "the skip never ran without a failure";
   EXPECT_GE(failures, 1) << "no failure hit the skip";
+}
+
+// Each allocation of the read of a pointer-type object made to fail in turn
+// (the block of its parts, and the handle's records of the block and of
+// the buffer): the read returns 0, writes nothing, leaves no block
+// allocated, and the object stays announced (a second peek fails, the
+// timestamp peek answers for it); the retry returns 1 with the parts, and
+// S is next. The type-120 reference object, and a test structure whose
+// text is converted to the platform's wchar_t (docs/format-notes.md §18).
+TEST(CabiReadPtrAlloc, FailedAllocationKeepsTheObject) {
+  exempt_guard exempt;
+  scratch_dir dir;
+#if defined(_WIN32)
+  const auto wide = blfx::test::test_structure_reference(4);  // converted to 2-byte units
+#else
+  const auto wide = blfx::test::test_structure_reference(2);  // converted to 4-byte units
+#endif
+  struct pointer_case {
+    const char* name;
+    std::vector<std::byte> object;
+    std::size_t slot;  // of the first part
+    std::vector<unsigned char> first;
+  };
+  const std::size_t frame_slot = 64;
+  const std::size_t name_slot = blfx::test::win32 ? 60 : 64;
+  const std::vector<pointer_case> cases = {
+      {"frame_ex", blfx::test::ethernet_frame_ex_reference(), frame_slot,
+       {0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7, 0xA8, 0xA9}},
+      {"test_structure", wide, name_slot, blfx::test::wchars({'a', 'b'})},
+  };
+  for (const pointer_case& c : cases) {
+    SCOPED_TRACE(c.name);
+    int failures = 0;
+    bool completed = false;
+    for (int k = 0; k < 200; ++k) {
+      SCOPED_TRACE(k);
+      read_handle h(dir, std::string("ptr_") + c.name + ".blf",
+                    blfx::test::one_container_file(blfx::test::around(c.object)));
+      expect_next_is(h.get(), id_a);
+      VBLObjectHeaderBase base;
+      ASSERT_TRUE(blfx::test::peek(h.get(), base));
+      constexpr std::size_t size = 88 + 64;  // larger than either structure
+      guarded_buffer b(size);
+      b.put_base(base);
+      const int before = cn::injected_failures();
+      cn::reset();
+      cn::fail_after(k);
+      const int returned = BLReadObjectSecure(h.get(), b.object(), size);
+      cn::fail_after(-1);
+      const cn::stats seen = cn::snapshot();
+      if (cn::injected_failures() == before) {
+        ASSERT_EQ(returned, 1);
+        EXPECT_EQ(blfx::test::part_bytes(blfx::test::slot_at(b, c.slot), c.first.size()), c.first);
+        expect_next_is(h.get(), id_s);
+        completed = true;
+        break;
+      }
+      ++failures;
+      EXPECT_EQ(returned, 0);
+      EXPECT_EQ(seen.array_live, 0);  // no block left
+      EXPECT_EQ(std::memcmp(b.data(), &base, sizeof base), 0);
+      EXPECT_EQ(b.changed_from(16), 0u);
+      std::uint64_t ts = canary;
+      EXPECT_EQ(BLPeekTimestamp(h.get(), &base, &ts), 1);
+      EXPECT_EQ(ts, 2000000u);
+      VBLObjectHeaderBase again = blfx::test::filled_base();
+      EXPECT_EQ(BLPeekObject(h.get(), &again), 0);
+      ASSERT_EQ(BLReadObjectSecure(h.get(), b.object(), size), 1);
+      EXPECT_EQ(blfx::test::part_bytes(blfx::test::slot_at(b, c.slot), c.first.size()), c.first);
+      EXPECT_TRUE(b.guard_intact());
+      expect_next_is(h.get(), id_s);
+    }
+    EXPECT_TRUE(completed) << "the read never ran without a failure";
+    EXPECT_GE(failures, 1) << "no failure hit the read";
+  }
 }

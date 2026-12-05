@@ -13,6 +13,7 @@
 #ifndef BLFX_SRC_TYPES_CODEC_COMMON_HPP
 #define BLFX_SRC_TYPES_CODEC_COMMON_HPP
 
+#include "../internal_error.hpp"
 #include "layout.hpp"
 #include "type_table.hpp"
 
@@ -165,10 +166,6 @@ void write_parts(std::span<std::byte> out, std::uint64_t start, std::span<const 
 // a run-time span, so a type without a row is an internal error that stops
 // the process.
 [[nodiscard]] const type_row& typed_row_of(object_type type) noexcept;
-
-// Reports an internal error (a broken invariant of blfx's own code, never a
-// property of a file) on stderr and stops the process.
-[[noreturn]] void internal_error(const char* what) noexcept;
 
 // Copies `bytes` to `out` at `offset` (inside `out`, checked by the caller).
 void put_bytes(std::span<std::byte> out, std::uint64_t offset, std::span<const std::byte> bytes) noexcept;

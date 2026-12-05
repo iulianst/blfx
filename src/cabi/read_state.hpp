@@ -4,7 +4,11 @@
 // touch the caller's memory or the stream.
 //
 // A peek frames the next object and announces it: its header is kept
-// (`pending`) until a read or a skip consumes it. Every call that takes the
+// (`pending`) until a read or a skip consumes it. A read of a type whose
+// structure holds pointers takes the object's bytes from the reader before
+// it checks them (`taken`); when the check refuses it, or an allocation
+// fails after it, the object stays announced with its bytes held, and a
+// repeated read or a skip uses those bytes without calling the reader. Every call that takes the
 // caller's header compares only what a peek wrote there (the signature and
 // the type number), and only after it knows the caller's buffer holds the
 // 16 bytes of a base header. A call that fails one of its checks writes
@@ -18,9 +22,13 @@
 #include <blfx/object_header.hpp>
 #include <blfx/reader.hpp>
 
+#include <blfx/object.hpp>
+
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
+#include <unordered_map>
 
 namespace blfx::detail::cabi {
 
@@ -30,6 +38,29 @@ struct read_state {
   // The header of the object the last successful peek announced and no
   // read or skip has consumed yet; empty when none is announced.
   std::optional<object_header> pending;
+  // The announced object's bytes once a read of a pointer type has taken
+  // it from the reader (the reader is then past it and its padding) and did
+  // not finish: its object check refused it, or an allocation failed after
+  // the reader gave it. Set only while `pending` is. The view is valid
+  // until the reader's next next(), skip(), peek(), seek_time() or
+  // rewind(), and until the reader is destroyed: every call that calls one
+  // of those clears it first (forget()), nothing calls the reader while it
+  // is set, and the close clears it before it destroys the reader.
+  std::optional<object_view> taken;
+  // The blocks the reads handed out, keyed by their address (each block
+  // holds the parts of one read); freed by the close (before the reader
+  // goes, even while another call still holds the entry), or by a later
+  // free.
+  std::unordered_map<std::uintptr_t, std::unique_ptr<std::byte[]>> blocks;
+  // The read records: for each buffer address a pointer type was read into,
+  // the buffer size of the latest such read.
+  std::unordered_map<std::uintptr_t, std::size_t> read_records;
+
+  // Nothing announced any more.
+  void forget() noexcept {
+    pending.reset();
+    taken.reset();
+  }
 };
 
 // The base header's size: the bytes a peek writes and the smallest buffer a
@@ -37,9 +68,9 @@ struct read_state {
 inline constexpr std::size_t base_header_size = 16;
 
 // True for a type whose C structure holds at least one pointer member (its
-// variable parts): the types the write conversion rebuilds
-// (memory_form.hpp), 6 to 9, 32, 33, 65, 69, 71, 72, 76 to 81, 83 to 85, 92,
-// 93, 96, 97, 102 and 118 to 123 and 128 (docs/format-notes.md §11, §18).
+// variable parts): the types the conversions rebuild (memory_form.hpp), 6
+// to 9, 32, 33, 65, 69, 71, 72, 76 to 81, 83 to 85, 92, 93, 96, 97, 102 and
+// 118 to 123 and 128 (docs/format-notes.md §11, §18).
 [[nodiscard]] bool is_pointer_type(std::uint32_t type) noexcept;
 
 // BLPeekObject: fails when an object is announced already, at the end and
@@ -60,7 +91,9 @@ bool peek_object(reader& r, read_state& s, unsigned char* base);
 // Without one, the next object is framed and skipped, and `base` is
 // neither read nor written. True when an object was passed over. Once the
 // check passed, the announced object is cleared before the reader moves,
-// so a skip that then fails in the reader leaves nothing announced. After
+// so a skip that then fails in the reader leaves nothing announced. An
+// announced object whose bytes a read has taken (read_state::taken) is
+// passed over without calling the reader, which is past it already. After
 // an error the strict reader is at its end and the next peek fails; after
 // an allocation failure (std::bad_alloc, thrown to the caller) the reader's
 // next call finishes the interrupted skip, and the next peek names the
@@ -68,19 +101,23 @@ bool peek_object(reader& r, read_state& s, unsigned char* base);
 bool skip_object(reader& r, read_state& s, const unsigned char* base);
 
 // BLReadObjectSecure, its checks in this order, each failure writing no
-// byte of `object` and leaving the announced object as it was: `size` at
-// least 16 (before `object` is read at all); an announced object that
-// `object`'s header names; then, for a type whose structure holds
-// pointers, the object check and the in-memory form, which this version
-// does not have yet: such an object is refused. Every other type is copied
-// as stored: min(size, its size) bytes, then zeros up to `size`; nothing
-// at or past `size` is written. True when the object was read (it is then
+// byte of `object`, allocating nothing and leaving the announced object as
+// it was: `size` at least 16 (before `object` is read at all); an announced
+// object that `object`'s header names; then, for a type whose structure
+// holds pointers, the object check (memory_form.hpp), whose first
+// comparison (the fixed part) is made from the header before the reader is
+// called. A pointer type is written in its in-memory form, its non-empty
+// parts whose pointer slots lie within `size` copied into one block the
+// handle registers (read_state::blocks), and the buffer address recorded
+// with `size` (read_state::read_records). Every other type is copied as
+// stored: min(size, its size) bytes, then zeros up to `size`. Nothing at or
+// past `size` is written. True when the object was read (it is then
 // consumed and the stream moves past it and its padding). When the checks
 // passed but the reader cannot give the object's bytes (an error; the
 // strict reader is then at its end), nothing is written and nothing stays
-// announced; when an allocation fails inside the reader (std::bad_alloc,
-// thrown to the caller), nothing is written and the object stays
-// announced, so that a retry reads it.
+// announced; when an allocation fails (std::bad_alloc, thrown to the
+// caller), nothing is written, nothing allocated stays, and the object
+// stays announced, so that a retry reads it.
 bool read_object_secure(reader& r, read_state& s, unsigned char* object, std::size_t size);
 
 }  // namespace blfx::detail::cabi

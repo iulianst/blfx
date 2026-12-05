@@ -1,6 +1,7 @@
-// The C interface's write conversion (internal; docs/format-notes.md §11,
-// §18): from the in-memory form of a variable-length object, the C
-// structure a caller of BLWriteObject passes, to its disk form.
+// The C interface's conversions between a variable-length object's disk
+// form and its in-memory form, the C structure (internal;
+// docs/format-notes.md §11, §18): to the disk form for BLWriteObject, and
+// from it for BLReadObjectSecure.
 //
 // The structure holds pointers to its variable parts; a file holds none.
 // In every converted type the members that are not pointers come first, at
@@ -11,11 +12,11 @@
 // pointer for its length member (format-notes §11). The object size is
 // computed here; the structure's own size field is not used.
 //
-// What is read of the caller's memory: each part's length member, first;
-// then each part's pointer slot, only for a part whose length is not 0;
-// the members that are not pointers or lengths (the header included); and
-// each part, for its length, only after the checks below (wide text that
-// is converted is read twice: counted and checked, then converted).
+// Writing. What is read of the caller's memory: each part's length member,
+// first; then each part's pointer slot, only for a part whose length is not
+// 0; the members that are not pointers or lengths (the header included);
+// and each part, for its length, only after the checks below (wide text
+// that is converted is read twice: counted and checked, then converted).
 // Nothing else: no pointer slot of an empty part, no alignment gap after
 // the last such member, no tail padding. So the caller must own the
 // structure up to its last member that is not a pointer, and up to the end
@@ -36,6 +37,18 @@
 //
 // The signature and the type number are written as the caller checked
 // them ("LOBJ", the layout's number), not read from the structure again.
+//
+// Reading. The object's bytes come from a file and are untrusted. The
+// object check (check_object) bounds every part by the object's size before
+// anything is written or allocated, and returns the extents it validated;
+// everything after it copies exactly those extents and treats any other
+// bound as an internal invariant (a breach aborts the process: it is a bug
+// in blfx, never a property of the file). The in-memory form is then laid
+// out for the caller's buffer size (plan_memory_form): the parts whose
+// pointer slot lies wholly within that size, and that are not empty, are
+// copies in one block blfx allocates (fill_block); an empty part's slot
+// names the shared empty-part sentinel; a slot the size cuts holds zeros.
+// write_memory_form writes exactly that many bytes.
 #ifndef BLFX_SRC_CABI_MEMORY_FORM_HPP
 #define BLFX_SRC_CABI_MEMORY_FORM_HPP
 
@@ -44,6 +57,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -62,7 +76,17 @@ struct memory_layout {
   bool wide_text = false;         // type 118: parts are wchar_t text, lengths count units
   bool struct_length_30 = false;  // types 120 to 123: +32 is written as 30 (format-notes §12.2)
   bool static_size_12 = false;    // type 128: the header's +20 is written as 12 (format-notes §12.1)
+  std::uint32_t mem64_size = 0;   // the structure's size on 64-bit targets (the type row's)
+  std::uint32_t mem32_size = 0;   // and on 32-bit Windows
+  // The size field a read returns: the object's size on disk (types 71, 78,
+  // 83, 92, 102, 120 to 123 and 128), else the structure's size plus the
+  // parts' bytes in memory (format-notes §18).
+  bool size_field_is_disk_size = false;
 };
+
+// The largest structure of a converted type, in bytes (checked at compile
+// time against every entry).
+inline constexpr std::size_t max_memory_size = 128;
 
 // The layout of variable-length type `number`; null for every other type
 // (fixed-size, opaque and CAN FD 64 types are written as the caller's bytes).
@@ -80,6 +104,77 @@ struct memory_layout {
 // units as they are). std::bad_alloc propagates.
 bool build_disk_form(const memory_layout& layout, const unsigned char* object, int disk_width,
                      std::uint64_t max_object_size, std::vector<std::byte>& out);
+
+// ---------------------------------------------------------------------------
+// Reading
+
+// One variable part as the object check validated it.
+struct part_extent {
+  std::uint64_t offset = 0;  // where it starts, from the object's start
+  std::uint64_t bytes = 0;   // its bytes on disk
+  std::uint64_t units = 0;   // its length member: bytes, or (type 118) disk code units
+};
+
+// What the object check validated: each part's extent inside the object,
+// and the wide text's disk width (type 118: 2 or 4; 1 otherwise).
+struct checked_object {
+  std::uint64_t object_size = 0;
+  std::array<part_extent, max_parts> parts{};
+  int width = 1;
+};
+
+// The first comparison of the object check, from the object's size alone:
+// whether it holds its type's whole fixed part (the variable parts' start).
+[[nodiscard]] bool holds_fixed_part(const memory_layout& layout, std::uint64_t object_size) noexcept;
+
+// The object check of `object`, an object of `layout`'s type whose bytes
+// (exactly its size) are given: empty when it holds less than its fixed
+// part; when the start plus the sum of its length members, in 64 bits, is
+// past its size; and for wide text when the bytes after the fixed part are
+// not exactly 2 or 4 times the sum of its lengths (format-notes §14, §18).
+// Length members are read inside the fixed part only. Reads nothing past
+// the object; allocates nothing.
+[[nodiscard]] std::optional<checked_object> check_object(const memory_layout& layout,
+                                                         std::span<const std::byte> object) noexcept;
+
+// The in-memory form of a checked object for a caller's buffer of `size`
+// bytes.
+struct memory_plan {
+  std::array<std::uint64_t, max_parts> units{};      // each length member returned (converted units for wide text)
+  std::array<std::uint64_t, max_parts> mem_bytes{};  // each part's bytes in memory
+  std::array<bool, max_parts> slot_fits{};           // its pointer slot lies wholly within `size`
+  std::array<bool, max_parts> in_block{};            // it is copied into the block
+  std::array<std::uint64_t, max_parts> block_offset{};
+  std::uint64_t block_size = 0;  // 0: no block
+  std::uint32_t size_field = 0;  // the object-size field returned
+};
+
+// Lays out the in-memory form of the checked object `object` for a buffer
+// of `size` bytes: every part counted (wide text converted to wchar_t,
+// counted over every part, whether its slot fits or not); the parts that
+// are not empty and whose slot fits placed in one block, the first at its
+// start and each at the next multiple of 8 after the previous one; the
+// size field computed in 64 bits. Allocates nothing.
+[[nodiscard]] memory_plan plan_memory_form(const memory_layout& layout, const checked_object& checked,
+                                           std::span<const std::byte> object, std::size_t size) noexcept;
+
+// Copies (converting wide text) each part the plan puts in the block into
+// `block`, which holds plan.block_size bytes.
+void fill_block(const memory_layout& layout, const checked_object& checked, const memory_plan& plan,
+                std::span<const std::byte> object, std::span<std::byte> block) noexcept;
+
+// Writes exactly `size` bytes to `out`: the structure, truncated to `size`
+// or followed by zeros up to it. The members that are not pointers at their
+// memory offsets (the length members as the plan counted them, the size
+// field the plan's), every gap zero; each pointer slot that lies wholly
+// within `size` naming its part in `block`, or the empty-part sentinel for
+// an empty part; the bytes of a slot that `size` cuts zero.
+void write_memory_form(const memory_layout& layout, const memory_plan& plan, std::span<const std::byte> object,
+                       const std::byte* block, unsigned char* out, std::size_t size) noexcept;
+
+// The address every empty part's pointer slot names: one static object,
+// aligned to 8 bytes, so that it is a valid char*, uint8_t* and wchar_t*.
+[[nodiscard]] const void* empty_part_sentinel() noexcept;
 
 }  // namespace blfx::detail::cabi
 
