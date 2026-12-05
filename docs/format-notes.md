@@ -3006,7 +3006,128 @@ pointers (§11); the header does not declare them yet.
 
 ## 18. C interface: pointer members, reads, freeing and statistics
 
-To be filled in a later change.
+This section covers what the C interface's functions do beyond their
+types (§17). Its parts on writing objects, reading them and freeing what a
+read handed out are filled in later changes.
+
+**Handles.** The reference library's handle is an opaque pointer-sized
+value; a create function that fails returns the all-ones value, not a
+null pointer (observed on every failing create). What a handle points to
+in the reference library was not examined. In blfx a handle is not a
+pointer: it is a value naming an entry in a process-wide table of open
+readers and writers, and every call looks its handle up there first. A
+value the table does not hold (never handed out, or already closed) fails
+the call with 0 and nothing is dereferenced, where a stale pointer could
+crash a library that trusts it. Values come from a counter that only
+counts up, so a closed handle's value is never handed out again while the
+process lives; no value is 0 or all ones, on 64-bit targets every value is
+positive when read as a signed pointer-sized integer, and once the counter
+is used up a create fails instead of wrapping. Calls on one handle are
+serialised: from several threads at once they run one after another,
+never interleaved. Different handles do not wait for each other. A close
+from another thread while a call is in progress either waits for that
+call to finish or makes it fail with 0; nothing it would use is freed
+under it. Nothing is done at process exit or
+library unload: a writer never closed keeps its provisional header (§2), as
+the reference library's does. A handle reads with the default reader
+settings (strict, with the default size caps) and writes with the default
+writer settings (2-byte wide characters).
+
+**Access modes.** The access argument takes the Windows generic access
+bits: 0x80000000 opens an existing file for reading, 0x40000000 creates or
+empties a file for writing. Observed: both worked; read and write together
+opened the file (as a reader; what else it allows was not explored); 0
+failed. blfx opens for reading with 0x80000000 and with 0xC0000000, for
+writing with 0x40000000, and refuses every other value, before any file is
+touched. Opening for reading checks the header as §2 says; a missing file
+fails.
+
+**File names.** A narrow name is passed to the file system as the platform
+takes narrow names. On Windows that is the code page of the narrow file
+functions: the ANSI code page, or the OEM code page after the process
+switched its file functions to it. The C runtime's locale plays no part,
+so a process that set a UTF-8 locale still gets the file the narrow
+Windows functions would name. Bytes that are not valid in that code page
+fail the create; they are not replaced. On Linux the bytes are the name.
+A wide name is
+UTF-16 where wchar_t has 2 bytes (Windows) and UTF-32 where it has 4
+(Linux); on Linux it is converted to UTF-8. Text that is not valid in its
+encoding (an unpaired surrogate; a surrogate value or a value above
+0x10FFFF in UTF-32) fails the create; it is not replaced. The wide create
+functions were not exercised on the reference library.
+
+**The extended create functions.** Their two extra strings name an
+external logging provider and a host; with both null the reference
+library behaved as the plain create function. blfx has no external
+providers: a non-null, non-empty provider string fails the create before
+any file is touched; an empty or null one, and the host string, are
+ignored.
+
+**Closing.** Closing a write handle finishes the file as blfx's writer
+does (§8) and returns 1 when that succeeded, else 0; closing a read handle
+releases it. Either way the handle is gone: a second close returns 0.
+
+**Writer settings.** The application and compression setters and the
+start-time setter work on a write handle at any time before the close,
+after objects too, and their values reach the closed file's header (§2);
+on a read handle they return 0 (observed on the reference library).
+Compression levels above 9 act as 9 (§4), up to the largest 32-bit value.
+The setter's flags argument was accepted with a non-zero value by the
+reference library, its effect not explored; blfx accepts and ignores it.
+
+**Flushing.** Bit 0 of the flush flags closes the current container: the
+next object starts a new one (the reference library writes the closed
+container later; blfx writes it at once, which the file's bytes do not
+show). Bit 1 flushes the file's buffers and leaves the container open. Both
+bits do both. Observed by writing 3000 objects, flushing, writing two more
+and closing: flags 1 and 3 gave a second data container, flag 2 did not.
+Other bits are ignored. With neither bit 0 nor bit 1 set the call does
+nothing to the file and returns 1, but the writer's state still decides as
+it does for the other flags: on a writer that has failed (an earlier write
+or flush could not be done) the call returns 0. It returns 0 on a read
+handle.
+
+**Comment attributes.** Setting one always returns 0 (blfx writes none,
+§15). The attribute count of a read handle is the number of attributes in
+the file's final container (§15). The reference library returned 1 with a
+count of 0 for a file holding two attributes; blfx returns the real count
+(a deliberate difference). On a write handle the count call returns 0.
+
+**The read without a buffer size.** The reference library's obsolete read
+function, which takes no buffer size, returned 0 for an object announced by
+a peek and left the stream unusable (the next peek failed). blfx's returns
+0 and leaves the stream as it was: an announced object stays announced (a
+deliberate difference).
+
+**Statistics.** The two statistics structures (§17) start with a 32-bit
+size the caller sets. Observed: the basic call fills, after that size, the
+application id, major, minor and build (+4 to +7), the file size (+8), the
+uncompressed size (+16), the object count (+24) and the objects read so
+far (+28); the extended call fills the same 32 bytes, then the measurement
+start time (+32), the last object time (+48) and 72 zero bytes (+64 to
++135). Both work on a write handle too. Objects read counts objects
+returned to the caller, the library's own tail objects not included. With
+a size field other than the expected one the reference library still
+returned 1, but the counts read back as 0.
+
+blfx's rule: a stated size below 4 fails the call and writes nothing;
+otherwise the call fills every member that lies wholly within the smaller
+of the stated size and its own structure size (32 for the basic call, 136
+for the extended one) and returns 1. A member the limit cuts is not written
+at all; the 72 reserved bytes count as one member. The size field is never
+written (its value after the call was not observed). So a basic call whose
+size field claims 136 writes no byte past 32, and a caller who states a
+smaller size gets the members that fit in it (a deliberate difference from
+the reference library's zero counts). The structure is written only
+through byte copies at fixed offsets. On a read handle the values are the
+file header's (§2: application values, file length, uncompressed size and
+object count as the file holds them, and its two times) and the number of
+objects read so far; on a write handle they are those the header would get
+if the file were closed now (§8): the provisional header's 144 bytes as the
+file size before any container is written, and with no object written the
+last object time equal to the start time (§3). Objects read is a 64-bit
+count reported in 32 bits; above 0xFFFFFFFF it reads as 0xFFFFFFFF, as
+blfx's writer does for the header's object count.
 
 ## 19. Ex2 callback interface
 
