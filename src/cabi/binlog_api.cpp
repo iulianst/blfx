@@ -1,8 +1,9 @@
-// The binlog-compatible C interface's functions (docs/format-notes.md §17,
-// §18): opening and closing handles, the writer's setters, writing objects
-// (with the memory-to-disk conversion of memory_form.hpp), flushing,
-// statistics and the comment-attribute count. The read calls follow in
-// later changes.
+// The binlog-compatible C interface's functions (docs/format-notes.md §16,
+// §17, §18): opening and closing handles, the writer's setters, writing
+// objects (with the memory-to-disk conversion of memory_form.hpp),
+// flushing, peeking, skipping and reading objects (read_state.hpp),
+// statistics and the comment-attribute count. Freeing, seeking and the
+// comment-attribute getters follow in later changes.
 //
 // Every function looks its handle up in the registry (handles.hpp) and
 // refuses one the registry does not hold, checks its pointers for null,
@@ -13,6 +14,7 @@
 
 #include "handles.hpp"
 #include "memory_form.hpp"
+#include "read_state.hpp"
 
 #include <blfx/file_info.hpp>
 #include <blfx/object.hpp>
@@ -468,6 +470,50 @@ int BLFX_CALL BLSetCommentAttributeString(BLHANDLE handle, const wchar_t* name, 
 // ---------------------------------------------------------------------------
 // Reading
 // ---------------------------------------------------------------------------
+
+int BLFX_CALL BLPeekObject(BLHANDLE handle, VBLObjectHeaderBase* base) {
+  if (base == nullptr) {
+    return 0;
+  }
+  return with_entry(handle, handle_kind::reader, [&](handle_entry& e) {
+    return blfx::detail::cabi::peek_object(*e.read, e.reading, reinterpret_cast<unsigned char*>(base));
+  });
+}
+
+int BLFX_CALL BLPeekTimestamp(BLHANDLE handle, const VBLObjectHeaderBase* base, uint64_t* timestampNs) {
+  // The caller's header is required but not read: the value comes from the
+  // announced object alone (docs/format-notes.md §16).
+  if (base == nullptr || timestampNs == nullptr) {
+    return 0;
+  }
+  return with_entry(handle, handle_kind::reader, [&](handle_entry& e) {
+    const std::optional<std::uint64_t> key = blfx::detail::cabi::peek_timestamp(e.reading);
+    if (!key) {
+      return false;  // *timestampNs unchanged
+    }
+    *timestampNs = *key;
+    return true;
+  });
+}
+
+int BLFX_CALL BLSkipObject(BLHANDLE handle, VBLObjectHeaderBase* base) {
+  if (base == nullptr) {
+    return 0;
+  }
+  return with_entry(handle, handle_kind::reader, [&](handle_entry& e) {
+    return blfx::detail::cabi::skip_object(*e.read, e.reading, reinterpret_cast<const unsigned char*>(base));
+  });
+}
+
+int BLFX_CALL BLReadObjectSecure(BLHANDLE handle, VBLObjectHeaderBase* object, size_t size) {
+  if (object == nullptr) {
+    return 0;
+  }
+  return with_entry(handle, handle_kind::reader, [&](handle_entry& e) {
+    return blfx::detail::cabi::read_object_secure(*e.read, e.reading, reinterpret_cast<unsigned char*>(object),
+                                                  size);
+  });
+}
 
 int BLFX_CALL BLReadObject(BLHANDLE handle, VBLObjectHeaderBase* object) {
   // The read without a buffer size always fails and leaves the stream as it

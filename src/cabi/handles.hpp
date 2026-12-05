@@ -27,6 +27,8 @@
 #ifndef BLFX_SRC_CABI_HANDLES_HPP
 #define BLFX_SRC_CABI_HANDLES_HPP
 
+#include "read_state.hpp"
+
 #include <blfx/reader.hpp>
 #include <blfx/writer.hpp>
 
@@ -55,6 +57,8 @@ struct handle_entry {
   // the default reader_options), since a larger one is refused before
   // anything is allocated.
   std::vector<std::byte> write_buffer;
+  // A read handle's announced object (read_state.hpp).
+  read_state reading;
 };
 
 class handle_registry {

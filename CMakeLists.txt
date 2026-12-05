@@ -149,7 +149,7 @@ else()
 endif()
 if(BLFX_WITH_C_ABI)
   target_sources(blfx PRIVATE src/cabi/binlog_api.cpp src/cabi/compat_checks.cpp src/cabi/handles.cpp
-    src/cabi/memory_form.cpp)
+    src/cabi/memory_form.cpp src/cabi/read_state.cpp)
   if(WIN32)
     # blfx/binlog_compat.h includes <windows.h> and leaves these two to its
     # includer; blfx's own sources set them for themselves only.
