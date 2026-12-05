@@ -5,7 +5,6 @@ that Vector's published BLF format documents do not state. Each fact is
 written in blfx's own words, together with the experiment that established
 it. Facts are numbered by section so that the code can cite them as
 `format-notes §n`; the section numbers are fixed and never renumbered.
-Sections that are not yet written name the part of the work that fills them.
 
 Facts that the published documents do state are not repeated here: the code
 cites those documents directly, by document and section.
@@ -1145,7 +1144,9 @@ sets another; a decoded object keeps its own.
 
 ## 12. Per-type notes
 
-To be filled by the per-type tasks.
+What each published document leaves out for its own objects, one
+subsection per document (12.1 to 12.6), and the types no document gives a
+member table (12.7).
 
 ### 12.1 CAN and general objects
 
@@ -3825,4 +3826,28 @@ target.
 
 ## 21. Cautions
 
-To be filled in a later change.
+Two places where the C interface, matching the reference library, lets a
+caller go wrong. Neither is a difference from that library; both are
+recorded so that a caller knows where blfx's own checks stop.
+
+**The CAN FD extension pointer is not checked.** BLExtFrameDataPtr(p)
+gives the structure's address plus the extension offset (§17), and the
+offset is a 1-byte member, so it can reach up to 255 bytes from the
+structure's start: past the end of a 144-byte type-101 or 152-byte type-104
+structure (§13), and past a buffer that a read with a smaller size filled.
+The macro runs in the caller's code. The measurements of §17 showed that
+the reference library's macro does no check either, and blfx's gives the
+same results. BLHasExtFrameData(p) checks the offset plus 8 against the
+object's size field, so a caller who tests it first stays within the
+object's stated size, but not necessarily within the buffer it read the
+object into. blfx's C++ API bounds the extension block by the object's
+size itself (§13).
+
+**The callback interface has no virtual destructor.** Neither Ex2 callback
+interface has a virtual destructor (§19), and blfx's declares no
+destructor at all, so deleting a derived object through a pointer to the basic
+interface compiles and is undefined behaviour, as it is with the reference
+library's declaration. blfx declares the interfaces the same way, for
+source compatibility. It only stores the pointer it is given while the
+handle is open, and never calls, deletes or releases it; the caller owns
+the object and keeps it alive while the handle is open.
