@@ -1,6 +1,8 @@
-// The C interface's write conversion (docs/format-notes.md §11, §18).
+// The C interface's conversions between the disk form and the in-memory
+// form of variable-length objects (docs/format-notes.md §11, §14, §18).
 #include "memory_form.hpp"
 
+#include "../internal_error.hpp"
 #include "../types/layouts/can_general.inc"
 #include "../types/layouts/ethernet.inc"
 #include "../types/layouts/most.inc"
@@ -8,6 +10,9 @@
 #include "../types/type_rows.inc"
 #include "../types/type_table.hpp"
 #include "../types/wide.hpp"
+
+#include <blfx/endian.hpp>
+#include <blfx/options.hpp>
 
 #include <algorithm>
 #include <array>
@@ -62,6 +67,15 @@ constexpr memory_layout entry(std::uint32_t number, std::span<const member_row> 
   m.wide_text = number == 118;
   m.struct_length_30 = number >= 120 && number <= 123;
   m.static_size_12 = number == 128;
+  if (row < type_rows_data::rows.size()) {
+    m.mem64_size = type_rows_data::rows[row].mem64_size;
+    m.mem32_size = type_rows_data::rows[row].mem32_size;
+  }
+  // The types whose read returns the size on disk in the size field, as the
+  // reference library's read did (format-notes §18); every other converted
+  // type returns the structure's size plus its parts' bytes in memory.
+  m.size_field_is_disk_size = number == 71 || number == 78 || number == 83 || number == 92 || number == 102 ||
+                              (number >= 120 && number <= 123) || number == 128;
   return m;
 }
 
@@ -133,6 +147,13 @@ constexpr bool layout_sound(const memory_layout& m) {
   }
   if (m.members.empty() || m.parts.empty() || m.members[0].disk_offset != 0 || m.members[0].mem64_offset != 0 ||
       m.members[0].mem32_offset != 0 || m.members[0].size < 32) {
+    return false;
+  }
+  // Both structures hold the size field (+8..+11) and fit the read's image;
+  // the fixed part fits the 32-bit structure.
+  if (m.mem64_size != row->mem64_size || m.mem32_size != row->mem32_size || m.mem64_size < 16 ||
+      m.mem32_size < 16 || m.mem64_size > max_memory_size || m.mem32_size > max_memory_size ||
+      m.start > m.mem32_size) {
     return false;
   }
   for (std::size_t i = 1; i < m.members.size(); ++i) {
@@ -405,5 +426,230 @@ bool build_disk_form(const memory_layout& layout, const unsigned char* object, i
   }
   return true;
 }
+
+// ---------------------------------------------------------------------------
+// Reading (format-notes §18)
+
+namespace {
+
+// The platform's wide character, the unit of type 118's text in memory.
+constexpr std::uint64_t wchar_unit = sizeof(wchar_t);
+static_assert(wchar_unit == 2 || wchar_unit == 4);
+
+constexpr std::uint64_t pointer_bytes = sizeof(void*);
+
+// The size field of a read fits its 32 bits for every object the C
+// interface's reader takes (its default object cap): the largest is a type
+// 118 whose 2-byte text becomes 4-byte wchar_t, 88 + 2 x (cap - 60). A
+// larger cap needs a rule for larger sizes first.
+static_assert(std::uint64_t{88} + 2 * (std::uint64_t{reader_options{}.max_object_size} - 60) <=
+                  std::numeric_limits<std::uint32_t>::max(),
+              "the read's size field could pass 32 bits under the default object cap");
+
+// The shared empty-part sentinel: aligned to 8, at least alignof(wchar_t).
+alignas(8) constexpr unsigned char sentinel_bytes[8] = {};
+static_assert(alignof(wchar_t) <= 8);
+
+std::uint64_t memory_size(const memory_layout& m) noexcept { return pointer64 ? m.mem64_size : m.mem32_size; }
+
+std::uint64_t member_offset(const member_row& r) noexcept { return pointer64 ? r.mem64_offset : r.mem32_offset; }
+
+// The extent [offset, offset + bytes) of `object`; it lies inside it (the
+// object check bounded it).
+std::span<const std::byte> extent_of(std::span<const std::byte> object, std::uint64_t offset,
+                                     std::uint64_t bytes) noexcept {
+  if (!le_range_fits(object.size(), offset, bytes)) {
+    internal_error("a part outside the object passed the object check");
+  }
+  return object.subspan(static_cast<std::size_t>(offset), static_cast<std::size_t>(bytes));
+}
+
+std::uint64_t align8(std::uint64_t n) noexcept { return (n + 7) & ~std::uint64_t{7}; }
+
+}  // namespace
+
+bool holds_fixed_part(const memory_layout& layout, std::uint64_t object_size) noexcept {
+  return object_size >= layout.start;
+}
+
+std::optional<checked_object> check_object(const memory_layout& layout, std::span<const std::byte> object) noexcept {
+  const std::uint64_t osz = object.size();
+  // (i) The fixed part, which holds every length member.
+  if (!holds_fixed_part(layout, osz)) {
+    return std::nullopt;
+  }
+  checked_object c;
+  c.object_size = osz;
+  // The lengths, summed in 64 bits: three 32-bit members cannot wrap it.
+  std::uint64_t sum = 0;
+  for (std::size_t j = 0; j < layout.parts.size(); ++j) {
+    const member_row& r = layout.members[layout.length_rows[j]];
+    const std::optional<std::uint32_t> v =
+        r.size == 2 ? std::optional<std::uint32_t>(load_le<std::uint16_t>(object, r.disk_offset))
+                    : load_le<std::uint32_t>(object, r.disk_offset);
+    if (!v) {
+      internal_error("a length member inside the fixed part could not be read");
+    }
+    c.parts[j].units = *v;
+    sum += *v;
+  }
+  std::uint64_t unit_bytes = 1;
+  if (layout.wide_text) {
+    // (iii) The text's width is read from the size: the bytes after the
+    // fixed part are exactly 2 or 4 times the units (2 for none). An exact
+    // fit at that width is also the bound of (ii).
+    const std::uint64_t room = osz - layout.start;  // osz >= start: (i)
+    if (room == 2 * sum) {
+      c.width = 2;
+    } else if (room == 4 * sum) {
+      c.width = 4;
+    } else {
+      return std::nullopt;
+    }
+    unit_bytes = static_cast<std::uint64_t>(c.width);
+  } else if (layout.start + sum > osz) {
+    return std::nullopt;  // (ii) a part runs past the object
+  }
+  std::uint64_t at = layout.start;
+  for (std::size_t j = 0; j < layout.parts.size(); ++j) {
+    c.parts[j].offset = at;
+    c.parts[j].bytes = c.parts[j].units * unit_bytes;
+    at += c.parts[j].bytes;
+  }
+  if (at > osz) {
+    internal_error("the parts end past the object after the object check");
+  }
+  return c;
+}
+
+memory_plan plan_memory_form(const memory_layout& layout, const checked_object& checked,
+                             std::span<const std::byte> object, std::size_t size) noexcept {
+  if (object.size() != checked.object_size) {
+    internal_error("an object read other than the one checked");
+  }
+  memory_plan p;
+  const bool converting = layout.wide_text && static_cast<std::uint64_t>(checked.width) != wchar_unit;
+  std::uint64_t variable_bytes = 0;
+  for (std::size_t j = 0; j < layout.parts.size(); ++j) {
+    const part_extent& e = checked.parts[j];
+    if (converting) {
+      // Every part is counted, whether its slot fits or not: the counts are
+      // the lengths returned and enter the size field.
+      p.units[j] = count_converted(wide_units{extent_of(object, e.offset, e.bytes), checked.width},
+                                   static_cast<int>(wchar_unit));
+    } else {
+      p.units[j] = e.units;
+    }
+    if (p.units[j] > std::numeric_limits<std::uint32_t>::max()) {
+      internal_error("a converted length passed 32 bits");
+    }
+    p.mem_bytes[j] = layout.wide_text ? p.units[j] * wchar_unit : e.bytes;
+    variable_bytes += p.mem_bytes[j];
+    p.slot_fits[j] = std::uint64_t{pointer_offset(layout.parts[j])} + pointer_bytes <= size;
+  }
+  std::uint64_t end = 0;
+  bool first = true;
+  for (std::size_t j = 0; j < layout.parts.size(); ++j) {
+    if (!p.slot_fits[j] || p.mem_bytes[j] == 0) {
+      continue;
+    }
+    p.in_block[j] = true;
+    p.block_offset[j] = first ? 0 : align8(end);
+    end = p.block_offset[j] + p.mem_bytes[j];
+    first = false;
+  }
+  p.block_size = end;
+  const std::uint64_t field =
+      layout.size_field_is_disk_size ? checked.object_size : memory_size(layout) + variable_bytes;
+  if (field > std::numeric_limits<std::uint32_t>::max()) {
+    internal_error("a read's size field passed 32 bits");
+  }
+  p.size_field = static_cast<std::uint32_t>(field);
+  return p;
+}
+
+void fill_block(const memory_layout& layout, const checked_object& checked, const memory_plan& plan,
+                std::span<const std::byte> object, std::span<std::byte> block) noexcept {
+  if (block.size() != plan.block_size) {
+    internal_error("a block of another size than planned");
+  }
+  const bool converting = layout.wide_text && static_cast<std::uint64_t>(checked.width) != wchar_unit;
+  for (std::size_t j = 0; j < layout.parts.size(); ++j) {
+    if (!plan.in_block[j]) {
+      continue;
+    }
+    const part_extent& e = checked.parts[j];
+    const std::span<const std::byte> from = extent_of(object, e.offset, e.bytes);
+    if (!le_range_fits(block.size(), plan.block_offset[j], plan.mem_bytes[j])) {
+      internal_error("a part outside its block");
+    }
+    const std::span<std::byte> to = block.subspan(static_cast<std::size_t>(plan.block_offset[j]),
+                                                  static_cast<std::size_t>(plan.mem_bytes[j]));
+    if (converting) {
+      if (convert_into(wide_units{from, checked.width}, static_cast<int>(wchar_unit), to) != plan.units[j]) {
+        internal_error("wide text converted to another count than it was counted");
+      }
+    } else {
+      if (from.size() != to.size()) {
+        internal_error("a part copied to another size");
+      }
+      std::memcpy(to.data(), from.data(), to.size());
+    }
+  }
+}
+
+void write_memory_form(const memory_layout& layout, const memory_plan& plan, std::span<const std::byte> object,
+                       const std::byte* block, unsigned char* out, std::size_t size) noexcept {
+  // The structure is built whole first, then copied up to `size`.
+  std::array<unsigned char, max_memory_size> image{};
+  const std::uint64_t struct_size = memory_size(layout);  // <= max_memory_size (compile time)
+  for (const member_row& r : layout.members) {
+    if (r.kind == member_kind::pointer) {
+      continue;
+    }
+    // Inside the fixed part, which the object holds (checked), and inside
+    // the structure (compile time).
+    const std::span<const std::byte> from = extent_of(object, r.disk_offset, r.size);
+    if (member_offset(r) + std::uint64_t{r.size} > struct_size) {
+      internal_error("a member outside its structure");
+    }
+    std::memcpy(image.data() + member_offset(r), from.data(), from.size());
+  }
+  // The length members as counted, the size field as computed.
+  for (std::size_t j = 0; j < layout.parts.size(); ++j) {
+    const member_row& r = layout.members[layout.length_rows[j]];
+    if (r.size == 2) {
+      const auto v = static_cast<std::uint16_t>(plan.units[j]);  // a 2-byte member's own value
+      std::memcpy(image.data() + member_offset(r), &v, sizeof v);
+    } else {
+      const auto v = static_cast<std::uint32_t>(plan.units[j]);  // <= 2^32 - 1 (planned)
+      std::memcpy(image.data() + member_offset(r), &v, sizeof v);
+    }
+  }
+  std::memcpy(image.data() + 8, &plan.size_field, sizeof plan.size_field);
+  // The pointer slots that lie wholly within `size`; the others stay zero.
+  for (std::size_t j = 0; j < layout.parts.size(); ++j) {
+    if (!plan.slot_fits[j]) {
+      continue;
+    }
+    const void* part = nullptr;
+    if (plan.in_block[j]) {
+      if (block == nullptr) {
+        internal_error("a part planned in a block that was not made");
+      }
+      part = block + plan.block_offset[j];
+    } else if (plan.mem_bytes[j] == 0) {
+      part = empty_part_sentinel();
+    } else {
+      internal_error("a non-empty part whose slot fits is not in the block");
+    }
+    std::memcpy(image.data() + pointer_offset(layout.parts[j]), &part, sizeof part);
+  }
+  const std::size_t copied = std::min<std::size_t>(size, static_cast<std::size_t>(struct_size));
+  std::memcpy(out, image.data(), copied);
+  std::memset(out + copied, 0, size - copied);  // copied <= size
+}
+
+const void* empty_part_sentinel() noexcept { return sentinel_bytes; }
 
 }  // namespace blfx::detail::cabi

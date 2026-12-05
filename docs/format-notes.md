@@ -2258,7 +2258,8 @@ writer. It reads units left to right. In UTF-16 a high surrogate
 unit (D800 D800 DC00 is one invalid unit, then U+10000). In UTF-32 a
 surrogate value or a value above 0x10FFFF is invalid. A pair split across
 two texts is two invalid units. The helpers (to UTF-16, UTF-32 and UTF-8)
-replace each invalid unit with one U+FFFD.
+replace each invalid unit with one U+FFFD, and so does the C interface's
+read of type 118 (§18).
 
 **Type 118 on write.** blfx writes 2-byte units by default and 4-byte units
 when the writer is set to (for files meant for the Linux library). A text
@@ -3028,9 +3029,12 @@ pointers (§11); the header does not declare them yet.
 ## 18. C interface: pointer members, reads, freeing and statistics
 
 This section covers what the C interface's functions do beyond their
-types (§17). Its parts on reading the objects whose structure holds
-pointers, and on freeing what such a read hands out, are filled in later
-changes.
+types (§17). Its part on freeing what a read of an object whose structure
+holds pointers hands out is filled in a later change. Until the free call
+exists, every block and read record such a read makes is held until the
+handle is closed, so a handle that reads many of these objects keeps all
+of their parts. BLFreeObject is declared (§17) but not yet defined: a
+program that calls it does not link yet.
 
 **Handles.** The reference library's handle is an opaque pointer-sized
 value; a create function that fails returns the all-ones value, not a
@@ -3087,7 +3091,10 @@ ignored.
 
 **Closing.** Closing a write handle finishes the file as blfx's writer
 does (§8) and returns 1 when that succeeded, else 0; closing a read handle
-releases it. Either way the handle is gone: a second close returns 0.
+releases it: the announced object and any object a read holds (below) are
+dropped, and every block and read record its reads made is freed, before
+the reader goes, even while another call on the handle still waits for it.
+Either way the handle is gone: a second close returns 0.
 
 **Writer settings.** The application and compression setters and the
 start-time setter work on a write handle at any time before the close,
@@ -3284,10 +3291,119 @@ the short forms, and the full form with a valid-data count of 64 under DLC
 the following object; no byte past the given size was ever written, in any
 case.
 
-The types whose structure holds pointers are read into that structure,
-their parts in memory blfx owns; this version does not read them yet and
-refuses them: 0, nothing written, the object still announced, so a skip
-passes over it.
+**Reading the types whose structure holds pointers** (the variable-length
+types listed under "Writing objects"; type 32 by its positional layout,
+its length at 56 and its part at 64, §12.7). These are read into their
+structure, each part behind its pointer member in memory blfx owns.
+
+*The object check.* The reference library reads such an object's fixed
+part and then its parts from the stream without bounding either by the
+object's size. Observed with a type-86 object, the object under test and a
+type-86 sentinel, for types 65, 118 and 120: an object shorter than its
+fixed part, or one whose length members run past its end, returned 1 with
+the following object's bytes as members or as part bytes, or returned 0;
+either way every later peek failed; with a type-118 length of 0xFFFFFFFF
+the library's heap was corrupted (the Linux build aborted, the 32-bit
+Windows build faulted). A type-118 object whose bytes after the fixed part
+fit neither character width exactly (76 bytes with lengths 2, 2 and 3; 62
+bytes with lengths 0, 0 and 0) returned 1, but the library moved on by the
+fixed part plus the lengths at its own width rather than by the object's
+size, so every later peek failed, and on Linux the third text was read from
+the next object's header. blfx refuses such an object instead (a
+deliberate difference). The check, made before any byte of the caller's
+buffer is written and before anything is allocated, fails when:
+
+1. the object is shorter than its type's fixed part, the variable parts'
+   start of §11 (decided from the size in the announced header, before the
+   object's bytes are read);
+2. the start plus the sum of its length members, summed in 64 bits, passes
+   the object's size (each length member is read at its offset inside the
+   fixed part; for type 118 the lengths count characters of the width
+   below);
+3. type 118 only: the bytes after the fixed part are not exactly 2 or 4
+   times the sum of its lengths (§14; 2 when the sum is 0, so a 62-byte
+   object whose lengths are 0 is refused too). An exact fit is also the
+   bound of 2.
+
+A length above the maximum a document states, but within the object, is
+not refused. The check does not depend on the buffer size: a refused
+object is refused with a 16-byte buffer too. After a refusal the read
+returns 0 with nothing written and nothing allocated, and the object stays
+announced: a peek fails, the timestamp peek answers for it, a repeated read
+returns 0 again, and a skip with its header passes over it and its padding,
+so the next peek names the following object.
+
+An object shorter than its fixed part is refused from its announced header
+alone, before its bytes are read. To check any other object blfx takes its
+bytes from the reader. The reader is then past it, so a refused object is
+held until the skip (or another read) consumes it; the skip then moves
+nothing. A consequence the statistics show: the count of objects read
+(below) includes such a refused object from the read that refused it, not
+from the skip that passes over it, and a seek that drops the announced
+object leaves it counted; an object refused from its header is counted when
+the skip passes over it, as any skipped object is.
+
+*The in-memory form.* On success the read writes exactly the buffer size's
+bytes. The structure is laid out as measured for the target (§17): each
+member that is not a pointer at its offset (the same as on disk), every
+alignment gap zero (so the bytes of the disk form's zero pointer slots and
+gaps are not carried over: type 65's 44..47, for one, are an alignment gap
+on 64-bit targets and its pointer slot on 32-bit Windows, and type 118's
+38..39 are a gap), and each pointer slot that lies wholly within the buffer
+size naming its part. The structure is cut at the buffer size, or followed
+by zeros up to it. A pointer slot the buffer size cuts holds zeros up to the
+size: the reference library wrote the pointer's leading bytes there,
+observed with buffers of 16 and 32 bytes, the fixed part minus one and the
+structure size minus one, all of which returned 1, wrote exactly that many
+bytes and consumed the object (a deliberate difference: a partial pointer is
+of no use and points at memory no read record covers).
+
+The parts are copies, never views into the reader's buffers, which later
+calls reuse. The parts whose slot lies within the buffer size and that are
+not empty are copied into one block blfx allocates for the read: the first
+at the block's start, each later one at the next multiple of 8 after the end
+of the one before (the reference library placed 3-, 5- and 7-byte parts at
++0, +8 and +16 of one block). No block is made when no such part exists, and
+a part whose slot is cut is never copied. A block stays valid and unchanged
+through every later call on the handle until the handle is closed (or, once
+the free call exists, until it is freed; see the start of this section).
+Each read of one of these types also records the buffer address it wrote and
+its size. An empty part's slot names one shared address, the same for every
+empty part of every read: a static object aligned to 8 bytes, so it is a
+valid pointer to 8-bit text, bytes and wchar_t text on every target (the
+reference library left non-null pointers for empty parts too, observed with
+every length 0). An allocation that fails leaves nothing allocated, writes
+nothing, and leaves the object announced, so the same read, retried, returns
+it.
+
+*Type 118's text* is returned in the platform's wchar_t: 4 bytes on Linux,
+2 on Windows. A file's text at the other width is converted by the one
+converter of §14, each part on its own: a character above U+FFFF is one
+4-byte unit or a pair of 2-byte ones; each unit that is not a character (an
+unpaired surrogate, so a pair split across two texts gives two; a surrogate
+value or a value above 0x10FFFF in 4-byte text) becomes one U+FFFD. The
+three length members returned count the converted units, and they are
+counted over all three texts before anything is allocated, including texts
+whose slot the buffer size cuts (a buffer that holds the length members and
+no slot still gets the converted counts). Text already at the platform's
+width is copied unit for unit, invalid units included.
+
+*The size field* of the structure returned is, as observed on the reference
+library: for types 6 to 9, 32, 33, 65, 69, 72, 76, 77, 79 to 81, 84, 85,
+93, 96, 97, 118 and 119, the target's structure size plus the parts' bytes
+in memory (type 118: the returned characters times the size of wchar_t);
+for 71, 78, 83, 92, 102, 120 to 123 and 128 the object's size on disk.
+Observed: a type-8 object of 55 bytes (3- and 4-byte parts) read back as
+63, a type-96 of 87 as 103, a type-118 of 90 (15 characters at width 2) as
+118 on Windows x64 and as 148 from a 120-byte file on Linux, a type-119 of
+71 as 95, a type-120 of 69 as 69; with the reference objects of the check
+above, a type-118 with 2, 2 and 3 characters gave 116 on Linux, 102 on
+Windows x64 and 86 on 32-bit Windows, a type-65 with 8 bytes of text 64 (56
+on 32-bit Windows), and a type-120 kept its size; the 32-bit Windows build
+used its own structure size the same way (type 118 with 15 characters:
+72 + 30). The field is computed in 64 bits; it fits 32 bits for every
+object a read handle takes (64 MiB at most): the largest is a type-118
+object whose 2-byte text becomes 4-byte wchar_t, 88 + 2 x (64 MiB - 60).
 
 When an object's header could be read but its bytes cannot (they run into
 a damaged container, or past the end of the file), the read fails with 0
@@ -3327,7 +3443,9 @@ the reference library's zero counts). The structure is written only
 through byte copies at fixed offsets. On a read handle the values are the
 file header's (§2: application values, file length, uncompressed size and
 object count as the file holds them, and its two times) and the number of
-objects read so far; on a write handle they are those the header would get
+objects read so far (an object refused after a read took its bytes is
+counted from that read, as the object check above says, not from the skip
+that passes over it); on a write handle they are those the header would get
 if the file were closed now (§8): the provisional header's 144 bytes as the
 file size before any container is written, and with no object written the
 last object time equal to the start time (§3). Objects read is a 64-bit

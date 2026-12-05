@@ -102,10 +102,11 @@ blfx_add_test_executable(blfx_hostile_tests hostile/io_hostile_test.cpp hostile/
   hostile/tail_hostile_test.cpp hostile/seek_hostile_test.cpp)
 target_link_libraries(blfx_hostile_tests PRIVATE blfx_test_support)
 if(BLFX_WITH_C_ABI)
-  target_sources(blfx_hostile_tests PRIVATE hostile/cabi_read_hostile_test.cpp)
+  target_sources(blfx_hostile_tests PRIVATE hostile/cabi_read_hostile_test.cpp
+    hostile/cabi_read_pointer_hostile_test.cpp)
   if(WIN32)
-    set_source_files_properties(hostile/cabi_read_hostile_test.cpp PROPERTIES
-      COMPILE_DEFINITIONS "NOMINMAX;WIN32_LEAN_AND_MEAN")
+    set_source_files_properties(hostile/cabi_read_hostile_test.cpp hostile/cabi_read_pointer_hostile_test.cpp
+      PROPERTIES COMPILE_DEFINITIONS "NOMINMAX;WIN32_LEAN_AND_MEAN")
   endif()
 endif()
 if(NOT BLFX_BUILD_SHARED)
@@ -129,16 +130,17 @@ target_link_libraries(blfx_roundtrip_tests PRIVATE blfx_test_support)
 if(BLFX_WITH_C_ABI)
   blfx_add_test_executable(blfx_cabi_tests cabi/constants_test.cpp cabi/macro_results_test.cpp
     cabi/header_layout_test.cpp cabi/handles_test.cpp cabi/file_calls_test.cpp cabi/statistics_test.cpp
-    cabi/write_test.cpp cabi/read_test.cpp cabi/peek_timestamp_test.cpp)
+    cabi/write_test.cpp cabi/read_test.cpp cabi/read_pointer_test.cpp cabi/peek_timestamp_test.cpp)
   target_link_libraries(blfx_cabi_tests PRIVATE blfx_test_support)
   target_compile_definitions(blfx_cabi_tests PRIVATE BLFX_TEST_COUNTING_NEW=0)
   if(WIN32)
     target_compile_definitions(blfx_cabi_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
   endif()
   # The handle registry's own tests and those that reach a C handle's writer
-  # include headers from src/: a static blfx only.
+  # or read state include headers from src/: a static blfx only.
   if(NOT BLFX_BUILD_SHARED)
-    target_sources(blfx_cabi_tests PRIVATE cabi/handles_internal_test.cpp cabi/write_internal_test.cpp)
+    target_sources(blfx_cabi_tests PRIVATE cabi/handles_internal_test.cpp cabi/write_internal_test.cpp
+      cabi/read_internal_test.cpp)
     target_include_directories(blfx_cabi_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
   endif()
 

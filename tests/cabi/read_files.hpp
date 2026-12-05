@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
 #include <memory>
 #include <string>
 #include <vector>
@@ -52,6 +53,8 @@ public:
     handle_ = BLCreateFile(narrow(path).c_str(), cabi_read_mode);
     EXPECT_NE(handle_, BLINVALID_HANDLE_VALUE);
   }
+  read_handle(const scratch_dir& dir, const std::string& name, const std::vector<std::byte>& file)
+      : read_handle(dir, name.c_str(), file) {}
   read_handle(const read_handle&) = delete;
   read_handle& operator=(const read_handle&) = delete;
   ~read_handle() { BLCloseHandle(handle_); }
@@ -147,6 +150,78 @@ inline std::vector<std::byte> ethernet_frame_ex_reference() {
   return o;
 }
 
+// An object of type `type` and `size` bytes as the reference objects below
+// are made: header version `version` (its header's size, 40 for version 2,
+// else 32), flags 2, 2 ms, the other bytes the builder's pattern.
+inline std::vector<std::byte> case_object(std::uint32_t type, std::uint32_t size, std::uint16_t version = 1) {
+  object_options o;
+  o.header_version = version;
+  o.header_size = version == 2 ? 40 : 32;
+  o.flags = 2;
+  o.timestamp = 2000000;
+  return make_object(type, size, 5, o);
+}
+
+// The type-65 reference object (CAN_and_General §3.21): 56 bytes; text
+// length (+40) 8 and the text "ABCDEFGH" at the disk fixed part's end
+// (+48); its 32-bit pointer slot (+44..+47) holding 0x5A bytes, which the
+// in-memory form does not carry; the other bytes as case_object().
+inline std::vector<std::byte> app_text_reference() {
+  auto o = case_object(65, 56);
+  put_field(o, 40, 8, 4);
+  for (std::size_t i = 44; i < 48; ++i) {
+    o.at(i) = std::byte{0x5A};
+  }
+  for (std::size_t i = 0; i < 8; ++i) {
+    o.at(48 + i) = static_cast<std::byte>('A' + i);
+  }
+  return o;
+}
+
+// A type-118 object (CAN_and_General §3.34) holding the three texts
+// `parts` (executing object name, name, text) in `width`-byte units (2 or
+// 4), little-endian: 60 bytes plus the units, the three length members
+// (+48, +52, +56) the unit counts; the alignment gap +38..+39 holding 0x5A
+// bytes, which the in-memory form does not carry; the other bytes as
+// case_object().
+inline std::vector<std::byte> test_structure(int width, const std::vector<std::vector<std::uint32_t>>& parts) {
+  std::size_t units = 0;
+  for (const auto& p : parts) {
+    units += p.size();
+  }
+  auto o = case_object(118, static_cast<std::uint32_t>(60 + units * static_cast<std::size_t>(width)));
+  o.at(38) = std::byte{0x5A};
+  o.at(39) = std::byte{0x5A};
+  std::size_t at = 60;
+  for (std::size_t j = 0; j < 3; ++j) {
+    put_field(o, 48 + 4 * j, parts.at(j).size(), 4);
+    for (const std::uint32_t u : parts.at(j)) {
+      put_field(o, at, u, width);
+      at += static_cast<std::size_t>(width);
+    }
+  }
+  return o;
+}
+
+// The type-118 reference object: texts "ab", "cd" and "efg" (lengths 2, 2
+// and 3) at `width` bytes a unit: 74 bytes at width 2, 88 at width 4.
+inline std::vector<std::byte> test_structure_reference(int width) {
+  return test_structure(width, {{'a', 'b'}, {'c', 'd'}, {'e', 'f', 'g'}});
+}
+
+// A file of A (1 ms), `object` followed by `pad` zero bytes (the inner pad
+// of its type, docs/format-notes.md §7), and S (3 ms), in one stored
+// container.
+inline std::vector<std::byte> around_padded(const std::vector<std::byte>& object, std::size_t pad) {
+  std::vector<std::byte> payload;
+  append(payload, can_at(1000000, id_a));
+  append(payload, object, pad);
+  append(payload, can_at(3000000, id_s, 3));
+  blf_builder b;
+  b.container(payload);
+  return b.bytes();
+}
+
 // A CAN FD 64 message (type 101, CAN_and_General §3.4) of `size` bytes,
 // header version 1, flags 2, 2 ms: DLC (+33) 8, valid data bytes (+34) 8,
 // extension offset (+67) 0, as far as `size` reaches; the other bytes the
@@ -171,6 +246,128 @@ inline std::vector<unsigned char> uchars(const std::vector<std::byte>& object) {
   std::vector<unsigned char> v(object.size());
   std::memcpy(v.data(), object.data(), object.size());
   return v;
+}
+
+// ---------------------------------------------------------------------------
+// The types whose structure holds pointers (docs/format-notes.md §17, §18).
+// The target's numbers are written here by hand: on Windows x64 and Linux
+// x86-64 8-byte pointer slots; on 32-bit Windows 4-byte ones. wchar_t is 2
+// bytes on Windows and 4 on Linux.
+
+#if defined(_WIN32) && !defined(_WIN64)
+inline constexpr bool win32 = true;
+inline constexpr std::size_t slot_bytes = 4;
+#else
+inline constexpr bool win32 = false;
+inline constexpr std::size_t slot_bytes = 8;
+#endif
+#if defined(_WIN32)
+inline constexpr std::size_t wchar_bytes = 2;
+#else
+inline constexpr std::size_t wchar_bytes = 4;
+#endif
+static_assert(sizeof(void*) == slot_bytes && sizeof(wchar_t) == wchar_bytes, "the hand-written target numbers");
+
+// `units` as the platform's wchar_t text, little-endian.
+inline std::vector<unsigned char> wchars(std::initializer_list<std::uint32_t> units) {
+  std::vector<unsigned char> v;
+  for (const std::uint32_t u : units) {
+    for (std::size_t i = 0; i < wchar_bytes; ++i) {
+      v.push_back(static_cast<unsigned char>((u >> (8 * i)) & 0xFF));
+    }
+  }
+  return v;
+}
+
+// The pointer in the slot at `at` of a read buffer.
+inline const unsigned char* slot_at(const guarded_buffer& b, std::size_t at) {
+  const unsigned char* p = nullptr;
+  std::memcpy(&p, b.data() + at, sizeof p);
+  return p;
+}
+
+// A 32-bit little-endian member of a read buffer.
+inline std::uint32_t u32_at(const guarded_buffer& b, std::size_t at) {
+  std::uint32_t v = 0;
+  for (std::size_t i = 0; i < 4; ++i) {
+    v |= static_cast<std::uint32_t>(b[at + i]) << (8 * i);
+  }
+  return v;
+}
+
+// The bytes [p, p + n) of a part a read handed out.
+inline std::vector<unsigned char> part_bytes(const unsigned char* p, std::size_t n) {
+  return p == nullptr ? std::vector<unsigned char>{} : std::vector<unsigned char>(p, p + n);
+}
+
+// True when the n bytes at `p` lie wholly outside the buffer and its guard.
+inline bool outside(const guarded_buffer& b, const unsigned char* p, std::size_t n) {
+  const auto at = reinterpret_cast<std::uintptr_t>(p);
+  const auto first = reinterpret_cast<std::uintptr_t>(b.data());
+  return at + n <= first || at >= first + b.size() + 64;
+}
+
+// A read of the object after A in `file` (A, the object, S) into a buffer
+// of `size` bytes: `returned` and `buffer` hold the result. The handle stays
+// open, and the blocks of the read with it, as long as this object lives.
+class case_read {
+public:
+  case_read(const scratch_dir& dir, const std::string& name, const std::vector<std::byte>& file, std::size_t size)
+      : handle_(dir, name.c_str(), file), buffer_(size) {
+    expect_next_is(handle_.get(), id_a);
+    if (!peek(handle_.get(), base_)) {
+      ADD_FAILURE() << "no object to peek";
+      return;
+    }
+    buffer_.put_base(base_);
+    returned_ = BLReadObjectSecure(handle_.get(), buffer_.object(), size);
+  }
+
+  int returned() const noexcept { return returned_; }
+  const guarded_buffer& buffer() const noexcept { return buffer_; }
+  const VBLObjectHeaderBase& base() const noexcept { return base_; }
+  BLHANDLE handle() const noexcept { return handle_.get(); }
+
+private:
+  read_handle handle_;
+  guarded_buffer buffer_;
+  VBLObjectHeaderBase base_{};
+  int returned_ = -1;
+};
+
+// An object the object check refuses, after A and before S (with `pad`
+// bytes of its type's inner pad), read with a buffer of `size` bytes: 0
+// twice with no byte of the buffer or its guard written; the object stays
+// announced (a peek fails; for an object of 32 bytes or more the timestamp
+// peek gives its own 2 ms); a skip with its header passes over it, and S is
+// next and reads back, then the end.
+inline void expect_refused(const scratch_dir& dir, const std::string& name, const std::vector<std::byte>& object,
+                           std::size_t pad, std::size_t size) {
+  SCOPED_TRACE(name);
+  read_handle h(dir, (name + ".blf").c_str(), around_padded(object, pad));
+  expect_next_is(h.get(), id_a);
+  VBLObjectHeaderBase base;
+  ASSERT_TRUE(peek(h.get(), base));
+  ASSERT_EQ(base.mObjectSize, object.size());
+  guarded_buffer b(size);
+  b.put_base(base);
+  const std::vector<unsigned char> before(b.data(), b.data() + size + 64);
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    SCOPED_TRACE(attempt);
+    EXPECT_EQ(BLReadObjectSecure(h.get(), b.object(), size), 0);
+    EXPECT_EQ(std::vector<unsigned char>(b.data(), b.data() + size + 64), before);
+    VBLObjectHeaderBase again = filled_base();
+    EXPECT_EQ(BLPeekObject(h.get(), &again), 0);
+  }
+  if (object.size() >= 32) {
+    std::uint64_t ts = 0xDEADBEEFDEADBEEFull;
+    EXPECT_EQ(BLPeekTimestamp(h.get(), &base, &ts), 1);
+    EXPECT_EQ(ts, 2000000u);
+  }
+  EXPECT_EQ(BLSkipObject(h.get(), &base), 1);
+  expect_next_is(h.get(), id_s);
+  VBLObjectHeaderBase end;
+  EXPECT_FALSE(peek(h.get(), end));
 }
 
 }  // namespace blfx::test

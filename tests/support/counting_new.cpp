@@ -12,6 +12,9 @@ std::atomic<std::size_t> largest{0};
 std::atomic<std::uint64_t> count{0};
 std::atomic<std::int64_t> live{0};
 std::atomic<std::uint64_t> total{0};
+std::atomic<std::uint64_t> array_count{0};
+std::atomic<std::int64_t> array_live{0};
+std::atomic<std::uint64_t> array_total{0};
 
 std::atomic<int> allocations_before_failure{-1};
 std::atomic<int> failures{0};
@@ -50,6 +53,11 @@ void* allocate(std::size_t n, form f) {
     count.fetch_add(1);
     live.fetch_add(1);
     total.fetch_add(n);
+    if (f == form::array) {
+      array_count.fetch_add(1);
+      array_live.fetch_add(1);
+      array_total.fetch_add(n);
+    }
     std::size_t seen = largest.load();
     while (n > seen && !largest.compare_exchange_weak(seen, n)) {
     }
@@ -57,9 +65,12 @@ void* allocate(std::size_t n, form f) {
   return p;
 }
 
-void deallocate(void* p) noexcept {
+void deallocate(void* p, bool array) noexcept {
   if (p != nullptr && recording.load()) {
     live.fetch_sub(1);
+    if (array) {
+      array_live.fetch_sub(1);
+    }
   }
   std::free(p);
 }
@@ -74,12 +85,16 @@ void reset() noexcept {
   count.store(0);
   live.store(0);
   total.store(0);
+  array_count.store(0);
+  array_live.store(0);
+  array_total.store(0);
   recording.store(true);
 }
 
 stats snapshot() noexcept {
   recording.store(false);
-  return stats{largest.load(), count.load(), live.load(), total.load()};
+  return stats{largest.load(),     count.load(),      live.load(),       total.load(),
+               array_count.load(), array_live.load(), array_total.load()};
 }
 
 void fail_after(int n) noexcept { allocations_before_failure.store(n); }
@@ -113,9 +128,9 @@ void* operator new[](std::size_t n, const std::nothrow_t&) noexcept {
     return nullptr;
   }
 }
-void operator delete(void* p) noexcept { deallocate(p); }
-void operator delete[](void* p) noexcept { deallocate(p); }
-void operator delete(void* p, std::size_t) noexcept { deallocate(p); }
-void operator delete[](void* p, std::size_t) noexcept { deallocate(p); }
-void operator delete(void* p, const std::nothrow_t&) noexcept { deallocate(p); }
-void operator delete[](void* p, const std::nothrow_t&) noexcept { deallocate(p); }
+void operator delete(void* p) noexcept { deallocate(p, false); }
+void operator delete[](void* p) noexcept { deallocate(p, true); }
+void operator delete(void* p, std::size_t) noexcept { deallocate(p, false); }
+void operator delete[](void* p, std::size_t) noexcept { deallocate(p, true); }
+void operator delete(void* p, const std::nothrow_t&) noexcept { deallocate(p, false); }
+void operator delete[](void* p, const std::nothrow_t&) noexcept { deallocate(p, true); }

@@ -1,11 +1,13 @@
 // Shared cases of the C interface's sized read, BLReadObjectSecure
-// (docs/format-notes.md §18). Compiled into two executables: the C
+// (docs/format-notes.md §18), for the types copied as stored and for the
+// types whose structure holds pointers. Compiled into two executables: the C
 // interface tests (BLFX_TEST_COUNTING_NEW=0), which run under
 // AddressSanitizer on the sanitizer builds, where the caller's buffers of
 // an exact size make every read or write past them a report; and the
 // allocation tests (BLFX_TEST_COUNTING_NEW=1, CTest names prefixed
 // "alloc."), whose counting operator new asserts that a refused read
-// allocates nothing. Public API only, apart from the counting allocator.
+// allocates nothing and that a read allocates exactly the block its parts
+// need. Public API only, apart from the counting allocator.
 //
 // The files hold three objects: A (a 56-byte CAN message at 1 ms, id
 // 0x111), the case object, and S (a 56-byte CAN message at 3 ms, id
@@ -17,6 +19,7 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -55,12 +58,26 @@ public:
   // counting allocator).
   std::uint64_t close() noexcept {
 #if BLFX_TEST_COUNTING_NEW
-    return blfx::test::counting_new::snapshot().count;
+    const auto seen = blfx::test::counting_new::snapshot();
+    arrays_ = seen.array_count;
+    array_bytes_ = seen.array_total;
+    return seen.count;
 #else
     return 0;
 #endif
   }
+  // After close(): the array-form allocations (blfx's blocks) it saw and
+  // their bytes (always 0 without the counting allocator).
+  std::uint64_t arrays() const noexcept { return arrays_; }
+  std::uint64_t array_bytes() const noexcept { return array_bytes_; }
+
+private:
+  std::uint64_t arrays_ = 0;
+  std::uint64_t array_bytes_ = 0;
 };
+
+// Whether this build counts allocations.
+constexpr bool counting = BLFX_TEST_COUNTING_NEW != 0;
 
 // Reads the object a peek of `h` announces with a buffer of `size` bytes:
 // the return value, and the buffer.
@@ -153,33 +170,6 @@ TEST(CabiRead, NonPointerVerbatim) {
   }
 }
 
-// A type whose structure holds pointers is not read by this version: 0,
-// nothing written, nothing allocated, and the object stays announced (a
-// second peek fails) until a skip passes over it.
-TEST(CabiRead, PointerTypeRefusedForNow) {
-  scratch_dir dir;
-  read_handle h(dir, around(blfx::test::ethernet_frame_ex_reference()), "pointer.blf");
-  expect_next_is(h.get(), id_a);
-  VBLObjectHeaderBase base;
-  ASSERT_TRUE(blfx::test::peek(h.get(), base));
-  ASSERT_EQ(base.mObjectType, 120u);
-  ASSERT_EQ(base.mObjectSize, 74u);
-  guarded_buffer b(72 + 64);  // the 64-bit structure's size + 64
-  b.put_base(base);           // then 0xCC to the guard's end
-  EXPECT_EQ(b.changed_from(16), 0u);
-  allocation_window w;
-  const int returned = BLReadObjectSecure(h.get(), b.object(), b.size());
-  const std::uint64_t allocations = w.close();
-  EXPECT_EQ(returned, 0);
-  EXPECT_EQ(allocations, 0u);
-  EXPECT_EQ(std::memcmp(b.data(), &base, sizeof base), 0);
-  EXPECT_EQ(b.changed_from(16), 0u);  // buffer and guard untouched
-  VBLObjectHeaderBase again;
-  EXPECT_FALSE(blfx::test::peek(h.get(), again));
-  EXPECT_EQ(BLSkipObject(h.get(), &base), 1);
-  expect_next_is(h.get(), id_s);
-}
-
 // The size is checked before the caller's header is read: a buffer of
 // exactly 8 bytes, declared as 8, is never read (AddressSanitizer would
 // report a read of its +12).
@@ -204,12 +194,14 @@ TEST(CabiRead, SizeCheckedBeforeBase) {
 // Every check that fails writes no byte of the buffer, allocates nothing
 // and leaves the announced object announced: a read without a peek, sizes
 // 0, 1 and 15, a zeroed header, a header naming another type or signature,
-// and a pointer type.
+// and a pointer-type object whose part runs past its end (a frame length of
+// 11 where 10 bytes follow).
 TEST(CabiRead, FailedChecksWriteAndAllocateNothing) {
   scratch_dir dir;
   const auto a = blfx::test::can_at(1000000, id_a);
-  read_handle h(dir, {a, blfx::test::can_at(2000000, 0x222, 2), blfx::test::ethernet_frame_ex_reference(),
-                      blfx::test::can_at(3000000, id_s, 3)},
+  auto past_end = blfx::test::ethernet_frame_ex_reference();
+  blfx::test::put_field(past_end, 54, 11, 2);
+  read_handle h(dir, {a, blfx::test::can_at(2000000, 0x222, 2), past_end, blfx::test::can_at(3000000, id_s, 3)},
                 "checks.blf");
   guarded_buffer b(56);
   std::memcpy(b.data(), a.data(), 16);  // A's base header, as a peek would give it
@@ -281,6 +273,543 @@ TEST(CabiRead, FailedChecksWriteAndAllocateNothing) {
   }
   EXPECT_EQ(BLSkipObject(h.get(), &base), 1);
   expect_next_is(h.get(), id_s);
+}
+
+// ---------------------------------------------------------------------------
+// The types whose structure holds pointers (docs/format-notes.md §17, §18).
+// The expected structures are written here by hand per target from the
+// measured layouts and the reference library's observed reads, never from
+// sizeof or blfx's tables: the 64-bit numbers (Windows x64 and Linux
+// x86-64) and, under _WIN32 && !_WIN64, the 32-bit Windows ones.
+
+using blfx::test::slot_bytes;
+using blfx::test::wchars;
+using blfx::test::win32;
+
+// A pointer slot of the expected structure and the bytes its part holds.
+struct expected_slot {
+  std::size_t at = 0;
+  std::vector<unsigned char> content;
+};
+
+// The structure a read with a buffer at least its size gives: `image`, its
+// bytes with every pointer slot zero, and its slots.
+struct expected_form {
+  std::vector<unsigned char> image;
+  std::vector<expected_slot> slots;
+};
+
+inline void put_u32(std::vector<unsigned char>& v, std::size_t at, std::uint32_t x) {
+  for (std::size_t i = 0; i < 4; ++i) {
+    v.at(at + i) = static_cast<unsigned char>((x >> (8 * i)) & 0xFF);
+  }
+}
+
+// The bytes [from, to) of `object` at the same offsets of `image`.
+inline void keep(std::vector<unsigned char>& image, const std::vector<unsigned char>& object, std::size_t from,
+                 std::size_t to) {
+  for (std::size_t i = from; i < to; ++i) {
+    image.at(i) = object.at(i);
+  }
+}
+
+// Type 65 (CAN_and_General §3.21): the header, source, reserved and text
+// length (0..43) as on disk; 64-bit: 44..47 an alignment gap, the text's
+// slot at 48, 56 bytes, size field 56 + 8; 32-bit Windows: the slot at 44,
+// 48 bytes, size field 48 + 8.
+inline expected_form app_text_form() {
+  const auto o = blfx::test::uchars(blfx::test::app_text_reference());
+  const std::vector<unsigned char> text = {'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'};
+  expected_form e;
+  if (win32) {
+    e.image.assign(48, 0);
+    keep(e.image, o, 0, 44);
+    put_u32(e.image, 8, 56);
+    e.slots = {{44, text}};
+  } else {
+    e.image.assign(56, 0);
+    keep(e.image, o, 0, 44);
+    put_u32(e.image, 8, 64);
+    e.slots = {{48, text}};
+  }
+  return e;
+}
+
+// Type 120 (Ethernet §3.6): 0..63 as on disk, the frame data's slot at 64,
+// 72 bytes on every target (32-bit Windows: 68..71 tail padding), size
+// field the size on disk, 74.
+inline expected_form frame_ex_form() {
+  const auto o = blfx::test::uchars(blfx::test::ethernet_frame_ex_reference());
+  expected_form e;
+  e.image.assign(72, 0);
+  keep(e.image, o, 0, 64);
+  put_u32(e.image, 8, 74);
+  std::vector<unsigned char> frame;
+  for (unsigned char i = 0; i < 10; ++i) {
+    frame.push_back(static_cast<unsigned char>(0xA0 + i));
+  }
+  e.slots = {{64, frame}};
+  return e;
+}
+
+// Type 118 (CAN_and_General §3.34) read from a file of `width`-byte units:
+// 0..37 and 40..59 as on disk (38..39 an alignment gap); 64-bit: 60..63 a
+// gap, the slots at 64, 72 and 80, 88 bytes, size field 88 + 7 units x
+// wchar_t (Linux 116, Windows x64 102); 32-bit Windows: the slots at 60, 64
+// and 68, 72 bytes, size field 72 + 7 x 2 = 86. The texts in wchar_t
+// units.
+inline expected_form test_structure_form(int width) {
+  const auto o = blfx::test::uchars(blfx::test::test_structure_reference(width));
+  expected_form e;
+  const std::vector<unsigned char> ab = wchars({'a', 'b'}), cd = wchars({'c', 'd'}), efg = wchars({'e', 'f', 'g'});
+  if (win32) {
+    e.image.assign(72, 0);
+    keep(e.image, o, 0, 38);
+    keep(e.image, o, 40, 60);
+    put_u32(e.image, 8, 86);
+    e.slots = {{60, ab}, {64, cd}, {68, efg}};
+  } else {
+    e.image.assign(88, 0);
+    keep(e.image, o, 0, 38);
+    keep(e.image, o, 40, 60);
+#if defined(_WIN32)
+    put_u32(e.image, 8, 102);
+#else
+    put_u32(e.image, 8, 116);
+#endif
+    e.slots = {{64, ab}, {72, cd}, {80, efg}};
+  }
+  return e;
+}
+
+// Checks a buffer of `size` bytes after a read that returned 1: each slot
+// lying wholly within `size` names, outside the buffer, a part holding its
+// content; every other byte below `size` is the image's (a slot `size` cuts
+// is zero there), zero past the image; the guard is intact.
+inline void expect_form(const guarded_buffer& b, std::size_t size, const expected_form& e) {
+  std::vector<bool> in_slot(size, false);
+  for (const expected_slot& slot : e.slots) {
+    if (slot.at + slot_bytes > size) {
+      continue;  // cut: compared with the image's zeros below
+    }
+    for (std::size_t i = slot.at; i < slot.at + slot_bytes; ++i) {
+      in_slot[i] = true;
+    }
+    const unsigned char* p = blfx::test::slot_at(b, slot.at);
+    ASSERT_NE(p, nullptr) << "slot " << slot.at;
+    EXPECT_TRUE(blfx::test::outside(b, p, slot.content.size())) << "slot " << slot.at;
+    EXPECT_EQ(blfx::test::part_bytes(p, slot.content.size()), slot.content) << "slot " << slot.at;
+  }
+  std::size_t wrong = 0, first_wrong = 0;
+  for (std::size_t i = 0; i < size; ++i) {
+    if (in_slot[i]) {
+      continue;
+    }
+    const unsigned char expected = i < e.image.size() ? e.image[i] : 0;
+    if (b[i] != expected) {
+      first_wrong = wrong == 0 ? i : first_wrong;
+      ++wrong;
+    }
+  }
+  EXPECT_EQ(wrong, 0u) << "first wrong byte " << first_wrong << ": " << int{b[first_wrong]};
+  EXPECT_TRUE(b.guard_intact());
+}
+
+// The reference objects of the reads (65 "ABCDEFGH", 120 A0..A9, 118 at
+// width 2 and 4), with their structure's size, their disk fixed part, the
+// block bytes a read with the structure's size + 64 allocates (each part
+// at the next multiple of 8: 65 8; 120 10; 118 Linux 8 + 8 + 12 at 0, 8,
+// 16: 28, Windows 4 + 4 + 6: 22), and the block bytes of the small buffers
+// 16, 32, fixed part - 1 and structure size - 1 (0 for none: only the
+// parts whose whole slot fits are copied).
+struct reference_case {
+  std::string name;
+  std::vector<std::byte> object;
+  expected_form form;
+  std::size_t struct_size = 0;
+  std::size_t fixed = 0;
+  std::uint64_t block = 0;
+  std::array<std::uint64_t, 4> small_blocks{};
+};
+
+inline std::vector<reference_case> reference_cases() {
+  std::vector<reference_case> v;
+  v.push_back({"app_text", blfx::test::app_text_reference(), app_text_form(), win32 ? 48u : 56u, 48, 8, {0, 0, 0, 0}});
+  // 120 at 71: 64-bit, the slot 64..71 is cut; 32-bit Windows, 64..67 fits.
+  v.push_back({"frame_ex", blfx::test::ethernet_frame_ex_reference(), frame_ex_form(), 72, 64, 10,
+               {0, 0, 0, win32 ? 10u : 0u}});
+#if defined(_WIN32)
+  constexpr std::uint64_t wide_block = 22, wide_two = 12;  // 4 at 0, 4 at 8 (+ 6 at 16)
+#else
+  constexpr std::uint64_t wide_block = 28, wide_two = 16;  // 8 at 0, 8 at 8 (+ 12 at 16)
+#endif
+  for (const int width : {2, 4}) {
+    // At structure size - 1 the first two slots fit and the third is cut.
+    v.push_back({"test_structure_" + std::to_string(width), blfx::test::test_structure_reference(width),
+                 test_structure_form(width), win32 ? 72u : 88u, 60, wide_block, {0, 0, 0, wide_two}});
+  }
+  return v;
+}
+
+// A reference object read with its structure's size + 64: 1; the structure
+// as expected, zeros after it, the guard intact; one block of the parts'
+// bytes; S next, and it reads back; the parts unchanged after that.
+TEST(CabiReadPtr, MatchedFullBuffer) {
+  scratch_dir dir;
+  for (const reference_case& c : reference_cases()) {
+    SCOPED_TRACE(c.name);
+    read_handle h(dir, "full_" + c.name + ".blf", blfx::test::one_container_file(around(c.object)));
+    expect_next_is(h.get(), id_a);
+    const std::size_t size = c.struct_size + 64;
+    read_result r{-1, guarded_buffer(size)};
+    VBLObjectHeaderBase base;
+    ASSERT_TRUE(blfx::test::peek(h.get(), base));
+    r.buffer.put_base(base);
+    allocation_window w;
+    r.returned = BLReadObjectSecure(h.get(), r.buffer.object(), size);
+    w.close();
+    ASSERT_EQ(r.returned, 1);
+    expect_form(r.buffer, size, c.form);
+    if (counting) {
+      EXPECT_EQ(w.arrays(), 1u);
+      EXPECT_EQ(w.array_bytes(), c.block);
+    }
+    expect_next_is(h.get(), id_s);
+    // The parts are copies the handle owns, not views of the reader's
+    // buffers: unchanged after the reader has moved on (on the sanitizer
+    // builds each object the reader hands out is its own allocation, freed
+    // when the reader moves on).
+    VBLObjectHeaderBase end;
+    EXPECT_FALSE(blfx::test::peek(h.get(), end));
+    expect_form(r.buffer, size, c.form);
+  }
+}
+
+// The reference objects read with buffers of 16 and 32 bytes, the disk
+// fixed part - 1 and the structure's size - 1: 1; exactly `size` bytes
+// written, the structure's bytes except that a slot the size cuts is zero;
+// a block only for the parts whose whole slot fits; S next.
+TEST(CabiReadPtr, MatchedSmallBuffers) {
+  scratch_dir dir;
+  for (const reference_case& c : reference_cases()) {
+    const std::array<std::size_t, 4> sizes = {16, 32, c.fixed - 1, c.struct_size - 1};
+    for (std::size_t k = 0; k < sizes.size(); ++k) {
+      const std::size_t size = sizes[k];
+      SCOPED_TRACE(c.name + " read with size " + std::to_string(size));
+      read_handle h(dir, "small_" + c.name + "_" + std::to_string(size) + ".blf",
+                    blfx::test::one_container_file(around(c.object)));
+      expect_next_is(h.get(), id_a);
+      VBLObjectHeaderBase base;
+      ASSERT_TRUE(blfx::test::peek(h.get(), base));
+      guarded_buffer b(size);
+      b.put_base(base);
+      allocation_window w;
+      const int returned = BLReadObjectSecure(h.get(), b.object(), size);
+      w.close();
+      ASSERT_EQ(returned, 1);
+      expect_form(b, size, c.form);
+      if (counting) {
+        EXPECT_EQ(w.arrays(), c.small_blocks[k] == 0 ? 0u : 1u);
+        EXPECT_EQ(w.array_bytes(), c.small_blocks[k]);
+      }
+      expect_next_is(h.get(), id_s);
+    }
+  }
+}
+
+// One object the object check refuses: its name, bytes, inner pad and the
+// buffer size it is read with.
+struct refusal {
+  std::string name;
+  std::vector<std::byte> object;
+  std::size_t pad = 0;
+  std::size_t size = 200;  // larger than every structure here
+};
+
+inline std::vector<std::byte> with(std::vector<std::byte> o, std::size_t at, std::uint64_t value, int width) {
+  blfx::test::put_field(o, at, value, width);
+  return o;
+}
+
+// The object check's refusals (format-notes §18): (a) an object shorter
+// than its disk fixed part (120 below 64, 118 below 60, 65 below 48, its
+// lengths as far as it holds them those of the reference); (b) exactly the
+// fixed part with lengths that are not 0; (c) a length past the object's
+// end, up to the member's largest value; (d) a short 120 read with a buffer
+// of 16 bytes (the check does not depend on the size); (e) a 118 whose
+// bytes after the fixed part fit neither width exactly; and a type-6
+// environment variable of 44 bytes (fixed part 48) whose lengths say 1000
+// and 1000.
+inline std::vector<refusal> refusals() {
+  using blfx::test::case_object;
+  std::vector<refusal> v;
+  for (const std::uint32_t osz : {16u, 32u, 63u}) {
+    auto o = case_object(120, osz);
+    if (osz >= 56) {
+      blfx::test::put_field(o, 54, 10, 2);
+    }
+    v.push_back({"a_frame_ex_" + std::to_string(osz), o});
+  }
+  for (const std::uint32_t osz : {16u, 32u, 59u}) {
+    auto o = case_object(118, osz);
+    if (osz >= 56) {
+      blfx::test::put_field(o, 48, 2, 4);
+      blfx::test::put_field(o, 52, 2, 4);
+    }
+    v.push_back({"a_test_structure_" + std::to_string(osz), o});
+  }
+  for (const std::uint32_t osz : {16u, 32u, 47u}) {
+    v.push_back({"a_app_text_" + std::to_string(osz), case_object(65, osz), osz % 4});  // 65 is padded
+  }
+  v.push_back({"b_frame_ex", with(case_object(120, 64), 54, 10, 2)});
+  {
+    auto o = case_object(118, 60);
+    blfx::test::put_field(o, 48, 2, 4);
+    blfx::test::put_field(o, 52, 2, 4);
+    blfx::test::put_field(o, 56, 3, 4);
+    v.push_back({"b_test_structure", o});
+  }
+  v.push_back({"b_app_text", with(case_object(65, 48), 40, 8, 4)});
+  for (const std::uint64_t n : {11u, 100u, 0xFFFFu}) {
+    v.push_back({"c_frame_ex_" + std::to_string(n), with(blfx::test::ethernet_frame_ex_reference(), 54, n, 2)});
+  }
+  for (const std::uint64_t n : {4u, 50u, 0xFFFFFFFFu}) {
+    v.push_back({"c_test_structure_text_" + std::to_string(n),
+                 with(blfx::test::test_structure_reference(2), 56, n, 4)});
+  }
+  v.push_back({"c_test_structure_name_huge", with(blfx::test::test_structure_reference(2), 48, 0xFFFFFFFFu, 4)});
+  for (const std::uint64_t n : {9u, 100u, 0xFFFFFFFFu}) {
+    v.push_back({"c_app_text_" + std::to_string(n), with(blfx::test::app_text_reference(), 40, n, 4)});
+  }
+  v.push_back({"d_frame_ex_32_size_16", case_object(120, 32), 0, 16});
+  {
+    // 16 bytes after the fixed part: 14 at width 2, 28 at width 4.
+    auto o = blfx::test::test_structure_reference(2);
+    o.push_back(std::byte{0x61});
+    o.push_back(std::byte{0x62});
+    blfx::test::put_field(o, 8, o.size(), 4);
+    v.push_back({"e_test_structure_76", o});
+    // Lengths 0/0/0 and 2 bytes after the fixed part.
+    auto z = case_object(118, 62);
+    blfx::test::put_field(z, 48, 0, 4);
+    blfx::test::put_field(z, 52, 0, 4);
+    blfx::test::put_field(z, 56, 0, 4);
+    v.push_back({"e_test_structure_62", z});
+  }
+  {
+    auto o = case_object(6, 44);
+    blfx::test::put_field(o, 32, 1000, 4);
+    blfx::test::put_field(o, 36, 1000, 4);
+    v.push_back({"environment_variable_44", o});  // 44 % 4 = 0: no pad
+  }
+  return v;
+}
+
+// Each refused object: 0 twice, nothing written, the object still
+// announced, then skipped with its header, S next (read_files.hpp).
+TEST(CabiReadPtr, ObjectCheckRefuses) {
+  scratch_dir dir;
+  for (const refusal& c : refusals()) {
+    blfx::test::expect_refused(dir, c.name, c.object, c.pad, c.size);
+  }
+}
+
+// A refused read allocates nothing, and leaves nothing allocated: the
+// allocation tests count every allocation of the read, the first (which
+// takes the object from the reader) and a second.
+TEST(CabiReadPtr, FailureLeavesNoAllocation) {
+  scratch_dir dir;
+  for (const refusal& c : refusals()) {
+    SCOPED_TRACE(c.name);
+    read_handle h(dir, "noalloc_" + c.name + ".blf", blfx::test::around_padded(c.object, c.pad));
+    expect_next_is(h.get(), id_a);
+    VBLObjectHeaderBase base;
+    ASSERT_TRUE(blfx::test::peek(h.get(), base));
+    guarded_buffer b(c.size);
+    b.put_base(base);
+    for (int attempt = 0; attempt < 2; ++attempt) {
+      allocation_window w;
+      const int returned = BLReadObjectSecure(h.get(), b.object(), c.size);
+      const std::uint64_t allocations = w.close();
+      EXPECT_EQ(returned, 0);
+      EXPECT_EQ(allocations, 0u);
+    }
+    EXPECT_EQ(BLSkipObject(h.get(), &base), 1);
+    expect_next_is(h.get(), id_s);
+  }
+}
+
+// Wide text converted to the platform's wchar_t (format-notes §14, §18):
+// one U+FFFD for each unit that is not a character, the pairs joined or
+// split, every part counted before anything is allocated (also with a
+// buffer whose size holds the length members and no slot), the length
+// members and the size field in converted units. At equal widths the units
+// are copied as they are, invalid ones included.
+TEST(CabiReadPtr, WideConversion) {
+  scratch_dir dir;
+  struct wide_case {
+    std::string name;
+    std::vector<std::byte> object;
+    std::array<std::uint32_t, 3> lengths;
+    std::array<std::vector<unsigned char>, 3> texts;
+    std::uint32_t size_field;
+    std::uint64_t block;  // read with the structure's size + 64
+  };
+  std::vector<wide_case> cases;
+  const std::size_t struct_size = win32 ? 72 : 88;
+  const std::array<std::size_t, 3> slots = win32 ? std::array<std::size_t, 3>{60, 64, 68}
+                                                 : std::array<std::size_t, 3>{64, 72, 80};
+#if defined(_WIN32)
+  // A 4-byte file read with a 2-byte wchar_t: 0x110000 and 0xDC00 are not
+  // characters, U+1F600 is the pair D83D DE00. Size field 88 (32-bit: 72)
+  // + (1 + 1 + 4) x 2. Block: 2 at 0, 2 at 8, 8 at 16.
+  cases.push_back({"utf32_to_utf16",
+                   blfx::test::test_structure(4, {{'x'}, {'y'}, {0x110000, 0xDC00, 0x1F600}}),
+                   {1, 1, 4},
+                   {wchars({'x'}), wchars({'y'}), wchars({0xFFFD, 0xFFFD, 0xD83D, 0xDE00})},
+                   win32 ? 84u : 100u,
+                   24});
+  // Equal widths: a lone high surrogate is copied as it is. Size field 88
+  // (72) + (1 + 1 + 2) x 2.
+  cases.push_back({"utf16_verbatim", blfx::test::test_structure(2, {{'x'}, {'y'}, {0xD800, 'A'}}),
+                   {1, 1, 2}, {wchars({'x'}), wchars({'y'}), wchars({0xD800, 'A'})}, win32 ? 80u : 96u, 20});
+  const std::size_t no_slot = win32 ? 60 : 64;  // holds the length members, no slot
+  const std::size_t counted = 0;                // the case read with `no_slot`
+#else
+  // A 2-byte file read with a 4-byte wchar_t: a lone high surrogate D800,
+  // the pair D83D DE00 and "A" give U+FFFD, U+1F600, "A". Size field 88 +
+  // (1 + 1 + 3) x 4. Block: 4 at 0, 4 at 8, 12 at 16.
+  cases.push_back({"utf16_to_utf32", blfx::test::test_structure(2, {{'x'}, {'y'}, {0xD800, 0xD83D, 0xDE00, 'A'}}),
+                   {1, 1, 3}, {wchars({'x'}), wchars({'y'}), wchars({0xFFFD, 0x1F600, 'A'})}, 108, 28});
+  // D800 D800 DC00: the first high surrogate is unpaired, the second pairs
+  // with DC00. Size field 88 + (1 + 1 + 2) x 4.
+  cases.push_back({"unpaired_then_pair", blfx::test::test_structure(2, {{'x'}, {'y'}, {0xD800, 0xD800, 0xDC00}}),
+                   {1, 1, 2}, {wchars({'x'}), wchars({'y'}), wchars({0xFFFD, 0x10000})}, 104, 24});
+  // A pair split across the name and the text: two U+FFFD. Size field 88 +
+  // (1 + 2 + 2) x 4. Block: 4 at 0, 8 at 8, 8 at 16.
+  cases.push_back({"pair_split_across_parts",
+                   blfx::test::test_structure(2, {{'x'}, {'n', 0xD83D}, {0xDE00, 'z'}}),
+                   {1, 2, 2}, {wchars({'x'}), wchars({'n', 0xFFFD}), wchars({0xFFFD, 'z'})}, 108, 24});
+  // Equal widths: a value above 0x10FFFF is copied as it is. Size field 88
+  // + (1 + 1 + 2) x 4.
+  cases.push_back({"utf32_verbatim", blfx::test::test_structure(4, {{'x'}, {'y'}, {0x110000, 'A'}}),
+                   {1, 1, 2}, {wchars({'x'}), wchars({'y'}), wchars({0x110000, 'A'})}, 104, 24});
+  const std::size_t no_slot = 64;  // holds the length members, no slot
+  const std::size_t counted = 0;   // the case read with `no_slot`
+#endif
+  for (const wide_case& c : cases) {
+    SCOPED_TRACE(c.name);
+    {
+      read_handle h(dir, "wide_" + c.name + ".blf", blfx::test::one_container_file(around(c.object)));
+      expect_next_is(h.get(), id_a);
+      VBLObjectHeaderBase base;
+      ASSERT_TRUE(blfx::test::peek(h.get(), base));
+      const std::size_t size = struct_size + 64;
+      guarded_buffer b(size);
+      b.put_base(base);
+      allocation_window w;
+      const int returned = BLReadObjectSecure(h.get(), b.object(), size);
+      w.close();
+      ASSERT_EQ(returned, 1);
+      for (std::size_t j = 0; j < 3; ++j) {
+        EXPECT_EQ(blfx::test::u32_at(b, 48 + 4 * j), c.lengths[j]) << "length " << j;
+        EXPECT_EQ(blfx::test::part_bytes(blfx::test::slot_at(b, slots[j]), c.texts[j].size()), c.texts[j])
+            << "text " << j;
+      }
+      EXPECT_EQ(blfx::test::u32_at(b, 8), c.size_field);
+      EXPECT_TRUE(b.guard_intact());
+      if (counting) {
+        EXPECT_EQ(w.arrays(), 1u);
+        EXPECT_EQ(w.array_bytes(), c.block);
+      }
+      expect_next_is(h.get(), id_s);
+    }
+    if (&c != &cases[counted]) {
+      continue;
+    }
+    // The same object with a buffer that holds the length members and no
+    // slot: the lengths and the size field still count the converted units
+    // of every part, and no block is made.
+    read_handle h(dir, "wide_no_slot_" + c.name + ".blf", blfx::test::one_container_file(around(c.object)));
+    expect_next_is(h.get(), id_a);
+    VBLObjectHeaderBase base;
+    ASSERT_TRUE(blfx::test::peek(h.get(), base));
+    guarded_buffer b(no_slot);
+    b.put_base(base);
+    allocation_window w;
+    ASSERT_EQ(BLReadObjectSecure(h.get(), b.object(), no_slot), 1);
+    w.close();
+    for (std::size_t j = 0; j < 3; ++j) {
+      EXPECT_EQ(blfx::test::u32_at(b, 48 + 4 * j), c.lengths[j]) << "length " << j;
+    }
+    EXPECT_EQ(blfx::test::u32_at(b, 8), c.size_field);
+    for (std::size_t i = 60; i < no_slot; ++i) {
+      EXPECT_EQ(b[i], 0u) << "byte " << i;
+    }
+    EXPECT_TRUE(b.guard_intact());
+    EXPECT_EQ(w.arrays(), 0u);
+    expect_next_is(h.get(), id_s);
+  }
+}
+
+// Parts lie in one block, each at the next multiple of 8 after the one
+// before it, the first non-empty part whose slot fits at the block's start
+// (format-notes §18): a global marker (type 96, CAN_and_General §3.23)
+// with texts of 3, 5 and 7 bytes reads them at +0, +8 and +16 of one
+// 23-byte block; one whose first text is empty gives the sentinel for it,
+// and the others at +0 and +8 of a 15-byte block.
+TEST(CabiReadPtr, PartsEightByteAligned) {
+  scratch_dir dir;
+  const std::array<std::size_t, 3> slots = win32 ? std::array<std::size_t, 3>{60, 64, 68}
+                                                 : std::array<std::size_t, 3>{64, 72, 80};
+  const std::size_t struct_size = win32 ? 72 : 88;
+  struct marker_case {
+    std::string name;
+    std::array<std::uint32_t, 3> lengths;
+    std::uint64_t block;
+  };
+  for (const marker_case& c : {marker_case{"3_5_7", {3, 5, 7}, 23}, marker_case{"0_5_7", {0, 5, 7}, 15}}) {
+    SCOPED_TRACE(c.name);
+    const std::uint32_t osz = 72 + c.lengths[0] + c.lengths[1] + c.lengths[2];
+    auto o = blfx::test::case_object(96, osz);
+    std::size_t at = 72;
+    std::array<std::vector<unsigned char>, 3> texts;
+    for (std::size_t j = 0; j < 3; ++j) {
+      blfx::test::put_field(o, 48 + 4 * j, c.lengths[j], 4);
+      for (std::uint32_t i = 0; i < c.lengths[j]; ++i) {
+        texts[j].push_back(static_cast<unsigned char>(0xA0 + 0x10 * j + i));
+        o.at(at++) = static_cast<std::byte>(texts[j].back());
+      }
+    }
+    read_handle h(dir, "marker_" + c.name + ".blf", blfx::test::around_padded(o, osz % 4));  // 96 is padded
+    expect_next_is(h.get(), id_a);
+    VBLObjectHeaderBase base;
+    ASSERT_TRUE(blfx::test::peek(h.get(), base));
+    guarded_buffer b(struct_size);
+    b.put_base(base);
+    allocation_window w;
+    ASSERT_EQ(BLReadObjectSecure(h.get(), b.object(), struct_size), 1);
+    w.close();
+    std::array<const unsigned char*, 3> p{};
+    for (std::size_t j = 0; j < 3; ++j) {
+      p[j] = blfx::test::slot_at(b, slots[j]);
+      ASSERT_NE(p[j], nullptr);
+      EXPECT_EQ(reinterpret_cast<std::uintptr_t>(p[j]) % 8, 0u) << "part " << j;
+      EXPECT_EQ(blfx::test::part_bytes(p[j], texts[j].size()), texts[j]) << "part " << j;
+    }
+    const auto at_of = [&](std::size_t j) { return reinterpret_cast<std::uintptr_t>(p[j]); };
+    if (c.lengths[0] != 0) {
+      EXPECT_EQ(at_of(1) - at_of(0), 8u);
+      EXPECT_EQ(at_of(2) - at_of(0), 16u);
+    } else {
+      EXPECT_EQ(at_of(2) - at_of(1), 8u);
+    }
+    if (counting) {
+      EXPECT_EQ(w.arrays(), 1u);
+      EXPECT_EQ(w.array_bytes(), c.block);
+    }
+    expect_next_is(h.get(), id_s);
+  }
 }
 
 }  // namespace secure_read_cases
