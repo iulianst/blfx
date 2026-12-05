@@ -365,6 +365,10 @@ No open-source BLF implementation or its documentation was consulted.
   with `BLFX_USE_VENDORED_ZLIB=ON`, is distributed under the zlib licence
   (`vendors/zlib/LICENSE`).
 
+An install puts blfx's licence at `share/licenses/blfx/LICENSE` under the
+prefix and, when the vendored zlib is built in, zlib's licence beside it as
+`share/licenses/blfx/zlib-LICENSE`.
+
 ---
 
 ## Trademarks
