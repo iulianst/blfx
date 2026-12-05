@@ -2,9 +2,9 @@
 // tables (internal): the object type constants against blfx::object_type,
 // the object header structures against the header sizes the object stream
 // frames with and the codecs' header rows, and the system time structure
-// against blfx::system_time, and the CAN and general, Ethernet and FlexRay
-// object structures against the layout rows of their codecs. The tests check
-// the header against hand-written values independently of these tables
+// against blfx::system_time, and the CAN and general, Ethernet, FlexRay and
+// LIN object structures against the layout rows of their codecs. The tests
+// check the header against hand-written values independently of these tables
 // (docs/format-notes.md §17).
 #include <blfx/binlog_compat.h>
 
@@ -12,6 +12,7 @@
 #include "../types/layouts/can_general.inc"
 #include "../types/layouts/ethernet.inc"
 #include "../types/layouts/flexray.inc"
+#include "../types/layouts/lin.inc"
 #include "../types/layouts/most.inc"
 
 #include <blfx/object_type.hpp>
@@ -173,8 +174,9 @@ static_assert(std::uint64_t{BL_OBJ_TYPE_ETHERNET_PHY_STATE} == number(object_typ
 
 // ---------------------------------------------------------------------------
 // The CAN and general object structures against the layout rows of their
-// codecs (src/types/layouts/can_general.inc): the same number of members, and
-// each member, by its position, at the row's 64-bit offset with the row's
+// codecs (src/types/layouts/can_general.inc): as many listed members as rows
+// (the field lists below; a member the lists leave out, such as one added in
+// tail padding, is caught by the layout tests' member counts), and each member, by its position, at the row's 64-bit offset with the row's
 // width (a pointer row is the 4-byte slot of the disk form; the member is a
 // pointer), and a pointer exactly where the row is a pointer row. The rows
 // name the members as the documents do; the header uses the interface's
@@ -789,6 +791,356 @@ constexpr field flexray_vfr_error_fields[] = {
 };
 static_assert(rows_match(layouts::flexray_vfr_error, flexray_vfr_error_fields));
 
+// ---------------------------------------------------------------------------
+// The LIN object structures against src/types/layouts/lin.inc, by position as
+// above (the rows keep the document's spellings: mReserved twice in types 58
+// and 60, mNumberOrRespBytes in 88 and 105). The rows hold each of the four
+// common event structures (LIN §3.1.4 to §3.1.7) as one member, as the
+// structures do; their own rows check their members.
+
+constexpr field lin_bus_event_fields[] = {
+    BLFX_FIELD(VBLLINBusEvent, mSOF),
+    BLFX_FIELD(VBLLINBusEvent, mEventBaudrate),
+    BLFX_FIELD(VBLLINBusEvent, mChannel),
+    BLFX_FIELD(VBLLINBusEvent, mReserved),
+};
+static_assert(rows_match(layouts::lin_bus_event, lin_bus_event_fields));
+static_assert(sizeof(VBLLINBusEvent) == 16);
+
+constexpr field lin_synch_field_event_fields[] = {
+    BLFX_FIELD(VBLLINSynchFieldEvent, mLinBusEvent),
+    BLFX_FIELD(VBLLINSynchFieldEvent, mSynchBreakLength),
+    BLFX_FIELD(VBLLINSynchFieldEvent, mSynchDelLength),
+};
+static_assert(rows_match(layouts::lin_synch_field_event, lin_synch_field_event_fields));
+static_assert(sizeof(VBLLINSynchFieldEvent) == 32);
+
+constexpr field lin_message_descriptor_fields[] = {
+    BLFX_FIELD(VBLLINMessageDescriptor, mLinSynchFieldEvent),
+    BLFX_FIELD(VBLLINMessageDescriptor, mSupplierID),
+    BLFX_FIELD(VBLLINMessageDescriptor, mMessageID),
+    BLFX_FIELD(VBLLINMessageDescriptor, mNAD),
+    BLFX_FIELD(VBLLINMessageDescriptor, mID),
+    BLFX_FIELD(VBLLINMessageDescriptor, mDLC),
+    BLFX_FIELD(VBLLINMessageDescriptor, mChecksumModel),
+};
+static_assert(rows_match(layouts::lin_message_descriptor, lin_message_descriptor_fields));
+static_assert(sizeof(VBLLINMessageDescriptor) == 40);
+
+constexpr field lin_databyte_timestamp_event_fields[] = {
+    BLFX_FIELD(VBLLINDatabyteTimestampEvent, mLinMsgDescrEvent),
+    BLFX_FIELD(VBLLINDatabyteTimestampEvent, mDatabyteTimestamps),
+};
+static_assert(rows_match(layouts::lin_databyte_timestamp_event, lin_databyte_timestamp_event_fields));
+static_assert(sizeof(VBLLINDatabyteTimestampEvent) == 112);
+
+constexpr field lin_message_fields[] = {
+    BLFX_FIELD(VBLLINMessage, mHeader),
+    BLFX_FIELD(VBLLINMessage, mChannel),
+    BLFX_FIELD(VBLLINMessage, mID),
+    BLFX_FIELD(VBLLINMessage, mDLC),
+    BLFX_FIELD(VBLLINMessage, mData),
+    BLFX_FIELD(VBLLINMessage, mFSMId),
+    BLFX_FIELD(VBLLINMessage, mFSMState),
+    BLFX_FIELD(VBLLINMessage, mHeaderTime),
+    BLFX_FIELD(VBLLINMessage, mFullTime),
+    BLFX_FIELD(VBLLINMessage, mCRC),
+    BLFX_FIELD(VBLLINMessage, mDir),
+    BLFX_FIELD(VBLLINMessage, mReserved),
+};
+static_assert(rows_match(layouts::lin_message, lin_message_fields));
+
+constexpr field lin_crc_error_fields[] = {
+    BLFX_FIELD(VBLLINCRCError, mHeader),
+    BLFX_FIELD(VBLLINCRCError, mChannel),
+    BLFX_FIELD(VBLLINCRCError, mID),
+    BLFX_FIELD(VBLLINCRCError, mDLC),
+    BLFX_FIELD(VBLLINCRCError, mData),
+    BLFX_FIELD(VBLLINCRCError, mFSMId),
+    BLFX_FIELD(VBLLINCRCError, mFSMState),
+    BLFX_FIELD(VBLLINCRCError, mHeaderTime),
+    BLFX_FIELD(VBLLINCRCError, mFullTime),
+    BLFX_FIELD(VBLLINCRCError, mCRC),
+    BLFX_FIELD(VBLLINCRCError, mDir),
+    BLFX_FIELD(VBLLINCRCError, mReserved),
+};
+static_assert(rows_match(layouts::lin_crc_error, lin_crc_error_fields));
+
+constexpr field lin_receive_error_fields[] = {
+    BLFX_FIELD(VBLLINReceiveError, mHeader),
+    BLFX_FIELD(VBLLINReceiveError, mChannel),
+    BLFX_FIELD(VBLLINReceiveError, mID),
+    BLFX_FIELD(VBLLINReceiveError, mDLC),
+    BLFX_FIELD(VBLLINReceiveError, mFSMId),
+    BLFX_FIELD(VBLLINReceiveError, mFSMState),
+    BLFX_FIELD(VBLLINReceiveError, mHeaderTime),
+    BLFX_FIELD(VBLLINReceiveError, mFullTime),
+    BLFX_FIELD(VBLLINReceiveError, mStateReason),
+    BLFX_FIELD(VBLLINReceiveError, mOffendingByte),
+    BLFX_FIELD(VBLLINReceiveError, mShortError),
+    BLFX_FIELD(VBLLINReceiveError, mTimeoutDuringDlcDetection),
+};
+static_assert(rows_match(layouts::lin_receive_error, lin_receive_error_fields));
+
+constexpr field lin_send_error_fields[] = {
+    BLFX_FIELD(VBLLINSendError, mHeader),
+    BLFX_FIELD(VBLLINSendError, mChannel),
+    BLFX_FIELD(VBLLINSendError, mID),
+    BLFX_FIELD(VBLLINSendError, mDLC),
+    BLFX_FIELD(VBLLINSendError, mFSMId),
+    BLFX_FIELD(VBLLINSendError, mFSMState),
+    BLFX_FIELD(VBLLINSendError, mHeaderTime),
+    BLFX_FIELD(VBLLINSendError, mFullTime),
+};
+static_assert(rows_match(layouts::lin_send_error, lin_send_error_fields));
+
+constexpr field lin_sync_error_fields[] = {
+    BLFX_FIELD(VBLLINSyncError, mHeader),
+    BLFX_FIELD(VBLLINSyncError, mChannel),
+    BLFX_FIELD(VBLLINSyncError, mDummy),
+    BLFX_FIELD(VBLLINSyncError, mTimeDiff),
+};
+static_assert(rows_match(layouts::lin_sync_error, lin_sync_error_fields));
+
+constexpr field lin_wakeup_event_fields[] = {
+    BLFX_FIELD(VBLLINWakeupEvent, mHeader),
+    BLFX_FIELD(VBLLINWakeupEvent, mChannel),
+    BLFX_FIELD(VBLLINWakeupEvent, mSignal),
+    BLFX_FIELD(VBLLINWakeupEvent, mExternal),
+};
+static_assert(rows_match(layouts::lin_wakeup_event, lin_wakeup_event_fields));
+
+constexpr field lin_spike_event_fields[] = {
+    BLFX_FIELD(VBLLINSpikeEvent, mHeader),
+    BLFX_FIELD(VBLLINSpikeEvent, mChannel),
+    BLFX_FIELD(VBLLINSpikeEvent, mWidth),
+};
+static_assert(rows_match(layouts::lin_spike_event, lin_spike_event_fields));
+
+constexpr field lin_long_dom_signal_event_fields[] = {
+    BLFX_FIELD(VBLLINLongDomSignalEvent, mHeader),
+    BLFX_FIELD(VBLLINLongDomSignalEvent, mLinBusEvent),
+    BLFX_FIELD(VBLLINLongDomSignalEvent, mType),
+    BLFX_FIELD(VBLLINLongDomSignalEvent, mReserved),
+};
+static_assert(rows_match(layouts::lin_long_dom_signal_event, lin_long_dom_signal_event_fields));
+
+constexpr field lin_statistic_event_fields[] = {
+    BLFX_FIELD(VBLLINStatisticEvent, mHeader),
+    BLFX_FIELD(VBLLINStatisticEvent, mChannel),
+    BLFX_FIELD(VBLLINStatisticEvent, mBusLoad),
+    BLFX_FIELD(VBLLINStatisticEvent, mBurstsTotal),
+    BLFX_FIELD(VBLLINStatisticEvent, mBurstsOverrun),
+    BLFX_FIELD(VBLLINStatisticEvent, mFramesSent),
+    BLFX_FIELD(VBLLINStatisticEvent, mFramesReceived),
+    BLFX_FIELD(VBLLINStatisticEvent, mFramesUnanswered),
+};
+static_assert(rows_match(layouts::lin_statistic_event, lin_statistic_event_fields));
+
+constexpr field lin_message2_fields[] = {
+    BLFX_FIELD(VBLLINMessage2, mHeader),
+    BLFX_FIELD(VBLLINMessage2, mLinTimestampEvent),
+    BLFX_FIELD(VBLLINMessage2, mData),
+    BLFX_FIELD(VBLLINMessage2, mCRC),
+    BLFX_FIELD(VBLLINMessage2, mDir),
+    BLFX_FIELD(VBLLINMessage2, mSimulated),
+    BLFX_FIELD(VBLLINMessage2, mIsETF),
+    BLFX_FIELD(VBLLINMessage2, mETFAssocIndex),
+    BLFX_FIELD(VBLLINMessage2, mETFAssocETFId),
+    BLFX_FIELD(VBLLINMessage2, mFSMId),
+    BLFX_FIELD(VBLLINMessage2, mFSMState),
+    BLFX_FIELD(VBLLINMessage2, mReserved),
+    BLFX_FIELD(VBLLINMessage2, mRespBaudrate),
+    BLFX_FIELD(VBLLINMessage2, mExactHeaderBaudrate),
+    BLFX_FIELD(VBLLINMessage2, mEarlyStopbitOffset),
+    BLFX_FIELD(VBLLINMessage2, mEarlyStopbitOffsetResponse),
+};
+static_assert(rows_match(layouts::lin_message2, lin_message2_fields));
+
+constexpr field lin_crc_error2_fields[] = {
+    BLFX_FIELD(VBLLINCRCError2, mHeader),
+    BLFX_FIELD(VBLLINCRCError2, mLinTimestampEvent),
+    BLFX_FIELD(VBLLINCRCError2, mData),
+    BLFX_FIELD(VBLLINCRCError2, mCRC),
+    BLFX_FIELD(VBLLINCRCError2, mDir),
+    BLFX_FIELD(VBLLINCRCError2, mFSMId),
+    BLFX_FIELD(VBLLINCRCError2, mFSMState),
+    BLFX_FIELD(VBLLINCRCError2, mSimulated),
+    BLFX_FIELD(VBLLINCRCError2, mReserved),
+    BLFX_FIELD(VBLLINCRCError2, mRespBaudrate),
+    BLFX_FIELD(VBLLINCRCError2, mReserved2),
+    BLFX_FIELD(VBLLINCRCError2, mExactHeaderBaudrate),
+    BLFX_FIELD(VBLLINCRCError2, mEarlyStopbitOffset),
+    BLFX_FIELD(VBLLINCRCError2, mEarlyStopbitOffsetResponse),
+};
+static_assert(rows_match(layouts::lin_crc_error2, lin_crc_error2_fields));
+
+constexpr field lin_receive_error2_fields[] = {
+    BLFX_FIELD(VBLLINReceiveError2, mHeader),
+    BLFX_FIELD(VBLLINReceiveError2, mLinTimestampEvent),
+    BLFX_FIELD(VBLLINReceiveError2, mData),
+    BLFX_FIELD(VBLLINReceiveError2, mFSMId),
+    BLFX_FIELD(VBLLINReceiveError2, mFSMState),
+    BLFX_FIELD(VBLLINReceiveError2, mStateReason),
+    BLFX_FIELD(VBLLINReceiveError2, mOffendingByte),
+    BLFX_FIELD(VBLLINReceiveError2, mShortError),
+    BLFX_FIELD(VBLLINReceiveError2, mTimeoutDuringDlcDetection),
+    BLFX_FIELD(VBLLINReceiveError2, mIsETF),
+    BLFX_FIELD(VBLLINReceiveError2, mHasDatabytes),
+    BLFX_FIELD(VBLLINReceiveError2, mRespBaudrate),
+    BLFX_FIELD(VBLLINReceiveError2, mReserved),
+    BLFX_FIELD(VBLLINReceiveError2, mExactHeaderBaudrate),
+    BLFX_FIELD(VBLLINReceiveError2, mEarlyStopbitOffset),
+    BLFX_FIELD(VBLLINReceiveError2, mEarlyStopbitOffsetResponse),
+};
+static_assert(rows_match(layouts::lin_receive_error2, lin_receive_error2_fields));
+
+constexpr field lin_send_error2_fields[] = {
+    BLFX_FIELD(VBLLINSendError2, mHeader),
+    BLFX_FIELD(VBLLINSendError2, mLinMsgDescrEvent),
+    BLFX_FIELD(VBLLINSendError2, mEOH),
+    BLFX_FIELD(VBLLINSendError2, mIsETF),
+    BLFX_FIELD(VBLLINSendError2, mFSMId),
+    BLFX_FIELD(VBLLINSendError2, mFSMState),
+    BLFX_FIELD(VBLLINSendError2, mReserved),
+    BLFX_FIELD(VBLLINSendError2, mReserved2),
+    BLFX_FIELD(VBLLINSendError2, mExactHeaderBaudrate),
+    BLFX_FIELD(VBLLINSendError2, mEarlyStopbitOffset),
+};
+static_assert(rows_match(layouts::lin_send_error2, lin_send_error2_fields));
+
+constexpr field lin_sync_error2_fields[] = {
+    BLFX_FIELD(VBLLINSyncError2, mHeader),
+    BLFX_FIELD(VBLLINSyncError2, mLinSynchFieldEvent),
+    BLFX_FIELD(VBLLINSyncError2, mTimeDiff),
+};
+static_assert(rows_match(layouts::lin_sync_error2, lin_sync_error2_fields));
+
+constexpr field lin_wakeup_event2_fields[] = {
+    BLFX_FIELD(VBLLINWakeupEvent2, mHeader),
+    BLFX_FIELD(VBLLINWakeupEvent2, mLinBusEvent),
+    BLFX_FIELD(VBLLINWakeupEvent2, mLengthInfo),
+    BLFX_FIELD(VBLLINWakeupEvent2, mSignal),
+    BLFX_FIELD(VBLLINWakeupEvent2, mExternal),
+    BLFX_FIELD(VBLLINWakeupEvent2, mReserved),
+};
+static_assert(rows_match(layouts::lin_wakeup_event2, lin_wakeup_event2_fields));
+
+constexpr field lin_spike_event2_fields[] = {
+    BLFX_FIELD(VBLLINSpikeEvent2, mHeader),
+    BLFX_FIELD(VBLLINSpikeEvent2, mLinBusEvent),
+    BLFX_FIELD(VBLLINSpikeEvent2, mWidth),
+    BLFX_FIELD(VBLLINSpikeEvent2, mInternal),
+    BLFX_FIELD(VBLLINSpikeEvent2, mReserved),
+};
+static_assert(rows_match(layouts::lin_spike_event2, lin_spike_event2_fields));
+
+constexpr field lin_long_dom_signal_event2_fields[] = {
+    BLFX_FIELD(VBLLINLongDomSignalEvent2, mHeader),
+    BLFX_FIELD(VBLLINLongDomSignalEvent2, mLinBusEvent),
+    BLFX_FIELD(VBLLINLongDomSignalEvent2, mType),
+    BLFX_FIELD(VBLLINLongDomSignalEvent2, mReserved),
+    BLFX_FIELD(VBLLINLongDomSignalEvent2, mLength),
+};
+static_assert(rows_match(layouts::lin_long_dom_signal_event2, lin_long_dom_signal_event2_fields));
+
+constexpr field lin_dlc_info_fields[] = {
+    BLFX_FIELD(VBLLINDLCInfo, mHeader),
+    BLFX_FIELD(VBLLINDLCInfo, mChannel),
+    BLFX_FIELD(VBLLINDLCInfo, mID),
+    BLFX_FIELD(VBLLINDLCInfo, mDLC),
+};
+static_assert(rows_match(layouts::lin_dlc_info, lin_dlc_info_fields));
+
+constexpr field lin_checksum_info_fields[] = {
+    BLFX_FIELD(VBLLINChecksumInfo, mHeader),
+    BLFX_FIELD(VBLLINChecksumInfo, mChannel),
+    BLFX_FIELD(VBLLINChecksumInfo, mID),
+    BLFX_FIELD(VBLLINChecksumInfo, mChecksumModel),
+};
+static_assert(rows_match(layouts::lin_checksum_info, lin_checksum_info_fields));
+
+constexpr field lin_slave_timeout_fields[] = {
+    BLFX_FIELD(VBLLINSlaveTimeout, mHeader),
+    BLFX_FIELD(VBLLINSlaveTimeout, mChannel),
+    BLFX_FIELD(VBLLINSlaveTimeout, mSlaveID),
+    BLFX_FIELD(VBLLINSlaveTimeout, mStateID),
+    BLFX_FIELD(VBLLINSlaveTimeout, mFollowStateID),
+};
+static_assert(rows_match(layouts::lin_slave_timeout, lin_slave_timeout_fields));
+
+constexpr field lin_scheduler_mode_change_fields[] = {
+    BLFX_FIELD(VBLLINSchedulerModeChange, mHeader),
+    BLFX_FIELD(VBLLINSchedulerModeChange, mChannel),
+    BLFX_FIELD(VBLLINSchedulerModeChange, mOldMode),
+    BLFX_FIELD(VBLLINSchedulerModeChange, mNewMode),
+    BLFX_FIELD(VBLLINSchedulerModeChange, mOldSlot),
+    BLFX_FIELD(VBLLINSchedulerModeChange, mNewSlot),
+    BLFX_FIELD(VBLLINSchedulerModeChange, mFirstEventAfterWakeUp),
+};
+static_assert(rows_match(layouts::lin_scheduler_mode_change, lin_scheduler_mode_change_fields));
+
+constexpr field lin_baudrate_event_fields[] = {
+    BLFX_FIELD(VBLLINBaudrateEvent, mHeader),
+    BLFX_FIELD(VBLLINBaudrateEvent, mChannel),
+    BLFX_FIELD(VBLLINBaudrateEvent, mDummy),
+    BLFX_FIELD(VBLLINBaudrateEvent, mBaudrate),
+};
+static_assert(rows_match(layouts::lin_baudrate_event, lin_baudrate_event_fields));
+
+constexpr field lin_sleep_mode_event_fields[] = {
+    BLFX_FIELD(VBLLINSleepModeEvent, mHeader),
+    BLFX_FIELD(VBLLINSleepModeEvent, mChannel),
+    BLFX_FIELD(VBLLINSleepModeEvent, mReason),
+    BLFX_FIELD(VBLLINSleepModeEvent, mFlags),
+};
+static_assert(rows_match(layouts::lin_sleep_mode_event, lin_sleep_mode_event_fields));
+
+constexpr field lin_unexpected_wakeup_fields[] = {
+    BLFX_FIELD(VBLLINUnexpectedWakeup, mHeader),
+    BLFX_FIELD(VBLLINUnexpectedWakeup, mLinBusEvent),
+    BLFX_FIELD(VBLLINUnexpectedWakeup, mWidth),
+    BLFX_FIELD(VBLLINUnexpectedWakeup, mSignal),
+    BLFX_FIELD(VBLLINUnexpectedWakeup, mReserved),
+};
+static_assert(rows_match(layouts::lin_unexpected_wakeup, lin_unexpected_wakeup_fields));
+
+constexpr field lin_short_or_slow_response_fields[] = {
+    BLFX_FIELD(VBLLINShortOrSlowResponse, mHeader),
+    BLFX_FIELD(VBLLINShortOrSlowResponse, mLinTimestampEvent),
+    BLFX_FIELD(VBLLINShortOrSlowResponse, mNumberOfRespBytes),
+    BLFX_FIELD(VBLLINShortOrSlowResponse, mRespBytes),
+    BLFX_FIELD(VBLLINShortOrSlowResponse, mSlowResponse),
+    BLFX_FIELD(VBLLINShortOrSlowResponse, mInterruptedByBreak),
+    BLFX_FIELD(VBLLINShortOrSlowResponse, mReserved),
+};
+static_assert(rows_match(layouts::lin_short_or_slow_response, lin_short_or_slow_response_fields));
+
+constexpr field lin_disturbance_event_fields[] = {
+    BLFX_FIELD(VBLLINDisturbanceEvent, mHeader),
+    BLFX_FIELD(VBLLINDisturbanceEvent, mChannel),
+    BLFX_FIELD(VBLLINDisturbanceEvent, mID),
+    BLFX_FIELD(VBLLINDisturbanceEvent, mDisturbingFrameID),
+    BLFX_FIELD(VBLLINDisturbanceEvent, mDisturbanceType),
+    BLFX_FIELD(VBLLINDisturbanceEvent, mByteIndex),
+    BLFX_FIELD(VBLLINDisturbanceEvent, mBitIndex),
+    BLFX_FIELD(VBLLINDisturbanceEvent, mBitOffsetInSixteenthBits),
+    BLFX_FIELD(VBLLINDisturbanceEvent, mDisturbanceLengthInSixteenthBits),
+};
+static_assert(rows_match(layouts::lin_disturbance_event, lin_disturbance_event_fields));
+
+constexpr field lin_short_or_slow_response2_fields[] = {
+    BLFX_FIELD(VBLLINShortOrSlowResponse2, mHeader),
+    BLFX_FIELD(VBLLINShortOrSlowResponse2, mLinTimestampEvent),
+    BLFX_FIELD(VBLLINShortOrSlowResponse2, mNumberOfRespBytes),
+    BLFX_FIELD(VBLLINShortOrSlowResponse2, mRespBytes),
+    BLFX_FIELD(VBLLINShortOrSlowResponse2, mSlowResponse),
+    BLFX_FIELD(VBLLINShortOrSlowResponse2, mInterruptedByBreak),
+    BLFX_FIELD(VBLLINShortOrSlowResponse2, mReserved),
+    BLFX_FIELD(VBLLINShortOrSlowResponse2, mExactHeaderBaudrate),
+    BLFX_FIELD(VBLLINShortOrSlowResponse2, mEarlyStopbitOffset),
+};
+static_assert(rows_match(layouts::lin_short_or_slow_response2, lin_short_or_slow_response2_fields));
 #undef BLFX_FIELD
 
 }  // namespace

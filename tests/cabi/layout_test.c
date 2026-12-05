@@ -31,6 +31,7 @@
 #define BLFX_LAYOUT_SAME_TYPE(name, type)
 #include "layout_expected_can_general.h"
 #include "layout_expected_eth_fr.h"
+#include "layout_expected_lin.h"
 #undef BLFX_LAYOUT_STRUCT
 #undef BLFX_LAYOUT_MEMBER
 #undef BLFX_LAYOUT_NESTED
@@ -80,6 +81,7 @@ static int blfx_layout_check(const char* type, const char* member, const char* w
 int main(void) {
 #include "layout_expected_can_general.h"
 #include "layout_expected_eth_fr.h"
+#include "layout_expected_lin.h"
   puts("every C layout as measured");
   return 0;
 }

@@ -1365,6 +1365,380 @@ typedef struct VBLFLEXRAYVFrError_t {
 } VBLFLEXRAYVFrError;
 
 /* ------------------------------------------------------------------------ */
+/* LIN object structures (LIN sections 3.1.4 to 3.20; docs/format-notes.md   */
+/* sections 12.4 and 17)                                                     */
+/* ------------------------------------------------------------------------ */
+
+/* The common LIN bus event (LIN section 3.1.4): held by types 62 to 64, 75
+ * and 87, and at the start of the synch field event. 16 bytes, no gap. */
+typedef struct VBLLINBusEvent_t {
+  uint64_t mSOF;           /* +0 */
+  uint32_t mEventBaudrate; /* +8 */
+  uint16_t mChannel;       /* +12 */
+  uint8_t mReserved[2];    /* +14 */
+} VBLLINBusEvent;
+
+/* The LIN synch field event (LIN section 3.1.5): held by type 59, and at
+ * the start of the message descriptor. 32 bytes, no gap. */
+typedef struct VBLLINSynchFieldEvent_t {
+  VBLLINBusEvent mLinBusEvent; /* +0 */
+  uint64_t mSynchBreakLength;  /* +16 */
+  uint64_t mSynchDelLength;    /* +24 */
+} VBLLINSynchFieldEvent;
+
+/* The LIN message descriptor (LIN section 3.1.6): held by type 58, and at
+ * the start of the databyte timestamp event. 40 bytes, no gap. */
+typedef struct VBLLINMessageDescriptor_t {
+  VBLLINSynchFieldEvent mLinSynchFieldEvent; /* +0 */
+  uint16_t mSupplierID;                      /* +32 */
+  uint16_t mMessageID;                       /* +34 */
+  uint8_t mNAD;                              /* +36 */
+  uint8_t mID;                               /* +37 */
+  uint8_t mDLC;                              /* +38 */
+  uint8_t mChecksumModel;                    /* +39 */
+} VBLLINMessageDescriptor;
+
+/* The LIN databyte timestamp event (LIN section 3.1.7): held by types 57,
+ * 60, 61, 88 and 105; nine timestamps, index 0 the last header byte and 1
+ * to 8 the data bytes (docs/format-notes.md section 12.4). 112 bytes, no
+ * gap. */
+typedef struct VBLLINDatabyteTimestampEvent_t {
+  VBLLINMessageDescriptor mLinMsgDescrEvent; /* +0 */
+  uint64_t mDatabyteTimestamps[9];           /* +40 */
+} VBLLINDatabyteTimestampEvent;
+
+/* Type 11, LIN message (LIN section 3.2.1). 56 bytes, 52..55 tail padding. */
+typedef struct VBLLINMessage_t {
+  VBLObjectHeader mHeader; /* +0 */
+  uint16_t mChannel;       /* +32 */
+  uint8_t mID;             /* +34 */
+  uint8_t mDLC;            /* +35 */
+  uint8_t mData[8];        /* +36 */
+  uint8_t mFSMId;          /* +44 */
+  uint8_t mFSMState;       /* +45 */
+  uint8_t mHeaderTime;     /* +46 */
+  uint8_t mFullTime;       /* +47 */
+  uint16_t mCRC;           /* +48 */
+  uint8_t mDir;            /* +50 */
+  uint8_t mReserved;       /* +51 */
+} VBLLINMessage;
+
+/* Type 12, LIN CRC error (LIN section 3.2.2): the layout of type 11, a
+ * structure type of its own. 56 bytes, 52..55 tail padding. */
+typedef struct VBLLINCRCError_t {
+  VBLObjectHeader mHeader; /* +0 */
+  uint16_t mChannel;       /* +32 */
+  uint8_t mID;             /* +34 */
+  uint8_t mDLC;            /* +35 */
+  uint8_t mData[8];        /* +36 */
+  uint8_t mFSMId;          /* +44 */
+  uint8_t mFSMState;       /* +45 */
+  uint8_t mHeaderTime;     /* +46 */
+  uint8_t mFullTime;       /* +47 */
+  uint16_t mCRC;           /* +48 */
+  uint8_t mDir;            /* +50 */
+  uint8_t mReserved;       /* +51 */
+} VBLLINCRCError;
+
+/* Type 14, LIN receive error (LIN section 3.2.3). 48 bytes, 44..47 tail
+ * padding. */
+typedef struct VBLLINReceiveError_t {
+  VBLObjectHeader mHeader;            /* +0 */
+  uint16_t mChannel;                  /* +32 */
+  uint8_t mID;                        /* +34 */
+  uint8_t mDLC;                       /* +35 */
+  uint8_t mFSMId;                     /* +36 */
+  uint8_t mFSMState;                  /* +37 */
+  uint8_t mHeaderTime;                /* +38 */
+  uint8_t mFullTime;                  /* +39 */
+  uint8_t mStateReason;               /* +40 */
+  uint8_t mOffendingByte;             /* +41 */
+  uint8_t mShortError;                /* +42 */
+  uint8_t mTimeoutDuringDlcDetection; /* +43 */
+} VBLLINReceiveError;
+
+/* Type 15, LIN send error (LIN section 3.2.4). 40 bytes, no gap. */
+typedef struct VBLLINSendError_t {
+  VBLObjectHeader mHeader; /* +0 */
+  uint16_t mChannel;       /* +32 */
+  uint8_t mID;             /* +34 */
+  uint8_t mDLC;            /* +35 */
+  uint8_t mFSMId;          /* +36 */
+  uint8_t mFSMState;       /* +37 */
+  uint8_t mHeaderTime;     /* +38 */
+  uint8_t mFullTime;       /* +39 */
+} VBLLINSendError;
+
+/* Type 18, LIN sync error (LIN section 3.2.5). 48 bytes, 44..47 tail padding. */
+typedef struct VBLLINSyncError_t {
+  VBLObjectHeader mHeader; /* +0 */
+  uint16_t mChannel;       /* +32 */
+  uint16_t mDummy;         /* +34 */
+  uint16_t mTimeDiff[4];   /* +36 */
+} VBLLINSyncError;
+
+/* Type 21, LIN wake-up event (LIN section 3.2.6). 40 bytes, 36..39 tail
+ * padding. */
+typedef struct VBLLINWakeupEvent_t {
+  VBLObjectHeader mHeader; /* +0 */
+  uint16_t mChannel;       /* +32 */
+  uint8_t mSignal;         /* +34 */
+  uint8_t mExternal;       /* +35 */
+} VBLLINWakeupEvent;
+
+/* Type 43, LIN spike event (LIN section 3.2.7). 40 bytes, 34..35 an
+ * alignment gap. */
+typedef struct VBLLINSpikeEvent_t {
+  VBLObjectHeader mHeader; /* +0 */
+  uint16_t mChannel;       /* +32 */
+  uint32_t mWidth;         /* +36 */
+} VBLLINSpikeEvent;
+
+/* Type 64, LIN long dominant signal event (LIN section 3.2.8). 56 bytes,
+ * 52..55 tail padding. */
+typedef struct VBLLINLongDomSignalEvent_t {
+  VBLObjectHeader mHeader;     /* +0 */
+  VBLLINBusEvent mLinBusEvent; /* +32 */
+  uint8_t mType;               /* +48 */
+  uint8_t mReserved[3];        /* +49 */
+} VBLLINLongDomSignalEvent;
+
+/* Type 54, LIN statistic event (LIN section 3.2.9). 72 bytes; 34..39 an
+ * alignment gap, 68..71 tail padding. */
+typedef struct VBLLINStatisticEvent_t {
+  VBLObjectHeader mHeader;    /* +0 */
+  uint16_t mChannel;          /* +32 */
+  double mBusLoad;            /* +40 */
+  uint32_t mBurstsTotal;      /* +48 */
+  uint32_t mBurstsOverrun;    /* +52 */
+  uint32_t mFramesSent;       /* +56 */
+  uint32_t mFramesReceived;   /* +60 */
+  uint32_t mFramesUnanswered; /* +64 */
+} VBLLINStatisticEvent;
+
+/* Type 57, LIN message 2 (LIN section 3.3): the newest of its three
+ * versions, each older one a byte prefix of it (docs/format-notes.md
+ * section 12.4). 184 bytes, no gap. */
+typedef struct VBLLINMessage2_t {
+  VBLObjectHeader mHeader;                         /* +0 */
+  VBLLINDatabyteTimestampEvent mLinTimestampEvent; /* +32 */
+  uint8_t mData[8];                                /* +144 */
+  uint16_t mCRC;                                   /* +152 */
+  uint8_t mDir;                                    /* +154 */
+  uint8_t mSimulated;                              /* +155 */
+  uint8_t mIsETF;                                  /* +156 */
+  uint8_t mETFAssocIndex;                          /* +157 */
+  uint8_t mETFAssocETFId;                          /* +158 */
+  uint8_t mFSMId;                                  /* +159 */
+  uint8_t mFSMState;                               /* +160 */
+  uint8_t mReserved[3];                            /* +161 */
+  uint32_t mRespBaudrate;                          /* +164 */
+  double mExactHeaderBaudrate;                     /* +168 */
+  uint32_t mEarlyStopbitOffset;                    /* +176 */
+  uint32_t mEarlyStopbitOffsetResponse;            /* +180 */
+} VBLLINMessage2;
+
+/* Type 60, LIN CRC error 2 (LIN section 3.4): the newest of its three
+ * versions; the second reserved member, which the document also calls
+ * mReserved, is mReserved2. 184 bytes, no gap. */
+typedef struct VBLLINCRCError2_t {
+  VBLObjectHeader mHeader;                         /* +0 */
+  VBLLINDatabyteTimestampEvent mLinTimestampEvent; /* +32 */
+  uint8_t mData[8];                                /* +144 */
+  uint16_t mCRC;                                   /* +152 */
+  uint8_t mDir;                                    /* +154 */
+  uint8_t mFSMId;                                  /* +155 */
+  uint8_t mFSMState;                               /* +156 */
+  uint8_t mSimulated;                              /* +157 */
+  uint8_t mReserved[2];                            /* +158 */
+  uint32_t mRespBaudrate;                          /* +160 */
+  uint8_t mReserved2[4];                           /* +164 */
+  double mExactHeaderBaudrate;                     /* +168 */
+  uint32_t mEarlyStopbitOffset;                    /* +176 */
+  uint32_t mEarlyStopbitOffsetResponse;            /* +180 */
+} VBLLINCRCError2;
+
+/* Type 61, LIN receive error 2 (LIN section 3.5): the newest of its three
+ * versions. 184 bytes, no gap. */
+typedef struct VBLLINReceiveError2_t {
+  VBLObjectHeader mHeader;                         /* +0 */
+  VBLLINDatabyteTimestampEvent mLinTimestampEvent; /* +32 */
+  uint8_t mData[8];                                /* +144 */
+  uint8_t mFSMId;                                  /* +152 */
+  uint8_t mFSMState;                               /* +153 */
+  uint8_t mStateReason;                            /* +154 */
+  uint8_t mOffendingByte;                          /* +155 */
+  uint8_t mShortError;                             /* +156 */
+  uint8_t mTimeoutDuringDlcDetection;              /* +157 */
+  uint8_t mIsETF;                                  /* +158 */
+  uint8_t mHasDatabytes;                           /* +159 */
+  uint32_t mRespBaudrate;                          /* +160 */
+  uint8_t mReserved[4];                            /* +164 */
+  double mExactHeaderBaudrate;                     /* +168 */
+  uint32_t mEarlyStopbitOffset;                    /* +176 */
+  uint32_t mEarlyStopbitOffsetResponse;            /* +180 */
+} VBLLINReceiveError2;
+
+/* Type 58, LIN send error 2 (LIN section 3.6): the newest of its two
+ * versions; the second reserved member, which the document also calls
+ * mReserved, is mReserved2. 104 bytes, 100..103 tail padding. */
+typedef struct VBLLINSendError2_t {
+  VBLObjectHeader mHeader;                   /* +0 */
+  VBLLINMessageDescriptor mLinMsgDescrEvent; /* +32 */
+  uint64_t mEOH;                             /* +72 */
+  uint8_t mIsETF;                            /* +80 */
+  uint8_t mFSMId;                            /* +81 */
+  uint8_t mFSMState;                         /* +82 */
+  uint8_t mReserved;                         /* +83 */
+  uint8_t mReserved2[4];                     /* +84 */
+  double mExactHeaderBaudrate;               /* +88 */
+  uint32_t mEarlyStopbitOffset;              /* +96 */
+} VBLLINSendError2;
+
+/* Type 59, LIN sync error 2 (LIN section 3.7). 72 bytes, no gap. */
+typedef struct VBLLINSyncError2_t {
+  VBLObjectHeader mHeader;                   /* +0 */
+  VBLLINSynchFieldEvent mLinSynchFieldEvent; /* +32 */
+  uint16_t mTimeDiff[4];                     /* +64 */
+} VBLLINSyncError2;
+
+/* Type 62, LIN wake-up event 2 (LIN section 3.8). 56 bytes, 52..55 tail
+ * padding. */
+typedef struct VBLLINWakeupEvent2_t {
+  VBLObjectHeader mHeader;     /* +0 */
+  VBLLINBusEvent mLinBusEvent; /* +32 */
+  uint8_t mLengthInfo;         /* +48 */
+  uint8_t mSignal;             /* +49 */
+  uint8_t mExternal;           /* +50 */
+  uint8_t mReserved;           /* +51 */
+} VBLLINWakeupEvent2;
+
+/* Type 63, LIN spike event 2 (LIN section 3.9). 56 bytes, no gap. */
+typedef struct VBLLINSpikeEvent2_t {
+  VBLObjectHeader mHeader;     /* +0 */
+  VBLLINBusEvent mLinBusEvent; /* +32 */
+  uint32_t mWidth;             /* +48 */
+  uint8_t mInternal;           /* +52 */
+  uint8_t mReserved[3];        /* +53 */
+} VBLLINSpikeEvent2;
+
+/* Type 75, LIN long dominant signal event 2 (LIN section 3.10). 64 bytes,
+ * no gap. */
+typedef struct VBLLINLongDomSignalEvent2_t {
+  VBLObjectHeader mHeader;     /* +0 */
+  VBLLINBusEvent mLinBusEvent; /* +32 */
+  uint8_t mType;               /* +48 */
+  uint8_t mReserved[7];        /* +49 */
+  uint64_t mLength;            /* +56 */
+} VBLLINLongDomSignalEvent2;
+
+/* Type 13, LIN DLC info (LIN section 3.11). 40 bytes, 36..39 tail padding. */
+typedef struct VBLLINDLCInfo_t {
+  VBLObjectHeader mHeader; /* +0 */
+  uint16_t mChannel;       /* +32 */
+  uint8_t mID;             /* +34 */
+  uint8_t mDLC;            /* +35 */
+} VBLLINDLCInfo;
+
+/* Type 42, LIN checksum info (LIN section 3.12). 40 bytes, 36..39 tail
+ * padding. */
+typedef struct VBLLINChecksumInfo_t {
+  VBLObjectHeader mHeader; /* +0 */
+  uint16_t mChannel;       /* +32 */
+  uint8_t mID;             /* +34 */
+  uint8_t mChecksumModel;  /* +35 */
+} VBLLINChecksumInfo;
+
+/* Type 16, LIN slave timeout (LIN section 3.13). 40 bytes, no gap. */
+typedef struct VBLLINSlaveTimeout_t {
+  VBLObjectHeader mHeader; /* +0 */
+  uint16_t mChannel;       /* +32 */
+  uint8_t mSlaveID;        /* +34 */
+  uint8_t mStateID;        /* +35 */
+  uint32_t mFollowStateID; /* +36 */
+} VBLLINSlaveTimeout;
+
+/* Type 17, LIN scheduler mode change (LIN section 3.14): all three
+ * versions in one structure; the object version says which members an
+ * object holds (docs/format-notes.md section 12.4). 40 bytes, 39 tail
+ * padding. */
+typedef struct VBLLINSchedulerModeChange_t {
+  VBLObjectHeader mHeader;        /* +0 */
+  uint16_t mChannel;              /* +32 */
+  uint8_t mOldMode;               /* +34 */
+  uint8_t mNewMode;               /* +35 */
+  uint8_t mOldSlot;               /* +36 */
+  uint8_t mNewSlot;               /* +37 */
+  uint8_t mFirstEventAfterWakeUp; /* +38 */
+} VBLLINSchedulerModeChange;
+
+/* Type 19, LIN baud rate event (LIN section 3.15): a signed baud rate. 40
+ * bytes, no gap. */
+typedef struct VBLLINBaudrateEvent_t {
+  VBLObjectHeader mHeader; /* +0 */
+  uint16_t mChannel;       /* +32 */
+  uint16_t mDummy;         /* +34 */
+  int32_t mBaudrate;       /* +36 */
+} VBLLINBaudrateEvent;
+
+/* Type 20, LIN sleep mode event (LIN section 3.16). 40 bytes, 36..39 tail
+ * padding. */
+typedef struct VBLLINSleepModeEvent_t {
+  VBLObjectHeader mHeader; /* +0 */
+  uint16_t mChannel;       /* +32 */
+  uint8_t mReason;         /* +34 */
+  uint8_t mFlags;          /* +35 */
+} VBLLINSleepModeEvent;
+
+/* Type 87, LIN unexpected wake-up (LIN section 3.17). 64 bytes, no gap. */
+typedef struct VBLLINUnexpectedWakeup_t {
+  VBLObjectHeader mHeader;     /* +0 */
+  VBLLINBusEvent mLinBusEvent; /* +32 */
+  uint64_t mWidth;             /* +48 */
+  uint8_t mSignal;             /* +56 */
+  uint8_t mReserved[7];        /* +57 */
+} VBLLINUnexpectedWakeup;
+
+/* Type 88, LIN short or slow response (LIN section 3.18; the document
+ * spells the response byte count mNumberOrRespBytes). 160 bytes, no gap. */
+typedef struct VBLLINShortOrSlowResponse_t {
+  VBLObjectHeader mHeader;                         /* +0 */
+  VBLLINDatabyteTimestampEvent mLinTimestampEvent; /* +32 */
+  uint32_t mNumberOfRespBytes;                     /* +144 */
+  uint8_t mRespBytes[9];                           /* +148 */
+  uint8_t mSlowResponse;                           /* +157 */
+  uint8_t mInterruptedByBreak;                     /* +158 */
+  uint8_t mReserved[1];                            /* +159 */
+} VBLLINShortOrSlowResponse;
+
+/* Type 89, LIN disturbance event (LIN section 3.19). 56 bytes, no gap. */
+typedef struct VBLLINDisturbanceEvent_t {
+  VBLObjectHeader mHeader;                    /* +0 */
+  uint16_t mChannel;                          /* +32 */
+  uint8_t mID;                                /* +34 */
+  uint8_t mDisturbingFrameID;                 /* +35 */
+  uint32_t mDisturbanceType;                  /* +36 */
+  uint32_t mByteIndex;                        /* +40 */
+  uint32_t mBitIndex;                         /* +44 */
+  uint32_t mBitOffsetInSixteenthBits;         /* +48 */
+  uint32_t mDisturbanceLengthInSixteenthBits; /* +52 */
+} VBLLINDisturbanceEvent;
+
+/* Type 105, LIN short or slow response 2 (LIN section 3.20): type 88's
+ * members, then two more. 176 bytes, 172..175 tail padding. */
+typedef struct VBLLINShortOrSlowResponse2_t {
+  VBLObjectHeader mHeader;                         /* +0 */
+  VBLLINDatabyteTimestampEvent mLinTimestampEvent; /* +32 */
+  uint32_t mNumberOfRespBytes;                     /* +144 */
+  uint8_t mRespBytes[9];                           /* +148 */
+  uint8_t mSlowResponse;                           /* +157 */
+  uint8_t mInterruptedByBreak;                     /* +158 */
+  uint8_t mReserved[1];                            /* +159 */
+  double mExactHeaderBaudrate;                     /* +160 */
+  uint32_t mEarlyStopbitOffset;                    /* +168 */
+} VBLLINShortOrSlowResponse2;
+
+/* ------------------------------------------------------------------------ */
 /* Function-like macros (docs/format-notes.md section 17)                   */
 /* ------------------------------------------------------------------------ */
 
