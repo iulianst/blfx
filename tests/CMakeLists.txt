@@ -106,15 +106,23 @@ endif()
 blfx_add_test_executable(blfx_roundtrip_tests roundtrip/writer_roundtrip_test.cpp)
 target_link_libraries(blfx_roundtrip_tests PRIVATE blfx_test_support)
 
-# The binlog-compatible C header: its constants, macros and header layouts
-# against hand-written values (public header only, so a shared blfx runs them
-# too). On Windows the tests set NOMINMAX and WIN32_LEAN_AND_MEAN for
+# The binlog-compatible C interface: its header's constants, macros and
+# header layouts against hand-written values, and its handle, file and
+# statistics calls (public header only, so a shared blfx runs them too, apart
+# from the internal tests below). On Windows the tests set NOMINMAX and WIN32_LEAN_AND_MEAN for
 # themselves, as blfx's own sources do.
 if(BLFX_WITH_C_ABI)
   blfx_add_test_executable(blfx_cabi_tests cabi/constants_test.cpp cabi/macro_results_test.cpp
-    cabi/header_layout_test.cpp)
+    cabi/header_layout_test.cpp cabi/handles_test.cpp cabi/file_calls_test.cpp cabi/statistics_test.cpp)
+  target_link_libraries(blfx_cabi_tests PRIVATE blfx_test_support)
   if(WIN32)
     target_compile_definitions(blfx_cabi_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+  endif()
+  # The handle registry's own tests and those that reach a C handle's writer
+  # include headers from src/: a static blfx only.
+  if(NOT BLFX_BUILD_SHARED)
+    target_sources(blfx_cabi_tests PRIVATE cabi/handles_internal_test.cpp)
+    target_include_directories(blfx_cabi_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
   endif()
 
   # Source compatibility: a C and a C++ file written as a binlog user writes
@@ -180,6 +188,12 @@ if(NOT BLFX_BUILD_SHARED AND "${BLFX_SANITIZE}" STREQUAL "")
     alloc/tail_alloc_test.cpp alloc/seek_alloc_test.cpp)
   target_include_directories(blfx_alloc_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
   target_link_libraries(blfx_alloc_tests PRIVATE blfx_test_support)
+  if(BLFX_WITH_C_ABI)
+    target_sources(blfx_alloc_tests PRIVATE alloc/cabi_alloc_test.cpp)
+    if(WIN32)
+      target_compile_definitions(blfx_alloc_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    endif()
+  endif()
 else()
   blfx_add_skipped_test(blfx_alloc_tests
     "the allocation tests need a static blfx without sanitizers")

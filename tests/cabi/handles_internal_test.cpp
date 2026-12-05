@@ -1,0 +1,339 @@
+// The C interface's handle registry from inside (internal API: a static
+// blfx only; docs/format-notes.md §18): a used-up counter fails a create
+// instead of wrapping, the handle value form, a reserved value naming
+// nothing, a close that comes while a call holds the entry (by hand and
+// through the real BLCloseHandle), an entry holding neither a reader nor a
+// writer, and the flush flags' effect on the containers and on a failed
+// writer, reached through a C handle's own writer (the C interface has no
+// object write yet).
+#include "cabi/handles.hpp"
+
+#include "blf_builder.hpp"
+#include "cabi_files.hpp"
+#include "failing_sink.hpp"
+
+#include <blfx/binlog_compat.h>
+#include <blfx/object.hpp>
+#include <blfx/writer.hpp>
+
+#include <gtest/gtest.h>
+
+#include <atomic>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <limits>
+#include <memory>
+#include <mutex>
+#include <set>
+#include <thread>
+#include <utility>
+#include <vector>
+
+namespace {
+
+using blfx::detail::cabi::handle_entry;
+using blfx::detail::cabi::handle_registry;
+
+TEST(CabiHandles, UsedUpCounterFailsInsteadOfWrapping) {
+  handle_registry r(3);
+  std::set<std::uintptr_t> seen;
+  for (int i = 0; i < 3; ++i) {
+    const auto v = r.take_value();
+    ASSERT_TRUE(v.has_value());
+    EXPECT_TRUE(seen.insert(*v).second);
+    r.reserve(*v);
+    EXPECT_TRUE(r.commit(*v, std::make_shared<handle_entry>()));
+  }
+  EXPECT_FALSE(r.take_value().has_value());
+  // Removing every entry gives no value back.
+  for (const std::uintptr_t v : seen) {
+    EXPECT_NE(r.remove(reinterpret_cast<const void*>(v)), nullptr);
+    EXPECT_EQ(r.remove(reinterpret_cast<const void*>(v)), nullptr);
+  }
+  EXPECT_FALSE(r.take_value().has_value());
+}
+
+TEST(CabiHandles, ValueFormAtTheCounterEnds) {
+  const std::uintptr_t all_ones = std::numeric_limits<std::uintptr_t>::max();
+  for (const std::uint64_t c : {std::uint64_t{1}, std::uint64_t{2}, handle_registry::default_last_count - 1,
+                                handle_registry::default_last_count}) {
+    const std::uintptr_t v = handle_registry::value_of(c);
+    EXPECT_NE(v, 0u) << c;
+    EXPECT_NE(v, all_ones) << c;
+    if constexpr (sizeof(std::uintptr_t) >= 8) {
+      EXPECT_GT(static_cast<std::intptr_t>(v), 0) << c;  // bit 63 clear
+    }
+  }
+  EXPECT_NE(handle_registry::value_of(1), handle_registry::value_of(2));
+  EXPECT_NE(handle_registry::value_of(handle_registry::default_last_count - 1),
+            handle_registry::value_of(handle_registry::default_last_count));
+  // A registry asked for more than the default stops at the default.
+  handle_registry big(std::numeric_limits<std::uint64_t>::max());
+  EXPECT_TRUE(big.take_value().has_value());
+}
+
+// A reserved value names nothing until it is committed: find and remove do
+// not see it (and remove leaves the reservation), and a released one is
+// gone; neither commit nor release allocates (the allocation tests check
+// that).
+TEST(CabiHandles, ReservedValueNamesNothing) {
+  handle_registry r(4);
+  const auto v = r.take_value();
+  ASSERT_TRUE(v.has_value());
+  const void* const h = reinterpret_cast<const void*>(*v);
+  r.reserve(*v);
+  EXPECT_EQ(r.find(h), nullptr);
+  EXPECT_EQ(r.remove(h), nullptr);
+  const auto entry = std::make_shared<handle_entry>();
+  EXPECT_TRUE(r.commit(*v, entry));  // the reservation survived the remove
+  EXPECT_EQ(r.find(h), entry);
+  EXPECT_EQ(r.remove(h), entry);
+  EXPECT_EQ(r.find(h), nullptr);
+
+  const auto w = r.take_value();
+  ASSERT_TRUE(w.has_value());
+  r.reserve(*w);
+  r.release(*w);
+  EXPECT_FALSE(r.commit(*w, std::make_shared<handle_entry>()));  // released: nothing to commit
+  EXPECT_EQ(r.find(reinterpret_cast<const void*>(*w)), nullptr);
+  // A value never reserved cannot be committed either.
+  const auto u = r.take_value();
+  ASSERT_TRUE(u.has_value());
+  EXPECT_FALSE(r.commit(*u, std::make_shared<handle_entry>()));
+  EXPECT_EQ(r.find(reinterpret_cast<const void*>(*u)), nullptr);
+}
+
+// A close that comes while another call already holds the handle's entry
+// (it found the entry, and waits for its mutex): the call sees the entry
+// closed and fails. Deterministic: this test holds the entry's mutex, lets
+// the call find the entry, then closes the handle as BLCloseHandle does
+// (removed, marked closed, writer closed and dropped) before letting go.
+TEST(CabiHandles, CloseWhileACallHoldsTheEntry) {
+  blfx::test::scratch_dir dir;
+  BLHANDLE h = BLCreateFile(blfx::test::narrow(dir / "w.blf").c_str(), 0x40000000u);
+  ASSERT_NE(h, BLINVALID_HANDLE_VALUE);
+  std::shared_ptr<handle_entry> entry = blfx::detail::cabi::registry().find(h);
+  ASSERT_NE(entry, nullptr);
+  const long held = entry.use_count();  // the registry's and this test's
+  std::unique_lock<std::mutex> lock(entry->mutex);
+  std::atomic<int> result{-1};
+  std::thread caller([&] {
+    VBLFileStatisticsEx x{};
+    x.mStatisticsSize = 136;
+    result = BLGetFileStatisticsEx(h, &x);
+  });
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+  while (entry.use_count() == held && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::yield();
+  }
+  const bool call_holds_entry = entry.use_count() > held;
+  const std::shared_ptr<handle_entry> removed = blfx::detail::cabi::registry().remove(h);
+  EXPECT_EQ(removed, entry);
+  entry->closed = true;
+  const bool writer_closed = entry->write->close().has_value();
+  entry->write.reset();
+  lock.unlock();
+  caller.join();
+  ASSERT_TRUE(call_holds_entry) << "the call never reached the entry";
+  EXPECT_TRUE(writer_closed);
+  EXPECT_EQ(result.load(), 0);
+  EXPECT_EQ(BLCloseHandle(h), 0);
+}
+
+// Waits until `done` is set or `deadline` passes, then joins `t`. A thread
+// still running at the deadline is stuck (the test would hang on the join):
+// the process ends with a message instead.
+void join_by(std::thread& t, const std::atomic<bool>& done, std::chrono::steady_clock::time_point deadline,
+             const char* name) {
+  while (!done.load() && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::yield();
+  }
+  if (!done.load()) {
+    std::fprintf(stderr, "the %s thread did not finish by the deadline\n", name);
+    std::fflush(stderr);
+    std::_Exit(1);
+  }
+  t.join();
+}
+
+// The real BLCloseHandle against a call already waiting on the entry: the
+// statistics call has found the entry and waits for its mutex, the close
+// has removed the handle and waits for the mutex too. std::mutex promises
+// no order among its waiters, so either gets it first: the call then either
+// runs on the open writer before the close drops it (1), or sees the entry
+// closed (0); never a call on a dropped writer. Afterwards the entry is
+// marked closed and holds neither a reader nor a writer. Each round holds
+// the entry's mutex itself, so both threads are waiting before either runs.
+TEST(CabiHandles, RealCloseWhileACallWaitsOnTheEntry) {
+  int finished_first = 0;  // rounds in which the call got the mutex first
+  int refused = 0;         // rounds in which the close got it first
+  for (int round = 0; round < 8; ++round) {
+    SCOPED_TRACE(round);
+    blfx::test::scratch_dir dir;
+    BLHANDLE h = BLCreateFile(blfx::test::narrow(dir / "w.blf").c_str(), 0x40000000u);
+    ASSERT_NE(h, BLINVALID_HANDLE_VALUE);
+    const std::shared_ptr<handle_entry> entry = blfx::detail::cabi::registry().find(h);
+    ASSERT_NE(entry, nullptr);
+    const long held = entry.use_count();  // the registry's and this test's
+    std::atomic<int> statistics{-1};
+    std::atomic<int> closing{-1};
+    std::atomic<bool> statistics_done{false};
+    std::atomic<bool> close_done{false};
+    std::unique_lock<std::mutex> lock(entry->mutex);
+    std::thread caller([&] {
+      VBLFileStatisticsEx x{};
+      x.mStatisticsSize = 136;
+      statistics = BLGetFileStatisticsEx(h, &x);
+      statistics_done = true;
+    });
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    while (entry.use_count() == held && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::yield();
+    }
+    const bool call_holds_entry = entry.use_count() > held;
+    std::thread closer([&] {
+      closing = BLCloseHandle(h);
+      close_done = true;
+    });
+    while (blfx::detail::cabi::registry().find(h) != nullptr && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::yield();
+    }
+    const bool close_removed = blfx::detail::cabi::registry().find(h) == nullptr;
+    lock.unlock();
+    join_by(caller, statistics_done, deadline, "statistics");
+    join_by(closer, close_done, deadline, "close");
+    ASSERT_TRUE(call_holds_entry) << "the call never reached the entry";
+    ASSERT_TRUE(close_removed) << "the close never removed the handle";
+    EXPECT_EQ(closing.load(), 1);
+    const int s = statistics.load();
+    EXPECT_TRUE(s == 0 || s == 1) << s;
+    (s == 1 ? finished_first : refused) += 1;
+    {
+      const std::lock_guard<std::mutex> g(entry->mutex);
+      EXPECT_TRUE(entry->closed);
+      EXPECT_FALSE(entry->read.has_value());
+      EXPECT_FALSE(entry->write.has_value());
+    }
+    VBLFileStatisticsEx x{};
+    x.mStatisticsSize = 136;
+    EXPECT_EQ(BLGetFileStatisticsEx(h, &x), 0);
+    EXPECT_EQ(BLCloseHandle(h), 0);
+    EXPECT_GE(std::filesystem::file_size(dir / "w.blf"), 144u);  // the close finished the file
+  }
+  std::printf("statistics call first: %d rounds, close first: %d rounds\n", finished_first, refused);
+}
+
+// Defence in depth: an entry left holding neither a reader nor a writer is
+// refused by every call even without the closed mark (a call for any kind
+// of handle, statistics, would otherwise read a writer that is not there).
+TEST(CabiHandles, EntryWithNeitherReaderNorWriterIsRefused) {
+  blfx::test::scratch_dir dir;
+  BLHANDLE h = BLCreateFile(blfx::test::narrow(dir / "w.blf").c_str(), 0x40000000u);
+  ASSERT_NE(h, BLINVALID_HANDLE_VALUE);
+  const std::shared_ptr<handle_entry> entry = blfx::detail::cabi::registry().find(h);
+  ASSERT_NE(entry, nullptr);
+  {
+    const std::lock_guard<std::mutex> lock(entry->mutex);
+    ASSERT_TRUE(entry->write.has_value());
+    ASSERT_TRUE(entry->write->close().has_value());
+    entry->write.reset();
+    entry->read.reset();
+    ASSERT_FALSE(entry->closed);
+  }
+  VBLFileStatisticsEx x{};
+  x.mStatisticsSize = 136;
+  EXPECT_EQ(BLGetFileStatisticsEx(h, &x), 0);
+  EXPECT_EQ(x.mStatisticsSize, 136u);
+  EXPECT_EQ(x.mFileSize, 0u);  // nothing written
+  VBLFileStatistics y{};
+  y.mStatisticsSize = 32;
+  EXPECT_EQ(BLGetFileStatistics(h, &y), 0);
+  EXPECT_EQ(BLFlushFileBuffers(h, 0), 0);
+  std::uint32_t count = 7;
+  EXPECT_EQ(BLGetNumCommentAttributes(h, &count), 0);
+  EXPECT_EQ(count, 7u);
+  (void)BLCloseHandle(h);
+  EXPECT_EQ(BLCloseHandle(h), 0);
+}
+
+// A flush on a failed writer fails whatever its flags, those with neither
+// bit 0 nor bit 1 included (docs/format-notes.md §18). The C handle's own
+// writer is closed and replaced by one over a sink whose flushes fail.
+TEST(CabiFile, FlushOnAFailedWriterFails) {
+  blfx::test::scratch_dir dir;
+  BLHANDLE h = BLCreateFile(blfx::test::narrow(dir / "w.blf").c_str(), 0x40000000u);
+  ASSERT_NE(h, BLINVALID_HANDLE_VALUE);
+  const auto entry = blfx::detail::cabi::registry().find(h);
+  ASSERT_NE(entry, nullptr);
+  const auto state = std::make_shared<blfx::test::sink_state>();
+  state->fail_flush = true;
+  {
+    const std::lock_guard<std::mutex> lock(entry->mutex);
+    ASSERT_TRUE(entry->write.has_value());
+    ASSERT_TRUE(entry->write->close().has_value());
+    auto failing = blfx::writer::create(std::make_unique<blfx::test::failing_sink>(state));
+    ASSERT_TRUE(failing.has_value());
+    entry->write.reset();
+    entry->write.emplace(std::move(failing).value());
+  }
+  EXPECT_EQ(BLFlushFileBuffers(h, 0), 1);  // a healthy writer: no bit, nothing to do
+  EXPECT_EQ(BLFlushFileBuffers(h, 2), 0);  // the sink's flush fails: the writer is failed
+  for (const std::uint32_t flags : {0u, 4u, 0x80000000u, 0xFFFFFFFCu, 1u, 2u, 3u}) {
+    EXPECT_EQ(BLFlushFileBuffers(h, flags), 0) << std::hex << flags;
+  }
+  (void)BLCloseHandle(h);
+  EXPECT_EQ(BLCloseHandle(h), 0);
+}
+
+// Counts the containers (type 10) of a closed file by walking its top level
+// by hand: each container is followed by object size mod 4 pad bytes
+// (docs/format-notes.md §4).
+std::size_t containers_in(const std::vector<std::byte>& f) {
+  std::size_t n = 0;
+  std::size_t pos = 144;
+  while (pos + 16 <= f.size()) {
+    const auto osz = static_cast<std::size_t>(blfx::test::le(f, pos + 8, 4));
+    const auto type = blfx::test::le(f, pos + 12, 4);
+    if (osz < 16) {
+      break;
+    }
+    n += type == 10 ? 1 : 0;
+    pos += osz + osz % 4;
+  }
+  return n;
+}
+
+// Bit 0 of the flush flags closes the current container, so the objects
+// written after it start a new one (docs/format-notes.md §18); bit 1 alone
+// and the other bits do not.
+TEST(CabiFile, FlushFlagsCloseTheContainer) {
+  const std::pair<std::uint32_t, std::size_t> cases[] = {
+      {0u, 1}, {1u, 2}, {2u, 1}, {3u, 2}, {4u, 1}, {0x80000000u, 1}, {0xFFFFFFFDu, 2}, {0xFFFFFFFEu, 1}};
+  for (const auto& [flags, containers] : cases) {
+    blfx::test::scratch_dir dir;
+    BLHANDLE h = BLCreateFile(blfx::test::narrow(dir / "f.blf").c_str(), 0x40000000u);
+    ASSERT_NE(h, BLINVALID_HANDLE_VALUE);
+    ASSERT_EQ(BLSetWriteOptions(h, 0, 0), 1);  // stored containers
+    const auto entry = blfx::detail::cabi::registry().find(h);
+    ASSERT_NE(entry, nullptr);
+    ASSERT_TRUE(entry->write.has_value());
+    const auto object = blfx::test::make_object(86, 56, 1);
+    const auto view = blfx::object_view::from_bytes(object);
+    ASSERT_TRUE(view.has_value());
+    for (int i = 0; i < 3; ++i) {
+      ASSERT_TRUE(entry->write->write(view.value()).has_value());
+    }
+    EXPECT_EQ(BLFlushFileBuffers(h, flags), 1);
+    for (int i = 0; i < 2; ++i) {
+      ASSERT_TRUE(entry->write->write(view.value()).has_value());
+    }
+    ASSERT_EQ(BLCloseHandle(h), 1);
+    EXPECT_EQ(containers_in(blfx::test::file_bytes(dir / "f.blf")), containers) << std::hex << flags;
+  }
+}
+
+}  // namespace
