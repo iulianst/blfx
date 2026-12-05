@@ -10,7 +10,9 @@
 // (docs/format-notes.md §18), since an object that fails it is one the
 // reference library reads past (and, for type 118, corrupts its heap on);
 // and every header time case compared with the Linux library lies where the
-// two libraries' arithmetic agrees (docs/format-notes.md §3).
+// two libraries' arithmetic agrees (docs/format-notes.md §3). The memory
+// forms handed to the other library's write, and the alignment gaps a read
+// comparison skips, are checked there too.
 #ifndef BLFX_TESTS_SUPPORT_ORACLE_INPUTS_HPP
 #define BLFX_TESTS_SUPPORT_ORACLE_INPUTS_HPP
 
@@ -32,6 +34,12 @@ struct pointer_slot {
   std::size_t unit = 1;
 };
 
+// `count` bytes of a structure from `at`.
+struct byte_span {
+  std::size_t at = 0;
+  std::size_t count = 0;
+};
+
 // One object as a file holds it.
 struct object_entry {
   std::string name;
@@ -42,7 +50,31 @@ struct object_entry {
   // whose type is 86: that type's 56).
   std::size_t memory_size = 0;
   std::vector<pointer_slot> pointers;  // empty for every type whose structure holds none
+  // The alignment gaps of that 64-bit structure: its bytes in no member and
+  // no pointer slot (empty for every type whose structure holds no
+  // pointer, read as it is stored). What a read leaves there is not
+  // compared (docs/format-notes.md §18).
+  std::vector<byte_span> gaps;
 };
+
+// An object in memory, as a caller hands it to the C interface's write
+// (docs/format-notes.md §18): the structure in `storage`, the parts its
+// pointer members name in `parts`.
+struct memory_form {
+  std::vector<std::uint64_t> storage;  // the structure, 8-byte aligned
+  std::vector<std::vector<unsigned char>> parts;
+  std::uint32_t size_field() const;  // the object size field, at +8
+};
+
+// The entry's structure: an object whose structure holds no pointer as its
+// bytes, followed by zeros up to at least 32 bytes (so that a writer that
+// reads +16 and +24 of a short object reads zeros there); otherwise the
+// members before the first pointer, the parts behind the pointers (type
+// 118's text in the platform's wchar_t units), and the size field the one
+// the reference writer takes (docs/format-notes.md §18): the object's size
+// on disk for types 71, 78, 83, 92, 102, 120 to 123 and 128, else the
+// 64-bit structure's size plus the parts' bytes in memory.
+memory_form to_memory(const object_entry& e);
 
 enum class file_kind {
   // One object of each type blfx has a typed struct for, and the CAN FD 64

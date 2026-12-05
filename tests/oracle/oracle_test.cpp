@@ -20,9 +20,10 @@
 // such an object, so a seek's landing is compared only where no such object
 // precedes, in file order, the object blfx lands on; a skip without a peek
 // is not compared; a pointer member a read's size cuts is excluded; the
-// header time of a file closed with no object is not compared, and a short
-// last object is handed to the other writer inside a zeroed 32-byte buffer,
-// since it reads 32 bytes there whatever the size.
+// alignment gaps of a structure holding pointers are not compared, at any
+// size; the header time of a file closed with no object is not compared,
+// and a short last object is handed to the other writer inside a zeroed
+// 32-byte buffer, since it reads 32 bytes there whatever the size.
 #include "oracle_inputs.hpp"
 #include "oracle_library.hpp"
 
@@ -174,66 +175,11 @@ private:
 // ---------------------------------------------------------------------------
 // Objects in memory, as a caller hands them to BLWriteObject.
 
-struct memory_form {
-  std::vector<std::uint64_t> storage;  // the structure, 8-byte aligned
-  std::vector<std::vector<unsigned char>> parts;
-  VBLObjectHeaderBase* object() { return reinterpret_cast<VBLObjectHeaderBase*>(storage.data()); }
-};
-
-std::uint64_t le(const std::vector<std::byte>& b, std::size_t at, std::size_t width) {
-  std::uint64_t v = 0;
-  for (std::size_t i = 0; i < width; ++i) {
-    v |= std::uint64_t{std::to_integer<std::uint8_t>(b.at(at + i))} << (8 * i);
-  }
-  return v;
-}
-
-// The entry's structure: an object whose structure holds no pointer as its
-// bytes, followed by zeros up to at least 32 bytes (so that a writer that
-// reads +16 and +24 of a short object reads zeros there); otherwise the
-// members before the first pointer, the parts behind the pointers (type
-// 118's text in the platform's wchar_t units), and the size field the
-// object's size on disk.
-memory_form to_memory(const object_entry& e) {
-  memory_form m;
-  if (e.pointers.empty()) {
-    const std::size_t size = e.bytes.size() < 32 ? 32 : e.bytes.size();
-    m.storage.assign((size + 7) / 8, 0);
-    std::memcpy(m.storage.data(), e.bytes.data(), e.bytes.size());
-    return m;
-  }
-  m.storage.assign((e.memory_size + 7) / 8, 0);
-  auto* base = reinterpret_cast<unsigned char*>(m.storage.data());
-  const std::uint32_t type = static_cast<std::uint32_t>(le(e.bytes, 12, 4));
-  std::uint64_t counted = 0;
-  for (const auto& p : e.pointers) {
-    counted += le(e.bytes, p.length_at, p.length_width);
-  }
-  std::size_t disk_unit = 1;
-  std::size_t start = e.bytes.size() - static_cast<std::size_t>(counted);
-  if (type == 118) {
-    start = 60;
-    disk_unit = counted == 0 ? 2 : (e.bytes.size() - 60) / static_cast<std::size_t>(counted);
-  }
-  const std::size_t members = start < e.pointers.front().slot ? start : e.pointers.front().slot;
-  std::memcpy(base, e.bytes.data(), members);
-  std::size_t at = start;
-  for (const auto& p : e.pointers) {
-    const auto n = static_cast<std::size_t>(le(e.bytes, p.length_at, p.length_width));
-    std::vector<unsigned char> part;
-    for (std::size_t i = 0; i < n; ++i) {
-      const std::uint64_t unit = le(e.bytes, at + i * disk_unit, disk_unit);
-      for (std::size_t k = 0; k < p.unit; ++k) {
-        part.push_back(static_cast<unsigned char>((unit >> (8 * k)) & 0xFF));
-      }
-    }
-    at += n * disk_unit;
-    m.parts.push_back(std::move(part));
-    unsigned char* data = n == 0 ? nullptr : m.parts.back().data();
-    std::memcpy(base + p.slot, &data, sizeof data);
-  }
-  m.object()->mObjectSize = static_cast<uint32_t>(e.bytes.size());
-  return m;
+// The memory forms are made by oracle::to_memory (oracle_inputs.hpp), which
+// the default build checks; this gives the structure as the write call
+// takes it.
+VBLObjectHeaderBase* object_of(oracle::memory_form& m) {
+  return reinterpret_cast<VBLObjectHeaderBase*>(m.storage.data());
 }
 
 // ---------------------------------------------------------------------------
@@ -315,9 +261,11 @@ std::uint64_t le_at(const unsigned char* p, std::size_t width) {
 }
 
 // The first difference between two reads of `e` with `size` bytes: the
-// bytes outside the pointer members, then each pointer member the size
-// holds whole by the bytes it points to (its length member's units); a
-// pointer member the size cuts is excluded. Empty when they agree.
+// bytes outside the pointer members and the structure's alignment gaps
+// (the other library can leave any value in a gap at a cut size,
+// format-notes §18), then each pointer member the size holds whole by the
+// bytes it points to (its length member's units); a pointer member the
+// size cuts is excluded. Empty when they agree.
 std::string difference(const object_entry& e, std::size_t size, const read_result& mine,
                        const read_result& theirs) {
   if (mine.peeked != theirs.peeked) {
@@ -344,11 +292,14 @@ std::string difference(const object_entry& e, std::size_t size, const read_resul
     return {};
   }
   for (std::size_t i = 0; i < size; ++i) {
-    bool in_slot = false;
+    bool skipped = false;
     for (const auto& p : e.pointers) {
-      in_slot = in_slot || (i >= p.slot && i < p.slot + 8);
+      skipped = skipped || (i >= p.slot && i < p.slot + 8);
     }
-    if (!in_slot && a[i] != b[i]) {
+    for (const auto& g : e.gaps) {
+      skipped = skipped || (i >= g.at && i < g.at + g.count);
+    }
+    if (!skipped && a[i] != b[i]) {
       return "byte " + std::to_string(i) + " differs";
     }
   }
@@ -481,8 +432,8 @@ void c_writes(const api& a, const std::string& path, const std::vector<object_en
   ASSERT_EQ(a.set_write_options(h.get(), static_cast<uint32_t>(p.level), 0), 1);
   unsigned count = 0;
   for (const auto& o : objects) {
-    memory_form m = to_memory(o);
-    ASSERT_EQ(a.write_object(h.get(), m.object()), 1) << o.name;
+    oracle::memory_form m = oracle::to_memory(o);
+    ASSERT_EQ(a.write_object(h.get(), object_of(m)), 1) << o.name;
     if (p.flush_every != 0 && ++count % p.flush_every == 0) {
       ASSERT_EQ(a.flush_file_buffers(h.get(), p.flush_flags), 1);
     }
@@ -737,16 +688,16 @@ TEST(Oracle, HeaderLastObjectTime) {
         if (c.has_object) {
           object_entry first;
           first.bytes = blfx::test::timed_object(2, 1000000, 1, 56);
-          memory_form f = to_memory(first);
-          ASSERT_EQ(a->write_object(h.get(), f.object()), 1);
+          oracle::memory_form f = oracle::to_memory(first);
+          ASSERT_EQ(a->write_object(h.get(), object_of(f)), 1);
           blfx::test::object_options o;
           o.header_version = c.header_version;
           o.flags = c.flags;
           o.timestamp = c.raw;
           object_entry last;
           last.bytes = blfx::test::make_object(86, c.last_size, 2, o);
-          memory_form l = to_memory(last);  // zeros past a short object, up to 32 bytes
-          ASSERT_EQ(a->write_object(h.get(), l.object()), 1);
+          oracle::memory_form l = oracle::to_memory(last);  // zeros past a short object, up to 32 bytes
+          ASSERT_EQ(a->write_object(h.get(), object_of(l)), 1);
         }
         ASSERT_EQ(h.close(), 1);
       }

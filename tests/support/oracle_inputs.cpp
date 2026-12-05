@@ -14,6 +14,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <span>
 #include <stdexcept>
@@ -45,40 +46,51 @@ std::size_t pad_of(std::uint32_t type, std::size_t size) {
 
 std::uint32_t type_of(const std::vector<std::byte>& o) { return static_cast<std::uint32_t>(read_le(o, 12, 4)); }
 
-// The pointer members of a variable-length type's 64-bit structure, and the
-// structure's size (format-notes §11, §12, §17): {slot, length member,
-// length width, unit}. Written by hand from the measured layouts.
+// The pointer members of a variable-length type's 64-bit structure, the
+// structure's size and its alignment gaps (format-notes §11, §12, §17):
+// {slot, length member, length width, unit}, {first byte, count}. Written
+// by hand from the measured layouts.
 struct pointer_layout {
   std::size_t memory_size;
   std::vector<pointer_slot> pointers;
+  std::vector<byte_span> gaps;
 };
 
 pointer_layout layout_of(std::uint32_t type) {
   const std::size_t w = sizeof(wchar_t);
   switch (type) {
-    case 6: case 7: case 8: case 9: return {56, {{40, 32, 4, 1}, {48, 36, 4, 1}}};
-    case 32: return {72, {{64, 56, 4, 1}}};
-    case 33: return {80, {{72, 64, 4, 1}}};
-    case 65: return {56, {{48, 40, 4, 1}}};
-    case 69: return {56, {{48, 42, 2, 1}}};
-    case 71: return {64, {{56, 54, 2, 1}}};
-    case 72: return {72, {{56, 48, 4, 1}, {64, 52, 4, 1}}};
-    case 76: case 77: case 84: case 85: return {80, {{72, 64, 4, 1}}};
-    case 78: return {88, {{80, 76, 4, 1}}};
-    case 79: case 80: return {88, {{80, 72, 4, 1}}};
-    case 81: return {96, {{88, 80, 4, 1}}};
-    case 83: return {56, {{48, 46, 2, 1}}};
-    case 92: return {48, {{40, 36, 4, 1}}};
-    case 93: return {56, {{48, 42, 2, 1}}};
-    case 96: return {88, {{64, 48, 4, 1}, {72, 52, 4, 1}, {80, 56, 4, 1}}};
-    case 97: return {80, {{72, 64, 2, 1}}};
-    case 102: return {64, {{56, 44, 2, 1}}};
-    case 118: return {88, {{64, 48, 4, w}, {72, 52, 4, w}, {80, 56, 4, w}}};
-    case 119: return {80, {{56, 44, 4, 1}, {64, 48, 4, 1}, {72, 52, 4, 1}}};
-    case 120: case 121: case 122: case 123: return {72, {{64, 54, 2, 1}}};
-    case 128: return {64, {{48, 36, 4, 1}, {56, 40, 4, 1}}};
-    default: return {0, {}};
+    case 6: case 7: case 8: case 9: return {56, {{40, 32, 4, 1}, {48, 36, 4, 1}}, {}};
+    case 32: return {72, {{64, 56, 4, 1}}, {{47, 1}, {53, 3}, {60, 4}}};
+    case 33: return {80, {{72, 64, 4, 1}}, {{55, 1}, {61, 3}, {68, 4}}};
+    case 65: return {56, {{48, 40, 4, 1}}, {{44, 4}}};
+    case 69: return {56, {{48, 42, 2, 1}}, {{44, 4}}};
+    case 71: return {64, {{56, 54, 2, 1}}, {}};
+    case 72: return {72, {{56, 48, 4, 1}, {64, 52, 4, 1}}, {}};
+    case 76: case 77: case 84: case 85: return {80, {{72, 64, 4, 1}}, {{68, 4}}};
+    case 78: return {88, {{80, 76, 4, 1}}, {{44, 4}}};
+    case 79: case 80: return {88, {{80, 72, 4, 1}}, {{76, 4}}};
+    case 81: return {96, {{88, 80, 4, 1}}, {{84, 4}}};
+    case 83: return {56, {{48, 46, 2, 1}}, {}};
+    case 92: return {48, {{40, 36, 4, 1}}, {}};
+    case 93: return {56, {{48, 42, 2, 1}}, {{44, 4}}};
+    case 96: return {88, {{64, 48, 4, 1}, {72, 52, 4, 1}, {80, 56, 4, 1}}, {{45, 3}, {60, 4}}};
+    case 97: return {80, {{72, 64, 2, 1}}, {{55, 1}, {58, 2}, {66, 6}}};
+    case 102: return {64, {{56, 44, 2, 1}}, {{52, 4}}};
+    case 118: return {88, {{64, 48, 4, w}, {72, 52, 4, w}, {80, 56, 4, w}}, {{38, 2}, {60, 4}}};
+    case 119: return {80, {{56, 44, 4, 1}, {64, 48, 4, 1}, {72, 52, 4, 1}}, {}};
+    case 120: case 121: case 122: case 123: return {72, {{64, 54, 2, 1}}, {}};
+    case 128: return {64, {{48, 36, 4, 1}, {56, 40, 4, 1}}, {{44, 4}}};
+    default: return {0, {}, {}};
   }
+}
+
+// The types whose object size field the reference writer takes only as
+// the object's size on disk; for every other type whose structure holds
+// pointers it takes only the structure's size plus the parts' bytes in
+// memory (format-notes §18). Written by hand from the observed split.
+bool size_field_is_disk_size(std::uint32_t type) {
+  return type == 71 || type == 78 || type == 83 || type == 92 || type == 102 || (type >= 120 && type <= 123) ||
+         type == 128;
 }
 
 bool has_pointers(std::uint32_t type) { return !layout_of(type).pointers.empty(); }
@@ -95,6 +107,7 @@ object_entry variable(std::string name, std::vector<std::byte> bytes) {
   e.pad = pad_of(type, bytes.size());
   e.memory_size = l.memory_size;
   e.pointers = std::move(l.pointers);
+  e.gaps = std::move(l.gaps);
   e.bytes = std::move(bytes);
   return e;
 }
@@ -266,7 +279,66 @@ object_entry timed(std::string name, std::uint32_t flags, std::uint64_t raw, std
   return stored(std::move(name), timed_object(flags, raw, seed), 56);
 }
 
+std::uint64_t le(const std::vector<std::byte>& b, std::size_t at, std::size_t width) {
+  return read_le(b, at, static_cast<int>(width));
+}
+
 }  // namespace
+
+std::uint32_t memory_form::size_field() const {
+  std::uint32_t v = 0;
+  std::memcpy(&v, reinterpret_cast<const unsigned char*>(storage.data()) + 8, sizeof v);
+  return v;
+}
+
+memory_form to_memory(const object_entry& e) {
+  memory_form m;
+  if (e.pointers.empty()) {
+    const std::size_t size = e.bytes.size() < 32 ? 32 : e.bytes.size();
+    m.storage.assign((size + 7) / 8, 0);
+    std::memcpy(m.storage.data(), e.bytes.data(), e.bytes.size());
+    return m;
+  }
+  m.storage.assign((e.memory_size + 7) / 8, 0);
+  auto* base = reinterpret_cast<unsigned char*>(m.storage.data());
+  const auto type = static_cast<std::uint32_t>(le(e.bytes, 12, 4));
+  std::uint64_t counted = 0;
+  for (const auto& p : e.pointers) {
+    counted += le(e.bytes, p.length_at, p.length_width);
+  }
+  std::size_t disk_unit = 1;
+  std::size_t start = e.bytes.size() - static_cast<std::size_t>(counted);
+  if (type == 118) {
+    start = 60;
+    disk_unit = counted == 0 ? 2 : (e.bytes.size() - 60) / static_cast<std::size_t>(counted);
+  }
+  const std::size_t members = start < e.pointers.front().slot ? start : e.pointers.front().slot;
+  std::memcpy(base, e.bytes.data(), members);
+  std::size_t at = start;
+  std::uint64_t in_memory = e.memory_size;
+  for (const auto& p : e.pointers) {
+    const auto n = static_cast<std::size_t>(le(e.bytes, p.length_at, p.length_width));
+    std::vector<unsigned char> part;
+    for (std::size_t i = 0; i < n; ++i) {
+      const std::uint64_t unit = le(e.bytes, at + i * disk_unit, disk_unit);
+      for (std::size_t k = 0; k < p.unit; ++k) {
+        part.push_back(static_cast<unsigned char>((unit >> (8 * k)) & 0xFF));
+      }
+    }
+    at += n * disk_unit;
+    in_memory += part.size();
+    m.parts.push_back(std::move(part));
+    unsigned char* data = n == 0 ? nullptr : m.parts.back().data();
+    std::memcpy(base + p.slot, &data, sizeof data);
+  }
+  const std::uint64_t field = size_field_is_disk_size(type) ? e.bytes.size() : in_memory;
+  if (field > std::numeric_limits<std::uint32_t>::max()) {
+    throw std::logic_error("oracle_inputs: a memory form's size passes 32 bits");
+  }
+  const auto size = static_cast<std::uint32_t>(field);
+  std::memcpy(base + 8, &size, sizeof size);
+  return m;
+}
 
 std::vector<file_entry> oracle_files() {
   std::vector<file_entry> files;
