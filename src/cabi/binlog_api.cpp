@@ -1,6 +1,7 @@
 // The binlog-compatible C interface's functions (docs/format-notes.md §17,
-// §18): opening and closing handles, the writer's setters, flushing,
-// statistics and the comment-attribute count. The object calls follow in
+// §18): opening and closing handles, the writer's setters, writing objects
+// (with the memory-to-disk conversion of memory_form.hpp), flushing,
+// statistics and the comment-attribute count. The read calls follow in
 // later changes.
 //
 // Every function looks its handle up in the registry (handles.hpp) and
@@ -11,8 +12,10 @@
 #include <blfx/binlog_compat.h>
 
 #include "handles.hpp"
+#include "memory_form.hpp"
 
 #include <blfx/file_info.hpp>
+#include <blfx/object.hpp>
 #include <blfx/options.hpp>
 #include <blfx/reader.hpp>
 #include <blfx/system_time.hpp>
@@ -26,6 +29,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 
@@ -395,6 +399,49 @@ int BLFX_CALL BLSetMeasurementStartTime(BLHANDLE handle, SYSTEMTIME* startTime) 
                               startTime->wDay,    startTime->wHour,   startTime->wMinute,
                               startTime->wSecond, startTime->wMilliseconds};
     return e.write->set_measurement_start(t).has_value();
+  });
+}
+
+int BLFX_CALL BLWriteObject(BLHANDLE handle, VBLObjectHeaderBase* object) {
+  if (object == nullptr) {
+    return 0;
+  }
+  return with_entry(handle, handle_kind::writer, [&](handle_entry& e) {
+    const auto* const bytes = reinterpret_cast<const unsigned char*>(object);
+    // The base header's 16 bytes are the only ones read before the checks
+    // every type gets: the signature, a size of at least 16, and never a
+    // log container (docs/format-notes.md §18).
+    std::uint32_t signature = 0;
+    std::uint32_t size = 0;
+    std::uint32_t type = 0;
+    std::memcpy(&signature, bytes, sizeof signature);
+    std::memcpy(&size, bytes + 8, sizeof size);
+    std::memcpy(&type, bytes + 12, sizeof type);
+    if (signature != BL_OBJ_SIGNATURE || size < 16 || type == BL_OBJ_TYPE_LOG_CONTAINER) {
+      return false;
+    }
+    const std::uint64_t max_object_size = blfx::reader_options{}.max_object_size;
+    // A variable-length type: its structure converted to the disk form, its
+    // size field not used (docs/format-notes.md §11, §18). The conversion
+    // writes the signature and the type number checked here ("LOBJ", the
+    // type its layout was found for), not a second read of the caller's
+    // memory, which another thread may change in between.
+    if (const blfx::detail::cabi::memory_layout* layout = blfx::detail::cabi::find_memory_layout(type)) {
+      if (!blfx::detail::cabi::build_disk_form(*layout, bytes, blfx::writer_options{}.wide_char_width,
+                                               max_object_size, e.write_buffer)) {
+        return false;
+      }
+      auto view = blfx::object_view::from_bytes(e.write_buffer);
+      return view && e.write->write(view.value()).has_value();
+    }
+    // Every other type: exactly its size field's bytes, as given; no byte
+    // past them is read (docs/format-notes.md §3, §18).
+    if (size > max_object_size) {
+      return false;
+    }
+    const std::span<const std::byte> given(reinterpret_cast<const std::byte*>(bytes), size);
+    auto view = blfx::object_view::from_bytes(given);
+    return view && e.write->write(view.value()).has_value();
   });
 }
 

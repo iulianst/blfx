@@ -1,13 +1,14 @@
 // The test structure (type 118; CAN_and_General §3.34) through the public
 // API, with the shared checks of variable_object_checks.hpp at 2 bytes per
-// character: typed encode against byte images written here by hand from
-// the measured 32-bit offsets and the 60-byte fixed part
+// character: typed encode against byte images written by hand
+// (expected_images.hpp) from the measured 32-bit offsets and the 60-byte fixed part
 // (docs/format-notes.md §12.1), decode of those images, short objects cut
 // at every member boundary, byte identity around the fixed part's end,
 // visit() dispatch and round trips. Then the wide-character rules
 // (format-notes §14): the width read from the size (2 or 4 bytes per
 // character), lengths counted in units of the width written, and the
 // writer's refusal of invalid units when it converts between widths.
+#include "expected_images.hpp"
 #include "variable_object_checks.hpp"
 
 #include <blfx/objects/general.hpp>
@@ -42,17 +43,8 @@ blfx::wide_text wide_of(const std::vector<std::byte>& v, int width) {
 // Members by hand (format-notes §12.1): identity 32/4, type 36/2, unique
 // number 40/4, action 44/2, result 46/2, the three lengths 48, 52, 56 (4
 // bytes each, in characters); 38..39 an alignment gap; fixed part 60.
-struct test_structure_case {
+struct test_structure_case : blfx_expected_images::test_structure_image {
   using type = blfx::test_structure;
-  static constexpr std::uint32_t number = 118;
-  static constexpr std::size_t start = 60;
-  static constexpr std::size_t part_count = 3;
-  static constexpr std::size_t gap_bytes = 2;  // 38..39
-  static constexpr std::size_t unit = 2;
-  static constexpr bool exact_fit = true;
-  static std::vector<var_member> members() {
-    return {{32, 4}, {36, 2}, {40, 4}, {44, 2}, {46, 2}, {48, 4, 0}, {52, 4, 1}, {56, 4, 2}};
-  }
   static type value(const part_bytes& p) {
     type s;
     s.header = header_value<test_structure_case>();

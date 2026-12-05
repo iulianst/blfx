@@ -1317,6 +1317,28 @@ static_assert(rows_match(layouts::most_ecl, most_ecl_fields));
 
 // The variable-length objects: also each part's pointer.
 
+// Type 32 has no typed form; its rows serve the C interface's write.
+constexpr field most_pkt_fields[] = {
+    BLFX_FIELD(VBLMOSTPkt, mHeader),
+    BLFX_FIELD(VBLMOSTPkt, mChannel),
+    BLFX_FIELD(VBLMOSTPkt, mDir),
+    BLFX_FIELD(VBLMOSTPkt, mDummy1),
+    BLFX_FIELD(VBLMOSTPkt, mSourceAdr),
+    BLFX_FIELD(VBLMOSTPkt, mDestAdr),
+    BLFX_FIELD(VBLMOSTPkt, mArbitration),
+    BLFX_FIELD(VBLMOSTPkt, mTimeRes),
+    BLFX_FIELD(VBLMOSTPkt, mQuadsToFollow),
+    BLFX_FIELD(VBLMOSTPkt, mCRC),
+    BLFX_FIELD(VBLMOSTPkt, mPriority),
+    BLFX_FIELD(VBLMOSTPkt, mTransferType),
+    BLFX_FIELD(VBLMOSTPkt, mState),
+    BLFX_FIELD(VBLMOSTPkt, mPktDataLength),
+    BLFX_FIELD(VBLMOSTPkt, mPktData),
+};
+static_assert(rows_match(layouts::most_pkt, most_pkt_fields));
+constexpr std::size_t most_pkt_pointers[] = {offsetof(VBLMOSTPkt, mPktData)};
+static_assert(parts_match(layouts::most_pkt_parts, most_pkt_pointers));
+
 constexpr field most_pkt2_fields[] = {
     BLFX_FIELD(VBLMOSTPkt2, mHeader),
     BLFX_FIELD(VBLMOSTPkt2, mChannel),

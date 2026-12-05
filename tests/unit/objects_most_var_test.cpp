@@ -1,8 +1,9 @@
 // The variable-length objects of the MOST document (types 33, 69, 76 to 81,
 // 83 to 85; MOST §3.7, §3.16, §3.18 to §3.23, §3.25 to §3.27) through the
 // public API, with the shared checks of variable_object_checks.hpp: typed
-// encode against byte images written here by hand from the measured 32-bit
-// offsets and the fixed part's end (docs/format-notes.md §11, §12.5), all
+// encode against byte images written by hand (expected_images.hpp) from the
+// measured 32-bit offsets and the fixed part's end (docs/format-notes.md
+// §11, §12.5), all
 // with the 40-byte version-2 header; decode of those images, short objects
 // cut at every member boundary, byte identity around the fixed part's end
 // (no typed form below 40 bytes), visit() dispatch, the header checks (a
@@ -10,6 +11,7 @@
 // through the writer and the reader. Then the per-type rules: the stated
 // maxima, type 83's 4-byte records, the raw u64 MAC addresses of types 78
 // and 81, and type 32, which has no typed form and keeps its inner pad.
+#include "expected_images.hpp"
 #include "variable_object_checks.hpp"
 
 #include <blfx/objects/most.hpp>
@@ -32,23 +34,15 @@ using blfx_fixed_checks::pat;
 std::span<const std::byte> span_of(const std::vector<std::byte>& v) { return {v.data(), v.size()}; }
 
 // ---------------------------------------------------------------------------
-// One case per struct: its number, the version-2 header, where its fixed
-// part ends, its members' offsets and widths (by hand, format-notes §12.5; a
-// length member names its part), how many gap, pointer-slot and tail-padding
-// bytes the fixed part holds, the struct holding each member's pattern and
-// the part, and its members, length member and part as tuples.
+// One case per struct: its image's description (expected_images.hpp: its
+// number, the version-2 header, where its fixed part ends, its members'
+// offsets and widths by hand, format-notes §12.5, a length member naming its
+// part, how many gap, pointer-slot and tail-padding bytes the fixed part
+// holds), the struct holding each member's pattern and the part, and its
+// members, length member and part as tuples.
 
-struct pkt2_case {
+struct pkt2_case : blfx_expected_images::most_pkt2_image {
   using type = blfx::most_pkt2;
-  static constexpr std::uint32_t number = 33;
-  static constexpr std::uint16_t header_version = 2;
-  static constexpr std::size_t start = 72;
-  static constexpr std::size_t part_count = 1;
-  static constexpr std::size_t gap_bytes = 8;  // 55, 61..63 alignment, 68..71 the pointer slot
-  static std::vector<var_member> members() {
-    return {{40, 2}, {42, 1}, {43, 1}, {44, 4}, {48, 4}, {52, 1}, {53, 1}, {54, 1}, {56, 2}, {58, 1}, {59, 1},
-            {60, 1}, {64, 4, 0}};
-  }
   static type value(const part_bytes& p) {
     type s;
     s.header = header_value<pkt2_case>();
@@ -83,14 +77,8 @@ struct pkt2_case {
   }
 };
 
-struct alloc_tab_case {
+struct alloc_tab_case : blfx_expected_images::most_alloc_tab_image {
   using type = blfx::most_alloc_tab;
-  static constexpr std::uint32_t number = 69;
-  static constexpr std::uint16_t header_version = 2;
-  static constexpr std::size_t start = 48;
-  static constexpr std::size_t part_count = 1;
-  static constexpr std::size_t gap_bytes = 4;  // 44..47, the pointer slot
-  static std::vector<var_member> members() { return {{40, 2}, {42, 2, 0}}; }
   static type value(const part_bytes& p) {
     type s;
     s.header = header_value<alloc_tab_case>();
@@ -113,17 +101,8 @@ struct alloc_tab_case {
   }
 };
 
-struct message150_case {
+struct message150_case : blfx_expected_images::most150_message_image {
   using type = blfx::most150_message;
-  static constexpr std::uint32_t number = 76;
-  static constexpr std::uint16_t header_version = 2;
-  static constexpr std::size_t start = 72;
-  static constexpr std::size_t part_count = 1;
-  static constexpr std::size_t gap_bytes = 4;  // 68..71, the pointer slot
-  static std::vector<var_member> members() {
-    return {{40, 2}, {42, 1}, {43, 1}, {44, 4}, {48, 4}, {52, 1}, {53, 1}, {54, 1}, {55, 1}, {56, 4}, {60, 1},
-            {61, 1}, {62, 1}, {63, 1}, {64, 4, 0}};
-  }
   static type value(const part_bytes& p) {
     type s;
     s.header = header_value<message150_case>();
@@ -160,17 +139,8 @@ struct message150_case {
   }
 };
 
-struct pkt150_case {
+struct pkt150_case : blfx_expected_images::most150_pkt_image {
   using type = blfx::most150_pkt;
-  static constexpr std::uint32_t number = 77;
-  static constexpr std::uint16_t header_version = 2;
-  static constexpr std::size_t start = 72;
-  static constexpr std::size_t part_count = 1;
-  static constexpr std::size_t gap_bytes = 4;  // 68..71, the pointer slot
-  static std::vector<var_member> members() {
-    return {{40, 2}, {42, 1}, {43, 1}, {44, 4}, {48, 4}, {52, 1}, {53, 1}, {54, 1}, {55, 1}, {56, 4}, {60, 1},
-            {61, 1}, {62, 1}, {63, 1}, {64, 4, 0}};
-  }
   static type value(const part_bytes& p) {
     type s;
     s.header = header_value<pkt150_case>();
@@ -207,17 +177,8 @@ struct pkt150_case {
   }
 };
 
-struct ethernet_pkt_case {
+struct ethernet_pkt_case : blfx_expected_images::most_ethernet_pkt_image {
   using type = blfx::most_ethernet_pkt;
-  static constexpr std::uint32_t number = 78;
-  static constexpr std::uint16_t header_version = 2;
-  static constexpr std::size_t start = 88;
-  static constexpr std::size_t part_count = 1;
-  static constexpr std::size_t gap_bytes = 12;  // 44..47 alignment, 80..83 the pointer slot, 84..87 tail padding
-  static std::vector<var_member> members() {
-    return {{40, 2}, {42, 1}, {43, 1}, {48, 8}, {56, 8}, {64, 1}, {65, 1}, {66, 1}, {67, 1}, {68, 4}, {72, 1},
-            {73, 1}, {74, 2}, {76, 4, 0}};
-  }
   static type value(const part_bytes& p) {
     type s;
     s.header = header_value<ethernet_pkt_case>();
@@ -253,17 +214,8 @@ struct ethernet_pkt_case {
   }
 };
 
-struct message150_fragment_case {
+struct message150_fragment_case : blfx_expected_images::most150_message_fragment_image {
   using type = blfx::most150_message_fragment;
-  static constexpr std::uint32_t number = 79;
-  static constexpr std::uint16_t header_version = 2;
-  static constexpr std::size_t start = 80;
-  static constexpr std::size_t part_count = 1;
-  static constexpr std::size_t gap_bytes = 4;  // 76..79, the pointer slot
-  static std::vector<var_member> members() {
-    return {{40, 2}, {42, 1}, {43, 1}, {44, 4}, {48, 4}, {52, 4}, {56, 1}, {57, 1}, {58, 1}, {59, 1}, {60, 4},
-            {64, 4}, {68, 4}, {72, 4, 0}};
-  }
   static type value(const part_bytes& p) {
     type s;
     s.header = header_value<message150_fragment_case>();
@@ -299,17 +251,8 @@ struct message150_fragment_case {
   }
 };
 
-struct pkt150_fragment_case {
+struct pkt150_fragment_case : blfx_expected_images::most150_pkt_fragment_image {
   using type = blfx::most150_pkt_fragment;
-  static constexpr std::uint32_t number = 80;
-  static constexpr std::uint16_t header_version = 2;
-  static constexpr std::size_t start = 80;
-  static constexpr std::size_t part_count = 1;
-  static constexpr std::size_t gap_bytes = 4;  // 76..79, the pointer slot
-  static std::vector<var_member> members() {
-    return {{40, 2}, {42, 1}, {43, 1}, {44, 4}, {48, 4}, {52, 4}, {56, 1}, {57, 1}, {58, 1}, {59, 1}, {60, 4},
-            {64, 4}, {68, 4}, {72, 4, 0}};
-  }
   static type value(const part_bytes& p) {
     type s;
     s.header = header_value<pkt150_fragment_case>();
@@ -345,17 +288,8 @@ struct pkt150_fragment_case {
   }
 };
 
-struct ethernet_pkt_fragment_case {
+struct ethernet_pkt_fragment_case : blfx_expected_images::most_ethernet_pkt_fragment_image {
   using type = blfx::most_ethernet_pkt_fragment;
-  static constexpr std::uint32_t number = 81;
-  static constexpr std::uint16_t header_version = 2;
-  static constexpr std::size_t start = 88;
-  static constexpr std::size_t part_count = 1;
-  static constexpr std::size_t gap_bytes = 4;  // 84..87, the pointer slot
-  static std::vector<var_member> members() {
-    return {{40, 2}, {42, 1}, {43, 1}, {44, 4}, {48, 8}, {56, 8}, {64, 1}, {65, 1}, {66, 2}, {68, 4}, {72, 4},
-            {76, 4}, {80, 4, 0}};
-  }
   static type value(const part_bytes& p) {
     type s;
     s.header = header_value<ethernet_pkt_fragment_case>();
@@ -390,16 +324,8 @@ struct ethernet_pkt_fragment_case {
   }
 };
 
-struct alloc_tab150_case {
+struct alloc_tab150_case : blfx_expected_images::most150_alloc_tab_image {
   using type = blfx::most150_alloc_tab;
-  static constexpr std::uint32_t number = 83;
-  static constexpr std::uint16_t header_version = 2;
-  static constexpr std::size_t start = 56;
-  static constexpr std::size_t part_count = 1;
-  static constexpr std::size_t gap_bytes = 8;  // 48..51 the pointer slot, 52..55 tail padding
-  // Whole 4-byte records (MOST §3.25), so the hand image is not malformed.
-  static std::vector<std::size_t> part_sizes() { return {8}; }
-  static std::vector<var_member> members() { return {{40, 2}, {42, 2}, {44, 2}, {46, 2, 0}}; }
   static type value(const part_bytes& p) {
     type s;
     s.header = header_value<alloc_tab150_case>();
@@ -424,17 +350,8 @@ struct alloc_tab150_case {
   }
 };
 
-struct message50_case {
+struct message50_case : blfx_expected_images::most50_message_image {
   using type = blfx::most50_message;
-  static constexpr std::uint32_t number = 84;
-  static constexpr std::uint16_t header_version = 2;
-  static constexpr std::size_t start = 72;
-  static constexpr std::size_t part_count = 1;
-  static constexpr std::size_t gap_bytes = 4;  // 68..71, the pointer slot
-  static std::vector<var_member> members() {
-    return {{40, 2}, {42, 1}, {43, 1}, {44, 4}, {48, 4}, {52, 1}, {53, 1}, {54, 1}, {55, 1}, {56, 4}, {60, 1},
-            {61, 1}, {62, 1}, {63, 1}, {64, 4, 0}};
-  }
   static type value(const part_bytes& p) {
     type s;
     s.header = header_value<message50_case>();
@@ -471,17 +388,8 @@ struct message50_case {
   }
 };
 
-struct pkt50_case {
+struct pkt50_case : blfx_expected_images::most50_pkt_image {
   using type = blfx::most50_pkt;
-  static constexpr std::uint32_t number = 85;
-  static constexpr std::uint16_t header_version = 2;
-  static constexpr std::size_t start = 72;
-  static constexpr std::size_t part_count = 1;
-  static constexpr std::size_t gap_bytes = 4;  // 68..71, the pointer slot
-  static std::vector<var_member> members() {
-    return {{40, 2}, {42, 1}, {43, 1}, {44, 4}, {48, 4}, {52, 1}, {53, 1}, {54, 1}, {55, 1}, {56, 4}, {60, 1},
-            {61, 1}, {62, 1}, {63, 1}, {64, 4, 0}};
-  }
   static type value(const part_bytes& p) {
     type s;
     s.header = header_value<pkt50_case>();

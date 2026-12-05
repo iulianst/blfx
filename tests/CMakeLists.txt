@@ -108,12 +108,13 @@ target_link_libraries(blfx_roundtrip_tests PRIVATE blfx_test_support)
 
 # The binlog-compatible C interface: its header's constants, macros and
 # header layouts against hand-written values, and its handle, file and
-# statistics calls (public header only, so a shared blfx runs them too, apart
+# statistics calls and object writes (public header only, so a shared blfx runs them too, apart
 # from the internal tests below). On Windows the tests set NOMINMAX and WIN32_LEAN_AND_MEAN for
 # themselves, as blfx's own sources do.
 if(BLFX_WITH_C_ABI)
   blfx_add_test_executable(blfx_cabi_tests cabi/constants_test.cpp cabi/macro_results_test.cpp
-    cabi/header_layout_test.cpp cabi/handles_test.cpp cabi/file_calls_test.cpp cabi/statistics_test.cpp)
+    cabi/header_layout_test.cpp cabi/handles_test.cpp cabi/file_calls_test.cpp cabi/statistics_test.cpp
+    cabi/write_test.cpp)
   target_link_libraries(blfx_cabi_tests PRIVATE blfx_test_support)
   if(WIN32)
     target_compile_definitions(blfx_cabi_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
@@ -121,7 +122,7 @@ if(BLFX_WITH_C_ABI)
   # The handle registry's own tests and those that reach a C handle's writer
   # include headers from src/: a static blfx only.
   if(NOT BLFX_BUILD_SHARED)
-    target_sources(blfx_cabi_tests PRIVATE cabi/handles_internal_test.cpp)
+    target_sources(blfx_cabi_tests PRIVATE cabi/handles_internal_test.cpp cabi/write_internal_test.cpp)
     target_include_directories(blfx_cabi_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
   endif()
 

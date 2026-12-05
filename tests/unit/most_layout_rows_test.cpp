@@ -311,6 +311,26 @@ std::vector<hand_var_row> fragment150_rows() {
 // The variable-length MOST objects: disk offsets are the 32-bit structure's;
 // a pointer row is the 32-bit 4-byte slot with the 64-bit pointer's offset.
 TEST(MostVarLayoutRows, MatchMeasuredLayouts) {
+  // Type 32 (no member table in MOST §3.6; by position, format-notes
+  // §12.7): version-1 header, fixed part 64, the pointer slot at 60.
+  expect_var_rows(L::most_pkt,
+                  {{"mHeader", 0, 32, bytes, 0, 0},
+                   {"mChannel", 32, 2, u16, 32, 32},
+                   {"mDir", 34, 1, u8, 34, 34},
+                   {"reserved_35", 35, 1, reserved, 35, 35},
+                   {"mSourceAdr", 36, 4, u32, 36, 36},
+                   {"mDestAdr", 40, 4, u32, 40, 40},
+                   {"mArbitration", 44, 1, u8, 44, 44},
+                   {"mTimeRes", 45, 1, u8, 45, 45},
+                   {"mQuadsToFollow", 46, 1, u8, 46, 46},
+                   {"mCRC", 48, 2, u16, 48, 48},
+                   {"mPriority", 50, 1, u8, 50, 50},
+                   {"mTransferType", 51, 1, u8, 51, 51},
+                   {"mState", 52, 1, u8, 52, 52},
+                   {"mPktDataLength", 56, 4, u32, 56, 56},
+                   {"mPktData", 60, 4, pointer, 64, 60}},
+                  "type 32");
+  expect_parts(L::most_pkt_parts, {{"mPktData", 56, 4, 64, 60}}, "type 32");
   expect_var_rows(L::most_pkt2,
                   {{"mHeader", 0, 40, bytes, 0, 0},
                    {"mChannel", 40, 2, u16, 40, 40},

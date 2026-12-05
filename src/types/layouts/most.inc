@@ -215,6 +215,34 @@ inline constexpr member_row most_ecl[] = {
 };
 
 // ---------------------------------------------------------------------------
+// Type 32, VBLMOSTPkt (MOST §3.6, which prints no member table): the
+// members by position, as measured (format-notes §12.7), under the
+// version-1 header. The C++ interface offers these objects as raw bytes;
+// the rows serve the C interface, which moves its structure's members to
+// their disk offsets. Fixed part 64 bytes, the 32-bit structure: 47 and
+// 53..55 alignment gaps, 60..63 the pointer slot; the packet data follows.
+inline constexpr member_row most_pkt[] = {
+    {"mHeader", 0, 32, mk::bytes, 0, 0},
+    {"mChannel", 32, 2, mk::u16, 32, 32},
+    {"mDir", 34, 1, mk::u8, 34, 34},
+    {"reserved_35", 35, 1, mk::reserved, 35, 35},
+    {"mSourceAdr", 36, 4, mk::u32, 36, 36},
+    {"mDestAdr", 40, 4, mk::u32, 40, 40},
+    {"mArbitration", 44, 1, mk::u8, 44, 44},
+    {"mTimeRes", 45, 1, mk::u8, 45, 45},
+    {"mQuadsToFollow", 46, 1, mk::u8, 46, 46},
+    {"mCRC", 48, 2, mk::u16, 48, 48},
+    {"mPriority", 50, 1, mk::u8, 50, 50},
+    {"mTransferType", 51, 1, mk::u8, 51, 51},
+    {"mState", 52, 1, mk::u8, 52, 52},
+    {"mPktDataLength", 56, 4, mk::u32, 56, 56},
+    {"mPktData", 60, 4, mk::pointer, 64, 60},
+};
+inline constexpr variable_part_row most_pkt_parts[] = {
+    {"mPktData", 56, 4, 1, 64, 60},
+};
+
+// ---------------------------------------------------------------------------
 // The variable-length objects (version-2 header).
 
 // Type 33, VBLMOSTPkt2 (MOST §3.7): fixed part 72 bytes; an unlisted byte at
