@@ -60,6 +60,7 @@ namespace {
 #include "layout_expected_can_general.h"
 #include "layout_expected_eth_fr.h"
 #include "layout_expected_lin.h"
+#include "layout_expected_most_tpdiag.h"
 
 // One name per direct member: BLFX_BIND_<n> is m0, ..., m<n-1>.
 #define BLFX_BIND_1 m0
@@ -105,8 +106,8 @@ namespace {
   }
 
 // The measured number of direct members of each structure, in the order of
-// layout_expected_can_general.h, layout_expected_eth_fr.h and
-// layout_expected_lin.h.
+// layout_expected_can_general.h, layout_expected_eth_fr.h,
+// layout_expected_lin.h and layout_expected_most_tpdiag.h.
 BLFX_LAYOUT_ARITY(VBLCANFDExtFrameData, 2)
 BLFX_LAYOUT_ARITY(VBLCANMessage, 6)
 BLFX_LAYOUT_ARITY(VBLCANMessage2, 10)
@@ -195,5 +196,33 @@ BLFX_LAYOUT_ARITY(VBLLINUnexpectedWakeup, 5)
 BLFX_LAYOUT_ARITY(VBLLINShortOrSlowResponse, 7)
 BLFX_LAYOUT_ARITY(VBLLINDisturbanceEvent, 9)
 BLFX_LAYOUT_ARITY(VBLLINShortOrSlowResponse2, 9)
+BLFX_LAYOUT_ARITY(VBLMOSTSpy, 14)
+BLFX_LAYOUT_ARITY(VBLMOSTCtrl, 13)
+BLFX_LAYOUT_ARITY(VBLMOSTLightLock, 3)
+BLFX_LAYOUT_ARITY(VBLMOSTStatistic, 6)
+BLFX_LAYOUT_ARITY(VBLMOSTPkt, 15)
+BLFX_LAYOUT_ARITY(VBLMOSTPkt2, 15)
+BLFX_LAYOUT_ARITY(VBLMOSTHWMode, 5)
+BLFX_LAYOUT_ARITY(VBLMOSTReg, 9)
+BLFX_LAYOUT_ARITY(VBLMOSTGenReg, 9)
+BLFX_LAYOUT_ARITY(VBLMOSTNetState, 5)
+BLFX_LAYOUT_ARITY(VBLMOSTDataLost, 8)
+BLFX_LAYOUT_ARITY(VBLMOSTTrigger, 7)
+BLFX_LAYOUT_ARITY(VBLMOSTStatisticEx, 5)
+BLFX_LAYOUT_ARITY(VBLMOSTTxLight, 3)
+BLFX_LAYOUT_ARITY(VBLMOSTAllocTab, 4)
+BLFX_LAYOUT_ARITY(VBLMOSTStress, 5)
+BLFX_LAYOUT_ARITY(VBLMOST150Message, 17)
+BLFX_LAYOUT_ARITY(VBLMOST150Pkt, 17)
+BLFX_LAYOUT_ARITY(VBLMOSTEthernetPkt, 16)
+BLFX_LAYOUT_ARITY(VBLMOST150MessageFragment, 16)
+BLFX_LAYOUT_ARITY(VBLMOST150PktFragment, 16)
+BLFX_LAYOUT_ARITY(VBLMOSTEthernetPktFragment, 15)
+BLFX_LAYOUT_ARITY(VBLMOSTSystemEvent, 5)
+BLFX_LAYOUT_ARITY(VBLMOST150AllocTab, 6)
+BLFX_LAYOUT_ARITY(VBLMOST50Message, 17)
+BLFX_LAYOUT_ARITY(VBLMOST50Pkt, 17)
+BLFX_LAYOUT_ARITY(VBLMOSTEcl, 5)
+BLFX_LAYOUT_ARITY(VBLDiagRequestInterpretation, 10)
 
 }  // namespace

@@ -1739,6 +1739,444 @@ typedef struct VBLLINShortOrSlowResponse2_t {
 } VBLLINShortOrSlowResponse2;
 
 /* ------------------------------------------------------------------------ */
+/* MOST object structures (MOST sections 3.2 to 3.28; docs/format-notes.md  */
+/* sections 12.5, 12.7 and 17)                                              */
+/* ------------------------------------------------------------------------ */
+
+/* The mDummy members are reserved members the document does not list; they
+ * are real members of the measured structures, and several move documented
+ * members away from a natural reading of the document's tables
+ * (docs/format-notes.md section 12.5). Types 22 to 25 and 32 start with the
+ * version-1 header, the others with the version-2 header. */
+
+/* Type 22, MOST spy (MOST section 3.2). 72 bytes, no gap. */
+typedef struct VBLMOSTSpy_t {
+  VBLObjectHeader mHeader; /* +0 */
+  uint16_t mChannel;       /* +32 */
+  uint8_t mDir;            /* +34 */
+  uint8_t mDummy1;         /* +35 */
+  uint32_t mSourceAdr;     /* +36 */
+  uint32_t mDestAdr;       /* +40 */
+  uint8_t mMsg[17];        /* +44 */
+  uint8_t mDummy2;         /* +61 */
+  uint16_t mRTyp;          /* +62 */
+  uint8_t mRTypAdr;        /* +64 */
+  uint8_t mState;          /* +65 */
+  uint8_t mDummy3;         /* +66 */
+  uint8_t mAckNack;        /* +67 */
+  uint32_t mCRC;           /* +68 */
+} VBLMOSTSpy;
+
+/* Type 23, MOST control (MOST section 3.3): type 22's members without the
+ * CRC; the third reserved member is spelled mDummy3H. 72 bytes, 68..71 tail
+ * padding. */
+typedef struct VBLMOSTCtrl_t {
+  VBLObjectHeader mHeader; /* +0 */
+  uint16_t mChannel;       /* +32 */
+  uint8_t mDir;            /* +34 */
+  uint8_t mDummy1;         /* +35 */
+  uint32_t mSourceAdr;     /* +36 */
+  uint32_t mDestAdr;       /* +40 */
+  uint8_t mMsg[17];        /* +44 */
+  uint8_t mDummy2;         /* +61 */
+  uint16_t mRTyp;          /* +62 */
+  uint8_t mRTypAdr;        /* +64 */
+  uint8_t mState;          /* +65 */
+  uint8_t mDummy3H;        /* +66 */
+  uint8_t mAckNack;        /* +67 */
+} VBLMOSTCtrl;
+
+/* Type 24, MOST light lock (MOST section 3.4). 40 bytes, 36..39 tail
+ * padding. */
+typedef struct VBLMOSTLightLock_t {
+  VBLObjectHeader mHeader; /* +0 */
+  uint16_t mChannel;       /* +32 */
+  int16_t mState;          /* +34, signed */
+} VBLMOSTLightLock;
+
+/* Type 25, MOST statistic (MOST section 3.5). 48 bytes, no gap. */
+typedef struct VBLMOSTStatistic_t {
+  VBLObjectHeader mHeader; /* +0 */
+  uint16_t mChannel;       /* +32 */
+  uint16_t mPktCnt;        /* +34 */
+  int32_t mFrmCnt;         /* +36, signed */
+  int32_t mLightCnt;       /* +40, signed */
+  int32_t mBufferLevel;    /* +44, signed */
+} VBLMOSTStatistic;
+
+/* Type 32, MOST packet: a type without a member table (MOST section 3.6);
+ * members by position, mPktDataLength bytes of packet data
+ * (docs/format-notes.md section 12.7). 72 bytes; 47, 53..55 and 60..63
+ * alignment gaps. */
+typedef struct VBLMOSTPkt_t {
+  VBLObjectHeader mHeader; /* +0 */
+  uint16_t mChannel;       /* +32 */
+  uint8_t mDir;            /* +34 */
+  uint8_t mDummy1;         /* +35 */
+  uint32_t mSourceAdr;     /* +36 */
+  uint32_t mDestAdr;       /* +40 */
+  uint8_t mArbitration;    /* +44 */
+  uint8_t mTimeRes;        /* +45 */
+  uint8_t mQuadsToFollow;  /* +46 */
+  uint16_t mCRC;           /* +48 */
+  uint8_t mPriority;       /* +50 */
+  uint8_t mTransferType;   /* +51 */
+  uint8_t mState;          /* +52 */
+  uint32_t mPktDataLength; /* +56 */
+  uint8_t* mPktData;       /* +64 */
+} VBLMOSTPkt;
+
+/* Type 33, MOST packet 2 (MOST section 3.7): mPktDataLength bytes of packet
+ * data. 80 bytes; 55, 61..63 and 68..71 alignment gaps. */
+typedef struct VBLMOSTPkt2_t {
+  VBLObjectHeader2 mHeader; /* +0 */
+  uint16_t mChannel;        /* +40 */
+  uint8_t mDir;             /* +42 */
+  uint8_t mDummy1;          /* +43 */
+  uint32_t mSourceAdr;      /* +44 */
+  uint32_t mDestAdr;        /* +48 */
+  uint8_t mArbitration;     /* +52 */
+  uint8_t mTimeRes;         /* +53 */
+  uint8_t mQuadsToFollow;   /* +54 */
+  uint16_t mCRC;            /* +56 */
+  uint8_t mPriority;        /* +58 */
+  uint8_t mTransferType;    /* +59 */
+  uint8_t mState;           /* +60 */
+  uint32_t mPktDataLength;  /* +64 */
+  uint8_t* mPktData;        /* +72 */
+} VBLMOSTPkt2;
+
+/* Type 34, MOST HW mode (MOST section 3.8). 48 bytes, no gap. */
+typedef struct VBLMOSTHWMode_t {
+  VBLObjectHeader2 mHeader; /* +0 */
+  uint16_t mChannel;        /* +40 */
+  uint16_t mDummy1;         /* +42 */
+  uint16_t mHWMode;         /* +44 */
+  uint16_t mHWModeMask;     /* +46 */
+} VBLMOSTHWMode;
+
+/* Type 35, MOST register (MOST section 3.9). 72 bytes, no gap. */
+typedef struct VBLMOSTReg_t {
+  VBLObjectHeader2 mHeader; /* +0 */
+  uint16_t mChannel;        /* +40 */
+  uint8_t mSubType;         /* +42 */
+  uint8_t mDummy1;          /* +43 */
+  uint32_t mHandle;         /* +44 */
+  uint32_t mOffset;         /* +48 */
+  uint16_t mChip;           /* +52 */
+  uint16_t mRegDataLen;     /* +54 */
+  uint8_t mRegData[16];     /* +56 */
+} VBLMOSTReg;
+
+/* Type 36, MOST general register (MOST section 3.10). 64 bytes, no gap. */
+typedef struct VBLMOSTGenReg_t {
+  VBLObjectHeader2 mHeader; /* +0 */
+  uint16_t mChannel;        /* +40 */
+  uint8_t mSubType;         /* +42 */
+  uint8_t mDummy1;          /* +43 */
+  uint32_t mHandle;         /* +44 */
+  uint16_t mRegId;          /* +48 */
+  uint16_t mDummy2;         /* +50 */
+  uint32_t mDummy3;         /* +52 */
+  uint64_t mRegValue;       /* +56 */
+} VBLMOSTGenReg;
+
+/* Type 37, MOST network state (MOST section 3.11). 48 bytes, no gap. */
+typedef struct VBLMOSTNetState_t {
+  VBLObjectHeader2 mHeader; /* +0 */
+  uint16_t mChannel;        /* +40 */
+  uint16_t mStateNew;       /* +42 */
+  uint16_t mStateOld;       /* +44 */
+  uint16_t mDummy1;         /* +46 */
+} VBLMOSTNetState;
+
+/* Type 38, MOST data lost (MOST section 3.12). 72 bytes, no gap. */
+typedef struct VBLMOSTDataLost_t {
+  VBLObjectHeader2 mHeader;      /* +0 */
+  uint16_t mChannel;             /* +40 */
+  uint16_t mDummy1;              /* +42 */
+  uint32_t mInfo;                /* +44 */
+  uint32_t mLostMsgsCtrl;        /* +48 */
+  uint32_t mLostMsgsAsync;       /* +52 */
+  uint64_t mLastGoodTimeStampNS; /* +56 */
+  uint64_t mNextGoodTimeStampNS; /* +64 */
+} VBLMOSTDataLost;
+
+/* Type 39, MOST trigger (MOST section 3.13). 56 bytes, no gap. */
+typedef struct VBLMOSTTrigger_t {
+  VBLObjectHeader2 mHeader;       /* +0 */
+  uint16_t mChannel;              /* +40 */
+  uint16_t mDummy1;               /* +42 */
+  uint16_t mMode;                 /* +44 */
+  uint16_t mHW;                   /* +46 */
+  uint32_t mPreviousTriggerValue; /* +48 */
+  uint32_t mCurrentTriggerValue;  /* +52 */
+} VBLMOSTTrigger;
+
+/* Type 67, MOST statistic ex (MOST section 3.14). 56 bytes, 52..55 tail
+ * padding. */
+typedef struct VBLMOSTStatisticEx_t {
+  VBLObjectHeader2 mHeader; /* +0 */
+  uint16_t mChannel;        /* +40 */
+  uint16_t mDummy1;         /* +42 */
+  uint32_t mCodingErrors;   /* +44 */
+  uint32_t mFrameCounter;   /* +48 */
+} VBLMOSTStatisticEx;
+
+/* Type 68, MOST Tx light (MOST section 3.15). 48 bytes, 44..47 tail
+ * padding. */
+typedef struct VBLMOSTTxLight_t {
+  VBLObjectHeader2 mHeader; /* +0 */
+  uint16_t mChannel;        /* +40 */
+  uint16_t mState;          /* +42 */
+} VBLMOSTTxLight;
+
+/* Type 69, MOST allocation table (MOST section 3.16): mLength bytes of
+ * table data. 56 bytes, 44..47 an alignment gap. */
+typedef struct VBLMOSTAllocTab_t {
+  VBLObjectHeader2 mHeader; /* +0 */
+  uint16_t mChannel;        /* +40 */
+  uint16_t mLength;         /* +42 */
+  uint8_t* mTableData;      /* +48 */
+} VBLMOSTAllocTab;
+
+/* Type 70, MOST stress (MOST section 3.17). 48 bytes, no gap. */
+typedef struct VBLMOSTStress_t {
+  VBLObjectHeader2 mHeader; /* +0 */
+  uint16_t mChannel;        /* +40 */
+  uint16_t mState;          /* +42 */
+  uint16_t mMode;           /* +44 */
+  uint16_t mDummy1;         /* +46 */
+} VBLMOSTStress;
+
+/* Type 76, MOST150 message (MOST section 3.18): mMsgLen bytes of message.
+ * 80 bytes, 68..71 an alignment gap. */
+typedef struct VBLMOST150Message_t {
+  VBLObjectHeader2 mHeader; /* +0 */
+  uint16_t mChannel;        /* +40 */
+  uint8_t mDir;             /* +42 */
+  uint8_t mDummy1;          /* +43 */
+  uint32_t mSourceAdr;      /* +44 */
+  uint32_t mDestAdr;        /* +48 */
+  uint8_t mTransferType;    /* +52 */
+  uint8_t mState;           /* +53 */
+  uint8_t mAckNack;         /* +54 */
+  uint8_t mDummy2;          /* +55 */
+  uint32_t mCRC;            /* +56 */
+  uint8_t mPAck;            /* +60 */
+  uint8_t mCAck;            /* +61 */
+  uint8_t mPriority;        /* +62 */
+  uint8_t mPIndex;          /* +63 */
+  uint32_t mMsgLen;         /* +64 */
+  uint8_t* mMsg;            /* +72 */
+} VBLMOST150Message;
+
+/* Type 77, MOST150 packet (MOST section 3.19): as type 76, mPktDataLength
+ * bytes of packet data in place of the message. 80 bytes, 68..71 an
+ * alignment gap. */
+typedef struct VBLMOST150Pkt_t {
+  VBLObjectHeader2 mHeader; /* +0 */
+  uint16_t mChannel;        /* +40 */
+  uint8_t mDir;             /* +42 */
+  uint8_t mDummy1;          /* +43 */
+  uint32_t mSourceAdr;      /* +44 */
+  uint32_t mDestAdr;        /* +48 */
+  uint8_t mTransferType;    /* +52 */
+  uint8_t mState;           /* +53 */
+  uint8_t mAckNack;         /* +54 */
+  uint8_t mDummy2;          /* +55 */
+  uint32_t mCRC;            /* +56 */
+  uint8_t mPAck;            /* +60 */
+  uint8_t mCAck;            /* +61 */
+  uint8_t mPriority;        /* +62 */
+  uint8_t mPIndex;          /* +63 */
+  uint32_t mPktDataLength;  /* +64 */
+  uint8_t* mPktData;        /* +72 */
+} VBLMOST150Pkt;
+
+/* Type 78, MOST Ethernet packet (MOST section 3.20): mPktDataLength bytes
+ * of packet data; the MAC addresses are 64-bit members. 88 bytes; 44..47 an
+ * alignment gap. */
+typedef struct VBLMOSTEthernetPkt_t {
+  VBLObjectHeader2 mHeader; /* +0 */
+  uint16_t mChannel;        /* +40 */
+  uint8_t mDir;             /* +42 */
+  uint8_t mDummy1;          /* +43 */
+  uint64_t mSourceMacAdr;   /* +48 */
+  uint64_t mDestMacAdr;     /* +56 */
+  uint8_t mTransferType;    /* +64 */
+  uint8_t mState;           /* +65 */
+  uint8_t mAckNack;         /* +66 */
+  uint8_t mDummy2;          /* +67 */
+  uint32_t mCRC;            /* +68 */
+  uint8_t mPAck;            /* +72 */
+  uint8_t mCAck;            /* +73 */
+  uint16_t mDummy3;         /* +74 */
+  uint32_t mPktDataLength;  /* +76 */
+  uint8_t* mPktData;        /* +80 */
+} VBLMOSTEthernetPkt;
+
+/* Type 79, MOST150 message fragment (MOST section 3.21): mFirstDataLen
+ * bytes of first data. 88 bytes, 76..79 an alignment gap. */
+typedef struct VBLMOST150MessageFragment_t {
+  VBLObjectHeader2 mHeader;   /* +0 */
+  uint16_t mChannel;          /* +40 */
+  uint8_t mDummy1;            /* +42 */
+  uint8_t mAckNack;           /* +43 */
+  uint32_t mValidMask;        /* +44 */
+  uint32_t mSourceAdr;        /* +48 */
+  uint32_t mDestAdr;          /* +52 */
+  uint8_t mPAck;              /* +56 */
+  uint8_t mCAck;              /* +57 */
+  uint8_t mPriority;          /* +58 */
+  uint8_t mPIndex;            /* +59 */
+  uint32_t mCRC;              /* +60 */
+  uint32_t mDataLen;          /* +64 */
+  uint32_t mDataLenAnnounced; /* +68 */
+  uint32_t mFirstDataLen;     /* +72 */
+  uint8_t* mFirstData;        /* +80 */
+} VBLMOST150MessageFragment;
+
+/* Type 80, MOST150 packet fragment (MOST section 3.22): the layout of type
+ * 79, a structure type of its own. 88 bytes, 76..79 an alignment gap. */
+typedef struct VBLMOST150PktFragment_t {
+  VBLObjectHeader2 mHeader;   /* +0 */
+  uint16_t mChannel;          /* +40 */
+  uint8_t mDummy1;            /* +42 */
+  uint8_t mAckNack;           /* +43 */
+  uint32_t mValidMask;        /* +44 */
+  uint32_t mSourceAdr;        /* +48 */
+  uint32_t mDestAdr;          /* +52 */
+  uint8_t mPAck;              /* +56 */
+  uint8_t mCAck;              /* +57 */
+  uint8_t mPriority;          /* +58 */
+  uint8_t mPIndex;            /* +59 */
+  uint32_t mCRC;              /* +60 */
+  uint32_t mDataLen;          /* +64 */
+  uint32_t mDataLenAnnounced; /* +68 */
+  uint32_t mFirstDataLen;     /* +72 */
+  uint8_t* mFirstData;        /* +80 */
+} VBLMOST150PktFragment;
+
+/* Type 81, MOST Ethernet packet fragment (MOST section 3.23): mFirstDataLen
+ * bytes of first data; the MAC addresses are 64-bit members. 96 bytes,
+ * 84..87 an alignment gap. */
+typedef struct VBLMOSTEthernetPktFragment_t {
+  VBLObjectHeader2 mHeader;   /* +0 */
+  uint16_t mChannel;          /* +40 */
+  uint8_t mDummy1;            /* +42 */
+  uint8_t mAckNack;           /* +43 */
+  uint32_t mValidMask;        /* +44 */
+  uint64_t mSourceMacAdr;     /* +48 */
+  uint64_t mDestMacAdr;       /* +56 */
+  uint8_t mPAck;              /* +64 */
+  uint8_t mCAck;              /* +65 */
+  uint16_t mDummy2;           /* +66 */
+  uint32_t mCRC;              /* +68 */
+  uint32_t mDataLen;          /* +72 */
+  uint32_t mDataLenAnnounced; /* +76 */
+  uint32_t mFirstDataLen;     /* +80 */
+  uint8_t* mFirstData;        /* +88 */
+} VBLMOSTEthernetPktFragment;
+
+/* Type 82, MOST system event (MOST section 3.24; the identifier is 2 bytes
+ * wide). 56 bytes, 52..55 tail padding. */
+typedef struct VBLMOSTSystemEvent_t {
+  VBLObjectHeader2 mHeader; /* +0 */
+  uint16_t mChannel;        /* +40 */
+  uint16_t mId;             /* +42 */
+  uint32_t mValue;          /* +44 */
+  uint32_t mValueOld;       /* +48 */
+} VBLMOSTSystemEvent;
+
+/* Type 83, MOST50/150 allocation table (MOST section 3.25): mLength bytes
+ * of table data. 56 bytes, no gap. */
+typedef struct VBLMOST150AllocTab_t {
+  VBLObjectHeader2 mHeader; /* +0 */
+  uint16_t mChannel;        /* +40 */
+  uint16_t mEventModeFlags; /* +42 */
+  uint16_t mFreeBytes;      /* +44 */
+  uint16_t mLength;         /* +46 */
+  uint8_t* mTableData;      /* +48 */
+} VBLMOST150AllocTab;
+
+/* Type 84, MOST50 message (MOST section 3.26): mMsgLen bytes of message.
+ * 80 bytes, 68..71 an alignment gap. */
+typedef struct VBLMOST50Message_t {
+  VBLObjectHeader2 mHeader; /* +0 */
+  uint16_t mChannel;        /* +40 */
+  uint8_t mDir;             /* +42 */
+  uint8_t mDummy1;          /* +43 */
+  uint32_t mSourceAdr;      /* +44 */
+  uint32_t mDestAdr;        /* +48 */
+  uint8_t mTransferType;    /* +52 */
+  uint8_t mState;           /* +53 */
+  uint8_t mAckNack;         /* +54 */
+  uint8_t mDummy2;          /* +55 */
+  uint32_t mCRC;            /* +56 */
+  uint8_t mDummy3;          /* +60 */
+  uint8_t mDummy4;          /* +61 */
+  uint8_t mPriority;        /* +62 */
+  uint8_t mDummy5;          /* +63 */
+  uint32_t mMsgLen;         /* +64 */
+  uint8_t* mMsg;            /* +72 */
+} VBLMOST50Message;
+
+/* Type 85, MOST50 packet (MOST section 3.27): as type 84, mPktDataLength
+ * bytes of packet data in place of the message. 80 bytes, 68..71 an
+ * alignment gap. */
+typedef struct VBLMOST50Pkt_t {
+  VBLObjectHeader2 mHeader; /* +0 */
+  uint16_t mChannel;        /* +40 */
+  uint8_t mDir;             /* +42 */
+  uint8_t mDummy1;          /* +43 */
+  uint32_t mSourceAdr;      /* +44 */
+  uint32_t mDestAdr;        /* +48 */
+  uint8_t mTransferType;    /* +52 */
+  uint8_t mState;           /* +53 */
+  uint8_t mAckNack;         /* +54 */
+  uint8_t mDummy2;          /* +55 */
+  uint32_t mCRC;            /* +56 */
+  uint8_t mDummy3;          /* +60 */
+  uint8_t mDummy4;          /* +61 */
+  uint8_t mPriority;        /* +62 */
+  uint8_t mDummy5;          /* +63 */
+  uint32_t mPktDataLength;  /* +64 */
+  uint8_t* mPktData;        /* +72 */
+} VBLMOST50Pkt;
+
+/* Type 95, MOST ECL (MOST section 3.28; its one reserved member is
+ * mDummy2). 48 bytes, no gap. */
+typedef struct VBLMOSTEcl_t {
+  VBLObjectHeader2 mHeader; /* +0 */
+  uint16_t mChannel;        /* +40 */
+  uint16_t mMode;           /* +42 */
+  uint16_t mEclState;       /* +44 */
+  uint16_t mDummy2;         /* +46 */
+} VBLMOSTEcl;
+
+/* ------------------------------------------------------------------------ */
+/* TPDiag object structure (TPDiag section 3.1; docs/format-notes.md        */
+/* sections 12.6 and 17)                                                    */
+/* ------------------------------------------------------------------------ */
+
+/* Type 119, diagnostic request interpretation (TPDiag section 3.1): three
+ * qualifiers of 8-bit text, each counted by its length member. 80 bytes, no
+ * gap. */
+typedef struct VBLDiagRequestInterpretation_t {
+  VBLObjectHeader mHeader;          /* +0 */
+  uint32_t mDiagDescriptionHandle;  /* +32 */
+  uint32_t mDiagVariantHandle;      /* +36 */
+  uint32_t mDiagServiceHandle;      /* +40 */
+  uint32_t mEcuQualifierLength;     /* +44 */
+  uint32_t mVariantQualifierLength; /* +48 */
+  uint32_t mServiceQualifierLength; /* +52 */
+  char* mEcuQualifier;              /* +56 */
+  char* mVariantQualifier;          /* +64 */
+  char* mServiceQualifier;          /* +72 */
+} VBLDiagRequestInterpretation;
+
+/* ------------------------------------------------------------------------ */
 /* Function-like macros (docs/format-notes.md section 17)                   */
 /* ------------------------------------------------------------------------ */
 

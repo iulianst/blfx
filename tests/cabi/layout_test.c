@@ -32,6 +32,7 @@
 #include "layout_expected_can_general.h"
 #include "layout_expected_eth_fr.h"
 #include "layout_expected_lin.h"
+#include "layout_expected_most_tpdiag.h"
 #undef BLFX_LAYOUT_STRUCT
 #undef BLFX_LAYOUT_MEMBER
 #undef BLFX_LAYOUT_NESTED
@@ -82,6 +83,7 @@ int main(void) {
 #include "layout_expected_can_general.h"
 #include "layout_expected_eth_fr.h"
 #include "layout_expected_lin.h"
+#include "layout_expected_most_tpdiag.h"
   puts("every C layout as measured");
   return 0;
 }
