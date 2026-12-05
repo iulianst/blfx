@@ -128,8 +128,9 @@ private:
 // value is taken (so a used-up counter changes no file), the registry's
 // room for it reserved and the entry made (so a failed allocation there
 // changes no file either). Registering the opened reader or writer then
-// cannot fail.
-BLHANDLE open_handle(const std::filesystem::path& path, std::uint32_t access) {
+// cannot fail. The handle keeps `callback` (an Ex2 create's; null otherwise)
+// and never calls it (docs/format-notes.md §19).
+BLHANDLE open_handle(const std::filesystem::path& path, std::uint32_t access, IBLCallback* callback) {
   const bool reading = access == access_read || access == access_read_write;
   const auto value = registry().take_value();
   if (!value) {
@@ -138,6 +139,7 @@ BLHANDLE open_handle(const std::filesystem::path& path, std::uint32_t access) {
   registry().reserve(*value);
   reservation reserved(*value);
   auto entry = std::make_shared<handle_entry>();
+  entry->callback = callback;
   if (reading) {
     auto opened = blfx::reader::open(path);
     if (!opened) {
@@ -251,9 +253,10 @@ bool provider_given(const Char* provider) noexcept {
 }
 
 // The create functions' common path: the name, access mode and provider are
-// checked before any file is touched.
+// checked before any file is touched. The callback is only kept.
 template <class Char, class ToPath>
-BLHANDLE create(const Char* name, std::uint32_t access, const Char* provider, ToPath to_path) {
+BLHANDLE create(const Char* name, std::uint32_t access, const Char* provider, ToPath to_path,
+                IBLCallback* callback = nullptr) {
   try {
     // blfx has no external logging providers: a non-empty one is refused.
     if (name == nullptr || !access_valid(access) || provider_given(provider)) {
@@ -263,7 +266,7 @@ BLHANDLE create(const Char* name, std::uint32_t access, const Char* provider, To
     if (!path) {
       return BLINVALID_HANDLE_VALUE;
     }
-    return open_handle(*path, access);
+    return open_handle(*path, access, callback);
   } catch (...) {
     return BLINVALID_HANDLE_VALUE;
   }
@@ -478,6 +481,20 @@ BLHANDLE BLFX_CALL BLCreateFileExW(const wchar_t* fileName, uint32_t access, con
                                    const wchar_t* host) {
   (void)host;  // not used
   return create<wchar_t>(fileName, access, provider, path_from_wide);
+}
+
+// As the Ex create functions; the callback is kept with the handle and
+// never called (docs/format-notes.md §19).
+BLHANDLE BLFX_CALL BLCreateFileEx2(const char* fileName, uint32_t access, const char* provider, const char* host,
+                                   IBLCallback* callback) {
+  (void)host;  // not used
+  return create<char>(fileName, access, provider, path_from_narrow, callback);
+}
+
+BLHANDLE BLFX_CALL BLCreateFileEx2W(const wchar_t* fileName, uint32_t access, const wchar_t* provider,
+                                    const wchar_t* host, IBLCallback* callback) {
+  (void)host;  // not used
+  return create<wchar_t>(fileName, access, provider, path_from_wide, callback);
 }
 
 int BLFX_CALL BLCloseHandle(BLHANDLE handle) {

@@ -2,9 +2,10 @@
  *
  * Written as a program for the reference library's C interface would be,
  * spelling every constant, type name, function-like macro and function the
- * header provides so far; the structures of the object types are spelled by
- * the layout tests. The target compiles this file only, and is never linked
- * or run: compiling it is the test. Like such a program, it does not define
+ * header provides so far, the Ex2 callback interfaces included; the
+ * structures of the object types are spelled by the layout tests. The
+ * target compiles this file only, and is never linked or run: compiling it
+ * is the test. Like such a program, it does not define
  * NOMINMAX or WIN32_LEAN_AND_MEAN before the header includes <windows.h>.
  */
 #if defined(NOMINMAX) || defined(WIN32_LEAN_AND_MEAN)
@@ -341,6 +342,24 @@ int blfx_sc_progress(void* argument, float progress) {
   return progress > 2.0f;
 }
 
+// The Ex2 callbacks as a binlog user implements them (C++ only).
+class blfx_sc_messages : public IBLCallback {
+public:
+  void OutputMessage(BLMessageType type, BLMessageLevel level, const char* text) override {
+    last = type == eAskStop && level == eError && text != nullptr;
+  }
+  bool last = false;
+};
+
+class blfx_sc_events : public IBLCallback2 {
+public:
+  void OutputMessage(IBLCallback::BLMessageType, IBLCallback::BLMessageLevel, const char*) override {}
+  void SignalEvent(BLHANDLE handle, IBLCallback2::BLEvent event) override {
+    connected = handle != nullptr && event == eStreamConnected;
+  }
+  bool connected = false;
+};
+
 }  // namespace
 
 // The handle type is exactly void* (a binlog user may spell either).
@@ -393,6 +412,12 @@ static_assert(std::is_same<decltype(&BLGetCommentAttributeString),
 static_assert(std::is_same<decltype(&BLPeekTimestamp),
                            int (*)(void*, const VBLObjectHeaderBase*, std::uint64_t*)>::value,
               "");
+static_assert(std::is_same<decltype(&BLCreateFileEx2),
+                           void* (*)(const char*, unsigned int, const char*, const char*, IBLCallback*)>::value,
+              "");
+static_assert(std::is_same<decltype(&BLCreateFileEx2W),
+                           void* (*)(const wchar_t*, unsigned int, const wchar_t*, const wchar_t*, IBLCallback*)>::value,
+              "");
 
 // The type names: macros (so const X qualifies the pointee) naming these
 // types; BL_PLONGLONG is the platform's int64_t*, long* on Linux and
@@ -426,6 +451,11 @@ void blfx_source_compat_cpp() {
   BLHANDLE wide = BLCreateFileW(L"a.blf", GENERIC_WRITE);
   BLHANDLE ex = BLCreateFileEx("a.blf", GENERIC_READ, nullptr, nullptr);
   BLHANDLE ex_wide = BLCreateFileExW(L"a.blf", GENERIC_READ, nullptr, nullptr);
+  blfx_sc_messages messages;
+  blfx_sc_events events;
+  BLHANDLE ex2 = BLCreateFileEx2("a.blf", GENERIC_READ, nullptr, nullptr, &messages);
+  BLHANDLE ex2_events = BLCreateFileEx2("a.blf", GENERIC_READ, "", "", &events);
+  BLHANDLE ex2_wide = BLCreateFileEx2W(L"a.blf", GENERIC_WRITE, nullptr, nullptr, nullptr);
   BL_LPBYTE bytes = nullptr;
   BL_LPSTR text = nullptr;
   BL_LPWSTR wide_text = nullptr;
@@ -540,6 +570,11 @@ void blfx_source_compat_cpp() {
   ok += BLGetCommentAttributeString(handle, L"name", name, &size);
   ok += BLCloseHandle(ex);
   ok += BLCloseHandle(ex_wide);
+  ok += BLCloseHandle(ex2);
+  ok += BLCloseHandle(ex2_events);
+  ok += BLCloseHandle(ex2_wide);
+  ok += messages.last ? 1 : 0;
+  ok += events.connected ? 1 : 0;
   ok += BLCloseHandle(wide);
   ok += BLCloseHandle(handle);
   (void)ok;

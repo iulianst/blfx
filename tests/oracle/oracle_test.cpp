@@ -924,6 +924,122 @@ TEST(Oracle, ReferenceReadsTruncatedFile) {
   EXPECT_EQ(got[0], got[1]);
 }
 
+// The Ex2 create functions' callbacks (docs/format-notes.md §19): the same
+// calls through both libraries, each given a recording callback of the
+// extended interface, reach neither callback. The calls are those under
+// which the other library was seen to call none, all through the narrow
+// Ex2 create: a 3000-object write with a flush and the close, a full read,
+// a file with a container cut short, a missing file, a missing directory
+// and a provider string naming no provider. Each write, the flush, the
+// close and each open of an existing file must succeed, and the full read
+// must give the 3000 objects written; the failing creates' results are
+// compared elsewhere. One extra leg, never observed on the other library,
+// reads the full file through the wide Ex2 create, with its own recorder:
+// its open failing is reported, not skipped.
+TEST(Oracle, Ex2CallbackNeverCalled) {
+  BLFX_REQUIRE_REFERENCE(ref);
+  struct recorder : IBLCallback2 {
+    int messages = 0;
+    int events = 0;
+    void OutputMessage(BLMessageType, BLMessageLevel, const char*) override { ++messages; }
+    void SignalEvent(BLHANDLE, BLEvent) override { ++events; }
+  };
+  // The 56-byte objects a read handle gives, peeked and read, until a peek
+  // fails; an object of another size or a failed read is reported and ends
+  // the count.
+  const auto read_count = [](const api& a, BLHANDLE r) {
+    int n = 0;
+    for (; n < 4000; ++n) {
+      VBLObjectHeaderBase base;
+      std::memset(&base, 0, sizeof base);
+      if (a.peek_object(r, &base) != 1) {
+        break;
+      }
+      if (base.mObjectSize != 56) {
+        ADD_FAILURE() << "object " << n << " has size " << base.mObjectSize;
+        break;
+      }
+      std::vector<std::uint64_t> buffer(16);
+      std::memcpy(buffer.data(), &base, sizeof base);
+      if (a.read_object_secure(r, reinterpret_cast<VBLObjectHeaderBase*>(buffer.data()), 128) != 1) {
+        ADD_FAILURE() << "the read of object " << n << " failed";
+        break;
+      }
+    }
+    return n;
+  };
+  std::vector<std::vector<std::byte>> objects;
+  for (std::uint64_t i = 1; i <= 3000; ++i) {
+    objects.push_back(blfx::test::timed_object(2, i * 1000000, 1, 56));
+  }
+  auto cut = blfx::test::one_container_file(std::vector<std::vector<std::byte>>(objects.begin(), objects.begin() + 20));
+  cut.resize(cut.size() - 100);
+  const std::string cut_path = path_of("ex2_cut.blf");
+  write_bytes(cut_path, cut);
+  recorder recorded[2];
+  recorder wide_recorded[2];
+  int side = 0;
+  for (const api* a : {&own(), &ref}) {
+    SCOPED_TRACE(side == 0 ? "blfx" : "reference");
+    recorder& callback = recorded[side];
+    recorder& wide_callback = wide_recorded[side];
+    const std::string name = std::string(side++ == 0 ? "blfx" : "ref") + "_ex2.blf";
+    const std::string path = path_of(name);
+    BLHANDLE w = a->create_file_ex2(path.c_str(), write_mode, nullptr, nullptr, &callback);
+    ASSERT_TRUE(w != BLINVALID_HANDLE_VALUE && w != nullptr);
+    for (std::size_t i = 0; i < objects.size(); ++i) {
+      std::vector<std::uint64_t> storage((objects[i].size() + 7) / 8);
+      std::memcpy(storage.data(), objects[i].data(), objects[i].size());
+      ASSERT_EQ(a->write_object(w, reinterpret_cast<VBLObjectHeaderBase*>(storage.data())), 1) << i;
+      if (i == objects.size() / 2) {
+        ASSERT_EQ(a->flush_file_buffers(w, BL_FLUSH_STREAM | BL_FLUSH_FILE), 1);
+      }
+    }
+    ASSERT_EQ(a->close_handle(w), 1);
+    // The full read and the cut file, through the narrow create (observed).
+    BLHANDLE r = a->create_file_ex2(path.c_str(), read_mode, nullptr, nullptr, &callback);
+    ASSERT_TRUE(r != BLINVALID_HANDLE_VALUE && r != nullptr);
+    EXPECT_EQ(read_count(*a, r), 3000);
+    EXPECT_EQ(a->close_handle(r), 1);
+    BLHANDLE c = a->create_file_ex2(cut_path.c_str(), read_mode, nullptr, nullptr, &callback);
+    ASSERT_TRUE(c != BLINVALID_HANDLE_VALUE && c != nullptr);
+    read_count(*a, c);  // what a cut file gives is compared elsewhere
+    EXPECT_EQ(a->close_handle(c), 1);
+    // The extra leg: the full read through the wide create (not observed on
+    // the other library).
+    const std::wstring wide_path = fs::path(path).wstring();
+    BLHANDLE rw = a->create_file_ex2_w(wide_path.c_str(), read_mode, nullptr, nullptr, &wide_callback);
+    EXPECT_TRUE(rw != BLINVALID_HANDLE_VALUE && rw != nullptr) << "the wide Ex2 create failed (an unobserved leg)";
+    if (rw != BLINVALID_HANDLE_VALUE && rw != nullptr) {
+      EXPECT_EQ(read_count(*a, rw), 3000) << "through the wide Ex2 create (an unobserved leg)";
+      EXPECT_EQ(a->close_handle(rw), 1);
+    }
+    const std::string missing = path_of("ex2_missing.blf");
+    BLHANDLE m = a->create_file_ex2(missing.c_str(), read_mode, nullptr, nullptr, &callback);
+    if (m != BLINVALID_HANDLE_VALUE && m != nullptr) {
+      a->close_handle(m);
+    }
+    const std::string in_missing_dir = (run_dir() / "ex2_no_such_dir" / "x.blf").string();
+    BLHANDLE d = a->create_file_ex2(in_missing_dir.c_str(), write_mode, nullptr, nullptr, &callback);
+    if (d != BLINVALID_HANDLE_VALUE && d != nullptr) {
+      a->close_handle(d);
+    }
+    const std::string with_provider = path_of(name + ".provider");
+    BLHANDLE p = a->create_file_ex2(with_provider.c_str(), write_mode, "blfx_no_such_provider", nullptr, &callback);
+    if (p != BLINVALID_HANDLE_VALUE && p != nullptr) {
+      a->close_handle(p);
+    }
+  }
+  for (const recorder& r : recorded) {
+    EXPECT_EQ(r.messages, 0);
+    EXPECT_EQ(r.events, 0);
+  }
+  for (const recorder& r : wide_recorded) {
+    EXPECT_EQ(r.messages, 0) << "through the wide Ex2 create (an unobserved leg)";
+    EXPECT_EQ(r.events, 0) << "through the wide Ex2 create (an unobserved leg)";
+  }
+}
+
 int main(int argc, char** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   const int result = RUN_ALL_TESTS();
