@@ -38,6 +38,13 @@ each build in `../blfx-build/<preset>`, beside the source tree. The
 library needs zlib; the tests need GoogleTest (vcpkg packages `zlib` and
 `gtest`).
 
+The tracked `vcpkg.json` lists both and pins vcpkg's port versions
+(`builtin-baseline`), so by default vcpkg installs them per build
+directory (manifest mode), as CI does; that needs a vcpkg checkout
+holding the pinned commit. To build against packages installed with
+`vcpkg install` instead (classic mode), configure a new build directory
+with `-DVCPKG_MANIFEST_MODE=OFF`.
+
 ```sh
 # Windows, from an x64 MSVC developer command prompt
 cmake --preset win-msvc-debug

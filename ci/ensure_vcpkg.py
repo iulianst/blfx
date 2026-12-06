@@ -11,9 +11,12 @@ workspace on every run):
 
 cache root = BLFX_CI_CACHE if set, else $XDG_CACHE_HOME or $HOME/.cache
 on Linux and %LOCALAPPDATA% on Windows; unset, empty or relative is an error.
-The directory names carry the repository's name because two repositories'
-runners may run as one OS user and share one cache root; this script never
-removes anything outside its own <cache root>/blfx-vcpkg/.
+In a CI job (GITHUB_ACTIONS=true) BLFX_CI_CACHE is required: several runner
+registrations run as one OS user, each with its own cache root set in its
+.env, and the shared per-user default would let two of them use one vcpkg
+checkout at once. The directory names also carry the repository's name,
+because another repository's runners run as the same OS user; this script
+never removes anything outside its own <cache root>/blfx-vcpkg/.
 
 Every run re-checks a cached checkout: it is the top of its own git
 checkout, HEAD equals the pin, no tracked file is modified, and the vcpkg
@@ -21,13 +24,12 @@ executable exists. A checkout failing any check is renamed aside and
 provisioned again. Provisioning clones into a temporary directory beside
 the target, checks out the pin, bootstraps, re-checks, and only then
 renames it into place, so a half-built tree never sits at the target.
-No two jobs use one checkout at the same time (spec 2.2): the cache root is
-per OS user and shared with FrameSift's registration under that user, so
-the directories are told apart by their per-repository names (blfx-vcpkg,
-FrameSift's fs-vcpkg), and within blfx each OS has one registration, which
-runs one job at a time. The rename collision handling and the re-check
-stay as a guard should that ever change. Old pin directories are not
-pruned.
+No two jobs use one checkout at the same time: each blfx runner
+registration has its own cache root (BLFX_CI_CACHE) and runs one job at a
+time, and the other repository's registrations under the same OS user use
+their own directory names (FrameSift's fs-vcpkg). The rename collision
+handling and the re-check stay as a guard should that ever change. Old pin
+directories are not pruned.
 
 Outputs (stdout, and $GITHUB_OUTPUT when set): root, toolchain,
 binary_cache, provisioned (true/false), and binary_sources, the value for
@@ -126,6 +128,9 @@ def read_pin(manifest: Path) -> str:
 
 
 def cache_root() -> Path:
+    if os.environ.get("GITHUB_ACTIONS") == "true" and not os.environ.get("BLFX_CI_CACHE"):
+        raise ProvisionError("BLFX_CI_CACHE is unset or empty in a CI job: each runner registration "
+                             "must set its own cache root in its .env")
     if "BLFX_CI_CACHE" in os.environ:
         name, value = "BLFX_CI_CACHE", os.environ["BLFX_CI_CACHE"]
     elif IS_WINDOWS:

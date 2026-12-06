@@ -395,6 +395,11 @@ else()
     "-DCONFIG=$<CONFIG>"
     "-DTOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}"
     "-DTRIPLET=${VCPKG_TARGET_TRIPLET}"
+    # Where vcpkg installed this build's packages: <vcpkg root>/installed in
+    # classic mode, <build>/vcpkg_installed in manifest mode (as CI builds);
+    # empty without the vcpkg toolchain.
+    "-DINSTALLED_DIR=${VCPKG_INSTALLED_DIR}"
+    "-DEXPECTED_VERSION=${PROJECT_VERSION}"
     "-DSANITIZE=${_blfx_sanitize_csv}"
     "-DC_ABI=${BLFX_WITH_C_ABI}"
     "-DCOMPILER_IS_MSVC=${MSVC}")

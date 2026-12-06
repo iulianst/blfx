@@ -40,7 +40,10 @@ L8  in a job that can run on Windows every `run:` step names its shell, and
     runner.os == 'Linux' (on Windows `bash` may resolve to WSL's launcher),
     `pwsh`/`cmd` only in a literal Windows-only job or under an `if:` that
     implies runner.os == 'Windows'. A job whose runs-on holds an
-    expression counts as able to run on Windows;
+    expression counts as able to run on Windows. One exception: a step
+    whose whole run: is `exit 1` under exactly `if: runner.os != '<OS>'`
+    (a job's guard against landing on the wrong OS) may use bash or pwsh,
+    since on the wrong OS it must fail whatever the shell resolves to;
 L9  the switches and paths of the optional oracle test and of the local
     real-log check (BLFX_ORACLE_TESTS, BLFX_ORACLE_LIBRARY,
     BLFX_REALFILE_TESTS, BLFX_REALFILE_DIR) appear nowhere in a workflow
@@ -702,6 +705,22 @@ def implies_os(cond: Optional[str], os_name: str) -> bool:
     return False
 
 
+_WRONG_OS_RE = re.compile(r"runner\.os != '(Linux|Windows)'")
+
+
+def wrong_os_guard(cond: Optional[str], run: Optional[str]) -> bool:
+    """True only for a step whose whole run: is `exit 1` under exactly
+    `if: runner.os != 'Linux'` or `'Windows'`: it runs only on an OS its
+    job was not written for, and fails there."""
+    if cond is None or run is None or run.strip() != "exit 1":
+        return False
+    t = cond.strip()
+    m = _EXPR_RE.match(t)
+    if m:
+        t = m.group(1).strip()
+    return _WRONG_OS_RE.fullmatch(t) is not None
+
+
 def _windows_only_literal(items: Optional[List[str]]) -> bool:
     return items is not None and "Windows" in items and "Linux" not in items and not _has_expr(items)
 
@@ -730,6 +749,8 @@ def _rule_l8(c: _Ctx) -> None:
             cond = _s(st.get("if"))
             if shell is None:
                 c.add(line, "L8", f"job '{job_id}' can run on Windows: this run: step needs an explicit shell")
+            elif shell.strip() in ("bash", "pwsh") and wrong_os_guard(cond, _s(st.get("run"))):
+                continue
             elif shell.strip() == "bash":
                 if not implies_os(cond, "Linux"):
                     c.add(line, "L8", f"job '{job_id}': shell bash needs an if: starting with runner.os == 'Linux'")

@@ -426,7 +426,8 @@ def good_tree(os_: str) -> Dict[str, bytes]:
     return {
         "LICENSE": b"Apache License\n",
         "README.md": b"# blfx\n",
-        "share/doc/blfx/third_party/zlib/LICENSE": b"zlib licence\n",
+        "share/licenses/blfx/LICENSE": b"Apache License\n",
+        "share/licenses/blfx/zlib-LICENSE": b"zlib licence\n",
         lib: library(os_),
         zlib: library(os_),
         "lib/cmake/blfx/blfxConfig.cmake": CONFIG,

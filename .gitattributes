@@ -5,3 +5,4 @@
 LICENSE text eol=lf
 *.bin binary
 *.blf binary
+tests/oracle/ export-ignore

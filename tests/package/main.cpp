@@ -111,6 +111,15 @@ int main() {
   if (std::string_view{BLFX_VERSION_STRING}.empty()) {
     return 1;
   }
+#if defined(BLFX_CONSUMER_EXPECTED_VERSION)
+  // The package's version header must name the version it was built and
+  // released as (the project version, or the release archive's version).
+  if (std::string_view{BLFX_VERSION_STRING} != std::string_view{BLFX_CONSUMER_EXPECTED_VERSION}) {
+    std::printf("blfx reports version %s, %s was expected\n", BLFX_VERSION_STRING,
+                BLFX_CONSUMER_EXPECTED_VERSION);
+    return 18;
+  }
+#endif
   // Calls functions blfx exports, so a shared blfx proves its exports and a
   // static one proves BLFX_API expands to nothing.
   const std::error_code code = blfx::make_error_code(blfx::errc::truncated);

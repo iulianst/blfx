@@ -165,7 +165,7 @@ class Allowlist(Tmp):
 
     def test_required_list(self):
         self.assertEqual(sorted(ca.archive_required("linux")), sorted([
-            "LICENSE", "README.md", "share/doc/blfx/third_party/zlib/LICENSE", "lib/libblfx.a",
+            "LICENSE", "README.md", "share/licenses/blfx/LICENSE", "share/licenses/blfx/zlib-LICENSE", "lib/libblfx.a",
             "lib/libblfx_zlib.a", "lib/cmake/blfx/blfxConfig.cmake", "include/blfx/blfx.hpp"]))
 
     def test_wrong_version_top_dir(self):

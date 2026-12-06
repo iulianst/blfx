@@ -1169,13 +1169,13 @@ def archive_allowlist(os_: str) -> List[re.Pattern]:
     pats = [r"include/blfx/(.+/)?[^/]+\.(hpp|h)",
             r"lib/cmake/blfx/[^/]+\.cmake",
             r"LICENSE", r"README\.md",
-            r"share/doc/blfx/third_party/zlib/LICENSE"]
+            r"share/licenses/blfx/LICENSE", r"share/licenses/blfx/zlib-LICENSE"]
     pats += [re.escape(p) for p in library_paths(os_)]
     return [re.compile(p) for p in pats]
 
 
 def archive_required(os_: str) -> List[str]:
-    return ["LICENSE", "README.md", "share/doc/blfx/third_party/zlib/LICENSE",
+    return ["LICENSE", "README.md", "share/licenses/blfx/LICENSE", "share/licenses/blfx/zlib-LICENSE",
             *library_paths(os_), "lib/cmake/blfx/blfxConfig.cmake", "include/blfx/blfx.hpp"]
 
 

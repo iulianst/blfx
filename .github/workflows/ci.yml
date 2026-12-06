@@ -104,11 +104,195 @@ jobs:
       - name: Unit tests of the CI scripts
         run: python3 -I -m unittest discover -s ci/tests -v
 
+  build-linux:
+    # Every supported Linux preset, configured in vcpkg manifest mode at the
+    # pinned commit, built and tested by directory under RUNNER_TEMP (the
+    # presets' own build directories sit outside the checkout and would
+    # survive from run to run). Parallelism comes from each runner
+    # registration's .env, not from this file.
+    needs: gate
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Linux]
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [linux-gcc-debug, linux-gcc-release, linux-gcc-asan, linux-clang-asan, linux-gcc-cxx23, linux-gcc-vendored]
+    steps:
+      - name: Checkout
+        if: "!endsWith(matrix.preset, '-vendored')"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: false
+      - name: Checkout with the vendored zlib
+        if: endsWith(matrix.preset, '-vendored')
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: Environment tripwire
+        id: tripwire
+        run: python3 -I ci/env_tripwire.py
+      - name: Tools
+        env:
+          PRESET: ${{ matrix.preset }}
+        run: python3 -I ci/check_tools.py --for-preset "$PRESET"
+      - name: vcpkg at the pinned commit
+        id: vcpkg
+        run: python3 -I ci/ensure_vcpkg.py --manifest vcpkg.json
+      - name: Configure
+        id: configure
+        env:
+          PRESET: ${{ matrix.preset }}
+          VCPKG_ROOT: ${{ steps.vcpkg.outputs.root }}
+          VCPKG_TOOLCHAIN: ${{ steps.vcpkg.outputs.toolchain }}
+          VCPKG_BINARY_SOURCES: ${{ steps.vcpkg.outputs.binary_sources }}
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/b/$PRESET"
+          cmake --preset "$PRESET" -B "$RUNNER_TEMP/b/$PRESET" -DVCPKG_MANIFEST_MODE=ON -DCMAKE_TOOLCHAIN_FILE="$VCPKG_TOOLCHAIN" -DVCPKG_INSTALLED_DIR="$RUNNER_TEMP/b/$PRESET/vcpkg_installed"
+      - name: Build
+        id: build
+        env:
+          PRESET: ${{ matrix.preset }}
+          VCPKG_ROOT: ${{ steps.vcpkg.outputs.root }}
+        run: cmake --build "$RUNNER_TEMP/b/$PRESET"
+      - name: Test
+        id: test
+        # Sanitizer reports end the process; the Clang leg's reports are
+        # symbolised with the LLVM symbolizer of the runner's Clang.
+        env:
+          PRESET: ${{ matrix.preset }}
+          VCPKG_ROOT: ${{ steps.vcpkg.outputs.root }}
+          ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: |
+          set -euo pipefail
+          case "$PRESET" in
+            linux-clang-*) export ASAN_SYMBOLIZER_PATH=/usr/bin/llvm-symbolizer-18 ;;
+          esac
+          ctest --test-dir "$RUNNER_TEMP/b/$PRESET" --output-on-failure --no-tests=error
+      - name: Upload test logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ctest-logs-${{ matrix.preset }}
+          path: |
+            ${{ runner.temp }}/b/${{ matrix.preset }}/Testing/
+            ${{ runner.temp }}/b/${{ matrix.preset }}/vcpkg-manifest-install.log
+          retention-days: 7
+          overwrite: true
+          if-no-files-found: ignore
+
+  build-windows:
+    # Every supported Windows preset, as build-linux, in the MSVC developer
+    # environment. Every step names its shell (pwsh): on a Windows runner
+    # bash may resolve to WSL's launcher.
+    needs: gate
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Windows]
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [win-msvc-debug, win-msvc-release, win-msvc-shared, win-msvc-vendored, win-clang-cl-debug, win-msvc-asan]
+    steps:
+      - name: Checkout
+        if: "!endsWith(matrix.preset, '-vendored')"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: false
+      - name: Checkout with the vendored zlib
+        if: endsWith(matrix.preset, '-vendored')
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: Environment tripwire
+        id: tripwire
+        shell: pwsh
+        run: py -3 -I ci/env_tripwire.py
+      - name: MSVC developer environment
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        with:
+          arch: x64
+      - name: Tools
+        shell: pwsh
+        env:
+          PRESET: ${{ matrix.preset }}
+        run: py -3 -I ci/check_tools.py --for-preset $env:PRESET
+      - name: vcpkg at the pinned commit
+        id: vcpkg
+        shell: pwsh
+        run: py -3 -I ci/ensure_vcpkg.py --manifest vcpkg.json
+      - name: Configure
+        id: configure
+        # VCPKG_ROOT is set on every step that runs CMake or CTest: the MSVC
+        # developer environment may export Visual Studio's own vcpkg root.
+        shell: pwsh
+        env:
+          PRESET: ${{ matrix.preset }}
+          VCPKG_ROOT: ${{ steps.vcpkg.outputs.root }}
+          VCPKG_TOOLCHAIN: ${{ steps.vcpkg.outputs.toolchain }}
+          VCPKG_BINARY_SOURCES: ${{ steps.vcpkg.outputs.binary_sources }}
+        run: |
+          $b = "$env:RUNNER_TEMP\b\$env:PRESET"
+          if (Test-Path -LiteralPath $b) { Remove-Item -LiteralPath $b -Recurse -Force }
+          cmake --preset $env:PRESET -B "$env:RUNNER_TEMP\b\$env:PRESET" -DVCPKG_MANIFEST_MODE=ON "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_TOOLCHAIN" "-DVCPKG_INSTALLED_DIR=$env:RUNNER_TEMP\b\$env:PRESET\vcpkg_installed"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build
+        id: build
+        shell: pwsh
+        env:
+          PRESET: ${{ matrix.preset }}
+          VCPKG_ROOT: ${{ steps.vcpkg.outputs.root }}
+        run: cmake --build "$env:RUNNER_TEMP\b\$env:PRESET"
+      - name: Test
+        id: test
+        shell: pwsh
+        env:
+          PRESET: ${{ matrix.preset }}
+          VCPKG_ROOT: ${{ steps.vcpkg.outputs.root }}
+        run: ctest --test-dir "$env:RUNNER_TEMP\b\$env:PRESET" --output-on-failure --no-tests=error
+      - name: Upload test logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ctest-logs-${{ matrix.preset }}
+          path: |
+            ${{ runner.temp }}/b/${{ matrix.preset }}/Testing/
+            ${{ runner.temp }}/b/${{ matrix.preset }}/vcpkg-manifest-install.log
+          retention-days: 7
+          overwrite: true
+          if-no-files-found: ignore
+
+  package:
+    # The release archives of this commit, built, guarded and smoke-tested
+    # exactly as a release builds them (static, vendored zlib, no vcpkg, no
+    # presets), on the CI runners. Its jobs report as package / archive
+    # (Linux), package / archive (Windows) and package / source-check.
+    needs: gate
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: read
+    uses: ./.github/workflows/release-build.yml
+    with:
+      mode: ci
+      ref: ${{ github.sha }}
+      linux_labels: '["self-hosted","Linux"]'
+      windows_labels: '["self-hosted","Windows"]'
+
   ci-ok:
     # The one check to require: fails unless every job it needs succeeded
     # (a skipped job counts as a failure; a skipped required check would
     # otherwise count as passed).
-    needs: [gate, workflow-lint, ci-scripts]
+    needs: [gate, workflow-lint, ci-scripts, build-linux, build-windows, package]
     if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: [self-hosted, Linux]
     timeout-minutes: 10
