@@ -1065,7 +1065,7 @@ class JobShape(unittest.TestCase):
     CI_JOBS = {
         "gate": ("Linux", "10"), "workflow-lint": ("Linux", "10"), "ci-scripts": ("Linux", "10"),
         "ci-ok": ("Linux", "10"), "build-linux": ("Linux", "60"), "build-windows": ("Windows", "60"),
-        "package": None,
+        "package": None, "fuzz": ("Linux", "30"),
     }
 
     def test_ci_jobs(self):
@@ -1376,6 +1376,44 @@ class BuildJobs(unittest.TestCase):
                 self.assertEqual(lw._s(last.get("if")), f"runner.os != '{os_}'")
                 self.assertEqual(run_of(last).strip(), "exit 1")
                 self.assertTrue(lw.wrong_os_guard(lw._s(last.get("if")), run_of(last)))
+
+
+class FuzzJob(unittest.TestCase):
+    """The fuzz job: every target CMake defines, by name, one at a time,
+    in-process, for a minute each, symbolised."""
+
+    def setUp(self):
+        _, jobs = load("ci.yml")
+        self.job = jobs["fuzz"]
+        self.fuzz_step = next(s for s in lw._steps(self.job) if lw._s(s.get("id")) == "fuzz")
+
+    def test_targets_equal_the_cmake_targets(self):
+        text = (REPO / "tests" / "fuzz" / "CMakeLists.txt").read_text(encoding="utf-8")
+        cmake = re.findall(r"(?m)^\s*blfx_add_fuzzer\((\w+)\s", text)
+        self.assertEqual(len(cmake), 4, cmake)
+        listed = lw._s(self.job["env"].get("FUZZ_TARGETS")).split()
+        self.assertEqual(sorted(listed), sorted(cmake))
+        self.assertEqual(len(listed), len(set(listed)))
+
+    def test_run_flags(self):
+        run = run_of(self.fuzz_step)
+        for flag in ("-max_total_time=60", "-rss_limit_mb=2048", "-timeout=25", '-artifact_prefix="$art/$t-"'):
+            self.assertIn(flag, run)
+        self.assertNotRegex(run, r"-(jobs|workers)=")
+        self.assertIn('mkdir -p "$art"', run)
+        self.assertIn("for t in $FUZZ_TARGETS; do", run)
+        # A fresh copy of the generated seeds for each target, nothing kept.
+        self.assertIn('rm -rf "$work"', run)
+        self.assertIn('cp -R "$b/tests/fuzz/corpus/generated/$t/." "$work/"', run)
+
+    def test_symbolised(self):
+        self.assertEqual(lw._s(self.fuzz_step["env"].get("ASAN_SYMBOLIZER_PATH")), SYMBOLIZER)
+
+    def test_preset_and_timeout(self):
+        runs = " ".join(run_of(s) for s in lw._steps(self.job))
+        self.assertIn("cmake --preset linux-clang-fuzz ", runs)
+        self.assertIn("ci/check_tools.py fuzz", runs)
+        self.assertEqual(str(self.job.get("timeout-minutes")), "30")
 
 
 if __name__ == "__main__":
