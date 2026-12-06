@@ -1466,6 +1466,9 @@ RELEASE_LINUX = ["self-hosted", "release", "release-linux"]
 RP_PIN = "googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7"
 APP_TOKEN_PIN = "actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc"
 DOWNLOAD_PIN = "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333"
+ATTEST_PIN = "actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8"
+# The job-level permissions that let a job sign and store attestations.
+ATTEST_PERMISSIONS = ("id-token", "attestations")
 
 
 def _d(node):
@@ -1496,14 +1499,16 @@ class ReleaseWorkflow(unittest.TestCase):
         self.assertEqual(lw._s(conc["cancel-in-progress"]), "false")
 
     def test_permissions(self):
-        # Read-only by default; only attach writes (the release assets and
-        # the draft flag); release-please writes with the App's token.
+        # Read-only by default; only attach writes (the release assets, the
+        # draft flag and the provenance attestation, which needs an OIDC
+        # token); release-please writes with the App's token.
         self.assertEqual(_d(self.doc["permissions"]), {"contents": "read"})
         self.assertEqual(sorted(self.jobs), ["attach", "build", "plan", "release-please"])
         for job_id, job in self.jobs.items():
             with self.subTest(job=job_id):
                 if job_id == "attach":
-                    self.assertEqual(_d(job["permissions"]), {"contents": "write"})
+                    self.assertEqual(_d(job["permissions"]),
+                                     {"contents": "write", "id-token": "write", "attestations": "write"})
                 else:
                     self.assertNotIn("permissions", job)
 
@@ -1582,6 +1587,48 @@ class ReleaseWorkflow(unittest.TestCase):
             "pattern": "dist-*", "merge-multiple": "true", "path": "${{ runner.temp }}/attach/dist"})
         self.assertEqual(_d(steps[downloads[1]]["with"]), {"name": "checksums", "path": "${{ runner.temp }}/attach"})
         self.assertIn("sha256sum -c --strict ../SHA256SUMS", run_of(steps[ids.index("verify")]))
+
+    def test_attach_attests_before_publishing(self):
+        # Only modes release and rebuild reach attach (never dry_run, never
+        # CI's mode ci), and the attestation covers exactly the files verify
+        # checked, before publish: a failed attestation leaves a draft.
+        job = self.jobs["attach"]
+        self.assertEqual(lw._s(job["if"]), "${{ !cancelled() && needs.build.result == 'success' && "
+                                            "(needs.plan.outputs.mode == 'release' || "
+                                            "needs.plan.outputs.mode == 'rebuild') }}")
+        steps = lw._steps(job)
+        ids = [lw._s(s.get("id")) for s in steps]
+        uses = [(lw._s(s.get("uses")) or "").split("#")[0].strip() for s in steps]
+        attests = [i for i, u in enumerate(uses) if u.lower().startswith("actions/attest")]
+        self.assertEqual(attests, [ids.index("attest")])
+        st = steps[attests[0]]
+        self.assertEqual(uses[attests[0]], ATTEST_PIN)
+        self.assertLess(ids.index("verify"), attests[0])
+        self.assertLess(attests[0], ids.index("publish"))
+        self.assertEqual(lw._s(st.get("if")), "runner.os == 'Linux'")
+        self.assertNotIn("continue-on-error", st)
+        self.assertEqual(_d(st["with"]), {
+            "subject-path": "${{ runner.temp }}/attach/dist/*\n${{ runner.temp }}/attach/SHA256SUMS\n"})
+
+    def test_only_attach_attests(self):
+        # No other job of any workflow requests an OIDC token, writes
+        # attestations or uses an attest action; no workflow grants either
+        # permission at its top level.
+        for path in sorted(WF.glob("*.y*ml")):
+            doc, jobs = load(path.name)
+            with self.subTest(workflow=path.name):
+                top = doc.get("permissions")
+                self.assertFalse(isinstance(top, lw.Map) and any(k in top for k in ATTEST_PERMISSIONS))
+                self.assertNotIn("write-all", str(top) if isinstance(top, lw.Scalar) else "")
+            for job_id, job in jobs.items():
+                if (path.name, job_id) == ("release.yml", "attach"):
+                    continue
+                with self.subTest(workflow=path.name, job=job_id):
+                    perms = job.get("permissions")
+                    self.assertFalse(isinstance(perms, lw.Map) and any(k in perms for k in ATTEST_PERMISSIONS))
+                    self.assertNotEqual(str(perms).strip() if isinstance(perms, lw.Scalar) else "", "write-all")
+                    for st in lw._steps(job):
+                        self.assertFalse((lw._s(st.get("uses")) or "").lower().startswith("actions/attest"))
 
     def test_checksums_job(self):
         _, jobs = load("release-build.yml")

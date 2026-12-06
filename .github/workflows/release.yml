@@ -7,8 +7,9 @@ name: Release
 # PR runs CI) opens or updates the release PR; once that PR is merged it
 # tags the version and creates a draft Release. The archives of the tagged
 # commit are then built, guarded and smoke-tested by release-build.yml,
-# attached with their checksums, and the Release is published. A failure
-# leaves the Release a draft.
+# verified against their checksums, given a build provenance attestation
+# (archives and SHA256SUMS), attached with their checksums, and the Release
+# is published. A failure leaves the Release a draft.
 #
 # A manual dispatch, from main only, either repeats the release build
 # without publishing anything (dry_run) or rebuilds and attaches the
@@ -232,13 +233,19 @@ jobs:
   attach:
     # The archives and their checksums go onto the draft release of the
     # tag, which is then published. No checkout: nothing from the
-    # repository runs here.
+    # repository runs here. The provenance attestation is made here, in
+    # modes release and rebuild only, of the very files verify has just
+    # checked and publish uploads, and before publishing: a failed
+    # attestation leaves the release a draft. Only this job may request an
+    # OIDC token and write attestations.
     needs: [plan, build]
     if: ${{ !cancelled() && needs.build.result == 'success' && (needs.plan.outputs.mode == 'release' || needs.plan.outputs.mode == 'rebuild') }}
     runs-on: [self-hosted, release, release-linux]
     timeout-minutes: 10
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - name: Wrong runner OS
         if: runner.os != 'Linux'
@@ -293,6 +300,15 @@ jobs:
             echo "::error::the downloaded files are not exactly the ones SHA256SUMS lists"
             exit 1
           fi
+      - name: Attest build provenance
+        id: attest
+        # Both archives and SHA256SUMS, as verified above.
+        if: runner.os == 'Linux'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            ${{ runner.temp }}/attach/dist/*
+            ${{ runner.temp }}/attach/SHA256SUMS
       - name: Attach and publish
         id: publish
         if: runner.os == 'Linux'

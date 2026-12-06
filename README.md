@@ -313,8 +313,8 @@ from them. That pull request updates `CMakeLists.txt`,
 `.release-please-manifest.json` and `CHANGELOG.md`; CI checks that the
 first two agree and that no other version source exists. Merging it tags
 the release `vX.Y.Z` and starts the release build. The GitHub Release stays
-a draft until both archives are built, checked and attached; it is then
-published. A failed build leaves the draft, which is rebuilt (re-run only
+a draft until both archives are built, checked, attested and attached; it
+is then published. A failed build leaves the draft, which is rebuilt (re-run only
 the failed jobs of that run, or start the release workflow by hand with the
 tag) or replaced by the next release; re-running all jobs of the run builds
 nothing, because the release was already created. A published release is
@@ -355,6 +355,15 @@ cmake -S . -B build -DCMAKE_PREFIX_PATH=$PWD/blfx-X.Y.Z
 ```cmake
 find_package(blfx CONFIG REQUIRED)
 target_link_libraries(your_target PRIVATE blfx::blfx)
+```
+
+Releases after 0.1.0 also carry a GitHub build provenance attestation for
+both archives and `SHA256SUMS`, made by the release workflow before the
+release is published. With the GitHub CLI, check that a file was built by
+that workflow from this repository:
+
+```sh
+gh attestation verify blfx-X.Y.Z-linux-x86_64-gccN.tar.gz -R iulianst/blfx
 ```
 
 ---
