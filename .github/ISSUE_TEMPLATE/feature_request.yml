@@ -1,0 +1,30 @@
+name: Feature request
+description: An object type, interface or improvement blfx does not have yet.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: >
+        Thank you for the idea! Telling us what you are trying to do helps
+        more than a proposed design.
+  - type: textarea
+    id: use
+    attributes:
+      label: What you are trying to do
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would help
+      description: The object type, function or behaviour you have in mind.
+    validations:
+      required: true
+  - type: textarea
+    id: source
+    attributes:
+      label: Format source
+      description: >
+        For a new object type or field: the section of Vector's published
+        format documents that defines it, if you know it. Please do not
+        paste text from those documents.

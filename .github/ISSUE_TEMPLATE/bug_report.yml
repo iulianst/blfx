@@ -1,0 +1,49 @@
+name: Bug report
+description: Something blfx reads, writes or builds wrongly.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: >
+        Thank you for reporting! Please do not attach real measurement logs
+        or paste their names or contents: they are often confidential. A
+        small synthetic file or a few lines of code that show the problem
+        are best. Security problems (crashes or memory errors on a damaged
+        file) go through private reporting instead, see SECURITY.md.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce
+      description: Code, commands or a synthetic file that show it.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: blfx version
+      description: A release (e.g. 0.1.1) or a commit.
+    validations:
+      required: true
+  - type: dropdown
+    id: interface
+    attributes:
+      label: Interface
+      options:
+        - C++ interface
+        - C interface (binlog_compat.h)
+        - Build or packaging
+        - Not sure
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      description: Operating system, compiler and version, 32 or 64 bit.

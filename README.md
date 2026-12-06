@@ -370,52 +370,12 @@ gh attestation verify blfx-X.Y.Z-linux-x86_64-gccN.tar.gz -R iulianst/blfx
 
 ## Contributing
 
-Every change reaches `main` through a pull request, and CI must pass
-(the `ci-ok` and `pr-title` checks). Commits and pull request titles use
-[Conventional Commits](https://www.conventionalcommits.org/): `type: description`
-or `type(scope): description`, with a type among `feat`, `fix`, `perf`,
-`refactor`, `test`, `build`, `ci`, `docs`, `chore` and `revert`, a
-lower-case scope, and `!` after the type or scope for an incompatible
-change (`feat!: ...`). `feat`, `fix`, `perf`, `refactor`, `build` and
-`revert` entries appear in the changelog.
-
-Pull requests are squash-merged by default, so the title becomes the
-commit subject on `main`. Because a squashed pull request may hold several
-changes, its description ends with a commit-override block, which
-release-please reads instead of the squashed message: one Conventional Commit subject per
-line, between the two marker lines, and nothing after the block. For
-example:
-
-```text
-BEGIN_COMMIT_OVERRIDE
-feat: read the LIN wake-up object
-fix: refuse a truncated container header
-END_COMMIT_OVERRIDE
-```
-
-The marker words appear in that block only, never elsewhere in the
-description. A release at a chosen version (1.0.0, for instance) is asked
-for with a `Release-As: X.Y.Z` line as the block's last line, after a
-blank line. A CI check holds every description to these rules.
-
-A pull request labelled `rebase-merge` is rebase-merged instead: each of
-its commits lands on `main` as it is. Its description holds no
-commit-override block, and each commit must have a Conventional subject
-and a body without lines release-please would read as instructions.
-
-Please keep to these rules, which keep blfx a clean-room implementation:
-
-- Do not copy, decompile or disassemble Vector's binlog library, its
-  headers or any other Vector software, take code or text from them, or
-  consult another BLF implementation. Format facts come from Vector's published format
-  documents (cite the document and section) or from black-box observation
-  recorded in the [format notes](docs/format-notes.md).
-- Do not commit measurement logs or other files from real systems: they
-  are often confidential. Tests build small synthetic files themselves.
-- Do not commit Vector's documents, libraries or headers, or any other
-  third-party file whose licence does not allow it.
-
-Report security vulnerabilities privately, as [SECURITY.md](SECURITY.md) describes.
+Contributions are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) says how to
+build and test, what a change must bring (memory safety, a test shown to
+fail without the change, the source of every format fact), the
+clean-room rules, and how pull requests, commit messages and merges work.
+Report security vulnerabilities privately, as [SECURITY.md](SECURITY.md)
+describes.
 
 ---
 
