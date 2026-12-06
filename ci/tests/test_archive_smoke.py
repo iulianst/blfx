@@ -79,7 +79,7 @@ class Smoke(unittest.TestCase):
         conf = cmds[0]
         self.assertEqual(Path(conf[conf.index("-S") + 1]), sm.CONSUMER)
         for want in ("-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_C_COMPILER=gcc",
-                     "-DCMAKE_CXX_COMPILER=g++", f"-DBLFX_EXPECTED_VERSION={VER}"):
+                     "-DCMAKE_CXX_COMPILER=g++", f"-DBLFX_EXPECTED_VERSION={VER}", "-DBLFX_CONSUMER_C_ABI=ON"):
             self.assertIn(want, conf)
         self.assertFalse([a for a in conf if "TOOLCHAIN" in a.upper() or "VCPKG" in a.upper()])
         for cmd, cwd, env in fake.calls:
