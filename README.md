@@ -406,6 +406,8 @@ Please keep to these rules, which keep blfx a clean-room implementation:
 - Do not commit Vector's documents, libraries or headers, or any other
   third-party file whose licence does not allow it.
 
+Report security vulnerabilities privately, as [SECURITY.md](SECURITY.md) describes.
+
 ---
 
 ## How the format was reverse-engineered
