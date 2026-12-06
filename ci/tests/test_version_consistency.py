@@ -50,7 +50,12 @@ class VersionConsistency(unittest.TestCase):
         self.assertEqual(vc.check(self.root), [])
 
     def test_manifest_differs(self):
-        self.edit_json(".release-please-manifest.json", lambda d: d.update({".": "0.1.1"}))
+        # A version that differs from the repository's own, whatever that is:
+        # a fixed value would match the repository once it reaches that version.
+        current = json.loads((REPO / ".release-please-manifest.json").read_text(encoding="utf-8"))["."]
+        major, minor, patch = (int(x) for x in current.split("."))
+        other = f"{major}.{minor}.{patch + 1}"
+        self.edit_json(".release-please-manifest.json", lambda d: d.update({".": other}))
         self.refused("CMakeLists.txt says")
 
     def test_manifest_shape(self):
