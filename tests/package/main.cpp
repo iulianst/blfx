@@ -8,8 +8,9 @@
 #include <vector>
 
 #if BLFX_CONSUMER_SYSTEM_ZLIB
-// This program links blfx (with its vendored zlib inside) and the system zlib
-// side by side, as a real application may. Each must keep its own zlib.
+// This program links blfx (with its vendored zlib or zlib-ng inside) and the
+// system zlib side by side, as a real application may. Each must keep its own
+// library.
 #include <zlib.h>
 
 #include <cstring>
@@ -19,8 +20,9 @@
 #include <dlfcn.h>
 #endif
 
-// Defined in blfx (skeleton only): zlibVersion() and get_crc_table() of the
-// zlib blfx calls.
+// Defined in blfx (skeleton only): the version string and the CRC table of
+// the library blfx calls (zlibVersion() and get_crc_table(), or zlib-ng's
+// zlibng_version() and zng_get_crc_table()).
 const char* blfx_detail_zlib_version_string() noexcept;
 const void* blfx_detail_zlib_crc_table() noexcept;
 

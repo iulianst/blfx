@@ -383,7 +383,7 @@ if(NOT BLFX_INSTALL)
   if(BLFX_CXX_STANDARD STREQUAL "23")
     list(APPEND _blfx_install_tests blfx_package_consumer_cxx20_refused)
   endif()
-  if(BLFX_ZLIB_TARGET STREQUAL "blfx_zlib" AND NOT BLFX_BUILD_SHARED)
+  if((BLFX_ZLIB_TARGET STREQUAL "blfx_zlib" OR BLFX_ZLIB_TARGET STREQUAL "zlib-ng") AND NOT BLFX_BUILD_SHARED)
     list(APPEND _blfx_install_tests blfx_package_consumer_system_zlib)
     if(NOT WIN32)
       list(APPEND _blfx_install_tests blfx_package_consumer_static_system_zlib)
@@ -447,9 +447,11 @@ else()
       PASS_REGULAR_EXPRESSION "blfx was configured for C[+][+]23")
   endif()
 
-  if(BLFX_ZLIB_TARGET STREQUAL "blfx_zlib" AND NOT BLFX_BUILD_SHARED)
-    # A program that links a static blfx with its vendored zlib AND the system
-    # zlib must link, and each side must call its own zlib.
+  if((BLFX_ZLIB_TARGET STREQUAL "blfx_zlib" OR BLFX_ZLIB_TARGET STREQUAL "zlib-ng") AND NOT BLFX_BUILD_SHARED)
+    # A program that links a static blfx with its vendored zlib or zlib-ng AND
+    # the system zlib must link, and each side must call its own library. With
+    # zlib-ng the static variant shows that a program holding a static zlib
+    # and blfx's zlib-ng links, and each side calls its own library.
     add_test(NAME blfx_package_consumer_system_zlib
       COMMAND ${CMAKE_COMMAND} ${_blfx_consumer_args}
               "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/package_consumer_system_zlib"
@@ -462,8 +464,8 @@ else()
       blfx_add_skipped_test(blfx_package_consumer_static_system_zlib
         "CMake ${CMAKE_VERSION} cannot ask FindZLIB for a static zlib (needs 3.24)")
     elseif(NOT WIN32)
-      # The same with the system zlib's static library: both zlib copies then
-      # end up in one executable.
+      # The same with the system zlib's static library: both copies then end
+      # up in one executable.
       add_test(NAME blfx_package_consumer_static_system_zlib
         COMMAND ${CMAKE_COMMAND} ${_blfx_consumer_args}
                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/package_consumer_static_system_zlib"

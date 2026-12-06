@@ -314,6 +314,41 @@ pad bytes appended, which the library then read (§5). A structure-only
 check of real measurement logs agreed: thousands of containers, every pad
 residue 0 to 3, all following the rule.
 
+**Stream length and mixed methods.** A compressed stream may be longer than
+the payload it decompresses to, and how much longer depends on the library
+and the data. For one full 131072-byte payload of uniformly random bytes,
+zlib-ng 2.3.3 at level 1 made a stream 7160 bytes longer (+7054 to +7141 in
+full containers, whose payloads also hold object headers), while zlib 1.3
+at levels 1, 6 and 9 made one 46 bytes longer. For random bytes from 0x90
+to 0xFF, chosen as a likely worst case for zlib-ng's level 1 but not proven
+to be one, zlib-ng's level-1 stream was measured up to 16365 bytes longer
+(+16298 in a full container), while zlib's streams of the same data were
+18698 to 19197 bytes shorter than the payload (levels 1, 6 and 9). The
+bound for a 131072-byte payload is 147465 bytes with zlib-ng and 131125
+with zlib. The observed library read
+all such containers in full, streams of exactly the payload's length and a
+few bytes either side of it, and files that mix stored and compressed
+containers whatever the header's level byte says. At levels 1, 6 and 9 it
+never falls back to storing (only level 0 writes stored containers): it
+wrote each full 131072-byte container of uniformly random bytes as a zlib
+stream 46 bytes longer than the payload. blfx's reader takes all of these
+(its compressed-size cap, twice the payload cap plus 1024 bytes, is far
+above them), and its zlib-ng build writes each container's stream as
+zlib-ng makes it, longer or not.
+
+Established by: the size figures came from running zlib-ng 2.3.3 and zlib
+1.3 directly on 131072-byte payloads of both kinds of data, and from the
+container sizes of the files below. Files written through the documented
+API on Linux and Windows were copied with chosen containers' streams
+replaced by other streams of the same payload (zlib-ng 2.3.3 at level 1,
+stock zlib, and hand-built deflate streams tuned to exact lengths) or by
+the stored payload, each container's size and pad and the header's length
+and tail fields fixed to match; the library on both platforms read every
+object of every such file with the right bytes, while a single byte changed
+inside one stream was seen as wrong data. Payloads of uniformly random
+bytes written through the API at levels 1, 6 and 9 came out as method-2
+containers, and no level other than 0 wrote a stored one.
+
 **What blfx reads.** The scan starts at the header length and accepts a
 container only when "LOBJ", header size 16 and type 10 are there; a header
 length above 144 is accepted only when such a container starts at its end
