@@ -238,6 +238,7 @@ using member_value = typename std::remove_cvref_t<std::tuple_element_t<I, member
 // 40 (version 2; check_header_row() checks it against the type table at run
 // time); one row per struct member, each as wide as the member's value
 // type; the rows ascend without overlapping and end inside the structure;
+// no pointer slot (so member I is row I + 1, as read_members() takes it);
 // and, these structures holding no pointers, the 64-bit and 32-bit offsets
 // equal the disk offset.
 template <class S, std::size_t... I>
@@ -248,8 +249,8 @@ consteval bool rows_check(std::index_sequence<I...>) {
             (rows[0].size == 32 || rows[0].size == 40) &&
             ((rows[I + 1].size == disk_width<member_value<S, I>>()) && ...);
   for (std::size_t i = 0; i < std::size(rows); ++i) {
-    ok = ok && rows[i].size != 0 && rows[i].mem64_offset == rows[i].disk_offset &&
-         rows[i].mem32_offset == rows[i].disk_offset &&
+    ok = ok && rows[i].size != 0 && rows[i].kind != member_kind::pointer &&
+         rows[i].mem64_offset == rows[i].disk_offset && rows[i].mem32_offset == rows[i].disk_offset &&
          (i == 0 || rows[i].disk_offset >= std::uint64_t{rows[i - 1].disk_offset} + rows[i - 1].size);
   }
   const member_row& last = rows[std::size(rows) - 1];
@@ -354,6 +355,37 @@ std::optional<T> read_member(const typed_object& t, std::uint32_t offset) noexce
   return v;
 }
 
+// Every member of S, each read on its own: present only when the object
+// holds all its bytes. The path of an object shorter than S's fixed part.
+template <class S>
+void read_members_each(S& s, const typed_object& t) noexcept {
+  each_member<S>(s, [&t](auto& m, const member_row& r) {
+    m = read_member<typename std::remove_cvref_t<decltype(m)>::value_type>(t, r.disk_offset);
+  });
+}
+
+// Every member of S. An object that holds S's whole fixed part
+// (S::disk_fixed_size bytes; t.bytes is the object's own osz bytes) holds
+// every member whole: each member row lies inside the fixed part, which
+// rows_ok, variable_rows_ok and fd64_rows_ok prove at compile time in the
+// decode that calls this (rows ascending, each ending at or before
+// S::disk_fixed_size). So that one size check bounds every member, and each
+// is read in place, with read_value_into as the per-member path reads it
+// (a double copied with memcpy). A shorter object takes the per-member path.
+template <class S>
+void read_members(S& s, const typed_object& t) noexcept {
+  if (t.bytes.size() >= S::disk_fixed_size) {
+    const std::byte* const base = t.bytes.data();
+    each_member<S>(s, [base](auto& m, const member_row& r) {
+      using V = typename std::remove_cvref_t<decltype(m)>::value_type;
+      m.emplace();
+      read_value_into(*m, std::span<const std::byte>{base + r.disk_offset, std::size_t{disk_width<V>()}});
+    });
+  } else {
+    read_members_each(s, t);
+  }
+}
+
 // Per-type additions to the fixed-size codec, specialised by a codec source
 // before its BLFX_FIXED_CODEC: flags a decode raises from the decoded values
 // (a stated maximum exceeded), as variable_hooks does for the variable-length
@@ -392,9 +424,7 @@ result<S> decode_fixed(const object_view& view) {
   const typed_object& t = begun.value();
   S s;
   s.header = t.header;
-  each_member<S>(s, [&t](auto& m, const member_row& r) {
-    m = read_member<typename std::remove_cvref_t<decltype(m)>::value_type>(t, r.disk_offset);
-  });
+  read_members<S>(s, t);
   if constexpr (requires { fixed_hooks<S>::members_by_version(s); }) {
     fixed_hooks<S>::members_by_version(s);
   }
@@ -730,9 +760,7 @@ result<S> decode_variable(const object_view& view) {
   if constexpr (requires { s.kind; }) {
     s.kind = static_cast<object_type>(view.type());  // begin_decode checked it is one of S's numbers
   }
-  each_member<S>(s, [&t](auto& m, const member_row& r) {
-    m = read_member<typename std::remove_cvref_t<decltype(m)>::value_type>(t, r.disk_offset);
-  });
+  read_members<S>(s, t);
   const std::span<const variable_part_row> rows{binding<S>::parts};
   auto taken = wide_parts<S> ? take_wide_parts(t, S::disk_fixed_size, rows) : take_parts(t, S::disk_fixed_size, rows);
   if (!taken) {

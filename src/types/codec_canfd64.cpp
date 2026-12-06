@@ -105,9 +105,7 @@ result<S> decode_fd64(const object_view& view) {
   const typed_object& t = begun.value();
   S s;
   s.header = t.header;
-  each_member<S>(s, [&t](auto& m, const member_row& r) {
-    m = read_member<typename std::remove_cvref_t<decltype(m)>::value_type>(t, r.disk_offset);
-  });
+  read_members<S>(s, t);
   s.anomalies = t.anomalies;
   constexpr std::uint64_t fixed = S::disk_fixed_size;
   // Checked before either member is used: below the fixed part neither the

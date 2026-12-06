@@ -104,7 +104,8 @@ if(NOT BLFX_BUILD_SHARED)
     unit/codec_framework_test.cpp unit/can_layout_rows_test.cpp
     unit/general_layout_rows_test.cpp unit/ethernet_layout_rows_test.cpp unit/flexray_layout_rows_test.cpp
     unit/lin_layout_rows_test.cpp unit/most_layout_rows_test.cpp unit/tpdiag_layout_rows_test.cpp
-    unit/wide_internal_test.cpp unit/seek_internal_test.cpp unit/zlib_cross_test.cpp)
+    unit/wide_internal_test.cpp unit/seek_internal_test.cpp unit/short_decode_test.cpp
+    unit/zlib_cross_test.cpp)
   # Which compression library the build asked for, checked against the one
   # the codec reports it was compiled and linked against.
   if(BLFX_ZLIB_TARGET STREQUAL "zlib-ng")
