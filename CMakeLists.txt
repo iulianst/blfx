@@ -14,6 +14,7 @@ endif()
 option(BLFX_BUILD_SHARED "Build blfx as a shared library" OFF)
 option(BLFX_WITH_C_ABI "Build the binlog-style C interface" ON)
 option(BLFX_USE_VENDORED_ZLIB "Build zlib from vendors/zlib instead of find_package(ZLIB)" OFF)
+option(BLFX_USE_VENDORED_ZLIB_NG "Build zlib-ng (native API) from vendors/zlib-ng instead of zlib" OFF)
 option(BLFX_BUILD_FUZZERS "Build the fuzz targets (Clang, libFuzzer)" OFF)
 option(BLFX_ORACLE_TESTS "Build the differential test against a licensed library (local only)" OFF)
 option(BLFX_REALFILE_TESTS "Build the structure check over local real logs (local only)" OFF)
@@ -36,6 +37,13 @@ else()
 endif()
 option(BLFX_DEBUG_VIEWS "Check object views for use after invalidation (ON by default with sanitizers)"
        ${_blfx_debug_views_default})
+
+# blfx links one compression library: zlib (found or vendored) or the
+# vendored zlib-ng.
+if(BLFX_USE_VENDORED_ZLIB AND BLFX_USE_VENDORED_ZLIB_NG)
+  message(FATAL_ERROR "blfx: BLFX_USE_VENDORED_ZLIB and BLFX_USE_VENDORED_ZLIB_NG cannot both be ON; "
+                      "blfx links either zlib or zlib-ng.")
+endif()
 
 # ---------------------------------------------------------------------------
 # Platform guards. They come before any find_package so that they fire first.
@@ -159,9 +167,15 @@ if(BLFX_CXX_STANDARD STREQUAL "23")
 endif()
 
 # ---------------------------------------------------------------------------
-# zlib: exactly one derived variable decides which one is linked.
+# zlib: exactly one derived variable decides which one is linked:
+# BLFX_ZLIB_TARGET is zlib-ng (the vendored zlib-ng), blfx_zlib (the
+# vendored zlib) or ZLIB::ZLIB. Every later decision compares it.
 # ---------------------------------------------------------------------------
-if(BLFX_USE_VENDORED_ZLIB)
+if(BLFX_USE_VENDORED_ZLIB_NG)
+  include(${PROJECT_SOURCE_DIR}/cmake/zlib_ng_vendored.cmake)
+  blfx_add_vendored_zlib_ng()
+  set(BLFX_ZLIB_TARGET zlib-ng)
+elseif(BLFX_USE_VENDORED_ZLIB)
   include(${PROJECT_SOURCE_DIR}/cmake/zlib_vendored.cmake)
   set(BLFX_ZLIB_TARGET blfx_zlib)
 else()
@@ -244,6 +258,10 @@ target_include_directories(blfx
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 target_compile_features(blfx PUBLIC cxx_std_${BLFX_CXX_STANDARD})
 target_link_libraries(blfx PRIVATE ${BLFX_ZLIB_TARGET})
+if(BLFX_ZLIB_TARGET STREQUAL "zlib-ng")
+  # src/format/zlib_api.hpp then calls zlib-ng's native API.
+  target_compile_definitions(blfx PRIVATE BLFX_ZLIB_NG=1)
+endif()
 set_target_properties(blfx PROPERTIES
   VERSION ${PROJECT_VERSION}
   SOVERSION ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR})
@@ -277,8 +295,9 @@ configure_file(cmake/config.hpp.in ${BLFX_GENERATED_INCLUDE_DIR}/blfx/config.hpp
 # ---------------------------------------------------------------------------
 if(BLFX_INSTALL)
   set(_blfx_install_targets blfx)
-  if(BLFX_USE_VENDORED_ZLIB AND NOT BLFX_BUILD_SHARED)
-    # A static blfx carries its zlib to the consumer's link (blfx::blfx_zlib).
+  if(NOT BLFX_BUILD_SHARED AND BLFX_ZLIB_TARGET STREQUAL "blfx_zlib")
+    # A static blfx carries its vendored zlib to the consumer's link
+    # (blfx::blfx_zlib).
     list(APPEND _blfx_install_targets blfx_zlib)
   endif()
   install(TARGETS ${_blfx_install_targets}
@@ -287,6 +306,12 @@ if(BLFX_INSTALL)
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
     INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+  if(NOT BLFX_BUILD_SHARED AND BLFX_ZLIB_TARGET STREQUAL "zlib-ng")
+    # The same for the vendored zlib-ng (blfx::blfx_zlibng): the library
+    # only, with no include directory or definition of its own for the
+    # consumer (no zlib-ng header is installed).
+    install(TARGETS zlib-ng EXPORT blfxTargets ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+  endif()
   if(BLFX_WITH_C_ABI)
     set(_blfx_c_abi_header_rule "")
   else()
@@ -304,11 +329,11 @@ if(BLFX_INSTALL)
   set(BLFX_INSTALL_CMAKEDIR ${CMAKE_INSTALL_LIBDIR}/cmake/blfx)
   install(EXPORT blfxTargets NAMESPACE blfx:: DESTINATION ${BLFX_INSTALL_CMAKEDIR})
 
-  if(NOT BLFX_USE_VENDORED_ZLIB AND NOT BLFX_BUILD_SHARED)
+  if(BLFX_ZLIB_TARGET STREQUAL "ZLIB::ZLIB" AND NOT BLFX_BUILD_SHARED)
     # A static blfx carries the system zlib in its link interface
     # ($<LINK_ONLY:ZLIB::ZLIB>), so the consumer must find it too. A shared
-    # blfx links zlib privately and exports no zlib target; the vendored zlib
-    # travels as blfx::blfx_zlib.
+    # blfx links zlib privately and exports no zlib target; the vendored
+    # libraries travel as blfx::blfx_zlib and blfx::blfx_zlibng.
     set(BLFX_CONFIG_FIND_DEPENDENCIES "find_dependency(ZLIB 1.2.12)")
   else()
     set(BLFX_CONFIG_FIND_DEPENDENCIES "")
@@ -324,15 +349,18 @@ if(BLFX_INSTALL)
     ${PROJECT_BINARY_DIR}/blfxConfigVersion.cmake
     DESTINATION ${BLFX_INSTALL_CMAKEDIR})
 
-  # Licence texts: blfx's own, and zlib's whenever the vendored zlib is built
-  # in. That is every vendored install: a static blfx ships blfx_zlib beside
-  # it, and a shared blfx links the static blfx_zlib privately, so zlib's code
-  # is inside the installed library.
+  # Licence texts: blfx's own, and that of the vendored zlib or zlib-ng
+  # whenever one is built in. That is every vendored install: a static blfx
+  # ships the vendored library beside it, and a shared blfx links it
+  # privately, so its code is inside the installed library.
   set(BLFX_INSTALL_LICENSEDIR ${CMAKE_INSTALL_DATAROOTDIR}/licenses/blfx)
   install(FILES LICENSE DESTINATION ${BLFX_INSTALL_LICENSEDIR})
-  if(BLFX_USE_VENDORED_ZLIB)
+  if(BLFX_ZLIB_TARGET STREQUAL "blfx_zlib")
     install(FILES vendors/zlib/LICENSE DESTINATION ${BLFX_INSTALL_LICENSEDIR}
       RENAME zlib-LICENSE)
+  elseif(BLFX_ZLIB_TARGET STREQUAL "zlib-ng")
+    install(FILES vendors/zlib-ng/LICENSE.md DESTINATION ${BLFX_INSTALL_LICENSEDIR}
+      RENAME zlib-ng-LICENSE)
   endif()
 endif()  # BLFX_INSTALL
 
@@ -341,6 +369,18 @@ endif()  # BLFX_INSTALL
 # ---------------------------------------------------------------------------
 if(BLFX_BUILD_TESTS)
   include(CTest)
+endif()
+# The zlib the tests call themselves (to make and check zlib streams): the
+# library's own zlib, or in a zlib-ng build the vendored zlib (vendors/zlib,
+# Z_PREFIX), so test streams always come from a pinned zlib. It is built only
+# when the tests are; the library never links it.
+if(BLFX_ZLIB_TARGET STREQUAL "zlib-ng")
+  if(BLFX_BUILD_TESTS AND BUILD_TESTING)
+    include(${PROJECT_SOURCE_DIR}/cmake/zlib_vendored.cmake)
+    set(BLFX_TEST_ZLIB_TARGET blfx_zlib)
+  endif()
+else()
+  set(BLFX_TEST_ZLIB_TARGET ${BLFX_ZLIB_TARGET})
 endif()
 if(BLFX_BUILD_TESTS AND BUILD_TESTING)
   add_subdirectory(tests)

@@ -28,10 +28,12 @@ function(blfx_add_skipped_test name reason)
 endfunction()
 
 # The test-side BLF hand assembler. It calls zlib itself (compress2), so it
-# links the same zlib blfx does (with the vendored one, its Z_PREFIX names).
+# links the tests' zlib (BLFX_TEST_ZLIB_TARGET, the root CMakeLists.txt): the
+# same zlib blfx does (with the vendored one, its Z_PREFIX names), or in a
+# zlib-ng build the vendored zlib.
 add_library(blfx_test_support STATIC support/blf_builder.cpp)
 target_include_directories(blfx_test_support PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/support)
-target_link_libraries(blfx_test_support PUBLIC ${BLFX_ZLIB_TARGET})
+target_link_libraries(blfx_test_support PUBLIC ${BLFX_TEST_ZLIB_TARGET})
 target_compile_features(blfx_test_support PUBLIC cxx_std_${BLFX_CXX_STANDARD})
 blfx_set_warnings(blfx_test_support)
 blfx_enable_sanitizers(blfx_test_support)
@@ -102,7 +104,14 @@ if(NOT BLFX_BUILD_SHARED)
     unit/codec_framework_test.cpp unit/can_layout_rows_test.cpp
     unit/general_layout_rows_test.cpp unit/ethernet_layout_rows_test.cpp unit/flexray_layout_rows_test.cpp
     unit/lin_layout_rows_test.cpp unit/most_layout_rows_test.cpp unit/tpdiag_layout_rows_test.cpp
-    unit/wide_internal_test.cpp unit/seek_internal_test.cpp)
+    unit/wide_internal_test.cpp unit/seek_internal_test.cpp unit/zlib_cross_test.cpp)
+  # Which compression library the build asked for, checked against the one
+  # the codec reports it was compiled and linked against.
+  if(BLFX_ZLIB_TARGET STREQUAL "zlib-ng")
+    set_property(SOURCE unit/zlib_cross_test.cpp APPEND PROPERTY COMPILE_DEFINITIONS BLFX_EXPECT_ZLIB_NG=1)
+  else()
+    set_property(SOURCE unit/zlib_cross_test.cpp APPEND PROPERTY COMPILE_DEFINITIONS BLFX_EXPECT_ZLIB_NG=0)
+  endif()
   if(WIN32)
     target_sources(blfx_unit_tests PRIVATE unit/file_kind_win32_test.cpp)
   endif()
@@ -374,7 +383,7 @@ if(NOT BLFX_INSTALL)
   if(BLFX_CXX_STANDARD STREQUAL "23")
     list(APPEND _blfx_install_tests blfx_package_consumer_cxx20_refused)
   endif()
-  if(BLFX_USE_VENDORED_ZLIB AND NOT BLFX_BUILD_SHARED)
+  if(BLFX_ZLIB_TARGET STREQUAL "blfx_zlib" AND NOT BLFX_BUILD_SHARED)
     list(APPEND _blfx_install_tests blfx_package_consumer_system_zlib)
     if(NOT WIN32)
       list(APPEND _blfx_install_tests blfx_package_consumer_static_system_zlib)
@@ -418,7 +427,7 @@ else()
             "-DCONFIG=$<CONFIG>"
             "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}"
             "-DDATAROOTDIR=${CMAKE_INSTALL_DATAROOTDIR}"
-            "-DVENDORED_ZLIB=${BLFX_USE_VENDORED_ZLIB}"
+            "-DZLIB_TARGET=${BLFX_ZLIB_TARGET}"
             -P ${CMAKE_CURRENT_SOURCE_DIR}/package/check_licences.cmake)
   set_tests_properties(blfx_package_consumer blfx_install_licences PROPERTIES
     RESOURCE_LOCK blfx_install_tree)
@@ -438,7 +447,7 @@ else()
       PASS_REGULAR_EXPRESSION "blfx was configured for C[+][+]23")
   endif()
 
-  if(BLFX_USE_VENDORED_ZLIB AND NOT BLFX_BUILD_SHARED)
+  if(BLFX_ZLIB_TARGET STREQUAL "blfx_zlib" AND NOT BLFX_BUILD_SHARED)
     # A program that links a static blfx with its vendored zlib AND the system
     # zlib must link, and each side must call its own zlib.
     add_test(NAME blfx_package_consumer_system_zlib
@@ -466,11 +475,61 @@ else()
   endif()
 endif()  # BLFX_INSTALL
 
-if(BLFX_USE_VENDORED_ZLIB)
+# Building a vendored library must never modify its submodule: vendors/zlib
+# whenever its blfx_zlib is built (the library's zlib, or the tests' zlib of
+# a zlib-ng build), vendors/zlib-ng whenever zlib-ng is (its own CMake runs
+# inside blfx's configure).
+if(TARGET blfx_zlib OR BLFX_ZLIB_TARGET STREQUAL "zlib-ng")
   find_package(Git REQUIRED)
+endif()
+if(TARGET blfx_zlib)
   add_test(NAME blfx_vendored_zlib_clean
     COMMAND ${CMAKE_COMMAND}
             "-DGIT_EXECUTABLE=${GIT_EXECUTABLE}"
             "-DSUBMODULE_DIR=${PROJECT_SOURCE_DIR}/vendors/zlib"
             -P ${CMAKE_CURRENT_SOURCE_DIR}/check_submodule_clean.cmake)
 endif()
+if(BLFX_ZLIB_TARGET STREQUAL "zlib-ng")
+  add_test(NAME blfx_vendored_zlib_ng_clean
+    COMMAND ${CMAKE_COMMAND}
+            "-DGIT_EXECUTABLE=${GIT_EXECUTABLE}"
+            "-DSUBMODULE_DIR=${PROJECT_SOURCE_DIR}/vendors/zlib-ng"
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/check_submodule_clean.cmake)
+  # zlib-ng is compiled as blfx fixes it whatever its options are set to in
+  # the cache (a fresh Debug configure with each set against blfx's choice).
+  add_test(NAME blfx_zlib_ng_options_fixed
+    COMMAND ${CMAKE_COMMAND}
+            "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}"
+            "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/zlib_ng_options_fixed"
+            "-DGENERATOR=${CMAKE_GENERATOR}"
+            "-DC_COMPILER=${CMAKE_C_COMPILER}"
+            "-DCXX_COMPILER=${CMAKE_CXX_COMPILER}"
+            "-DSYSTEM_PROCESSOR=${CMAKE_SYSTEM_PROCESSOR}"
+            "-DSIZEOF_VOID_P=${CMAKE_SIZEOF_VOID_P}"
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/zlib_ng_pinned_options.cmake)
+  set_tests_properties(blfx_zlib_ng_options_fixed PROPERTIES LABELS heavy)
+endif()
+
+# Configure-time guard: BLFX_USE_VENDORED_ZLIB and BLFX_USE_VENDORED_ZLIB_NG
+# together are refused. A fresh configure of the source tree with both.
+add_test(NAME blfx_configure_refuses_both_vendored_zlibs
+  COMMAND ${CMAKE_COMMAND}
+          "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}"
+          "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/both_vendored_zlibs"
+          "-DGENERATOR=${CMAKE_GENERATOR}"
+          "-DC_COMPILER=${CMAKE_C_COMPILER}"
+          "-DCXX_COMPILER=${CMAKE_CXX_COMPILER}"
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/configure_refuses_both_zlibs.cmake)
+set_tests_properties(blfx_configure_refuses_both_vendored_zlibs PROPERTIES LABELS heavy)
+
+# Build-time guard: src/format/zlib_api.hpp refuses a zlib-ng.h older than
+# the pinned release. Compiled against a stub zlib-ng.h in every build, since
+# zlib-ng.h defines its version itself (no definition on the command line
+# can lower it).
+add_test(NAME blfx_zlib_ng_version_floor
+  COMMAND ${CMAKE_COMMAND}
+          "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}"
+          "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/zlib_ng_version_floor"
+          "-DCXX_COMPILER=${CMAKE_CXX_COMPILER}"
+          "-DMSVC_FRONTEND=${MSVC}"
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/zlib_ng_version_floor.cmake)

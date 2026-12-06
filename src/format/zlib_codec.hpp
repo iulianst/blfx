@@ -40,6 +40,19 @@ enum class inflate_result {
 // lets a test see how often a container was decompressed).
 [[nodiscard]] std::uint64_t inflate_call_count() noexcept;
 
+// What blfx was compiled and linked against: zlib, or zlib-ng (a build with
+// BLFX_USE_VENDORED_ZLIB_NG=ON), and the facts about it that tests depend on
+// (a test hook, as inflate_call_count; the library's header stays private to
+// the codec).
+struct zlib_traits_t {
+  bool is_zlib_ng = false;         // zlib-ng's native API, else zlib
+  int allocations_at_init = 0;     // allocations inflate's init makes through blfx's allocator
+  bool window_in_inflate = false;  // inflate allocates its window itself (once it must keep output)
+  const char* library_version = nullptr;  // the version string of the library linked
+  bool library_matches_header = false;    // that string equals the compiled header's version
+};
+[[nodiscard]] zlib_traits_t zlib_traits() noexcept;
+
 // One zlib compression stream, reused for every container a writer
 // compresses. Its state is allocated once, when it is made (through the
 // global operator new, as inflate_exact's), so compressing allocates

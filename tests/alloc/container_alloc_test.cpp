@@ -10,6 +10,8 @@
 #include "container_scan.hpp"
 #include "counting_new.hpp"
 
+#include "format/zlib_codec.hpp"
+
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -388,26 +390,30 @@ TEST(ContainerAlloc, RetryAfterFailureOtherPaths) {
     b.container(noise(300, 66), z);
     b.container(noise(30, 67));
     // The first next() allocates the compressed and the payload buffer
-    // (blfx's), then zlib's inflate state at inflateInit, through blfx's zlib
-    // allocator: 3, one in zlib. (The stream ends in the first inflate call,
-    // so inflate allocates no window here.) None in zlib means zlib's
-    // allocations bypass operator new again and the Z_MEM_ERROR ->
-    // std::bad_alloc path at inflateInit goes untested.
-    expect_retry_unchanged(b.bytes(), reader_options{}, 3, 1);
+    // (blfx's), then the library's allocations at inflate's init, through
+    // blfx's zlib allocator: 3, one in zlib (zlib: its inflate state;
+    // zlib-ng: its state and window together). (The stream ends in the first
+    // inflate call, so zlib allocates no window here.) None in zlib means
+    // zlib's allocations bypass operator new again and the Z_MEM_ERROR ->
+    // std::bad_alloc path at init goes untested.
+    const auto zlib = blfx::detail::zlib_traits();
+    expect_retry_unchanged(b.bytes(), reader_options{}, 2 + zlib.allocations_at_init, zlib.allocations_at_init);
   }
   {
     // A stream holding more than its container declares (300 bytes, 200
     // declared): the first inflate call fills the 200 and returns before the
-    // stream's end, so inflate allocates its window inside that call. Two
-    // failures in zlib: the state (inflateInit) and the window (inflate), so
-    // both Z_MEM_ERROR -> std::bad_alloc paths are injected.
+    // stream's end, so zlib's inflate allocates its window inside that call.
+    // Two failures in zlib: the state (inflateInit) and the window (inflate),
+    // so both Z_MEM_ERROR -> std::bad_alloc paths are injected. zlib-ng
+    // allocates both at init, so there the one failure at init is all.
     SCOPED_TRACE("zlib holding more than declared");
     blf_builder b;
     container_options z;
     z.level = 6;
     z.declared_length = 200;
     b.container(noise(300, 69), z);
-    expect_retry_unchanged(b.bytes(), reader_options{}, 3, 2);
+    const auto zlib = blfx::detail::zlib_traits();
+    expect_retry_unchanged(b.bytes(), reader_options{}, 3, zlib.allocations_at_init + (zlib.window_in_inflate ? 1 : 0));
   }
   {
     SCOPED_TRACE("failing payload");

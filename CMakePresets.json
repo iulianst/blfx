@@ -59,6 +59,11 @@
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "BLFX_BUILD_SHARED": "ON" }
     },
     {
+      "name": "win-msvc-zlib-ng-vendored",
+      "inherits": "win-base",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "BLFX_USE_VENDORED_ZLIB_NG": "ON" }
+    },
+    {
       "name": "win-x86-base",
       "hidden": true,
       "inherits": "win-base",
@@ -116,6 +121,20 @@
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "BLFX_USE_VENDORED_ZLIB": "ON" }
     },
     {
+      "name": "linux-gcc-zlib-ng-vendored",
+      "inherits": "linux-base",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "BLFX_USE_VENDORED_ZLIB_NG": "ON" }
+    },
+    {
+      "name": "linux-gcc-zlib-ng-asan-vendored",
+      "inherits": "linux-base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "BLFX_SANITIZE": "address;undefined",
+        "BLFX_USE_VENDORED_ZLIB_NG": "ON"
+      }
+    },
+    {
       "name": "linux-gcc-cxx23",
       "inherits": "linux-base",
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "BLFX_CXX_STANDARD": "23" }
@@ -142,6 +161,7 @@
     { "name": "win-clang-cl-debug", "configurePreset": "win-clang-cl-debug" },
     { "name": "win-msvc-vendored", "configurePreset": "win-msvc-vendored" },
     { "name": "win-msvc-shared", "configurePreset": "win-msvc-shared" },
+    { "name": "win-msvc-zlib-ng-vendored", "configurePreset": "win-msvc-zlib-ng-vendored" },
     { "name": "win-msvc-x86", "configurePreset": "win-msvc-x86" },
     { "name": "win-msvc-x86-release", "configurePreset": "win-msvc-x86-release" }
   ],
@@ -152,6 +172,7 @@
     { "name": "win-clang-cl-debug", "configurePreset": "win-clang-cl-debug", "output": { "outputOnFailure": true } },
     { "name": "win-msvc-vendored", "configurePreset": "win-msvc-vendored", "output": { "outputOnFailure": true } },
     { "name": "win-msvc-shared", "configurePreset": "win-msvc-shared", "output": { "outputOnFailure": true } },
+    { "name": "win-msvc-zlib-ng-vendored", "configurePreset": "win-msvc-zlib-ng-vendored", "output": { "outputOnFailure": true } },
     { "name": "win-msvc-x86", "configurePreset": "win-msvc-x86", "output": { "outputOnFailure": true } },
     { "name": "win-msvc-x86-release", "configurePreset": "win-msvc-x86-release", "output": { "outputOnFailure": true } }
   ]
