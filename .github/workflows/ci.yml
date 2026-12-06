@@ -385,6 +385,88 @@ jobs:
           overwrite: true
           if-no-files-found: ignore
 
+  build-x86:
+    # The experimental 32-bit Windows target (both presets set
+    # BLFX_EXPERIMENTAL_WIN32 and the x86-windows vcpkg triplet), built and
+    # tested as build-windows does in an x86 developer environment. Allowed
+    # to fail: continue-on-error, and never among ci-ok's needs, so a red
+    # leg shows here without blocking a merge.
+    needs: gate
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Windows]
+    timeout-minutes: 60
+    continue-on-error: true
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [win-msvc-x86, win-msvc-x86-release]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: false
+      - name: Environment tripwire
+        id: tripwire
+        shell: pwsh
+        run: py -3 -I ci/env_tripwire.py
+      - name: MSVC developer environment
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        with:
+          arch: x86
+      - name: Tools
+        shell: pwsh
+        env:
+          PRESET: ${{ matrix.preset }}
+        run: py -3 -I ci/check_tools.py --for-preset $env:PRESET
+      - name: vcpkg at the pinned commit
+        id: vcpkg
+        shell: pwsh
+        run: py -3 -I ci/ensure_vcpkg.py --manifest vcpkg.json
+      - name: Configure
+        id: configure
+        # VCPKG_ROOT is set on every step that runs CMake or CTest: the MSVC
+        # developer environment may export Visual Studio's own vcpkg root.
+        shell: pwsh
+        env:
+          PRESET: ${{ matrix.preset }}
+          VCPKG_ROOT: ${{ steps.vcpkg.outputs.root }}
+          VCPKG_TOOLCHAIN: ${{ steps.vcpkg.outputs.toolchain }}
+          VCPKG_BINARY_SOURCES: ${{ steps.vcpkg.outputs.binary_sources }}
+        run: |
+          $b = "$env:RUNNER_TEMP\b\$env:PRESET"
+          if (Test-Path -LiteralPath $b) { Remove-Item -LiteralPath $b -Recurse -Force }
+          cmake --preset $env:PRESET -B "$env:RUNNER_TEMP\b\$env:PRESET" -DVCPKG_MANIFEST_MODE=ON "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_TOOLCHAIN" "-DVCPKG_INSTALLED_DIR=$env:RUNNER_TEMP\b\$env:PRESET\vcpkg_installed"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build
+        id: build
+        shell: pwsh
+        env:
+          PRESET: ${{ matrix.preset }}
+          VCPKG_ROOT: ${{ steps.vcpkg.outputs.root }}
+        run: cmake --build "$env:RUNNER_TEMP\b\$env:PRESET"
+      - name: Test
+        id: test
+        shell: pwsh
+        env:
+          PRESET: ${{ matrix.preset }}
+          VCPKG_ROOT: ${{ steps.vcpkg.outputs.root }}
+        run: ctest --test-dir "$env:RUNNER_TEMP\b\$env:PRESET" --output-on-failure --no-tests=error
+      - name: Upload test logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ctest-logs-${{ matrix.preset }}
+          path: |
+            ${{ runner.temp }}/b/${{ matrix.preset }}/Testing/
+            ${{ runner.temp }}/b/${{ matrix.preset }}/vcpkg-manifest-install.log
+          retention-days: 7
+          overwrite: true
+          if-no-files-found: ignore
+
+
   ci-ok:
     # The one check to require: fails unless every job it needs succeeded
     # (a skipped job counts as a failure; a skipped required check would
