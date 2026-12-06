@@ -251,6 +251,34 @@ constexpr bool every_variable_type_converted() {
 static_assert(all_sound(), "a conversion table breaks its rules");
 static_assert(every_variable_type_converted(), "a variable-length type has no conversion entry");
 
+// find_memory_layout()'s table: for each number up to the largest entry's,
+// the index of its entry, or layouts_by_number.size() when it has none; a
+// larger number has none (the numbers go up, all_sound()). One indexed load
+// instead of a scan of every entry, which a type without an entry paid in
+// full on each read and free.
+static_assert(layouts_by_number.size() < 0xFF, "an entry index fits in a byte");
+constexpr std::size_t index_table_size = std::size_t{layouts_by_number.back().number} + 1;
+constexpr std::array<std::uint8_t, index_table_size> make_index_table() {
+  std::array<std::uint8_t, index_table_size> t{};
+  for (std::size_t n = 0; n < t.size(); ++n) {
+    t[n] = static_cast<std::uint8_t>(entry_index(static_cast<std::uint32_t>(n)));
+  }
+  return t;
+}
+constexpr std::array<std::uint8_t, index_table_size> index_by_number = make_index_table();
+
+// The table answers as the scan does for every number it holds, and the
+// scan finds nothing past it.
+constexpr bool index_table_matches_scan() {
+  for (std::size_t n = 0; n < index_by_number.size(); ++n) {
+    if (index_by_number[n] != entry_index(static_cast<std::uint32_t>(n))) {
+      return false;
+    }
+  }
+  return entry_index(static_cast<std::uint32_t>(index_by_number.size())) == layouts_by_number.size();
+}
+static_assert(index_table_matches_scan(), "the layout index table disagrees with the entries");
+
 constexpr bool pointer64 = sizeof(void*) == 8;
 static_assert(sizeof(void*) == 8 || sizeof(void*) == 4);
 
@@ -298,7 +326,10 @@ struct part_in {
 }  // namespace
 
 const memory_layout* find_memory_layout(std::uint32_t number) noexcept {
-  const std::size_t i = entry_index(number);
+  if (number >= index_by_number.size()) {
+    return nullptr;
+  }
+  const std::size_t i = index_by_number[number];
   return i < layouts_by_number.size() ? &layouts_by_number[i] : nullptr;
 }
 

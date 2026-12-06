@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <vector>
 
 namespace {
@@ -356,5 +357,117 @@ TEST(ObjectStream, ObjectEndingItsPayloadIsCopiedOut) {
     ASSERT_EQ(out.events.size(), 2u);
     EXPECT_TRUE(out.events[0].bytes == first);
     EXPECT_TRUE(out.events[1].bytes == second);
+  }
+}
+
+// peek() copies an object's base header (16 bytes, at the frame position,
+// after its predecessor's pad) and its common header (up to 40 bytes) out
+// of the bytes held, which may lie in the carry, in the current payload or
+// across both. A stream of objects of 16 to 69 bytes, padded and unpadded,
+// header versions 1 and 2 (CAN_and_General §3.1.3 to §3.1.5; padding
+// docs/format-notes.md §7), is split into containers of every size from 1
+// to 100 bytes, each followed by an empty container on alternate runs: each
+// object peeked gives the header the test wrote, and the same header and
+// bytes as next() then gives for it, or is passed over by skip().
+TEST(ObjectStream, PeekedHeadersAtEveryContainerSplit) {
+  struct built {
+    std::vector<std::byte> bytes;
+    std::uint32_t type;
+    std::size_t pad;
+    blfx::test::object_options options;
+  };
+  std::vector<built> objects;
+  const auto add = [&](std::uint32_t type, std::uint32_t size, std::size_t pad, std::uint16_t version,
+                       std::uint64_t timestamp) {
+    blfx::test::object_options o;
+    o.header_version = version;
+    o.header_size = version == 2 ? 40 : 32;
+    o.flags = 1 + static_cast<std::uint32_t>(objects.size());
+    o.object_version = static_cast<std::uint16_t>(7 + objects.size());
+    o.timestamp = timestamp;
+    o.original_timestamp = timestamp + 5;
+    objects.push_back({make_object(type, size, static_cast<std::uint32_t>(objects.size()) + 1, o), type, pad, o});
+  };
+  add(86, 56, 0, 1, 0x0102030405060708u);
+  add(71, 69, 1, 1, 0x1112131415161718u);  // padded: 69 % 4 = 1 pad byte
+  add(300, 33, 0, 1, 0x2122232425262728u);
+  add(77, 48, 0, 2, 0x3132333435363738u);  // version 2: a 40-byte header
+  add(300, 16, 0, 1, 0);                   // a base header only
+  add(300, 20, 0, 1, 0);
+  add(72, 34, 2, 1, 0x4142434445464748u);  // padded: 2 pad bytes
+  add(77, 36, 0, 2, 0x5152535455565758u);  // version 2 cut at 36: no original timestamp
+  add(86, 56, 0, 1, 0x6162636465666768u);
+  std::vector<std::byte> stream;
+  for (const built& o : objects) {
+    append(stream, o.bytes, o.pad);
+  }
+
+  for (std::size_t piece = 1; piece <= 100; ++piece) {
+    for (const bool empties : {false, true}) {
+      SCOPED_TRACE(::testing::Message() << "piece " << piece << (empties ? " with empty containers" : ""));
+      blf_builder b;
+      for (std::size_t at = 0; at < stream.size(); at += piece) {
+        b.container(std::span<const std::byte>{stream}.subspan(at, std::min(piece, stream.size() - at)));
+        if (empties) {
+          b.container({});
+        }
+      }
+      auto opened = blfx::reader::open(blfx::make_memory_source(b.bytes()));
+      ASSERT_TRUE(opened);
+      blfx::reader& r = opened.value();
+      for (std::size_t i = 0; i < objects.size(); ++i) {
+        SCOPED_TRACE(i);
+        const built& o = objects[i];
+        const auto size = static_cast<std::uint32_t>(o.bytes.size());
+        auto peeked = r.peek();
+        ASSERT_TRUE(peeked);
+        ASSERT_TRUE(peeked.value().has_value());
+        const blfx::object_header h = *peeked.value();
+        EXPECT_EQ(h.signature, 0x4A424F4Cu);
+        EXPECT_EQ(h.header_size, o.options.header_size);
+        EXPECT_EQ(h.header_version, o.options.header_version);
+        EXPECT_EQ(h.object_size, size);
+        EXPECT_EQ(h.object_type_raw, o.type);
+        if (size >= 32) {
+          EXPECT_EQ(h.flags, o.options.flags);
+          EXPECT_EQ(h.object_version, o.options.object_version);
+          EXPECT_EQ(h.timestamp, o.options.timestamp);
+        } else {
+          EXPECT_EQ(h.flags, 0u);
+          EXPECT_EQ(h.timestamp, 0u);
+        }
+        if (o.options.header_version == 2 && size >= 40) {
+          EXPECT_EQ(h.original_timestamp, o.options.original_timestamp);
+        } else {
+          EXPECT_FALSE(h.original_timestamp.has_value());
+        }
+        if (i % 3 == 2) {
+          auto skipped = r.skip();
+          ASSERT_TRUE(skipped);
+          EXPECT_TRUE(skipped.value());
+          continue;
+        }
+        auto next = r.next();
+        ASSERT_TRUE(next);
+        ASSERT_TRUE(next.value().has_value());
+        const blfx::object_view& v = *next.value();
+        EXPECT_TRUE(std::equal(v.bytes().begin(), v.bytes().end(), o.bytes.begin(), o.bytes.end()));
+        const blfx::object_header& n = v.header();
+        EXPECT_EQ(n.signature, h.signature);
+        EXPECT_EQ(n.header_size, h.header_size);
+        EXPECT_EQ(n.header_version, h.header_version);
+        EXPECT_EQ(n.object_size, h.object_size);
+        EXPECT_EQ(n.object_type_raw, h.object_type_raw);
+        EXPECT_EQ(n.flags, h.flags);
+        EXPECT_EQ(n.client_index_or_static_size, h.client_index_or_static_size);
+        EXPECT_EQ(n.timestamp_status, h.timestamp_status);
+        EXPECT_EQ(n.object_version, h.object_version);
+        EXPECT_EQ(n.timestamp, h.timestamp);
+        EXPECT_EQ(n.original_timestamp, h.original_timestamp);
+      }
+      auto end = r.peek();
+      ASSERT_TRUE(end);
+      EXPECT_FALSE(end.value().has_value());
+    }
   }
 }

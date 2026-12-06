@@ -19,6 +19,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <vector>
 
 namespace {
@@ -107,6 +108,32 @@ TEST(CabiWriteInternal, TestStructureConvertedSizeAboveLimitRefused) {
     ASSERT_TRUE(next) << next.error().message;
     EXPECT_FALSE(static_cast<bool>(next.value()));  // the file holds no object
   }
+}
+
+// find_memory_layout() finds a layout for the converted types and for no
+// other number: 6 to 9, 32, 33, 65, 69, 71, 72, 76 to 81, 83 to 85, 92,
+// 93, 96, 97, 102, 118 to 123 and 128 (docs/format-notes.md §11, §18),
+// each layout its own type's; every number below 65536 is asked, the last
+// entry and the numbers past it included, then the largest 32-bit ones.
+TEST(CabiWriteInternal, LayoutFoundForTheConvertedTypesOnly) {
+  const std::set<std::uint32_t> converted = {6,  7,  8,  9,  32, 33, 65, 69, 71, 72, 76,  77,  78,  79,  80,  81,
+                                             83, 84, 85, 92, 93, 96, 97, 102, 118, 119, 120, 121, 122, 123, 128};
+  std::size_t found = 0;
+  const auto check = [&](std::uint32_t n) {
+    const blfx::detail::cabi::memory_layout* layout = blfx::detail::cabi::find_memory_layout(n);
+    EXPECT_EQ(layout != nullptr, converted.count(n) == 1) << n;
+    if (layout != nullptr) {
+      EXPECT_EQ(layout->number, n);
+      ++found;
+    }
+  };
+  for (std::uint32_t n = 0; n < 0x10000u; ++n) {
+    check(n);
+  }
+  for (const std::uint32_t n : {0x10000u, 0x7FFFFFFFu, 0x80000000u, 0x80000080u, 0xFFFFFF80u, 0xFFFFFFFFu}) {
+    check(n);
+  }
+  EXPECT_EQ(found, converted.size());
 }
 
 }  // namespace
