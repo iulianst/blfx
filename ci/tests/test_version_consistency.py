@@ -1,0 +1,113 @@
+"""Tests for ci/version_consistency.py: the repository's own files pass, and
+each way a second or drifting version source could appear is refused, on a
+copy of the four files in a temporary directory."""
+
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import version_consistency as vc  # noqa: E402
+
+REPO = Path(__file__).resolve().parents[2]
+SCRIPT = REPO / "ci" / "version_consistency.py"
+FILES = ("CMakeLists.txt", ".release-please-manifest.json", "release-please-config.json", "vcpkg.json")
+
+
+class VersionConsistency(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="vc-"))
+        for f in FILES:
+            shutil.copyfile(REPO / f, self.root / f)
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def edit_json(self, name, change):
+        p = self.root / name
+        data = json.loads(p.read_text(encoding="utf-8"))
+        change(data)
+        p.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+    def edit_cmake(self, old, new):
+        p = self.root / "CMakeLists.txt"
+        text = p.read_text(encoding="utf-8")
+        self.assertIn(old, text)
+        p.write_text(text.replace(old, new, 1), encoding="utf-8")
+
+    def refused(self, why):
+        findings = vc.check(self.root)
+        self.assertTrue(findings, "no finding")
+        self.assertTrue(any(why in f for f in findings), findings)
+
+    def test_repository_passes(self):
+        self.assertEqual(vc.check(REPO), [])
+        self.assertEqual(vc.check(self.root), [])
+
+    def test_manifest_differs(self):
+        self.edit_json(".release-please-manifest.json", lambda d: d.update({".": "0.1.1"}))
+        self.refused("CMakeLists.txt says")
+
+    def test_manifest_shape(self):
+        for change in (lambda d: d.update({"sub": "0.1.0"}), lambda d: d.pop("."),
+                       lambda d: d.update({".": "v0.1.0"}), lambda d: d.update({".": 1})):
+            with self.subTest():
+                shutil.copyfile(REPO / ".release-please-manifest.json", self.root / ".release-please-manifest.json")
+                self.edit_json(".release-please-manifest.json", change)
+                self.refused(".release-please-manifest.json")
+
+    def test_annotation_removed(self):
+        self.edit_cmake(" # x-release-please-version", "")
+        self.refused("must end with")
+
+    def test_annotation_on_another_line(self):
+        self.edit_cmake("cmake_minimum_required(VERSION 3.21)",
+                        "cmake_minimum_required(VERSION 3.21) # x-release-please-version")
+        self.refused("a line other than project()")
+
+    def test_version_txt(self):
+        (self.root / "version.txt").write_text("0.1.0\n", encoding="utf-8")
+        self.refused("version.txt")
+
+    def test_vcpkg_version_fields(self):
+        for key in ("version", "version-string", "version-semver", "version-date", "Version"):
+            with self.subTest(key=key):
+                shutil.copyfile(REPO / "vcpkg.json", self.root / "vcpkg.json")
+                self.edit_json("vcpkg.json", lambda d: d.update({key: "0.1.0"}))
+                self.refused(f"field {key!r}")
+
+    def test_bootstrap_sha(self):
+        good = json.loads((REPO / "release-please-config.json").read_text(encoding="utf-8"))["bootstrap-sha"]
+        for bad in (good[:39], good.upper(), good + "0", "", None, 1):
+            with self.subTest(sha=bad):
+                self.edit_json("release-please-config.json", lambda d: d.update({"bootstrap-sha": bad}))
+                self.refused("bootstrap-sha")
+
+    def test_cmake_not_an_extra_file(self):
+        self.edit_json("release-please-config.json", lambda d: d["packages"]["."].update({"extra-files": []}))
+        self.refused("generic extra file")
+
+    def test_unreadable_files(self):
+        (self.root / "vcpkg.json").write_text("{", encoding="utf-8")
+        self.refused("vcpkg.json: cannot be read")
+        (self.root / "CMakeLists.txt").unlink()
+        self.refused("CMakeLists.txt: cannot be read")
+
+    def test_cli(self):
+        ok = subprocess.run([sys.executable, "-I", str(SCRIPT), str(self.root)], capture_output=True, text=True)
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+        (self.root / "version.txt").write_text("0.1.0\n", encoding="utf-8")
+        bad = subprocess.run([sys.executable, "-I", str(SCRIPT), str(self.root)], capture_output=True, text=True)
+        self.assertEqual(bad.returncode, 1)
+        self.assertIn("::error::", bad.stdout)
+        usage = subprocess.run([sys.executable, "-I", str(SCRIPT), "a", "b"], capture_output=True, text=True)
+        self.assertEqual(usage.returncode, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

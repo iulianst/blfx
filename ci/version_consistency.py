@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""Check that blfx's version has one source and release-please can bump it
+(stdlib only).
+
+release-please keeps the version in .release-please-manifest.json and
+rewrites it in CMakeLists.txt on the line annotated for its generic updater.
+This refuses any state in which the two could drift or a second version
+source could appear:
+
+- the VERSION of the one `project(blfx ...)` call equals the manifest's
+  "." entry, and the manifest holds no other entry;
+- that project() line carries the `# x-release-please-version` annotation,
+  and no other line of CMakeLists.txt holds an x-release-please annotation
+  (the updater would rewrite every version on such a line);
+- release-please-config.json lists CMakeLists.txt as a generic extra file
+  of its one package "." and its bootstrap-sha is 40 lower-case hex digits;
+- there is no version.txt, and vcpkg.json has no version field
+  (`version`, `version-string`, `version-semver`, `version-date`, ...).
+
+Usage: version_consistency.py [<repository root>]   (default: .)
+Exit 0 when consistent, 1 with one `::error::` line per finding, 2 on a
+usage error.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+from pathlib import Path
+from typing import List, Optional
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import project_version  # noqa: E402
+
+ANNOTATION = "x-release-please-version"
+_PROJECT_LINE = re.compile(r"(?i)^\s*project\s*\(\s*blfx\s+VERSION\s+\d+\.\d+\.\d+[\s)]")
+_ANNOTATED = re.compile(r"#\s*" + re.escape(ANNOTATION) + r"\s*$")
+_SHA = re.compile(r"[0-9a-f]{40}")
+_VERSION = re.compile(r"\d+\.\d+\.\d+")
+
+
+def _load_json(path: Path, findings: List[str]) -> Optional[object]:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as e:
+        findings.append(f"{path.name}: cannot be read as JSON ({e.__class__.__name__})")
+        return None
+
+
+def check(root: Path) -> List[str]:
+    findings: List[str] = []
+
+    cmake = root / "CMakeLists.txt"
+    version = None
+    try:
+        text = cmake.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        findings.append(f"CMakeLists.txt: cannot be read ({e.__class__.__name__})")
+        text = None
+    if text is not None:
+        try:
+            version = project_version.read_version(text)
+        except project_version.VersionError as e:
+            findings.append(f"CMakeLists.txt: {e}")
+        lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        annotated = [i for i, ln in enumerate(lines) if "x-release-please" in ln]
+        project = [i for i, ln in enumerate(lines) if _PROJECT_LINE.match(ln)]
+        if len(project) != 1 or not _ANNOTATED.search(lines[project[0]]):
+            findings.append(f"CMakeLists.txt: the project(blfx VERSION X.Y.Z ...) line must end with "
+                            f"`# {ANNOTATION}`, so release-please bumps it")
+        if [i for i in annotated if i not in project]:
+            findings.append("CMakeLists.txt: an x-release-please annotation on a line other than "
+                            "project(): release-please would rewrite the versions on it")
+
+    manifest = _load_json(root / ".release-please-manifest.json", findings)
+    if manifest is not None:
+        if not isinstance(manifest, dict) or sorted(manifest) != ["."]:
+            findings.append(".release-please-manifest.json: must hold exactly the one entry \".\"")
+        elif not isinstance(manifest["."], str) or not _VERSION.fullmatch(manifest["."]):
+            findings.append(".release-please-manifest.json: \".\" must be X.Y.Z")
+        elif version is not None and manifest["."] != version:
+            findings.append(f".release-please-manifest.json says {manifest['.']}, "
+                            f"CMakeLists.txt says {version}")
+
+    config = _load_json(root / "release-please-config.json", findings)
+    if config is not None:
+        if not isinstance(config, dict):
+            findings.append("release-please-config.json: not a JSON object")
+        else:
+            sha = config.get("bootstrap-sha")
+            if not isinstance(sha, str) or not _SHA.fullmatch(sha):
+                findings.append("release-please-config.json: bootstrap-sha must be 40 lower-case hex digits")
+            pkgs = config.get("packages")
+            extra = pkgs.get(".", {}).get("extra-files") if isinstance(pkgs, dict) and \
+                isinstance(pkgs.get("."), dict) else None
+            if not isinstance(pkgs, dict) or sorted(pkgs) != ["."] or not isinstance(extra, list) or \
+                    {"type": "generic", "path": "CMakeLists.txt"} not in extra:
+                findings.append("release-please-config.json: the one package \".\" must list CMakeLists.txt "
+                                "as a generic extra file")
+
+    if (root / "version.txt").exists():
+        findings.append("version.txt: a second version source; the version lives in CMakeLists.txt only")
+
+    vcpkg = _load_json(root / "vcpkg.json", findings)
+    if vcpkg is not None:
+        if not isinstance(vcpkg, dict):
+            findings.append("vcpkg.json: not a JSON object")
+        else:
+            for key in sorted(k for k in vcpkg if k.lower().startswith("version")):
+                findings.append(f"vcpkg.json: field {key!r} is a second version source")
+    return findings
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    if len(args) > 1 or (args and args[0].startswith("-")):
+        print("usage: version_consistency.py [<repository root>]", file=sys.stderr)
+        return 2
+    root = Path(args[0] if args else ".")
+    findings = check(root)
+    for f in findings:
+        print("::error::version_consistency: " + f)
+    if findings:
+        return 1
+    print("version_consistency: one version source, annotated for release-please")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

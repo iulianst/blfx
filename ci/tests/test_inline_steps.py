@@ -1,6 +1,7 @@
 """Run the inline `run:` steps of the workflows (ci-ok's check, pr-title's
-title and body checks) under a controlled environment, the way the runner
-runs them. The step text is read from the real workflow files through
+title, body and commit checks, release.yml's plan and attach steps) under a
+controlled environment, the way the runner runs them. `gh` is replaced by a
+stub on PATH that answers from a fixture and logs every call. The step text is read from the real workflow files through
 lint_workflows.run_blocks, so a test cannot pass against a stale copy.
 
 bash steps run with `bash --noprofile --norc -eo pipefail` (the runner's
@@ -24,8 +25,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import lint_workflows  # noqa: E402
 
 WORKFLOWS = Path(__file__).resolve().parents[2] / ".github" / "workflows"
+# Every variable a tested step reads: the CI job running these tests sets
+# several of them for itself (GITHUB_SHA, GITHUB_REPOSITORY, ...), so none
+# may leak in from the environment.
 CONTROLLED = ("RESULTS", "PR_TITLE", "PR_BODY", "HEAD_REF", "PR_LABELS", "BASE_SHA", "BASE_REF", "HEAD_SHA",
-              "GITHUB_OUTPUT", "RUNNER_TEMP")
+              "GITHUB_OUTPUT", "RUNNER_TEMP", "EVENT", "REF", "INPUT_TAG", "INPUT_DRY_RUN", "RP_CREATED", "RP_TAG",
+              "RP_VERSION", "RP_SHA", "GH_TOKEN", "GH_REPO", "GH_HOST", "GH_ENTERPRISE_TOKEN", "GITHUB_TOKEN",
+              "GITHUB_SHA", "GITHUB_REPOSITORY", "TAG", "FAKE_GH_CONFIG", "FAKE_GH_LOG")
 
 # The override markers, built so that no line of this file is a marker line.
 BEGIN = "BEGIN" + "_COMMIT_OVERRIDE"
@@ -553,6 +559,328 @@ class CommitsTest(_Base):
         self.commit(f"Update {secret}\n\n{BEGIN}\nRelease-As: 1.0.0 {secret}\n")
         r = self.bad("not a Conventional Commit")
         self.assertNotIn(secret, r.stdout + r.stderr)
+
+
+# ----------------------------------------------------------------------
+# release.yml: plan and attach, with a stub gh.
+
+GH_STUB = r"""
+import json, os, sys
+cfg = json.load(open(os.environ["FAKE_GH_CONFIG"], encoding="utf-8"))
+args = sys.argv[1:]
+with open(os.environ["FAKE_GH_LOG"], "a", encoding="utf-8") as f:
+    f.write(json.dumps(args) + "\n")
+if len(args) == 2 and args[0] == "api":
+    err = cfg.get("errors", {}).get(args[1])
+    if err is not None:
+        sys.stderr.write(err[1] + "\n")
+        sys.exit(err[0])
+    ans = cfg.get("api", {}).get(args[1])
+    if ans is None:
+        sys.stderr.write("gh: Not Found (HTTP 404)\n")
+        sys.exit(1)
+    sys.stdout.write(json.dumps(ans))
+    sys.exit(0)
+if args[:2] == ["release", "view"] and args[3:] == ["--json", "isDraft", "--jq", ".isDraft"]:
+    sys.stdout.write(cfg["draft"] + "\n")
+    sys.exit(0)
+if args[:2] in (["release", "upload"], ["release", "edit"]):
+    sys.exit(cfg.get("rc_" + args[1], 0))
+sys.stderr.write("gh stub: unexpected call\n")
+sys.exit(97)
+"""
+
+REPO_NAME = "owner/blfx"
+MAIN_SHA = "1" * 40
+COMMIT = "c" * 40
+TAG_OBJ = "a" * 40
+RP_SHA = "5" * 40
+
+
+def _outputs(tmp):
+    p = Path(tmp) / "github_output"
+    if not p.exists():
+        return {}
+    return dict(ln.split("=", 1) for ln in p.read_text(encoding="utf-8").splitlines() if ln)
+
+
+class _GhBase(_Base):
+    def gh_env(self, d, config):
+        stub = d / "stub"
+        stub.mkdir()
+        (stub / "gh.py").write_text(GH_STUB, encoding="utf-8")
+        gh = stub / "gh"
+        gh.write_text('#!/bin/sh\nexec python3 -I "$(dirname "$0")/gh.py" "$@"\n', encoding="utf-8")
+        gh.chmod(0o755)
+        (d / "gh.json").write_text(json.dumps(config), encoding="utf-8")
+        self.log = d / "gh.log"
+        self.log.write_text("", encoding="utf-8")
+        return {"PATH": str(stub) + os.pathsep + os.environ.get("PATH", ""), "FAKE_GH_CONFIG": str(d / "gh.json"),
+                "FAKE_GH_LOG": str(self.log)}
+
+    def calls(self):
+        return [json.loads(ln) for ln in self.log.read_text(encoding="utf-8").splitlines() if ln]
+
+
+def _ref(tag, typ, sha):
+    return {"ref": f"refs/tags/{tag}", "object": {"type": typ, "sha": sha}}
+
+
+# The release steps run on the Linux release runner; the stub gh is a shell
+# script, which Python's subprocess cannot start on Windows.
+STUB_GH_OK = BASH_PY and os.name != "nt"
+
+
+@unittest.skipUnless(STUB_GH_OK, "release steps are Linux-only (the Linux run covers them)")
+class ReleasePlanTest(_GhBase):
+    block = step("release.yml", "plan", "plan")
+
+    def plan(self, api=None, errors=None, **env):
+        d = Path(tempfile.mkdtemp(dir=self.tmp))
+        e = {"EVENT": "workflow_dispatch", "REF": "refs/heads/main", "INPUT_TAG": "", "INPUT_DRY_RUN": "false",
+             "RP_CREATED": "", "RP_TAG": "", "RP_VERSION": "", "RP_SHA": "", "GH_TOKEN": "t", "GH_REPO": REPO_NAME,
+             "GITHUB_SHA": MAIN_SHA, "GITHUB_REPOSITORY": REPO_NAME}
+        e.update(self.gh_env(d, {"api": api or {}, "errors": errors or {}}))
+        e.update(env)
+        r = run_step(self.block, e, d)
+        r.out = _outputs(d)
+        return r
+
+    def ok(self, mode, ref, tag, version, **kw):
+        r = self.plan(**kw)
+        self.assertEqual(r.rc, 0, r.stdout + r.stderr)
+        self.assertEqual(r.out, {"mode": mode, "ref": ref, "tag": tag, "version": version})
+        return r
+
+    def bad(self, why, **kw):
+        r = self.plan(**kw)
+        self.assertNotEqual(r.rc, 0, r.stdout)
+        self.assertIn(why, r.stdout)
+        self.assertNotIn("mode", r.out)
+        return r
+
+    def rebuild_api(self, status="behind", tag="v0.1.0"):
+        return {f"repos/{REPO_NAME}/git/ref/tags/{tag}": _ref(tag, "commit", COMMIT),
+                f"repos/{REPO_NAME}/compare/main...{COMMIT}": {"status": status}}
+
+    def test_step_is_the_real_one(self):
+        self.assertIn("refs/heads/main", self.block.script)
+        self.assertEqual(self.block.shell, "bash")
+
+    def test_push_with_a_release(self):
+        self.ok("release", RP_SHA, "v0.1.0", "0.1.0", EVENT="push", RP_CREATED="true", RP_TAG="v0.1.0",
+                RP_VERSION="0.1.0", RP_SHA=RP_SHA)
+        self.assertEqual(self.calls(), [])
+
+    def test_push_without_a_release(self):
+        for created in ("", "false"):
+            with self.subTest(created=created):
+                self.ok("none", "", "", "", EVENT="push", RP_CREATED=created)
+
+    def test_push_with_an_inconsistent_release(self):
+        base = {"EVENT": "push", "RP_CREATED": "true", "RP_TAG": "v0.1.0", "RP_VERSION": "0.1.0", "RP_SHA": RP_SHA}
+        for k, v in (("RP_TAG", "0.1.0"), ("RP_VERSION", "0.2.0"), ("RP_SHA", ""), ("RP_SHA", "HEAD")):
+            with self.subTest(**{k: v}):
+                self.bad("release-please reported", **{**base, k: v})
+
+    def test_only_main(self):
+        # Checked before any input is read: malformed inputs do not change
+        # the answer, and nothing is looked up.
+        for ref in ("refs/heads/feature", "refs/tags/v0.1.0", "", "refs/heads/main2"):
+            for inputs in ({"INPUT_TAG": "v0.1.0"}, {"INPUT_DRY_RUN": "true"},
+                           {"INPUT_TAG": "x;y", "INPUT_DRY_RUN": "maybe"}):
+                with self.subTest(ref=ref, inputs=inputs):
+                    self.bad("from main only", REF=ref, api=self.rebuild_api(), **inputs)
+                    self.assertEqual(self.calls(), [])
+        self.bad("from main only", EVENT="push", REF="refs/heads/feature", RP_CREATED="true", RP_TAG="v0.1.0",
+                 RP_VERSION="0.1.0", RP_SHA=RP_SHA)
+
+    def test_dry_run(self):
+        self.ok("dry_run", MAIN_SHA, "", "", INPUT_DRY_RUN="true")
+        self.assertEqual(self.calls(), [])
+
+    def test_rebuild(self):
+        for status in ("behind", "identical"):
+            with self.subTest(status=status):
+                self.ok("rebuild", COMMIT, "v0.1.0", "0.1.0", INPUT_TAG="v0.1.0", api=self.rebuild_api(status))
+        self.assertEqual(self.calls()[-3:], [["api", f"repos/{REPO_NAME}/git/ref/tags/v0.1.0"],
+                                             ["api", f"repos/{REPO_NAME}/compare/main...{COMMIT}"],
+                                             ["api", f"repos/{REPO_NAME}/releases/tags/v0.1.0"]])
+
+    def test_rebuild_of_a_tag_not_on_main(self):
+        for status in ("ahead", "diverged", None):
+            with self.subTest(status=status):
+                self.bad("is not on main", INPUT_TAG="v0.1.0", api=self.rebuild_api(status))
+
+    def test_rebuild_of_a_published_release_is_refused(self):
+        # Refused in plan, before anything is built.
+        rel = f"repos/{REPO_NAME}/releases/tags/v0.1.0"
+        api = {**self.rebuild_api(), rel: {"tag_name": "v0.1.0", "draft": False}}
+        self.bad("a published release is never changed", INPUT_TAG="v0.1.0", api=api)
+        self.assertEqual(self.calls()[-1], ["api", rel])
+
+    def test_rebuild_when_the_release_is_invisible(self):
+        # A read token cannot see a draft: a 404 goes on to the rebuild.
+        rel = f"repos/{REPO_NAME}/releases/tags/v0.1.0"
+        self.ok("rebuild", COMMIT, "v0.1.0", "0.1.0", INPUT_TAG="v0.1.0", api=self.rebuild_api())
+        self.assertEqual(self.calls()[-1], ["api", rel])
+
+    def test_release_lookup_errors_fail_closed(self):
+        rel = f"repos/{REPO_NAME}/releases/tags/v0.1.0"
+        for err in ([1, "gh: Server Error (HTTP 500)"], [1, "gh: Forbidden (HTTP 403)"], [4, "error connecting"],
+                    [1, "gh: Not Found (HTTP 4040)"]):
+            with self.subTest(err=err):
+                self.bad(f"gh api {rel} failed", INPUT_TAG="v0.1.0", api=self.rebuild_api(), errors={rel: err})
+        for answer in ({"draft": True}, {"tag_name": "v0.1.0"}, ["x"]):
+            with self.subTest(answer=answer):
+                self.bad("could not be read", INPUT_TAG="v0.1.0", api={**self.rebuild_api(), rel: answer})
+
+    def test_annotated_tag_is_peeled(self):
+        api = {f"repos/{REPO_NAME}/git/ref/tags/v1.2.3": _ref("v1.2.3", "tag", TAG_OBJ),
+               f"repos/{REPO_NAME}/git/tags/{TAG_OBJ}": {"object": {"type": "commit", "sha": COMMIT}},
+               f"repos/{REPO_NAME}/compare/main...{COMMIT}": {"status": "behind"}}
+        self.ok("rebuild", COMMIT, "v1.2.3", "1.2.3", INPUT_TAG="v1.2.3", api=api)
+
+    def test_tag_lookup_failures(self):
+        tag = "v0.1.0"
+        cases = {
+            "no such tag": {},
+            "another ref": {f"repos/{REPO_NAME}/git/ref/tags/{tag}": _ref("v0.1.00", "commit", COMMIT)},
+            "a tree": {f"repos/{REPO_NAME}/git/ref/tags/{tag}": _ref(tag, "tree", COMMIT)},
+            "a bad sha": {f"repos/{REPO_NAME}/git/ref/tags/{tag}": _ref(tag, "commit", "HEAD")},
+            "a tag loop": {f"repos/{REPO_NAME}/git/ref/tags/{tag}": _ref(tag, "tag", TAG_OBJ),
+                           f"repos/{REPO_NAME}/git/tags/{TAG_OBJ}": {"object": {"type": "tag", "sha": TAG_OBJ}}},
+        }
+        for name, api in cases.items():
+            with self.subTest(case=name):
+                r = self.plan(INPUT_TAG=tag, api=api)
+                self.assertNotEqual(r.rc, 0, r.stdout)
+                self.assertNotIn("mode", r.out)
+
+    def test_tag_format(self):
+        for tag in ("0.1.0", "v01.0.0", "v0.1", "v0.1.0-rc.1", "v0.1.0 ", "V0.1.0", "v0.01.0"):
+            with self.subTest(tag=tag):
+                self.bad("tag must be vX.Y.Z", INPUT_TAG=tag, api=self.rebuild_api(tag=tag))
+                self.assertEqual(self.calls(), [])
+
+    def test_both_or_neither(self):
+        self.bad("not both", INPUT_TAG="v0.1.0", INPUT_DRY_RUN="true", api=self.rebuild_api())
+        self.bad("give either", INPUT_TAG="", INPUT_DRY_RUN="false")
+        self.bad("true or false", INPUT_TAG="v0.1.0", INPUT_DRY_RUN="")
+
+    def test_other_events(self):
+        self.bad("unexpected event", EVENT="pull_request", INPUT_DRY_RUN="true")
+
+
+WIN_ZIP = "blfx-0.1.0-windows-x64-msvc-md.zip"
+LINUX_TGZ = "blfx-0.1.0-linux-x86_64-gcc13.tar.gz"
+
+
+@unittest.skipUnless(STUB_GH_OK and shutil.which("sha256sum"),
+                     "release steps are Linux-only (the Linux run covers them)")
+class ReleaseAttachTest(_GhBase):
+    draft = step("release.yml", "attach", "draft")
+    verify = step("release.yml", "attach", "verify")
+    publish = step("release.yml", "attach", "publish")
+
+    def setUp(self):
+        super().setUp()
+        self.d = Path(tempfile.mkdtemp(dir=self.tmp))
+        self.dist = self.d / "runner_temp" / "attach" / "dist"
+        self.dist.mkdir(parents=True)
+        (self.dist / WIN_ZIP).write_bytes(b"zip bytes")
+        (self.dist / LINUX_TGZ).write_bytes(b"tar bytes")
+        sums = subprocess.run(["sha256sum", "--", WIN_ZIP, LINUX_TGZ], cwd=self.dist, capture_output=True, text=True,
+                              check=True).stdout
+        (self.dist.parent / "SHA256SUMS").write_text(sums, encoding="utf-8")
+
+    def run_attach(self, block, draft="true", tag="v0.1.0"):
+        env = {"TAG": tag, "GH_TOKEN": "t", "GH_REPO": REPO_NAME}
+        env.update(self.gh_env(Path(tempfile.mkdtemp(dir=self.tmp)), {"draft": draft}))
+        return run_step(block, env, self.d)
+
+    def test_draft_required(self):
+        self.assertEqual(self.run_attach(self.draft).rc, 0)
+        for draft in ("false", "", "null"):
+            with self.subTest(draft=draft):
+                r = self.run_attach(self.draft, draft=draft)
+                self.assertNotEqual(r.rc, 0)
+                self.assertIn("not a draft", r.stdout)
+
+    def test_draft_needs_a_tag(self):
+        for tag in ("", "0.1.0", "v0.1.0;x"):
+            with self.subTest(tag=tag):
+                r = self.run_attach(self.draft, tag=tag)
+                self.assertNotEqual(r.rc, 0)
+                self.assertEqual(self.calls(), [])
+
+    def test_good_set_is_attached_then_published(self):
+        self.assertEqual(self.run_attach(self.verify).rc, 0)
+        r = self.run_attach(self.publish)
+        self.assertEqual(r.rc, 0, r.stdout + r.stderr)
+        calls = self.calls()
+        self.assertEqual(len(calls), 2, calls)
+        self.assertEqual(calls[0][:3], ["release", "upload", "v0.1.0"])
+        self.assertEqual(sorted(calls[0][3:5]), sorted([f"dist/{WIN_ZIP}", f"dist/{LINUX_TGZ}"]))
+        self.assertEqual(calls[0][5:], ["SHA256SUMS", "--clobber"])
+        self.assertEqual(calls[1], ["release", "edit", "v0.1.0", "--draft=false"])
+
+    def test_failed_upload_does_not_publish(self):
+        env = {"TAG": "v0.1.0"}
+        env.update(self.gh_env(Path(tempfile.mkdtemp(dir=self.tmp)), {"draft": "true", "rc_upload": 1}))
+        r = run_step(self.publish, env, self.d)
+        self.assertNotEqual(r.rc, 0)
+        self.assertEqual([c[:2] for c in self.calls()], [["release", "upload"]])
+
+    def test_tampered_archive(self):
+        (self.dist / LINUX_TGZ).write_bytes(b"other bytes")
+        self.assertNotEqual(self.run_attach(self.verify).rc, 0)
+
+    def test_extra_file(self):
+        (self.dist / "notes.txt").write_bytes(b"x")
+        r = self.run_attach(self.verify)
+        self.assertNotEqual(r.rc, 0)
+        self.assertIn("not exactly the ones", r.stdout)
+
+    def test_extra_directory(self):
+        (self.dist / "sub").mkdir()
+        self.assertNotEqual(self.run_attach(self.verify).rc, 0)
+
+    def test_missing_file(self):
+        (self.dist / WIN_ZIP).unlink()
+        self.assertNotEqual(self.run_attach(self.verify).rc, 0)
+
+    def test_malformed_checksum_line(self):
+        sums = self.dist.parent / "SHA256SUMS"
+        sums.write_text(sums.read_text(encoding="utf-8") + "not a checksum line\n", encoding="utf-8")
+        self.assertNotEqual(self.run_attach(self.verify).rc, 0)
+
+    def test_empty_checksums(self):
+        (self.dist.parent / "SHA256SUMS").write_text("", encoding="utf-8")
+        for p in self.dist.iterdir():
+            p.unlink()
+        self.assertNotEqual(self.run_attach(self.verify).rc, 0)
+
+
+@unittest.skipUnless(BASH_PY, "no bash with a usable python3 here (the Linux run covers it)")
+class RunPrBodyTest(_Base):
+    """ci/tests/run_pr_body.py feeds a body file to the real pr-body step."""
+
+    def run_tool(self, text, *args):
+        f = self.tmp / "body.md"
+        f.write_bytes(text.encode("utf-8"))
+        tool = Path(__file__).resolve().parent / "run_pr_body.py"
+        return subprocess.run([sys.executable, "-I", str(tool), "--head-ref", "ci/x", *args, str(f)],
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL)
+
+    def test_squash_body(self):
+        r = self.run_tool(body(WHY, block(RELEASE_SUBJECTS + ["", "Release-As: 0.1.0"])))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotEqual(self.run_tool(WHY).returncode, 0)
+
+    def test_labels(self):
+        self.assertEqual(self.run_tool(WHY, "--labels", '["rebase-merge"]').returncode, 0)
+        self.assertNotEqual(self.run_tool(body(WHY, block(["feat: a"])), "--labels", '["rebase-merge"]').returncode, 0)
 
 
 if __name__ == "__main__":

@@ -104,6 +104,25 @@ jobs:
       - name: Unit tests of the CI scripts
         run: python3 -I -m unittest discover -s ci/tests -v
 
+  version-consistency:
+    # The version has one source, CMakeLists.txt's project() line, which
+    # release-please bumps through its annotation; the release-please
+    # manifest must agree with it and no second source may appear.
+    needs: gate
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Linux]
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: false
+      - name: One version source
+        run: python3 -I ci/version_consistency.py .
+
   build-linux:
     # Every supported Linux preset, configured in vcpkg manifest mode at the
     # pinned commit, built and tested by directory under RUNNER_TEMP (the
@@ -287,7 +306,8 @@ jobs:
     # The release archives of this commit, built, guarded and smoke-tested
     # exactly as a release builds them (static, vendored zlib, no vcpkg, no
     # presets), on the CI runners. Its jobs report as package / archive
-    # (Linux), package / archive (Windows) and package / source-check.
+    # (Linux), package / archive (Windows) and package / source-check;
+    # package / checksums is skipped here (releases only).
     needs: gate
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     permissions:
@@ -471,7 +491,7 @@ jobs:
     # The one check to require: fails unless every job it needs succeeded
     # (a skipped job counts as a failure; a skipped required check would
     # otherwise count as passed).
-    needs: [gate, workflow-lint, ci-scripts, build-linux, build-windows, package, fuzz]
+    needs: [gate, workflow-lint, ci-scripts, build-linux, build-windows, package, fuzz, version-consistency]
     if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: [self-hosted, Linux]
     timeout-minutes: 10
