@@ -84,7 +84,7 @@ class EnsureVcpkgTest(unittest.TestCase):
                "GITHUB_OUTPUT": str(self.out)}
         self.env = mock.patch.dict(os.environ, env)
         self.env.start()
-        for k in ("GITHUB_EVENT_NAME", "GITHUB_REF"):
+        for k in ("GITHUB_EVENT_NAME", "GITHUB_REF", "GITHUB_ACTIONS"):
             os.environ.pop(k, None)
         os.environ.pop("FAKE_BOOTSTRAP_FAIL", None)
         ev.HOOKS["before_rename"] = None
@@ -226,6 +226,26 @@ class EnsureVcpkgTest(unittest.TestCase):
             self.assertNotEqual(self.run_main(), 0)
         # Refused as "no cache root", not later as a relative path.
         self.assertIn("no cache root", err.getvalue())
+
+    # In a CI job only the registration's own cache root is used.
+    def test_ci_job_needs_its_own_cache_root(self):
+        os.environ["GITHUB_ACTIONS"] = "true"
+        for value in (None, ""):
+            with self.subTest(value=value):
+                if value is None:
+                    os.environ.pop("BLFX_CI_CACHE", None)
+                else:
+                    os.environ["BLFX_CI_CACHE"] = value
+                err = io.StringIO()
+                with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": str(self.tmp / "xdg"),
+                                                  "LOCALAPPDATA": str(self.tmp / "xdg")}), \
+                        contextlib.redirect_stderr(err):
+                    self.assertEqual(self.run_main(), 1)
+                self.assertIn("BLFX_CI_CACHE is unset or empty in a CI job", err.getvalue())
+                self.assertFalse((self.tmp / "xdg").exists())
+        os.environ["BLFX_CI_CACHE"] = str(self.cache)
+        self.assertEqual(self.run_main(), 0)
+        self.assertEqual(self.outputs()["root"], self.root.as_posix())
 
     def test_collision_with_a_usable_tree(self):
         def other_job(tmp, root):

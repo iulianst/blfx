@@ -3,7 +3,9 @@ accepts its allowed forms (in-memory YAML fixtures), plus the real
 workflow files and the shape of their jobs."""
 
 import io
+import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -312,6 +314,25 @@ class L8Shells(unittest.TestCase):
     def test_pwsh_needs_windows_if_outside_a_windows_only_job(self):
         self.assertTrue(self.l8(self.job(self.LABELS, "- run: echo\n  shell: pwsh\n")))
         self.assertTrue(self.l8(self.job(self.LABELS, "- run: echo\n  shell: pwsh\n  if: runner.os == 'Linux'\n")))
+
+    def test_wrong_os_guard(self):
+        # exit 1 under exactly runner.os != '<OS>' is allowed with bash or
+        # pwsh; anything else under such a condition is not.
+        for shell in ("bash", "pwsh"):
+            for os_ in ("Linux", "Windows"):
+                with self.subTest(shell=shell, os=os_):
+                    self.assertEqual(self.l8(self.job(
+                        self.LABELS, f"- run: exit 1\n  shell: {shell}\n  if: runner.os != '{os_}'\n")), [])
+                    self.assertEqual(self.l8(self.job(
+                        self.LABELS, f"- run: exit 1\n  shell: {shell}\n  if: ${{{{ runner.os != '{os_}' }}}}\n")), [])
+        for run, cond, shell in (("echo", "runner.os != 'Linux'", "bash"),
+                                 ("exit 0", "runner.os != 'Windows'", "pwsh"),
+                                 ("exit 1; echo", "runner.os != 'Linux'", "bash"),
+                                 ("exit 1", "runner.os != 'Linux' || true", "bash"),
+                                 ("exit 1", "runner.os != 'macOS'", "bash"),
+                                 ("exit 1", "runner.os != 'Linux'", "python")):
+            with self.subTest(run=run, cond=cond, shell=shell):
+                self.assertTrue(self.l8(self.job(self.LABELS, f"- run: {run}\n  shell: {shell}\n  if: {cond}\n")))
 
     def test_other_shell_refused(self):
         self.assertTrue(self.l8(self.job(self.WIN, "- run: echo\n  shell: python\n  if: runner.os == 'Linux'\n")))
@@ -999,7 +1020,10 @@ class RealFiles(unittest.TestCase):
         self.assertIn(": L9:", p.stdout)
 
     def test_job_missing_from_ci_ok(self):
-        p = self.edited("    needs: [gate, workflow-lint, ci-scripts]\n", "    needs: [gate, workflow-lint]\n")
+        # ci-ok's needs line, whatever jobs it lists, without ci-scripts.
+        src = (REPO / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8").replace("\r\n", "\n")
+        line = next(ln for ln in src.split("\n") if ln.startswith("    needs: [gate, workflow-lint, ci-scripts"))
+        p = self.edited(line + "\n", line.replace("ci-scripts, ", "").replace(", ci-scripts]", "]") + "\n")
         self.assertEqual(p.returncode, 1, p.stdout)
         self.assertIn(": L12:", p.stdout)
 
@@ -1014,7 +1038,7 @@ class RealFiles(unittest.TestCase):
         self.assertIn(": L12:", p.stdout)
 
     def test_curl_step(self):
-        old = "      - name: Environment tripwire\n"
+        old = "      - name: Unit tests of the CI scripts\n"
         p = self.edited(old, "      - run: curl -s x\n" + old)
         self.assertEqual(p.returncode, 1, p.stdout)
         self.assertIn(": L10:", p.stdout)
@@ -1036,13 +1060,26 @@ class JobShape(unittest.TestCase):
         doc = lw.parse_yaml((REPO / ".github" / "workflows" / name).read_text(encoding="utf-8"))
         return doc, dict(lw._jobs(doc))
 
+    # job id -> (runner OS label, timeout-minutes); None for the package job,
+    # which calls a reusable workflow (no runs-on, no timeout of its own).
+    CI_JOBS = {
+        "gate": ("Linux", "10"), "workflow-lint": ("Linux", "10"), "ci-scripts": ("Linux", "10"),
+        "ci-ok": ("Linux", "10"), "build-linux": ("Linux", "60"), "build-windows": ("Windows", "60"),
+        "package": None,
+    }
+
     def test_ci_jobs(self):
         doc, jobs = self.jobs("ci.yml")
-        self.assertEqual(sorted(jobs), ["ci-ok", "ci-scripts", "gate", "workflow-lint"])
+        self.assertEqual(sorted(jobs), sorted(self.CI_JOBS))
         for job_id, job in jobs.items():
             with self.subTest(job=job_id):
-                self.assertEqual(lw._list_values(job.get("runs-on")), ["self-hosted", "Linux"])
-                self.assertEqual(str(job.get("timeout-minutes")), "10")
+                shape = self.CI_JOBS[job_id]
+                if shape is None:
+                    self.assertNotIn("runs-on", job)
+                    self.assertNotIn("timeout-minutes", job)
+                else:
+                    self.assertEqual(lw._list_values(job.get("runs-on")), ["self-hosted", shape[0]])
+                    self.assertEqual(str(job.get("timeout-minutes")), shape[1])
                 perms = job.get("permissions")
                 self.assertEqual(dict(perms), {"contents": "read"})
                 cond = str(job.get("if"))
@@ -1055,7 +1092,11 @@ class JobShape(unittest.TestCase):
                 for st in lw._steps(job):
                     uses = lw._s(st.get("uses"))
                     if uses and uses.startswith("actions/checkout@"):
-                        self.assertEqual(str(st["with"].get("submodules")), "false")
+                        # Only a vendored-zlib leg checks out the submodule.
+                        if lw._s(st.get("if")) == "endsWith(matrix.preset, '-vendored')":
+                            self.assertEqual(str(st["with"].get("submodules")), "recursive")
+                        else:
+                            self.assertEqual(str(st["with"].get("submodules")), "false")
         # A job missing from ci-ok's needs would not block a merge.
         self.assertEqual(sorted(lw._list_values(jobs["ci-ok"].get("needs"))),
                          sorted(k for k in jobs if k != "ci-ok" and k not in lw.CI_OK_EXEMPT))
@@ -1089,6 +1130,252 @@ class JobShape(unittest.TestCase):
         # The label re-runs the check when it is added or removed.
         types = lw._list_values(doc.get("on").get("pull_request").get("types"))
         self.assertTrue({"labeled", "unlabeled", "edited", "synchronize"} <= set(types), types)
+
+
+WF = REPO / ".github" / "workflows"
+TRIPWIRE_RUNS = ("python3 -I ci/env_tripwire.py", "py -3 -I ci/env_tripwire.py")
+LINUX_PRESETS = ["linux-gcc-debug", "linux-gcc-release", "linux-gcc-asan", "linux-clang-asan",
+                 "linux-gcc-cxx23", "linux-gcc-vendored"]
+WINDOWS_PRESETS = ["win-msvc-debug", "win-msvc-release", "win-msvc-shared", "win-msvc-vendored",
+                   "win-clang-cl-debug", "win-msvc-asan"]
+VCPKG_ROOT_EXPR = "${{ steps.vcpkg.outputs.root }}"
+SYMBOLIZER = "/usr/bin/llvm-symbolizer-18"
+
+
+def load(name):
+    doc = lw.parse_yaml((WF / name).read_text(encoding="utf-8"))
+    return doc, dict(lw._jobs(doc))
+
+
+def is_checkout(step):
+    uses = lw._s(step.get("uses")) or ""
+    return uses.lower().startswith("actions/checkout@")
+
+
+def run_of(step):
+    return lw._s(step.get("run")) or ""
+
+
+def build_jobs(jobs):
+    """The jobs that build or run blfx code in ci.yml: build-* legs and fuzz."""
+    return {k: v for k, v in jobs.items() if k.startswith("build-") or k == "fuzz"}
+
+
+def cmake_steps(jobs):
+    """(job id, step) for every step that runs cmake --preset, cmake --build
+    or ctest."""
+    out = []
+    for job_id, job in jobs.items():
+        for st in lw._steps(job):
+            r = run_of(st)
+            if re.search(r"(?m)^\s*(cmake --preset|cmake --build|ctest )", r):
+                out.append((job_id, st))
+    return out
+
+
+def configured_presets():
+    data = json.loads((REPO / "CMakePresets.json").read_text(encoding="utf-8"))
+    return {p["name"] for p in data["configurePresets"] if not p.get("hidden")}
+
+
+class BuildJobs(unittest.TestCase):
+    """The build legs, the package job and release-build.yml: what every
+    leg must do, checked on the real files (each assertion here was shown
+    failing on a mutated copy)."""
+
+    def test_build_jobs_present(self):
+        _, jobs = load("ci.yml")
+        self.assertTrue({"build-linux", "build-windows"} <= set(build_jobs(jobs)))
+
+    def test_source_archives_leave_the_oracle_out(self):
+        # source-check guards git archive of the commit, which must not
+        # hold the differential test.
+        lines = (REPO / ".gitattributes").read_text(encoding="utf-8").splitlines()
+        self.assertIn("tests/oracle/ export-ignore", [ln.strip() for ln in lines])
+
+    def test_tripwire_first_after_checkout(self):
+        # Every leg that builds or runs blfx code, and every release-build
+        # job, runs the environment tripwire right after its checkout
+        # step(s), before any other step.
+        _, ci = load("ci.yml")
+        _, rb = load("release-build.yml")
+        legs = [("ci.yml", k, v) for k, v in build_jobs(ci).items()]
+        legs += [("release-build.yml", k, v) for k, v in rb.items()]
+        self.assertGreaterEqual(len(legs), 5)
+        for name, job_id, job in legs:
+            with self.subTest(file=name, job=job_id):
+                steps = lw._steps(job)
+                n = 0
+                while n < len(steps) and is_checkout(steps[n]):
+                    n += 1
+                self.assertGreaterEqual(n, 1, "no checkout first")
+                self.assertLess(n, len(steps))
+                self.assertIn(run_of(steps[n]).strip(), TRIPWIRE_RUNS)
+                self.assertFalse(any(is_checkout(s) for s in steps[n:]), "a checkout after the tripwire")
+
+    def test_matrices(self):
+        _, jobs = load("ci.yml")
+        presets = configured_presets()
+        for job_id, want in (("build-linux", LINUX_PRESETS), ("build-windows", WINDOWS_PRESETS)):
+            with self.subTest(job=job_id):
+                strat = jobs[job_id]["strategy"]
+                self.assertEqual(str(strat.get("fail-fast")), "false")
+                self.assertNotIn("max-parallel", strat)
+                got = lw._list_values(strat["matrix"]["preset"])
+                self.assertEqual(got, want)
+                self.assertEqual(sorted(strat["matrix"]), ["preset"])
+                self.assertTrue(set(got) <= presets, set(got) - presets)
+
+    def test_configure_builds_under_runner_temp(self):
+        # A preset's own build directory sits outside the checkout and
+        # survives between runs: every configure gives -B under RUNNER_TEMP.
+        _, jobs = load("ci.yml")
+        lines = []
+        for job_id, st in cmake_steps(jobs):
+            for ln in run_of(st).split("\n"):
+                if ln.strip().startswith("cmake --preset"):
+                    lines.append((job_id, lw._s(st.get("shell")), ln))
+        self.assertGreaterEqual(len(lines), 2)
+        for job_id, shell, ln in lines:
+            with self.subTest(job=job_id, line=ln):
+                want = '-B "$env:RUNNER_TEMP\\b\\' if shell == "pwsh" else '-B "$RUNNER_TEMP/b/'
+                self.assertIn(want, ln)
+                self.assertEqual(ln.count(" -B "), 1)
+                self.assertIn("-DVCPKG_MANIFEST_MODE=ON", ln)
+
+    def test_ctest_refuses_zero_tests(self):
+        _, jobs = load("ci.yml")
+        lines = [(j, ln) for j, st in cmake_steps(jobs) for ln in run_of(st).split("\n")
+                 if ln.strip().startswith("ctest ")]
+        self.assertGreaterEqual(len(lines), 2)
+        for job_id, ln in lines:
+            with self.subTest(job=job_id, line=ln):
+                self.assertIn("--no-tests=error", ln)
+                self.assertIn("--output-on-failure", ln)
+
+    def test_vcpkg_root_on_every_cmake_step(self):
+        # VCPKG_ROOT comes from the provisioning step on each step that runs
+        # CMake or CTest (the MSVC developer environment may export Visual
+        # Studio's own), and never from job or workflow env, where the
+        # tripwire would see it.
+        doc, jobs = load("ci.yml")
+        steps = cmake_steps(jobs)
+        self.assertGreaterEqual(len(steps), 6)
+        for job_id, st in steps:
+            with self.subTest(job=job_id, step=lw._s(st.get("name"))):
+                env = st.get("env")
+                self.assertIsInstance(env, lw.Map)
+                self.assertEqual(lw._s(env.get("VCPKG_ROOT")), VCPKG_ROOT_EXPR)
+        for holder in [doc] + list(jobs.values()):
+            env = holder.get("env")
+            self.assertFalse(isinstance(env, lw.Map) and any(k.upper() == "VCPKG_ROOT" for k in env))
+        for job_id, job in build_jobs(jobs).items():
+            with self.subTest(job=job_id):
+                ids = [lw._s(s.get("id")) for s in lw._steps(job)]
+                self.assertIn("vcpkg", ids)
+                runs = [run_of(s) for s in lw._steps(job)]
+                self.assertIn("ci/ensure_vcpkg.py --manifest vcpkg.json", runs[ids.index("vcpkg")])
+                first_cmake = min(i for i, r in enumerate(runs) if "cmake --preset" in r)
+                self.assertLess(ids.index("vcpkg"), first_cmake)
+
+    def test_tools_checked_before_vcpkg(self):
+        _, jobs = load("ci.yml")
+        for job_id, job in build_jobs(jobs).items():
+            with self.subTest(job=job_id):
+                runs = [run_of(s) for s in lw._steps(job)]
+                tools = [i for i, r in enumerate(runs) if "ci/check_tools.py" in r]
+                vcpkg = [i for i, r in enumerate(runs) if "ci/ensure_vcpkg.py" in r]
+                self.assertEqual(len(tools), 1)
+                self.assertLess(tools[0], vcpkg[0])
+
+    def test_no_parallelism_caps_in_workflows(self):
+        # Parallelism is capped in each runner registration's .env; a cap in
+        # a workflow would override it, and ctest runs serially.
+        for p in sorted(WF.glob("*.yml")):
+            text = p.read_text(encoding="utf-8")
+            with self.subTest(file=p.name):
+                for name in ("CMAKE_BUILD_PARALLEL_LEVEL", "VCPKG_MAX_CONCURRENCY", "CTEST_PARALLEL_LEVEL"):
+                    self.assertNotIn(name, text)
+                for b in lw.run_blocks(p):
+                    for ln in b.script.split("\n"):
+                        if re.search(r"\b(cmake --build|ctest)\b", ln):
+                            self.assertNotRegex(ln, r"(\s-j|--parallel)")
+
+    def test_clang_legs_are_symbolised(self):
+        _, jobs = load("ci.yml")
+        test = [run_of(s) for s in lw._steps(jobs["build-linux"]) if "ctest " in run_of(s)]
+        self.assertEqual(len(test), 1)
+        self.assertIn(f"linux-clang-*) export ASAN_SYMBOLIZER_PATH={SYMBOLIZER} ;;", test[0])
+        self.assertIn("linux-clang-asan", LINUX_PRESETS)
+
+    def test_windows_steps_name_pwsh(self):
+        _, jobs = load("ci.yml")
+        for job_id in [k for k in build_jobs(jobs) if k.startswith("build-") and k != "build-linux"]:
+            for st in lw._steps(jobs[job_id]):
+                if "run" in st:
+                    with self.subTest(job=job_id, step=lw._s(st.get("name"))):
+                        self.assertEqual(lw._s(st.get("shell")), "pwsh")
+
+    def test_package_job(self):
+        _, jobs = load("ci.yml")
+        job = jobs["package"]
+        self.assertEqual(lw._s(job.get("uses")), "./.github/workflows/release-build.yml")
+        self.assertNotIn("secrets", job)
+        w = job["with"]
+        self.assertEqual(lw._s(w.get("mode")), "ci")
+        self.assertEqual(lw._s(w.get("ref")), "${{ github.sha }}")
+        self.assertEqual(lw._s(w.get("linux_labels")), '["self-hosted","Linux"]')
+        self.assertEqual(lw._s(w.get("windows_labels")), '["self-hosted","Windows"]')
+
+    def test_release_build_builds_ref(self):
+        # Without ref: a later rebuild would check out main's HEAD and could
+        # attach other code to an older version.
+        doc, jobs = load("release-build.yml")
+        inputs = doc["on"]["workflow_call"]["inputs"]
+        self.assertEqual(lw._s(inputs["ref"].get("required")), "true")
+        self.assertEqual(sorted(jobs), ["archive-linux", "archive-windows", "source-check"])
+        for job_id, job in jobs.items():
+            with self.subTest(job=job_id):
+                self.assertEqual(str(job.get("timeout-minutes")), "30")
+                self.assertEqual(dict(job.get("permissions")), {"contents": "read"})
+                self.assertEqual(str(job.get("if")), SAME_REPO)
+                checkouts = [s for s in lw._steps(job) if is_checkout(s)]
+                self.assertEqual(len(checkouts), 1)
+                for st in checkouts:
+                    self.assertEqual(lw._s(st["with"].get("ref")), "${{ inputs.ref }}")
+                    self.assertEqual(lw._s(st["with"].get("submodules")), "recursive")
+        self.assertEqual(dict(doc.get("permissions")), {"contents": "read"})
+
+    def test_release_build_steps(self):
+        _, jobs = load("release-build.yml")
+        for job_id, os_ in (("archive-linux", "linux"), ("archive-windows", "windows")):
+            with self.subTest(job=job_id):
+                runs = " ".join(run_of(s) for s in lw._steps(jobs[job_id]))
+                for script in ("ci/check_tools.py archive-" + os_, "ci/project_version.py",
+                               "ci/archive_configure.py " + os_, "ci/stage_archive.py --os " + os_,
+                               "ci/check_artifacts.py --version", "ci/archive_smoke.py --os " + os_):
+                    self.assertIn(script, runs)
+        self.assertIn("ci/check_artifacts.py --source", " ".join(run_of(s) for s in lw._steps(jobs["source-check"])))
+
+    def test_version_steps_pass_the_joined_expect(self):
+        # "--expect=$VERSION" stays one argument when the input is empty;
+        # a separate "" may be dropped by PowerShell.
+        _, jobs = load("release-build.yml")
+        for job_id in ("archive-linux", "archive-windows", "source-check"):
+            with self.subTest(job=job_id):
+                st = next(s for s in lw._steps(jobs[job_id]) if lw._s(s.get("id")) == "version")
+                self.assertRegex(run_of(st), r'ci/project_version\.py "--expect=\$(env:)?VERSION" CMakeLists\.txt$')
+
+    def test_release_build_jobs_fail_on_the_wrong_os(self):
+        # Every step of these jobs is tied to one OS, so on another OS the
+        # job would pass having done nothing: its last step fails there.
+        _, jobs = load("release-build.yml")
+        for job_id, os_ in (("archive-linux", "Linux"), ("archive-windows", "Windows"), ("source-check", "Linux")):
+            with self.subTest(job=job_id):
+                last = lw._steps(jobs[job_id])[-1]
+                self.assertEqual(lw._s(last.get("if")), f"runner.os != '{os_}'")
+                self.assertEqual(run_of(last).strip(), "exit 1")
+                self.assertTrue(lw.wrong_os_guard(lw._s(last.get("if")), run_of(last)))
 
 
 if __name__ == "__main__":

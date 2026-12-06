@@ -1,0 +1,247 @@
+name: Release build
+
+# Builds the release archives of one commit (`ref`) exactly as a release
+# does: the fixed configuration in ci/archive_configure.py (Release, static,
+# vendored zlib, no vcpkg, no presets), staged by ci/stage_archive.py, then
+# refused by ci/check_artifacts.py if anything but the allowlisted members
+# is in it, and built against by ci/archive_smoke.py as a consumer would.
+# source-check runs the guard's source-archive rules on `git archive` of
+# the commit. ci.yml's package job calls this with mode ci on every PR and
+# push to main.
+#
+# Every job checks out `ref` (the version is read from that commit's
+# CMakeLists.txt, so the build must be of that commit) and runs the
+# environment tripwire first. The runner labels arrive as JSON, so every
+# step names its shell and is tied to its OS by an if: (on a Windows runner
+# bash may resolve to WSL's launcher). No secrets, read-only contents, and
+# no vcpkg anywhere in this file.
+
+on:
+  workflow_call:
+    inputs:
+      mode:
+        description: "ci (every PR and push to main) or dry_run"
+        type: string
+        required: true
+      version:
+        description: "X.Y.Z the archives must carry (empty: whatever ref's CMakeLists.txt says)"
+        type: string
+        required: false
+        default: ""
+      ref:
+        description: "the commit to build"
+        type: string
+        required: true
+      linux_labels:
+        description: "runner labels of the Linux jobs, as a JSON array"
+        type: string
+        required: true
+      windows_labels:
+        description: "runner labels of the Windows job, as a JSON array"
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  archive-linux:
+    name: archive (Linux)
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ fromJSON(inputs.linux_labels) }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+          submodules: recursive
+      - name: Environment tripwire
+        id: tripwire
+        if: runner.os == 'Linux'
+        shell: bash
+        run: python3 -I ci/env_tripwire.py
+      - name: Tools
+        if: runner.os == 'Linux'
+        shell: bash
+        run: python3 -I ci/check_tools.py archive-linux
+      - name: Version
+        id: version
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+        run: python3 -I ci/project_version.py "--expect=$VERSION" CMakeLists.txt
+      - name: Configure, build and install
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/archive"
+          python3 -I ci/archive_configure.py linux "$GITHUB_WORKSPACE" "$RUNNER_TEMP/archive/build" "$RUNNER_TEMP/archive/stage/blfx-$VERSION"
+      - name: Stage and pack
+        id: stage
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: python3 -I ci/stage_archive.py --os linux --out "$RUNNER_TEMP/archive/dist" "$RUNNER_TEMP/archive/stage" "$VERSION" "$RUNNER_TEMP/archive/build"
+      - name: Artifact guard
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          ARCHIVE: ${{ steps.stage.outputs.archive }}
+        run: python3 -I ci/check_artifacts.py --version "$VERSION" --os linux "$ARCHIVE"
+      - name: Consumer smoke test
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          ARCHIVE: ${{ steps.stage.outputs.archive }}
+        run: python3 -I ci/archive_smoke.py --os linux "$ARCHIVE" "$VERSION"
+      - name: Upload the archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-archive-linux
+          path: ${{ steps.stage.outputs.archive }}
+          retention-days: 7
+          overwrite: true
+          if-no-files-found: error
+      - name: Wrong runner OS
+        # Every step above is tied to Linux: on another OS the job must not
+        # pass having done nothing.
+        if: runner.os != 'Linux'
+        shell: pwsh
+        run: exit 1
+
+  archive-windows:
+    name: archive (Windows)
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ fromJSON(inputs.windows_labels) }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+          submodules: recursive
+      - name: Environment tripwire
+        id: tripwire
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: py -3 -I ci/env_tripwire.py
+      - name: MSVC developer environment
+        # The archive is built and smoke-tested with cl.
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        with:
+          arch: x64
+      - name: Tools
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: py -3 -I ci/check_tools.py archive-windows
+      - name: Version
+        id: version
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          VERSION: ${{ inputs.version }}
+        run: py -3 -I ci/project_version.py "--expect=$env:VERSION" CMakeLists.txt
+      - name: Configure, build and install
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $a = "$env:RUNNER_TEMP\archive"
+          if (Test-Path -LiteralPath $a) { Remove-Item -LiteralPath $a -Recurse -Force }
+          py -3 -I ci/archive_configure.py windows "$env:GITHUB_WORKSPACE" "$env:RUNNER_TEMP\archive\build" "$env:RUNNER_TEMP\archive\stage\blfx-$env:VERSION"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Stage and pack
+        id: stage
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: py -3 -I ci/stage_archive.py --os windows --out "$env:RUNNER_TEMP\archive\dist" "$env:RUNNER_TEMP\archive\stage" "$env:VERSION" "$env:RUNNER_TEMP\archive\build"
+      - name: Artifact guard
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          ARCHIVE: ${{ steps.stage.outputs.archive }}
+        run: py -3 -I ci/check_artifacts.py --version "$env:VERSION" --os windows "$env:ARCHIVE"
+      - name: Consumer smoke test
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          ARCHIVE: ${{ steps.stage.outputs.archive }}
+        run: py -3 -I ci/archive_smoke.py --os windows "$env:ARCHIVE" "$env:VERSION"
+      - name: Upload the archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-archive-windows
+          path: ${{ steps.stage.outputs.archive }}
+          retention-days: 7
+          overwrite: true
+          if-no-files-found: error
+      - name: Wrong runner OS
+        # Every step above is tied to Windows: on another OS the job must not
+        # pass having done nothing.
+        if: runner.os != 'Windows'
+        shell: bash
+        run: exit 1
+
+  source-check:
+    name: source-check
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ fromJSON(inputs.linux_labels) }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+          submodules: recursive
+      - name: Environment tripwire
+        id: tripwire
+        if: runner.os == 'Linux'
+        shell: bash
+        run: python3 -I ci/env_tripwire.py
+      - name: Version
+        id: version
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+        run: python3 -I ci/project_version.py "--expect=$VERSION" CMakeLists.txt
+      - name: Source archive guard
+        # git archive is what GitHub's automatic source archives are made
+        # with: no oracle test, no vendor file, no data file may be in it.
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          git archive --format=tar --prefix="blfx-$VERSION/" HEAD -o "$RUNNER_TEMP/blfx-$VERSION-source.tar"
+          python3 -I ci/check_artifacts.py --source "$RUNNER_TEMP/blfx-$VERSION-source.tar"
+      - name: Wrong runner OS
+        # Every step above is tied to Linux: on another OS the job must not
+        # pass having done nothing.
+        if: runner.os != 'Linux'
+        shell: pwsh
+        run: exit 1

@@ -1,0 +1,22 @@
+{
+  "name": "blfx",
+  "builtin-baseline": "9eec002df1cd109f8f104cd966a763daf9751489",
+  "default-features": [
+    "system-zlib",
+    "tests"
+  ],
+  "features": {
+    "system-zlib": {
+      "description": "zlib from vcpkg (the library's default, and the system zlib the vendored-zlib coexistence test links beside blfx's own)",
+      "dependencies": [
+        "zlib"
+      ]
+    },
+    "tests": {
+      "description": "GoogleTest for the test suite",
+      "dependencies": [
+        "gtest"
+      ]
+    }
+  }
+}

@@ -9,6 +9,11 @@
 # C_ABI is the blfx build's BLFX_WITH_C_ABI: the install must hold
 # blfx/binlog_compat.h exactly when it is ON, and the consumer then also
 # compiles a C and a C++ file that include it.
+# INSTALLED_DIR is the parent's VCPKG_INSTALLED_DIR (empty without vcpkg): the
+# consumer uses the same installed packages, in classic mode (it has no
+# manifest), so a manifest-mode parent's packages are found too, and on
+# Windows their DLLs are put on the run's PATH. EXPECTED_VERSION, when set,
+# is the version the installed version header must report.
 file(REMOVE_RECURSE ${WORK_DIR})
 set(_prefix ${WORK_DIR}/prefix)
 set(_build ${WORK_DIR}/build)
@@ -54,6 +59,12 @@ endif()
 if(NOT "${TRIPLET}" STREQUAL "")
   list(APPEND _args "-DVCPKG_TARGET_TRIPLET=${TRIPLET}")
 endif()
+if(NOT "${INSTALLED_DIR}" STREQUAL "")
+  list(APPEND _args "-DVCPKG_INSTALLED_DIR=${INSTALLED_DIR}" -DVCPKG_MANIFEST_MODE=OFF)
+endif()
+if(NOT "${EXPECTED_VERSION}" STREQUAL "")
+  list(APPEND _args "-DBLFX_EXPECTED_VERSION=${EXPECTED_VERSION}")
+endif()
 if(NOT "${SANITIZE}" STREQUAL "")
   # A sanitized static blfx needs the sanitizer runtime in the consumer's link.
   if(COMPILER_IS_MSVC)
@@ -92,7 +103,12 @@ endif()
 # Run it. A shared blfx and the system zlib DLL must be found on Windows.
 if(WIN32)
   set(_path "${_prefix}/bin")
-  if(NOT "${TOOLCHAIN_FILE}" STREQUAL "" AND NOT "${TRIPLET}" STREQUAL "")
+  if(NOT "${INSTALLED_DIR}" STREQUAL "" AND NOT "${TRIPLET}" STREQUAL "")
+    if("${CONFIG}" STREQUAL "Debug")
+      list(APPEND _path "${INSTALLED_DIR}/${TRIPLET}/debug/bin")
+    endif()
+    list(APPEND _path "${INSTALLED_DIR}/${TRIPLET}/bin")
+  elseif(NOT "${TOOLCHAIN_FILE}" STREQUAL "" AND NOT "${TRIPLET}" STREQUAL "")
     get_filename_component(_vcpkg_root "${TOOLCHAIN_FILE}/../../.." ABSOLUTE)
     if("${CONFIG}" STREQUAL "Debug")
       list(APPEND _path "${_vcpkg_root}/installed/${TRIPLET}/debug/bin")

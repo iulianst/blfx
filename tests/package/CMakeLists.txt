@@ -13,6 +13,11 @@ option(BLFX_CONSUMER_EXPECT_STATIC_ZLIB
   "Fail unless the system zlib found is a static library" OFF)
 option(BLFX_CONSUMER_C_ABI
   "Also compile a C and a C++ file that include blfx/binlog_compat.h (blfx built with its C interface)" OFF)
+set(BLFX_EXPECTED_VERSION "" CACHE STRING
+  "X.Y.Z the installed blfx's version header must report (empty: not checked)")
+if(NOT BLFX_EXPECTED_VERSION STREQUAL "" AND NOT BLFX_EXPECTED_VERSION MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+$")
+  message(FATAL_ERROR "BLFX_EXPECTED_VERSION must be X.Y.Z, not '${BLFX_EXPECTED_VERSION}'")
+endif()
 
 find_package(blfx CONFIG REQUIRED)
 
@@ -20,6 +25,9 @@ add_executable(blfx_consumer main.cpp)
 # One fixed output directory for every generator, so the driver can run it.
 set_target_properties(blfx_consumer PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin$<0:>)
 target_link_libraries(blfx_consumer PRIVATE blfx::blfx)
+if(NOT BLFX_EXPECTED_VERSION STREQUAL "")
+  target_compile_definitions(blfx_consumer PRIVATE "BLFX_CONSUMER_EXPECTED_VERSION=\"${BLFX_EXPECTED_VERSION}\"")
+endif()
 if(BLFX_CONSUMER_C_ABI)
   target_sources(blfx_consumer PRIVATE c_abi.c c_abi.cpp)
   target_compile_definitions(blfx_consumer PRIVATE BLFX_CONSUMER_C_ABI=1)
