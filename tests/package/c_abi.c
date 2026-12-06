@@ -1,6 +1,8 @@
 /* The installed binlog-compatible C header, included from C as a program
- * written for the reference library's C interface does. Only constants,
- * macros and types: the functions have no bodies yet. */
+ * written for the reference library's C interface does: its constants,
+ * macros and types, and one call into the library's C interface that needs
+ * no file (a null file name opens nothing), so the program also links
+ * against the interface's functions. */
 #include <blfx/binlog_compat.h>
 
 int blfx_consumer_c_abi_c(void);
@@ -14,6 +16,9 @@ int blfx_consumer_c_abi_c(void) {
   }
   if (sizeof(VBLObjectHeader) != 32 || sizeof(VBLFileStatisticsEx) != 136 || sizeof(SYSTEMTIME) != 16) {
     return 3;
+  }
+  if (BLCreateFile(NULL, GENERIC_READ) != BLINVALID_HANDLE_VALUE) {
+    return 4;
   }
   return 0;
 }

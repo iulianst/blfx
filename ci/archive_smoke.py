@@ -11,7 +11,9 @@ on Linux), no toolchain file, and neither VCPKG_ROOT nor
 CMAKE_TOOLCHAIN_FILE in the environment, so nothing but the archive can
 satisfy the package. The consumer must find blfx in the extracted tree
 (blfx_DIR is checked), build, and run with exit 0; it also checks that the
-archive's version header says <version>.
+archive's version header says <version>, and, built with its C interface
+part on, includes blfx/binlog_compat.h and calls one of its functions, so
+the archive's library must link the C interface.
 
 Usage: archive_smoke.py --os linux|windows <archive> <version>
 Exit 0 when the consumer builds and runs, 1 otherwise, 2 on a usage error.
@@ -85,7 +87,10 @@ def configure_args(os_: str, build: Path, prefix: Path, version: str, extra: Lis
             f"-DCMAKE_C_COMPILER={cc}", f"-DCMAKE_CXX_COMPILER={cxx}",
             f"-DCMAKE_PREFIX_PATH={prefix.as_posix()}",
             "-DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF", "-DCMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY=OFF",
-            f"-DBLFX_EXPECTED_VERSION={version}", *extra]
+            f"-DBLFX_EXPECTED_VERSION={version}",
+            # Release archives always hold the C interface: the consumer
+            # includes its header and calls into it.
+            "-DBLFX_CONSUMER_C_ABI=ON", *extra]
 
 
 def found_dir(cache: Path) -> Optional[str]:

@@ -1176,7 +1176,8 @@ def archive_allowlist(os_: str) -> List[re.Pattern]:
 
 def archive_required(os_: str) -> List[str]:
     return ["LICENSE", "README.md", "share/licenses/blfx/LICENSE", "share/licenses/blfx/zlib-LICENSE",
-            *library_paths(os_), "lib/cmake/blfx/blfxConfig.cmake", "include/blfx/blfx.hpp"]
+            *library_paths(os_), "lib/cmake/blfx/blfxConfig.cmake", "include/blfx/blfx.hpp",
+            "include/blfx/binlog_compat.h"]
 
 
 # --------------------------------------------------------------------------

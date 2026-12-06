@@ -96,7 +96,8 @@ int check_zlib_binding() {
 
 #if BLFX_CONSUMER_C_ABI
 // c_abi.c and c_abi.cpp: 0 when the installed blfx/binlog_compat.h gives the
-// expected constants, macro results and sizes in C and in C++.
+// expected constants, macro results and sizes in C and in C++, and (from C)
+// a call into the C interface behaves.
 extern "C" int blfx_consumer_c_abi_c(void);
 int blfx_consumer_c_abi_cpp();
 #endif
@@ -140,7 +141,7 @@ int main() {
 #endif
 #if BLFX_CONSUMER_C_ABI
   if (blfx_consumer_c_abi_c() != 0 || blfx_consumer_c_abi_cpp() != 0) {
-    std::puts("the installed binlog_compat.h gives wrong results");
+    std::puts("the installed binlog_compat.h or the C interface gives wrong results");
     return 17;
   }
 #endif
