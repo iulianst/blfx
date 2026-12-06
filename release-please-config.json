@@ -1,0 +1,33 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "release-type": "simple",
+  "include-component-in-tag": false,
+  "include-v-in-tag": true,
+  "bump-minor-pre-major": true,
+  "bump-patch-for-minor-pre-major": false,
+  "draft": true,
+  "force-tag-creation": true,
+  "pull-request-title-pattern": "chore: release ${version}",
+  "pull-request-header": "Release of blfx prepared from the Conventional Commits merged since the last release.",
+  "pull-request-footer": "Merging this PR tags the release and starts the release build.",
+  "bootstrap-sha": "c1cc3fa8b382ae9b2f6c8543dd6aae309ea63f75",
+  "packages": {
+    ".": {
+      "package-name": "blfx",
+      "changelog-path": "CHANGELOG.md",
+      "extra-files": [{ "type": "generic", "path": "CMakeLists.txt" }]
+    }
+  },
+  "changelog-sections": [
+    { "type": "feat",     "section": "Features" },
+    { "type": "fix",      "section": "Bug Fixes" },
+    { "type": "perf",     "section": "Performance" },
+    { "type": "revert",   "section": "Reverts" },
+    { "type": "refactor", "section": "Code Refactoring" },
+    { "type": "build",    "section": "Build System" },
+    { "type": "docs",     "section": "Documentation", "hidden": true },
+    { "type": "test",     "section": "Tests", "hidden": true },
+    { "type": "ci",       "section": "CI", "hidden": true },
+    { "type": "chore",    "section": "Miscellaneous", "hidden": true }
+  ]
+}

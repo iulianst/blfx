@@ -1,0 +1,308 @@
+name: Release
+
+# Releases run on the release runner registrations only (labels release and
+# release-linux / release-windows, no OS label, so no CI job lands there).
+#
+# On a push to main release-please (with the release App's token, so its
+# PR runs CI) opens or updates the release PR; once that PR is merged it
+# tags the version and creates a draft Release. The archives of the tagged
+# commit are then built, guarded and smoke-tested by release-build.yml,
+# attached with their checksums, and the Release is published. A failure
+# leaves the Release a draft.
+#
+# A manual dispatch, from main only, either repeats the release build
+# without publishing anything (dry_run) or rebuilds and attaches the
+# archives of an existing draft release's tag (tag=vX.Y.Z), e.g. after an
+# environmental failure. A published Release is never changed.
+#
+# Inputs and step outputs reach scripts only through env:, and the App's
+# key is passed to its one step only.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "rebuild the draft release of this tag (vX.Y.Z); empty with dry_run"
+        type: string
+        required: false
+        default: ""
+      dry_run:
+        description: "build and check the archives of main without releasing anything"
+        type: boolean
+        required: false
+        default: false
+
+# A running release is never cancelled by a newer run. GitHub keeps only the
+# newest pending run of the group, though: a pending run replaced by a later
+# push or dispatch is dropped, and a release PR it would have tagged is
+# tagged by the next push to main.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  release-please:
+    runs-on: [self-hosted, release, release-linux]
+    timeout-minutes: 10
+    outputs:
+      release_created: ${{ steps.rp.outputs.release_created }}
+      tag_name: ${{ steps.rp.outputs.tag_name }}
+      version: ${{ steps.rp.outputs.version }}
+      sha: ${{ steps.rp.outputs.sha }}
+    steps:
+      - name: Wrong runner OS
+        # The release runner is Linux; elsewhere nothing may run.
+        if: runner.os != 'Linux'
+        shell: pwsh
+        run: exit 1
+      - name: Release App token
+        id: app-token
+        if: github.event_name == 'push'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-issues: write
+      - name: release-please
+        id: rp
+        if: github.event_name == 'push'
+        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  plan:
+    # What this run builds: mode release (release-please just tagged a
+    # release), none (nothing to release), dry_run or rebuild (dispatch).
+    needs: release-please
+    runs-on: [self-hosted, release, release-linux]
+    timeout-minutes: 10
+    outputs:
+      mode: ${{ steps.plan.outputs.mode }}
+      ref: ${{ steps.plan.outputs.ref }}
+      tag: ${{ steps.plan.outputs.tag }}
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - name: Wrong runner OS
+        # A skipped plan step would leave mode empty: fail instead.
+        if: runner.os != 'Linux'
+        shell: pwsh
+        run: exit 1
+      - name: Plan
+        id: plan
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          RP_CREATED: ${{ needs.release-please.outputs.release_created }}
+          RP_TAG: ${{ needs.release-please.outputs.tag_name }}
+          RP_VERSION: ${{ needs.release-please.outputs.version }}
+          RP_SHA: ${{ needs.release-please.outputs.sha }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import json, os, re, subprocess, sys
+
+          TAG = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+          SHA = re.compile(r"[0-9a-f]{40}")
+          REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+
+          def fail(msg):
+              print("::error::" + msg)
+              sys.exit(1)
+
+          def emit(mode, ref="", tag="", version=""):
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+                  for k, v in (("mode", mode), ("ref", ref), ("tag", tag), ("version", version)):
+                      f.write(f"{k}={v}\n")
+              print(f"mode={mode} ref={ref} tag={tag} version={version}")
+              sys.exit(0)
+
+          def api(path):
+              p = subprocess.run(["gh", "api", path], capture_output=True, stdin=subprocess.DEVNULL)
+              if p.returncode != 0:
+                  fail(f"gh api {path} failed (exit {p.returncode})")
+              try:
+                  return json.loads(p.stdout.decode("utf-8"))
+              except (UnicodeDecodeError, ValueError):
+                  fail(f"gh api {path} returned no JSON")
+
+          def api_or_missing(path):
+              """The JSON answer, or None for a 404 (gh reports it as
+              `(HTTP 404)` on stderr); any other failure fails closed."""
+              p = subprocess.run(["gh", "api", path], capture_output=True, stdin=subprocess.DEVNULL)
+              if p.returncode != 0:
+                  if re.search(r"\(HTTP 404\)", p.stderr.decode("utf-8", "replace")):
+                      return None
+                  fail(f"gh api {path} failed (exit {p.returncode})")
+              try:
+                  return json.loads(p.stdout.decode("utf-8"))
+              except (UnicodeDecodeError, ValueError):
+                  fail(f"gh api {path} returned no JSON")
+
+          # Only main's code may reach the release runner: this is checked
+          # before any input is read.
+          if os.environ.get("REF") != "refs/heads/main":
+              fail("release runs start from main only")
+          event = os.environ.get("EVENT", "")
+
+          if event == "push":
+              if os.environ.get("RP_CREATED", "") != "true":
+                  emit("none")
+              tag, version, sha = (os.environ.get(k, "") for k in ("RP_TAG", "RP_VERSION", "RP_SHA"))
+              if not TAG.fullmatch(tag) or version != tag[1:] or not SHA.fullmatch(sha):
+                  fail("release-please reported a release without a vX.Y.Z tag, its version and a commit")
+              emit("release", sha, tag, version)
+
+          if event != "workflow_dispatch":
+              fail("unexpected event")
+          tag = os.environ.get("INPUT_TAG", "")
+          dry = os.environ.get("INPUT_DRY_RUN", "")
+          if dry not in ("true", "false"):
+              fail("dry_run must be true or false")
+          if tag and dry == "true":
+              fail("give either tag (rebuild) or dry_run, not both")
+          if not tag and dry != "true":
+              fail("give either tag (rebuild) or dry_run")
+          if dry == "true":
+              head = os.environ.get("GITHUB_SHA", "")
+              if not SHA.fullmatch(head):
+                  fail("the dispatched commit is not known")
+              emit("dry_run", head)
+
+          if not TAG.fullmatch(tag):
+              fail("tag must be vX.Y.Z (no leading zeros)")
+          repo = os.environ.get("GITHUB_REPOSITORY", "")
+          if not REPO.fullmatch(repo):
+              fail("the repository name is not known")
+          ref = api(f"repos/{repo}/git/ref/tags/{tag}")
+          obj = ref.get("object") if isinstance(ref, dict) and ref.get("ref") == f"refs/tags/{tag}" else None
+          # An annotated tag points at a tag object: peel it to its commit.
+          for _ in range(4):
+              if not isinstance(obj, dict) or not SHA.fullmatch(str(obj.get("sha", ""))):
+                  fail(f"{tag} does not resolve to a commit")
+              if obj.get("type") == "commit":
+                  break
+              if obj.get("type") != "tag":
+                  fail(f"{tag} does not point at a commit")
+              t = api(f"repos/{repo}/git/tags/{obj['sha']}")
+              obj = t.get("object") if isinstance(t, dict) else None
+          else:
+              fail(f"{tag} is nested too deeply")
+          sha = obj["sha"]
+          cmp = api(f"repos/{repo}/compare/main...{sha}")
+          status = cmp.get("status") if isinstance(cmp, dict) else None
+          if status not in ("behind", "identical"):
+              fail(f"{tag} is not on main (compare status {status})")
+          # A published release is never changed: refuse before anything is
+          # built. With this read-only token a draft release is invisible
+          # (404), so a 404 goes on and attach, which can see drafts, decides.
+          rel = api_or_missing(f"repos/{repo}/releases/tags/{tag}")
+          if rel is not None:
+              if not isinstance(rel, dict) or rel.get("draft") is not False:
+                  fail(f"the release of {tag} could not be read as a draft or a published release")
+              fail(f"the release of {tag} is published: a published release is never changed")
+          emit("rebuild", sha, tag, tag[1:])
+          PY
+
+  build:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.mode != 'none' }}
+    uses: ./.github/workflows/release-build.yml
+    with:
+      mode: ${{ needs.plan.outputs.mode }}
+      ref: ${{ needs.plan.outputs.ref }}
+      version: ${{ needs.plan.outputs.version }}
+      linux_labels: '["self-hosted","release","release-linux"]'
+      windows_labels: '["self-hosted","release","release-windows"]'
+
+  attach:
+    # The archives and their checksums go onto the draft release of the
+    # tag, which is then published. No checkout: nothing from the
+    # repository runs here.
+    needs: [plan, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' && (needs.plan.outputs.mode == 'release' || needs.plan.outputs.mode == 'rebuild') }}
+    runs-on: [self-hosted, release, release-linux]
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Wrong runner OS
+        if: runner.os != 'Linux'
+        shell: pwsh
+        run: exit 1
+      - name: The release is a draft
+        id: draft
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          set -euo pipefail
+          re='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          if ! [[ "$TAG" =~ $re ]]; then
+            echo "::error::no vX.Y.Z tag to attach to"
+            exit 1
+          fi
+          draft=$(gh release view "$TAG" --json isDraft --jq .isDraft)
+          if [ "$draft" != "true" ]; then
+            echo "::error::the release of $TAG is not a draft: a published release is never changed"
+            exit 1
+          fi
+      - name: Download the archives
+        if: runner.os == 'Linux'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/attach/dist
+      - name: Download the checksums
+        if: runner.os == 'Linux'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: checksums
+          path: ${{ runner.temp }}/attach
+      - name: Verify the archives
+        id: verify
+        # Every listed file matches its checksum, and the directory holds
+        # exactly the listed files.
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/attach/dist"
+          sha256sum -c --strict ../SHA256SUMS
+          listed=$(sed -E 's/^[0-9a-f]{64} [ *]//' ../SHA256SUMS | LC_ALL=C sort)
+          present=$(find . -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort)
+          if [ -z "$listed" ] || [ "$listed" != "$present" ]; then
+            echo "::error::the downloaded files are not exactly the ones SHA256SUMS lists"
+            exit 1
+          fi
+      - name: Attach and publish
+        id: publish
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/attach"
+          gh release upload "$TAG" dist/* SHA256SUMS --clobber
+          gh release edit "$TAG" --draft=false

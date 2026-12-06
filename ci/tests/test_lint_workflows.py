@@ -272,6 +272,7 @@ class L6SecretsInherit(unittest.TestCase):
     def test_refused(self):
         text = wf("call:\n  uses: ./.github/workflows/release-build.yml\n  secrets: inherit\n")
         self.assertIn("L6", rules(text, "release-dry-run.yml"))
+        self.assertIn("L6", rules(text, "release.yml"))
 
     def test_named_secret_accepted(self):
         text = wf("call:\n  uses: ./.github/workflows/x.yml\n  secrets:\n    A: ${{ secrets.A }}\n")
@@ -1066,6 +1067,7 @@ class JobShape(unittest.TestCase):
         "gate": ("Linux", "10"), "workflow-lint": ("Linux", "10"), "ci-scripts": ("Linux", "10"),
         "ci-ok": ("Linux", "10"), "build-linux": ("Linux", "60"), "build-windows": ("Windows", "60"),
         "package": None, "fuzz": ("Linux", "30"), "build-x86": ("Windows", "60"),
+        "version-consistency": ("Linux", "10"),
     }
 
     def test_ci_jobs(self):
@@ -1333,17 +1335,19 @@ class BuildJobs(unittest.TestCase):
         doc, jobs = load("release-build.yml")
         inputs = doc["on"]["workflow_call"]["inputs"]
         self.assertEqual(lw._s(inputs["ref"].get("required")), "true")
-        self.assertEqual(sorted(jobs), ["archive-linux", "archive-windows", "source-check"])
+        self.assertEqual(sorted(jobs), ["archive-linux", "archive-windows", "checksums", "source-check"])
         for job_id, job in jobs.items():
             with self.subTest(job=job_id):
                 self.assertEqual(str(job.get("timeout-minutes")), "30")
                 self.assertEqual(dict(job.get("permissions")), {"contents": "read"})
-                self.assertEqual(str(job.get("if")), SAME_REPO)
+                want_if = SAME_REPO if job_id != "checksums" else f"inputs.mode != 'ci' && ({SAME_REPO})"
+                self.assertEqual(str(job.get("if")), want_if)
                 checkouts = [s for s in lw._steps(job) if is_checkout(s)]
                 self.assertEqual(len(checkouts), 1)
                 for st in checkouts:
                     self.assertEqual(lw._s(st["with"].get("ref")), "${{ inputs.ref }}")
-                    self.assertEqual(lw._s(st["with"].get("submodules")), "recursive")
+                    want = "false" if job_id == "checksums" else "recursive"
+                    self.assertEqual(lw._s(st["with"].get("submodules")), want)
         self.assertEqual(dict(doc.get("permissions")), {"contents": "read"})
 
     def test_release_build_steps(self):
@@ -1370,7 +1374,8 @@ class BuildJobs(unittest.TestCase):
         # Every step of these jobs is tied to one OS, so on another OS the
         # job would pass having done nothing: its last step fails there.
         _, jobs = load("release-build.yml")
-        for job_id, os_ in (("archive-linux", "Linux"), ("archive-windows", "Windows"), ("source-check", "Linux")):
+        for job_id, os_ in (("archive-linux", "Linux"), ("archive-windows", "Windows"), ("source-check", "Linux"),
+                            ("checksums", "Linux")):
             with self.subTest(job=job_id):
                 last = lw._steps(jobs[job_id])[-1]
                 self.assertEqual(lw._s(last.get("if")), f"runner.os != '{os_}'")
@@ -1455,6 +1460,197 @@ class X86Job(unittest.TestCase):
         _, jobs = load("ci.yml")
         self.assertNotIn("build-x86", lw._list_values(jobs["ci-ok"].get("needs")))
         self.assertIn("build-x86", lw.CI_OK_EXEMPT)
+
+
+RELEASE_LINUX = ["self-hosted", "release", "release-linux"]
+RP_PIN = "googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7"
+APP_TOKEN_PIN = "actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc"
+DOWNLOAD_PIN = "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333"
+
+
+def _d(node):
+    """A parsed mapping as a plain dict of strings (nested mappings too)."""
+    if isinstance(node, lw.Map):
+        return {k: _d(v) for k, v in node.items()}
+    return lw._s(node) if not isinstance(node, lw.Seq) else [_d(v) for v in node]
+
+
+class ReleaseWorkflow(unittest.TestCase):
+    """release.yml: least privilege, main only, release runners only, and
+    the job chain release-please -> plan -> build -> attach."""
+
+    def setUp(self):
+        self.text = (WF / "release.yml").read_text(encoding="utf-8")
+        self.doc, self.jobs = load("release.yml")
+
+    def test_triggers_and_concurrency(self):
+        on = self.doc["on"]
+        self.assertEqual(sorted(on), ["push", "workflow_dispatch"])
+        self.assertEqual(lw._list_values(on["push"]["branches"]), ["main"])
+        inputs = on["workflow_dispatch"]["inputs"]
+        self.assertEqual(sorted(inputs), ["dry_run", "tag"])
+        self.assertEqual(lw._s(inputs["dry_run"]["type"]), "boolean")
+        self.assertEqual(lw._s(inputs["tag"]["type"]), "string")
+        conc = self.doc["concurrency"]
+        self.assertEqual(lw._s(conc["group"]), "release-${{ github.ref }}")
+        self.assertEqual(lw._s(conc["cancel-in-progress"]), "false")
+
+    def test_permissions(self):
+        # Read-only by default; only attach writes (the release assets and
+        # the draft flag); release-please writes with the App's token.
+        self.assertEqual(_d(self.doc["permissions"]), {"contents": "read"})
+        self.assertEqual(sorted(self.jobs), ["attach", "build", "plan", "release-please"])
+        for job_id, job in self.jobs.items():
+            with self.subTest(job=job_id):
+                if job_id == "attach":
+                    self.assertEqual(_d(job["permissions"]), {"contents": "write"})
+                else:
+                    self.assertNotIn("permissions", job)
+
+    def test_release_runners_only(self):
+        for job_id, job in self.jobs.items():
+            with self.subTest(job=job_id):
+                if job_id == "build":
+                    self.assertNotIn("runs-on", job)
+                    continue
+                self.assertEqual(lw._list_values(job["runs-on"]), RELEASE_LINUX)
+                self.assertEqual(str(job.get("timeout-minutes")), "10")
+                first = lw._steps(job)[0]
+                self.assertEqual(lw._s(first.get("if")), "runner.os != 'Linux'")
+                self.assertTrue(lw.wrong_os_guard(lw._s(first.get("if")), run_of(first)))
+
+    def test_release_please_job(self):
+        job = self.jobs["release-please"]
+        self.assertNotIn("if", job)
+        steps = {lw._s(s.get("id")): s for s in lw._steps(job) if s.get("id") is not None}
+        self.assertEqual(sorted(steps), ["app-token", "rp"])
+        self.assertEqual(lw._s(steps["app-token"]["uses"]).split()[0], APP_TOKEN_PIN)
+        self.assertEqual(lw._s(steps["rp"]["uses"]).split()[0], RP_PIN)
+        for st in steps.values():
+            self.assertEqual(lw._s(st.get("if")), "github.event_name == 'push'")
+        self.assertEqual(_d(steps["app-token"]["with"]), {
+            "client-id": "${{ vars.RELEASE_APP_ID }}",
+            "private-key": "${{ secrets.RELEASE_APP_PRIVATE_KEY }}",
+            "permission-contents": "write", "permission-pull-requests": "write", "permission-issues": "write"})
+        self.assertEqual(lw._s(steps["rp"]["with"]["token"]), "${{ steps.app-token.outputs.token }}")
+        self.assertEqual(sorted(_d(job["outputs"])), ["release_created", "sha", "tag_name", "version"])
+        # The App's key reaches its one step only, and no other secret is used.
+        self.assertEqual(len(re.findall(r"secrets\.", self.text)), 1)
+
+    def test_plan_job(self):
+        job = self.jobs["plan"]
+        self.assertEqual(lw._s(job["needs"]), "release-please")
+        self.assertEqual(sorted(_d(job["outputs"])), ["mode", "ref", "tag", "version"])
+        st = next(s for s in lw._steps(job) if lw._s(s.get("id")) == "plan")
+        env = _d(st["env"])
+        self.assertEqual(env["GH_TOKEN"], "${{ github.token }}")
+        self.assertEqual(env["GH_REPO"], "${{ github.repository }}")
+        self.assertEqual(env["INPUT_TAG"], "${{ inputs.tag }}")
+        self.assertEqual(env["INPUT_DRY_RUN"], "${{ inputs.dry_run }}")
+
+    def test_build_job(self):
+        job = self.jobs["build"]
+        self.assertEqual(lw._s(job["uses"]), "./.github/workflows/release-build.yml")
+        self.assertNotIn("secrets", job)
+        self.assertEqual(lw._s(job["needs"]), "plan")
+        self.assertEqual(lw._s(job["if"]), "${{ !cancelled() && needs.plan.result == 'success' && "
+                                            "needs.plan.outputs.mode != 'none' }}")
+        self.assertEqual(_d(job["with"]), {
+            "mode": "${{ needs.plan.outputs.mode }}",
+            "ref": "${{ needs.plan.outputs.ref }}",
+            "version": "${{ needs.plan.outputs.version }}",
+            "linux_labels": '["self-hosted","release","release-linux"]',
+            "windows_labels": '["self-hosted","release","release-windows"]'})
+
+    def test_attach_job(self):
+        job = self.jobs["attach"]
+        self.assertEqual(lw._list_values(job["needs"]), ["plan", "build"])
+        cond = lw._s(job["if"])
+        for part in ("!cancelled()", "needs.build.result == 'success'", "needs.plan.outputs.mode == 'release'",
+                     "needs.plan.outputs.mode == 'rebuild'"):
+            self.assertIn(part, cond)
+        steps = lw._steps(job)
+        self.assertFalse(any(is_checkout(s) for s in steps))
+        ids = [lw._s(s.get("id")) for s in steps]
+        uses = [lw._s(s.get("uses")) or "" for s in steps]
+        downloads = [i for i, u in enumerate(uses) if u.startswith(DOWNLOAD_PIN)]
+        self.assertEqual(len(downloads), 2)
+        self.assertLess(ids.index("draft"), downloads[0])
+        self.assertLess(downloads[1], ids.index("verify"))
+        self.assertLess(ids.index("verify"), ids.index("publish"))
+        self.assertEqual(_d(steps[downloads[0]]["with"]), {
+            "pattern": "dist-*", "merge-multiple": "true", "path": "${{ runner.temp }}/attach/dist"})
+        self.assertEqual(_d(steps[downloads[1]]["with"]), {"name": "checksums", "path": "${{ runner.temp }}/attach"})
+        self.assertIn("sha256sum -c --strict ../SHA256SUMS", run_of(steps[ids.index("verify")]))
+
+    def test_checksums_job(self):
+        _, jobs = load("release-build.yml")
+        job = jobs["checksums"]
+        self.assertEqual(lw._list_values(job["needs"]), ["archive-linux", "archive-windows"])
+        self.assertEqual(lw._s(job["runs-on"]), "${{ fromJSON(inputs.linux_labels) }}")
+        runs = " ".join(run_of(s) for s in lw._steps(job))
+        self.assertIn('ci/dist_slots.py --version "$VERSION"', runs)
+        self.assertIn("sha256sum -- * > ../SHA256SUMS", runs)
+        up = [s for s in lw._steps(job) if (lw._s(s.get("uses")) or "").startswith("actions/upload-artifact@")]
+        self.assertEqual(len(up), 1)
+        self.assertEqual(lw._s(up[0]["with"]["name"]), "checksums")
+
+    def test_actionlint_knows_the_release_labels(self):
+        text = (REPO / ".github" / "actionlint.yaml").read_text(encoding="utf-8")
+        labels = re.findall(r"(?m)^\s+- (\S+)\s*$", text)
+        self.assertEqual(labels, ["release", "release-linux", "release-windows"])
+        self.assertIn("self-hosted-runner:", text)
+
+    def test_version_consistency_job(self):
+        _, jobs = load("ci.yml")
+        job = jobs["version-consistency"]
+        self.assertEqual(lw._list_values(job["runs-on"]), ["self-hosted", "Linux"])
+        self.assertIn("python3 -I ci/version_consistency.py .", [run_of(s) for s in lw._steps(job)])
+        self.assertIn("version-consistency", lw._list_values(jobs["ci-ok"]["needs"]))
+
+
+class ReleasePleaseConfig(unittest.TestCase):
+    """The release-please configuration, as designed: drafts with the tag
+    created at once, a 0.x minor bump for features, CMakeLists.txt as the
+    version file, and a neutral PR header and footer (empty ones fall back
+    to release-please's own text)."""
+
+    WANT = {
+        "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+        "release-type": "simple",
+        "include-component-in-tag": False,
+        "include-v-in-tag": True,
+        "bump-minor-pre-major": True,
+        "bump-patch-for-minor-pre-major": False,
+        "draft": True,
+        "force-tag-creation": True,
+        "pull-request-title-pattern": "chore: release ${version}",
+        "pull-request-header": "Release of blfx prepared from the Conventional Commits merged since the last release.",
+        "pull-request-footer": "Merging this PR tags the release and starts the release build.",
+        "bootstrap-sha": "c1cc3fa8b382ae9b2f6c8543dd6aae309ea63f75",
+        "packages": {".": {"package-name": "blfx", "changelog-path": "CHANGELOG.md",
+                           "extra-files": [{"type": "generic", "path": "CMakeLists.txt"}]}},
+        "changelog-sections": [
+            {"type": "feat", "section": "Features"},
+            {"type": "fix", "section": "Bug Fixes"},
+            {"type": "perf", "section": "Performance"},
+            {"type": "revert", "section": "Reverts"},
+            {"type": "refactor", "section": "Code Refactoring"},
+            {"type": "build", "section": "Build System"},
+            {"type": "docs", "section": "Documentation", "hidden": True},
+            {"type": "test", "section": "Tests", "hidden": True},
+            {"type": "ci", "section": "CI", "hidden": True},
+            {"type": "chore", "section": "Miscellaneous", "hidden": True},
+        ],
+    }
+
+    def test_config(self):
+        got = json.loads((REPO / "release-please-config.json").read_text(encoding="utf-8"))
+        self.assertEqual(got, self.WANT)
+
+    def test_manifest(self):
+        got = json.loads((REPO / ".release-please-manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(sorted(got), ["."])
 
 
 if __name__ == "__main__":

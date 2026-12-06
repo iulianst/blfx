@@ -19,8 +19,9 @@ proprietary `binlog.dll` / `libbinlog.so`:
 - Windows and Linux (MSVC, GCC, Clang), little-endian hosts; 32-bit
   Windows (MSVC, x86) as an experimental target.
 
-**Status:** usable. Version 0.1.0, as `CMakeLists.txt` states it; no
-release has been published yet. 32-bit Windows is experimental: it is
+**Status:** usable. The version is the one `CMakeLists.txt` states;
+releases are listed on the repository's Releases page (see "Versioning
+and releases"). 32-bit Windows is experimental: it is
 built only when configured with `-DBLFX_EXPERIMENTAL_WIN32=ON` (presets
 `win-msvc-x86` and `win-msvc-x86-release`, from a 32-bit MSVC developer
 environment) and stays experimental until promoted
@@ -293,6 +294,117 @@ BLFX_REALFILE_DIR=/path/to/logs ctest --test-dir ../blfx-build/realfile -R blfx_
 
 In such a build a plain `ctest` runs it too; `ctest -LE realfile` leaves
 it out.
+
+---
+
+## Versioning and releases
+
+blfx follows [Semantic Versioning](https://semver.org/). Before 1.0.0 a
+minor release may change the API: a new feature or an incompatible change
+raises the minor version, a fix or a performance change the patch
+version. 1.0.0 will be chosen deliberately. Only `X.Y.Z` versions are
+released, with no pre-release suffix.
+
+The version is the `VERSION` of `project(blfx ...)` in `CMakeLists.txt`.
+It is not edited by hand: [release-please](https://github.com/googleapis/release-please)
+keeps an open release pull request that collects the Conventional Commits
+merged into `main` since the last release, and proposes the next version
+from them. That pull request updates `CMakeLists.txt`,
+`.release-please-manifest.json` and `CHANGELOG.md`; CI checks that the
+first two agree and that no other version source exists. Merging it tags
+the release `vX.Y.Z` and starts the release build. The GitHub Release stays
+a draft until both archives are built, checked and attached; it is then
+published. A failed build leaves the draft, which is rebuilt (re-run only
+the failed jobs of that run, or start the release workflow by hand with the
+tag) or replaced by the next release; re-running all jobs of the run builds
+nothing, because the release was already created. A published release is
+never changed.
+
+The installed package checks versions with CMake's `SameMinorVersion`
+rule: `find_package(blfx 0.2 CONFIG)` accepts any 0.2.x and nothing else.
+`blfx/version.hpp` defines `BLFX_VERSION_MAJOR`, `BLFX_VERSION_MINOR` and
+`BLFX_VERSION_PATCH`.
+
+A release ships:
+
+- `blfx-X.Y.Z-windows-x64-msvc-md.zip`: Windows x64, built with MSVC
+  against the `/MD` runtime;
+- `blfx-X.Y.Z-linux-x86_64-gccN.tar.gz`: Linux x86_64, built with GCC N;
+- `SHA256SUMS`: the SHA-256 of both archives;
+- GitHub's source archives of the tag (without the optional differential
+  test's sources).
+
+Each archive holds the release build of blfx as a static library, built
+for C++20 with the C interface, the headers, the CMake package files and
+the licences: blfx's and that of the zlib built into it. That zlib is built
+with `Z_PREFIX`, so its symbols cannot clash with another zlib a program
+links. The archive's own `README.md` names the compiler, its version and
+(on Linux) the glibc it was built with: a static C++ library needs a
+compatible toolchain. Shared libraries and 32-bit builds are not
+released.
+
+To use an archive, check it against `SHA256SUMS`, unpack it and point CMake
+at the unpacked directory:
+
+```sh
+sha256sum -c --ignore-missing SHA256SUMS
+tar -xf blfx-X.Y.Z-linux-x86_64-gccN.tar.gz
+cmake -S . -B build -DCMAKE_PREFIX_PATH=$PWD/blfx-X.Y.Z
+```
+
+```cmake
+find_package(blfx CONFIG REQUIRED)
+target_link_libraries(your_target PRIVATE blfx::blfx)
+```
+
+---
+
+## Contributing
+
+Every change reaches `main` through a pull request, and CI must pass
+(the `ci-ok` and `pr-title` checks). Commits and pull request titles use
+[Conventional Commits](https://www.conventionalcommits.org/): `type: description`
+or `type(scope): description`, with a type among `feat`, `fix`, `perf`,
+`refactor`, `test`, `build`, `ci`, `docs`, `chore` and `revert`, a
+lower-case scope, and `!` after the type or scope for an incompatible
+change (`feat!: ...`). `feat`, `fix`, `perf`, `refactor`, `build` and
+`revert` entries appear in the changelog.
+
+Pull requests are squash-merged by default, so the title becomes the
+commit subject on `main`. Because a squashed pull request may hold several
+changes, its description ends with a commit-override block, which
+release-please reads instead of the squashed message: one Conventional Commit subject per
+line, between the two marker lines, and nothing after the block. For
+example:
+
+```text
+BEGIN_COMMIT_OVERRIDE
+feat: read the LIN wake-up object
+fix: refuse a truncated container header
+END_COMMIT_OVERRIDE
+```
+
+The marker words appear in that block only, never elsewhere in the
+description. A release at a chosen version (1.0.0, for instance) is asked
+for with a `Release-As: X.Y.Z` line as the block's last line, after a
+blank line. A CI check holds every description to these rules.
+
+A pull request labelled `rebase-merge` is rebase-merged instead: each of
+its commits lands on `main` as it is. Its description holds no
+commit-override block, and each commit must have a Conventional subject
+and a body without lines release-please would read as instructions.
+
+Please keep to these rules, which keep blfx a clean-room implementation:
+
+- Do not copy, decompile or disassemble Vector's binlog library, its
+  headers or any other Vector software, take code or text from them, or
+  consult another BLF implementation. Format facts come from Vector's published format
+  documents (cite the document and section) or from black-box observation
+  recorded in the [format notes](docs/format-notes.md).
+- Do not commit measurement logs or other files from real systems: they
+  are often confidential. Tests build small synthetic files themselves.
+- Do not commit Vector's documents, libraries or headers, or any other
+  third-party file whose licence does not allow it.
 
 ---
 

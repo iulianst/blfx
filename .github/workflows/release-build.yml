@@ -7,7 +7,9 @@ name: Release build
 # is in it, and built against by ci/archive_smoke.py as a consumer would.
 # source-check runs the guard's source-archive rules on `git archive` of
 # the commit. ci.yml's package job calls this with mode ci on every PR and
-# push to main.
+# push to main; release.yml calls it with mode release, rebuild or dry_run
+# on the release runners, where checksums also requires exactly the two
+# archives and writes their SHA256SUMS for release.yml's attach job.
 #
 # Every job checks out `ref` (the version is read from that commit's
 # CMakeLists.txt, so the build must be of that commit) and runs the
@@ -20,7 +22,7 @@ on:
   workflow_call:
     inputs:
       mode:
-        description: "ci (every PR and push to main) or dry_run"
+        description: "ci (every PR and push to main), dry_run, release or rebuild"
         type: string
         required: true
       version:
@@ -239,6 +241,71 @@ jobs:
           set -euo pipefail
           git archive --format=tar --prefix="blfx-$VERSION/" HEAD -o "$RUNNER_TEMP/blfx-$VERSION-source.tar"
           python3 -I ci/check_artifacts.py --source "$RUNNER_TEMP/blfx-$VERSION-source.tar"
+      - name: Wrong runner OS
+        # Every step above is tied to Linux: on another OS the job must not
+        # pass having done nothing.
+        if: runner.os != 'Linux'
+        shell: pwsh
+        run: exit 1
+
+  checksums:
+    # Not in mode ci: a CI run publishes nothing. The archives of both jobs,
+    # exactly the two the release ships (ci/dist_slots.py), and their
+    # SHA256SUMS with bare file names, as sha256sum writes it inside dist/.
+    name: checksums
+    needs: [archive-linux, archive-windows]
+    if: inputs.mode != 'ci' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ${{ fromJSON(inputs.linux_labels) }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+          submodules: false
+      - name: Environment tripwire
+        id: tripwire
+        if: runner.os == 'Linux'
+        shell: bash
+        run: python3 -I ci/env_tripwire.py
+      - name: Version
+        id: version
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+        run: python3 -I ci/project_version.py "--expect=$VERSION" CMakeLists.txt
+      - name: Download the archives
+        if: runner.os == 'Linux'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/checksums/dist
+      - name: Exactly the two archives, and their checksums
+        id: sums
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 -I ci/dist_slots.py --version "$VERSION" "$RUNNER_TEMP/checksums/dist"
+          cd "$RUNNER_TEMP/checksums/dist"
+          sha256sum -- * > ../SHA256SUMS
+          cat ../SHA256SUMS
+      - name: Upload the checksums
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: checksums
+          path: ${{ runner.temp }}/checksums/SHA256SUMS
+          retention-days: 7
+          overwrite: true
+          if-no-files-found: error
       - name: Wrong runner OS
         # Every step above is tied to Linux: on another OS the job must not
         # pass having done nothing.

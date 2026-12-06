@@ -1,0 +1,7 @@
+self-hosted-runner:
+  # The release runner registrations carry only these labels (no OS label),
+  # so no CI job can land on them.
+  labels:
+    - release
+    - release-linux
+    - release-windows
