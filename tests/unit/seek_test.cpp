@@ -319,25 +319,28 @@ TEST(Seek, DamageStrictErrorRecoverPassesOver) {
 // The index files: 1000 type-86 objects of 56 bytes in containers of 4000
 // payload bytes; object i at (i + 1) ms, flags 2, except object 0 at 10 s,
 // a key later than every target below. Index entries for objects 0, 100,
-// ..., 900. A seek to 500.5 ms scanned from the first object stops at
-// object 0 (10 s >= 500.5 ms); one that starts at the entry for object 400
-// (401 ms, the last entry below the target) lands on object 500 (501 ms).
-// So the position tells whether the index was used (format-notes §16: the
-// index's shortcut holds for files whose keys do not decrease).
+// ..., 900, each holding (i + 1) ms: as if object 0 were at 1 ms, so the
+// entries are not the running maximum of the keys they should hold
+// (docs/format-notes.md §15). The reader follows them as written: a seek to
+// 500.5 ms starts at the entry before the first one at or after the target
+// (entry 4, object 400; entry 5 holds 501 ms) and lands on object 500
+// (501 ms), where a scan from the first object stops at object 0 (10 s >=
+// 500.5 ms). So the position tells whether the index was used.
 namespace {
 
 struct index_case {
   std::uint32_t flags = 2;
-  // The raw timestamp of object i, and its entry's timestamp.
+  // The raw timestamp of object i, and its entry's timestamp from the
+  // (i + 1)-ms time the entries pretend.
   std::uint64_t (*raw)(std::size_t) = nullptr;
-  std::uint64_t (*entry)(std::size_t, std::uint64_t raw) = nullptr;
+  std::uint64_t (*entry)(std::uint64_t ns) = nullptr;
   int level = 6;
 };
 
 std::uint64_t ns_raw(std::size_t i) { return i == 0 ? 10000 * ms : (i + 1) * ms; }
 std::uint64_t us10_raw(std::size_t i) { return i == 0 ? 1000000 : (i + 1) * 100; }  // x 10000: as ns_raw
-std::uint64_t entry_as_raw(std::size_t, std::uint64_t raw) { return raw; }
-std::uint64_t entry_x10000(std::size_t, std::uint64_t raw) { return raw * 10000; }
+std::uint64_t entry_ns(std::uint64_t ns) { return ns; }
+std::uint64_t entry_div10000(std::uint64_t ns) { return ns / 10000; }
 
 indexed_file make_index_file(const index_case& c, bool object0_late = true,
                              const std::function<void(std::vector<index_point>&, const indexed_file&)>& edit = {}) {
@@ -352,11 +355,7 @@ indexed_file make_index_file(const index_case& c, bool object0_late = true,
   indexed_file f(std::move(data), 4000, c.level);
   std::vector<index_point> entries;
   for (std::size_t i = 0; i < 1000; i += 100) {
-    std::uint64_t raw = c.raw(i);
-    if (i == 0 && !object0_late) {
-      raw = c.raw(1) / 2;
-    }
-    entries.push_back(f.point(i, c.entry(i, raw)));
+    entries.push_back(f.point(i, c.entry((i + 1) * ms)));
   }
   if (edit) {
     edit(entries, f);
@@ -368,41 +367,49 @@ indexed_file make_index_file(const index_case& c, bool object0_late = true,
 }  // namespace
 
 TEST(Seek, IndexUsedWhenValid) {
-  const indexed_file f = make_index_file({2, ns_raw, entry_as_raw});
+  const indexed_file f = make_index_file({2, ns_raw, entry_ns});
   reader r = open(f.bytes());
   EXPECT_EQ(r.info().tail, tail_status::valid);
   EXPECT_TRUE(r.tail().index_decoded());
   ASSERT_TRUE(r.seek_time(500500000).value());
   EXPECT_EQ(next_object(r), f.objects[500]);
-  // Again, from the entries already verified, and further on.
+  // Again, from the entries already checked, and further on.
   ASSERT_TRUE(r.seek_time(950500000).value());
   EXPECT_EQ(next_object(r), f.objects[950]);
-  // A target below every entry but the first one's: scanned from the start.
+  // 50 ms: entry 1 (101 ms) is the first at or after it, so the seek starts
+  // at entry 0 (object 0, 10 s) and lands there.
   ASSERT_TRUE(r.seek_time(50 * ms).value());
   EXPECT_EQ(next_object(r), f.objects[0]);
-  // Past the end.
+  // 1 ms: entry 0 (1 ms) is already at or after it, so the scan starts at
+  // the first object.
+  ASSERT_TRUE(r.seek_time(1 * ms).value());
+  EXPECT_EQ(next_object(r), f.objects[0]);
+  // Past the end: no entry at or after it, so the seek starts at the last
+  // entry (object 900) and finds nothing.
   EXPECT_FALSE(r.seek_time(20000 * ms).value());
   EXPECT_EQ(next_object(r), std::nullopt);
 }
 
-// Entries in raw units and in ns units both verify, in a file of 10-us
-// objects (flags 1, raw (i + 1) x 100) and in one of ns objects whose
-// entries' raw and ns values are the same.
-TEST(Seek, IndexCalibrationRawAndNs) {
-  for (const index_case& c : {index_case{1, us10_raw, entry_as_raw}, index_case{1, us10_raw, entry_x10000},
-                              index_case{2, ns_raw, entry_as_raw}}) {
-    SCOPED_TRACE(::testing::Message() << "flags " << c.flags << (c.entry == entry_as_raw ? " raw" : " ns"));
-    const indexed_file f = make_index_file(c);
-    EXPECT_EQ(lands(f.bytes(), 500500000), f.objects[500]);
-    EXPECT_EQ(lands(f.bytes(), 500500000, {}, seek_options{true}), f.objects[0]);
-  }
+// Entry timestamps are in nanoseconds whatever the objects' flags
+// (docs/format-notes.md §15): in a file of 10-microsecond objects (flags 1,
+// raw (i + 1) x 100) entries holding ns are used as in the ns file. Entries
+// holding the raw values instead are all below 500.5 ms read as ns: the
+// seek starts at the last entry (object 900) and lands there (901 ms), the
+// index followed as written.
+TEST(Seek, IndexTimestampsAreNanoseconds) {
+  EXPECT_EQ(lands(make_index_file({1, us10_raw, entry_ns}).bytes(), 500500000),
+            make_index_file({1, us10_raw, entry_ns}).objects[500]);
+  const indexed_file raw = make_index_file({1, us10_raw, entry_div10000});
+  EXPECT_EQ(lands(raw.bytes(), 500500000), raw.objects[900]);
+  EXPECT_EQ(lands(raw.bytes(), 500500000, {}, seek_options{true}), raw.objects[0]);
 }
 
-// An entry that is not at a container boundary: the index is not used, the
-// position is the exact scan's (object 0), and stays so for later seeks.
-TEST(Seek, IndexInvalidFallsBackToLinear) {
+// An entry that is not at a container boundary is never used: a seek that
+// picks it scans from the first object (object 0), every time it picks it,
+// while seeks that pick other entries still use them.
+TEST(Seek, IndexInvalidEntryFallsBackToLinear) {
   // Entry 4 (object 400): its container offset one byte on.
-  const indexed_file f = make_index_file({2, ns_raw, entry_as_raw}, true,
+  const indexed_file f = make_index_file({2, ns_raw, entry_ns}, true,
                                          [](std::vector<index_point>& e, const indexed_file&) {
                                            ++e[4].container_offset;
                                          });
@@ -411,12 +418,16 @@ TEST(Seek, IndexInvalidFallsBackToLinear) {
   ASSERT_TRUE(r.seek_time(500500000).value());
   EXPECT_EQ(next_object(r), f.objects[0]);
   ASSERT_TRUE(r.seek_time(950500000).value());
+  EXPECT_EQ(next_object(r), f.objects[950]);
+  ASSERT_TRUE(r.seek_time(450500000).value());
   EXPECT_EQ(next_object(r), f.objects[0]);
+  ASSERT_TRUE(r.seek_time(350500000).value());
+  EXPECT_EQ(next_object(r), f.objects[350]);
   EXPECT_EQ(lands(f.bytes(), 500500000, {}, seek_options{true}), f.objects[0]);
 }
 
 TEST(Seek, ExactForcesLinear) {
-  const indexed_file f = make_index_file({2, ns_raw, entry_as_raw});
+  const indexed_file f = make_index_file({2, ns_raw, entry_ns});
   reader r = open(f.bytes());
   ASSERT_TRUE(r.seek_time(500500000, seek_options{true}).value());
   EXPECT_EQ(next_object(r), f.objects[0]);
@@ -424,14 +435,15 @@ TEST(Seek, ExactForcesLinear) {
   EXPECT_EQ(next_object(r), f.objects[500]);
 }
 
-// The documented caveat: in a file whose keys decrease (object 0 at 10 s),
-// the index skips object 0; exact finds it. In the same file with object 0
-// at 1 ms (keys never decrease) both give object 500.
-TEST(Seek, NonMonotonicIndexCaveat) {
-  const indexed_file late = make_index_file({2, ns_raw, entry_as_raw});
+// An index whose timestamps are not the running maximum of the keys
+// (object 0 at 10 s, entries as if it were at 1 ms) makes the seek skip
+// object 0; exact finds it. In the same file with object 0 at 1 ms the
+// entries are honest and both give object 500.
+TEST(Seek, DishonestIndexCaveat) {
+  const indexed_file late = make_index_file({2, ns_raw, entry_ns});
   EXPECT_EQ(lands(late.bytes(), 500500000), late.objects[500]);
   EXPECT_EQ(lands(late.bytes(), 500500000, {}, seek_options{true}), late.objects[0]);
-  const indexed_file sorted = make_index_file({2, ns_raw, entry_as_raw}, false);
+  const indexed_file sorted = make_index_file({2, ns_raw, entry_ns}, false);
   EXPECT_EQ(lands(sorted.bytes(), 500500000), sorted.objects[500]);
   EXPECT_EQ(lands(sorted.bytes(), 500500000, {}, seek_options{true}), sorted.objects[500]);
 }
@@ -468,8 +480,8 @@ TEST(Seek, ErrorAfterIndexSeekIsIndexRelative) {
   EXPECT_TRUE(err.index_relative);
   EXPECT_EQ(err.object_index, 250u);
   EXPECT_EQ(err.file_offset, f.container_of[650]);
-  // The seek's own error: from the entry for object 600 (601 ms, the last
-  // below 700.5 ms) to object 650.
+  // The seek's own error: from the entry for object 600 (entry 7, 701 ms,
+  // is the first at or after 700.5 ms) to object 650.
   auto s = r.seek_time(700500000);
   ASSERT_FALSE(s.has_value());
   EXPECT_EQ(s.error().code, errc::corrupt_object);
@@ -495,8 +507,10 @@ TEST(Seek, ErrorAfterIndexSeekIsIndexRelative) {
 }
 
 // The entry for object 400 names a 24-byte object (it replaces object 400):
-// it has no key, so it matches neither unit and the index is not used.
-TEST(Seek, EntryOnKeylessObjectInvalidatesIndex) {
+// it has no key. blfx's choice (the library's handling of a short entry
+// object was not observed), consistent with following every readable
+// entry: the seek starts there, passes over it and lands on object 500.
+TEST(Seek, EntryOnKeylessObjectIsFollowed) {
   std::vector<bytes> data;
   for (std::size_t i = 0; i < 1000; ++i) {
     data.push_back(i == 400 ? timed_object(2, 0, 9, 24) : timed_object(2, ns_raw(i), static_cast<std::uint32_t>(i + 100)));
@@ -504,10 +518,10 @@ TEST(Seek, EntryOnKeylessObjectInvalidatesIndex) {
   indexed_file f(std::move(data), 4000, 6);
   std::vector<index_point> entries;
   for (std::size_t i = 0; i < 1000; i += 100) {
-    entries.push_back(f.point(i, i == 400 ? 0 : ns_raw(i)));
+    entries.push_back(f.point(i, (i + 1) * ms));
   }
   f.close({index_object(entries), blfx::test::tail_v1_object()});
-  EXPECT_EQ(lands(f.bytes(), 500500000), f.objects[0]);
+  EXPECT_EQ(lands(f.bytes(), 500500000), f.objects[500]);
 }
 
 // --- The closing tail ----------------------------------------------------
@@ -744,7 +758,7 @@ TEST(Seek, ClaimFallingDuringIndexSeekRescans) {
 // lands on object 500; the tail's objects follow the data again from the
 // first one.
 TEST(Seek, IndexSeekWhileServingTailObjects) {
-  const indexed_file f = make_index_file({2, ns_raw, entry_as_raw});
+  const indexed_file f = make_index_file({2, ns_raw, entry_ns});
   reader_options o;
   o.return_tail_objects = true;
   reader r = open(f.bytes(), o);
@@ -835,15 +849,15 @@ TEST(Seek, LandingObjectReadWhole) {
   }
 }
 
-// --- The pick: strictly below the target ----------------------------------
+// --- The pick: an entry equal to the target is at or after it --------------
 //
 // Objects 0..9 with keys 1, 2, 2, 2, 2, 2, 2, 3, 3, 4 ms in stored
 // containers of 120 payload bytes; entries name objects 2, 4 and 6 (2 ms)
-// and 8 (3 ms). A 2-ms target: entries 2, 4 and 6 are not below it, so the
-// scan starts from the first object and lands on object 1, the first with
-// key 2 ms. A pick of "at most the target" would start at object 6 and skip
-// objects 1 to 5.
-TEST(Seek, IndexPickStrictlyBelowTarget) {
+// and 8 (3 ms). A 2-ms target: entry 0 (2 ms) is already at or after it,
+// so the scan starts from the first object and lands on object 1, the
+// first with key 2 ms. A start at an entry equal to the target (object 6)
+// would skip objects 1 to 5.
+TEST(Seek, IndexPickEntryEqualToTargetCounts) {
   const std::uint64_t keys[] = {1, 2, 2, 2, 2, 2, 2, 3, 3, 4};
   std::vector<bytes> data;
   for (std::uint32_t i = 0; i < 10; ++i) {
@@ -853,8 +867,8 @@ TEST(Seek, IndexPickStrictlyBelowTarget) {
   f.close({index_object({f.point(2, 2 * ms), f.point(4, 2 * ms), f.point(6, 2 * ms), f.point(8, 3 * ms)}),
            blfx::test::tail_v1_object()});
   EXPECT_EQ(lands(f.bytes(), 2 * ms), data[1]);
-  // 2 ms + 1: entry 6 (2 ms) is the last below it; the scan from object 6
-  // lands on object 7 (3 ms), as from the first object.
+  // 2 ms + 1: entry 3 (3 ms) is the first at or after it; the scan from
+  // entry 2's object (6) lands on object 7 (3 ms), as from the first object.
   EXPECT_EQ(lands(f.bytes(), 2 * ms + 1), data[7]);
   EXPECT_EQ(lands(f.bytes(), 3 * ms), data[7]);
   EXPECT_EQ(lands(f.bytes(), 3 * ms + 1), data[9]);

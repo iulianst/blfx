@@ -392,6 +392,27 @@ bytes index_object(const std::vector<index_point>& entries, std::uint64_t time, 
   return o;
 }
 
+// A later seek index object (§15): as index_object() but with a 16-byte
+// prefix whose bytes 14..15 hold 24n; its entries continue the list.
+bytes index_later_object(const std::vector<index_point>& entries, std::uint64_t time) {
+  const std::size_t n = entries.size();
+  bytes o(48 + 24 * n, std::byte{0});
+  put(o, 0, 0x4A424F4Cu, 4);
+  put(o, 4, 32, 2);
+  put(o, 6, 1, 2);
+  put(o, 8, o.size(), 4);
+  put(o, 12, 115, 4);
+  put(o, 16, 2, 4);  // flags: nanoseconds
+  put(o, 24, time, 8);
+  put(o, 32 + 14, 24 * n, 2);
+  for (std::size_t i = 0; i < n; ++i) {
+    put(o, 48 + 24 * i, entries[i].time, 8);
+    put(o, 48 + 24 * i + 8, entries[i].container, 8);
+    put(o, 48 + 24 * i + 16, entries[i].offset, 4);
+  }
+  return o;
+}
+
 std::uint64_t load_at(const bytes& b, std::size_t at, std::size_t width) {
   std::uint64_t v = 0;
   for (std::size_t i = 0; i < width; ++i) {
@@ -737,6 +758,17 @@ int main(int argc, char** argv) {
         verify_index(f.name, file, e.size());
       }
       files.emplace_back(f.name, file);
+    }
+    // The same entries over two index objects: the first holding entry 0,
+    // a later one (16-byte prefix) the rest; one list.
+    {
+      const std::vector<index_point> head(e.begin(), e.begin() + 1);
+      const std::vector<index_point> rest(e.begin() + 1, e.end());
+      const bytes file = with_tail(base, one, final_form::complete,
+                                   {index_object(head, last_time), index_later_object(rest, last_time)});
+      verify_tail("index_two_objects", file, one, final_form::complete, 2, true);
+      verify_index("index_two_objects", file, e.size());
+      files.emplace_back("index_two_objects", file);
     }
   }
   for (const auto& [name, file] : files) {

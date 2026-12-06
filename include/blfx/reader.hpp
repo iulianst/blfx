@@ -103,11 +103,15 @@ struct comment_attribute {
 class BLFX_API tail_info {
 public:
   std::span<const object> objects() const noexcept;
-  // Whether a seek index was decoded from the tail's objects: at least one
-  // type-115 object of object version 0 has the observed index layout
-  // (docs/format-notes.md §15). The index itself is not exposed; it serves
-  // reader::seek_time(). False once the claim is refuted; an index that
-  // misled once and is no longer used still counts as decoded.
+  // Whether a seek index was decoded from the tail's objects: the first
+  // version-0 type-115 object has the observed layout of the index's first
+  // object, and the index objects hold at most 65536 entries in all (an
+  // index of more is not used); a later index object off its layout only
+  // holds no entries, and index objects after the 65536th looked at are
+  // ignored, the list up to there still used (docs/format-notes.md §15).
+  // The index itself is not exposed; it serves reader::seek_time(). False
+  // once the claim is refuted; an index that is no longer used still counts
+  // as decoded.
   bool index_decoded() const noexcept;
   std::span<const comment_attribute> comment_attributes() const noexcept;
 
@@ -169,19 +173,24 @@ public:
   // leaves it after returning the same error; recovery mode passes the
   // damage over, as below, and goes on to the next object with a key.
   //
-  // With a decoded seek index the scan may start at a verified index entry
-  // instead of the first object. The result is the exact scan's for a file
-  // whose keys do not decrease and whose index entries name objects of the
-  // file's object stream (where a read from the first object frames an
-  // object). The checks an entry passes cannot prove the latter: an entry
-  // that names bytes inside another object's body passes them, and the seek
-  // may then land on an object that body holds; damage a recovery-mode read
-  // passes over can do the same to an honest entry (a corrupt size field
-  // whose object takes in the entry's). In a file where an earlier object's
-  // key is later than the target, the index may skip it.
-  // seek_options::exact always scans from the first object, and gives the
-  // file-order result whatever the index holds. An index that misleads once
-  // is not used again.
+  // With a decoded seek index the scan may start at an index entry instead
+  // of the first object: the entry before the first one whose timestamp is
+  // at or after the target (the last entry when none is; the first object
+  // when the first entry already is), the reference library's rule, once
+  // that entry has passed its checks against the file. The result is the
+  // exact scan's for an index whose entries each hold the largest key of
+  // the objects up to and including the one they name, as the reference
+  // library writes them, and name objects of the file's object stream
+  // (where a read from the first object frames an object), whether or not
+  // keys decrease. The checks cannot prove either: an entry is followed as
+  // written, and one that names another readable object, bytes inside
+  // another object's body, or holds a smaller time can make the seek land
+  // elsewhere; damage a recovery-mode read passes over can do the same to
+  // an honest entry (a corrupt size field whose object takes in the
+  // entry's). seek_options::exact always scans from the first object, and
+  // gives the file-order result whatever the index holds. An entry that
+  // fails its checks is never used: a seek that picks it scans from the
+  // first object; the other entries stay in use.
   //
   // A valid tail's objects are compared only when next() would return them
   // (reader_options::return_tail_objects); a tail claim that falls during a
