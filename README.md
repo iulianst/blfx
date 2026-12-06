@@ -88,7 +88,9 @@ Options that matter:
 - `BLFX_SANITIZE` (empty): the sanitizers to build with, `address;undefined`
   with GCC and Clang or `address` with MSVC.
 - `BLFX_DEBUG_VIEWS` (ON with a sanitizer, else OFF): check object views
-  for use after the reader has moved on.
+  for use after the reader has moved on, and that a typed decode finds a
+  view's header unchanged (a view's header is decoded once, when the view
+  is made; changing its bytes under a live view is not supported).
 - `BLFX_WARNINGS_AS_ERRORS` (OFF): treat compiler warnings as errors.
 - `BLFX_BUILD_TESTS` and `BLFX_INSTALL` (ON when blfx is the top-level
   project, OFF when a parent project adds it with `add_subdirectory`):

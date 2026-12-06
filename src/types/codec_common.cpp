@@ -7,6 +7,7 @@
 #include "../result_util.hpp"
 #include "wide.hpp"
 
+#include <blfx/config.hpp>
 #include <blfx/visit.hpp>
 
 #include <algorithm>
@@ -54,6 +55,16 @@ void check_part_rows(std::span<const variable_part_row> rows, std::optional<std:
   }
 }
 
+#if BLFX_DEBUG_VIEWS
+bool same_header(const object_header& a, const object_header& b) noexcept {
+  return a.signature == b.signature && a.header_size == b.header_size && a.header_version == b.header_version &&
+         a.object_size == b.object_size && a.object_type_raw == b.object_type_raw && a.flags == b.flags &&
+         a.client_index_or_static_size == b.client_index_or_static_size &&
+         a.timestamp_status == b.timestamp_status && a.object_version == b.object_version &&
+         a.timestamp == b.timestamp && a.original_timestamp == b.original_timestamp;
+}
+#endif
+
 }  // namespace
 
 result<typed_object> begin_decode(const object_view& view, const type_row& row) {
@@ -72,7 +83,28 @@ result<typed_object> begin_decode(const object_view& view, const type_row& row) 
   const auto osz = static_cast<std::uint32_t>(bytes.size());
   typed_object t;
   t.bytes = bytes;
-  t.header = decode_header_as(bytes, osz, row.header_version).header;
+  // Every object_view's header is decode_common_header of the view's own
+  // bytes and size (reader::next, the closing tail, from_bytes, and
+  // object::view, which keeps its source view's header beside a copy of
+  // those bytes): the common header decoded as the object's own version
+  // field says. When that version is the row's, it is exactly what
+  // decode_header_as would return here and is taken as it is; any other
+  // version is decoded again as the type's version (docs/format-notes.md §9).
+  // A view's header is decoded once, when the view is made; bytes changed
+  // under a live view are not supported. Builds that check views
+  // (BLFX_DEBUG_VIEWS) decode the header again here and abort when it
+  // differs.
+  const object_header& own = view.header();
+  if (own.header_version == row.header_version) {
+#if BLFX_DEBUG_VIEWS
+    if (!same_header(own, decode_common_header(bytes, osz).header)) {
+      invariant_failed("an object view's bytes changed after its header was decoded");
+    }
+#endif
+    t.header = own;
+  } else {
+    t.header = decode_header_as(bytes, osz, row.header_version).header;
+  }
   t.header_size = row.header_size;
   if (t.header.header_version != row.header_version) {
     t.anomalies = object_flags::header_mismatch;

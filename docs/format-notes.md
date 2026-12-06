@@ -847,7 +847,11 @@ names (not for type 90, nor for a number without a row). An object shorter
 than its type's header has no typed form: blfx::visit() passes it on as an
 object_view flagged typed_unavailable and typed_decode_failed, and
 decode<T>() fails with corrupt_object. An object_view itself always
-decodes the header by its own version field (§6).
+decodes the header by its own version field (§6), once, when the view is
+made; a typed decode takes that header when the field is its type's
+version and decodes the bytes again only for another version. Changing an
+object's bytes under a live view is not supported (a build with
+BLFX_DEBUG_VIEWS aborts when a typed decode finds them changed).
 
 ## 10. Object type numbers and their evidence class
 
