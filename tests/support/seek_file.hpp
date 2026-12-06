@@ -85,6 +85,49 @@ inline std::vector<std::byte> index_object(const std::vector<index_point>& entri
   return obj;
 }
 
+// A later seek index object (docs/format-notes.md §15): as index_object(),
+// but with a 16-byte prefix whose bytes 14..15 hold 24n, the other bytes
+// zero; its entries continue the list of the index objects before it.
+inline std::vector<std::byte> index_later_object(const std::vector<index_point>& entries, std::uint32_t flags = 2,
+                                                 std::uint64_t timestamp = 0) {
+  object_options o;
+  o.flags = flags;
+  o.timestamp = timestamp;
+  o.object_version = 0;
+  const auto n = static_cast<std::uint32_t>(entries.size());
+  auto obj = make_object(115, 32 + 16 + 24 * n, 3, o);
+  for (std::size_t i = 32; i < obj.size(); ++i) {
+    obj[i] = std::byte{0};
+  }
+  put_field(obj, 32 + 14, 24 * static_cast<std::uint64_t>(n), 2);
+  for (std::uint32_t i = 0; i < n; ++i) {
+    const std::size_t at = 48 + 24 * std::size_t{i};
+    put_field(obj, at, entries[i].timestamp, 8);
+    put_field(obj, at + 8, entries[i].container_offset, 8);
+    put_field(obj, at + 16, entries[i].object_offset, 4);
+    put_field(obj, at + 20, entries[i].unspecified, 4);
+  }
+  return obj;
+}
+
+// The index objects holding `entries` as the reference library splits them
+// (docs/format-notes.md §15): the first object (24-byte prefix) with the
+// first `per` entries, then later objects (16-byte prefix) of up to `per`
+// entries each (83 in the library's files).
+inline std::vector<std::vector<std::byte>> index_objects(const std::vector<index_point>& entries,
+                                                         std::size_t per = 83) {
+  std::vector<std::vector<std::byte>> out;
+  std::size_t at = 0;
+  do {
+    const std::size_t n = entries.size() - at < per ? entries.size() - at : per;
+    const std::vector<index_point> part(entries.begin() + static_cast<std::ptrdiff_t>(at),
+                                        entries.begin() + static_cast<std::ptrdiff_t>(at + n));
+    out.push_back(out.empty() ? index_object(part) : index_later_object(part));
+    at += n;
+  } while (at < entries.size());
+  return out;
+}
+
 // The version-1 type-115 object the reference library writes after the
 // index (60 bytes here; kept as it is by the reader).
 inline std::vector<std::byte> tail_v1_object() {

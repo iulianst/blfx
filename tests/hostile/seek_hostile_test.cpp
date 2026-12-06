@@ -1,17 +1,20 @@
 // Hostile seek indexes (docs/format-notes.md §15, §16). Every entry is a
-// claim the reader verifies before use: an entry outside the data region,
-// not at a container boundary, past its container's payload, or whose
-// timestamp fits its object in neither unit, and an index object whose
-// size or prefix does not follow the layout, leave the index unused: the
-// seek scans from the first object, never crashes, and lands where the
-// exact scan lands.
+// claim the reader checks before use: an entry outside the data region, not
+// at a container boundary, or past its container's payload is never used
+// (a seek that picks it scans from the first object, never crashes, and
+// lands where the exact scan lands, while the other entries stay in use);
+// an index object whose size or prefix does not follow its form ends the
+// list there; an entry that names a readable object is followed as written,
+// its timestamp not compared with that object.
 //
 // The base file: 200 type-86 objects of 56 bytes in stored containers of
 // 1000 payload bytes; object i at (i + 1) ms (flags 2), except object 0 at
-// 10 s; entries for objects 0, 50, 100 and 150, each with its object's
-// time. A 120.5-ms seek that starts at the entry for object 100 (101 ms)
-// lands on object 120; one scanned from the first object lands on object 0
-// (10 s). So landing on object 0 shows the index was not used.
+// 10 s; entries for objects 0, 50, 100 and 150, each holding (i + 1) ms (as
+// if object 0 were at 1 ms: not the running maximum of the keys). A
+// 120.5-ms seek starts at the entry before the first one at or after the
+// target (entry 2, object 100; entry 3 holds 151 ms) and lands on object
+// 120; one scanned from the first object lands on object 0 (10 s). So
+// landing on object 0 shows the entry was not used.
 #include "blf_builder.hpp"
 #include "seek_file.hpp"
 
@@ -57,7 +60,7 @@ indexed_file make_file(const std::function<void(std::vector<index_point>&, const
   indexed_file f(std::move(data), 1000, 0);
   std::vector<index_point> entries;
   for (std::size_t i = 0; i < 200; i += 50) {
-    entries.push_back(f.point(i, time_of(i)));
+    entries.push_back(f.point(i, (i + 1) * ms));
   }
   if (edit_entries) {
     edit_entries(entries, f);
@@ -230,25 +233,90 @@ TEST(SeekHostile, ObjectOffsetBeyondPayload) {
   }
 }
 
-// Entry 2's timestamp fits its object in neither unit (its raw value and
-// its key are both 101 ms), each below the target so that the entry is the
-// one picked: one more and one less than its key, and its key / 10000 (a
-// 10-microsecond reading of an ns value).
-TEST(SeekHostile, WrongUnits) {
+// Entry 2's timestamp is not compared with its object (the reference
+// library trusts it, docs/format-notes.md §16): one more and one less than
+// its object's key (101 ms), and its key / 10000, all below the target, so
+// that the entry is still the one picked: the seek starts there and lands
+// on object 120.
+TEST(SeekHostile, EntryTimestampNotCheckedAgainstObject) {
   for (const std::uint64_t ts : {101 * ms + 1, 101 * ms - 1, 101 * ms / 10000}) {
     SCOPED_TRACE(::testing::Message() << "entry timestamp " << ts);
     const indexed_file f = make_file([ts](std::vector<index_point>& e, const indexed_file&) { e[2].timestamp = ts; });
-    expect_unused(f);
-    // Not used again either: a second seek on the same reader.
-    auto r = reader::open(blfx::make_memory_source(f.bytes()));
-    ASSERT_TRUE(r.has_value());
-    ASSERT_TRUE(r.value().seek_time(target).value());
-    ASSERT_TRUE(r.value().seek_time(target).value());
-    auto v = r.value().next();
-    ASSERT_TRUE(v.has_value() && v.value().has_value());
-    const auto got = v.value()->bytes();
-    EXPECT_EQ(bytes(got.begin(), got.end()), f.objects[0]);
+    EXPECT_EQ(lands(f.bytes()), f.objects[120]);
   }
+}
+
+// An entry that fails its check is never used, but the index stays in use
+// for the other entries: entry 2 one byte past its container's start. A
+// 120.5-ms seek picks it and scans from the first object (object 0); a
+// 60.5-ms seek on the same reader picks entry 1 (entry 2, 101 ms, is the
+// first at or after it) and lands on object 60, which only a start at entry
+// 1 gives (a scan from the first object stops at object 0, 10 s); the
+// 120.5-ms seek again scans from the first object.
+TEST(SeekHostile, FailedEntryLeavesOthersInUse) {
+  const indexed_file f = make_file([](std::vector<index_point>& e, const indexed_file&) { ++e[2].container_offset; });
+  auto opened = reader::open(blfx::make_memory_source(f.bytes()));
+  ASSERT_TRUE(opened.has_value());
+  reader r = std::move(opened).value();
+  const auto seek_lands = [&r](std::uint64_t t) -> std::optional<bytes> {
+    auto s = r.seek_time(t);
+    EXPECT_TRUE(s.has_value() && s.value());
+    auto v = r.next();
+    if (!v.has_value() || !v.value().has_value()) {
+      return std::nullopt;
+    }
+    const auto got = v.value()->bytes();
+    return bytes(got.begin(), got.end());
+  };
+  EXPECT_EQ(seek_lands(target), f.objects[0]);
+  EXPECT_EQ(seek_lands(60500000), f.objects[60]);
+  EXPECT_EQ(seek_lands(target), f.objects[0]);
+  EXPECT_EQ(seek_lands(160500000), f.objects[160]);
+}
+
+// An entry that names a readable object other than its own is followed as
+// written (docs/format-notes.md §16): entry 2 naming object 130 (131 ms,
+// at or after the target) makes the 120.5-ms seek land on object 130 where
+// the exact scan lands on object 0; naming object 110 (an earlier object),
+// on object 120. Memory-safe either way: the entry was checked against
+// every bound first.
+TEST(SeekHostile, ReadableWrongObjectIsFollowed) {
+  for (const std::size_t named : {std::size_t{130}, std::size_t{110}}) {
+    SCOPED_TRACE(::testing::Message() << "entry 2 names object " << named);
+    const indexed_file f = make_file([named](std::vector<index_point>& e, const indexed_file& file) {
+      e[2].container_offset = file.container_of.at(named);
+      e[2].object_offset = file.offset_in.at(named);
+    });
+    EXPECT_EQ(lands(f.bytes()), f.objects[named == 130 ? 130 : 120]);
+    EXPECT_EQ(lands(f.bytes(), blfx::seek_options{true}), f.objects[0]);
+  }
+}
+
+// Entry timestamps that decrease (docs/format-notes.md §16): the seek starts
+// at the entry before the FIRST one at or after the target, not at the last
+// one below it. Object 130 at 10 s as well (hidden by the entries); entry 2
+// holds 2^63. A 160.5-ms seek: entry 2 is the first at or after it, so the
+// seek starts at entry 1 (object 50) and lands on object 130 (10 s); a start
+// at entry 3 (151 ms, the last entry below the target) would land on 160.
+TEST(SeekHostile, DecreasingEntryTimestamps) {
+  std::vector<bytes> data;
+  for (std::size_t i = 0; i < 200; ++i) {
+    data.push_back(timed_object(2, i == 130 ? 10000 * ms : time_of(i), static_cast<std::uint32_t>(i + 100)));
+  }
+  indexed_file f(std::move(data), 1000, 0);
+  std::vector<index_point> entries;
+  for (std::size_t i = 0; i < 200; i += 50) {
+    entries.push_back(f.point(i, (i + 1) * ms));
+  }
+  entries[2].timestamp = std::uint64_t{1} << 63;
+  f.close({index_object(entries), blfx::test::tail_v1_object()});
+  auto r = reader::open(blfx::make_memory_source(f.bytes()));
+  ASSERT_TRUE(r.has_value());
+  ASSERT_TRUE(r.value().seek_time(160500000).value());
+  auto v = r.value().next();
+  ASSERT_TRUE(v.has_value() && v.value().has_value());
+  const auto got = v.value()->bytes();
+  EXPECT_EQ(bytes(got.begin(), got.end()), f.objects[130]);
 }
 
 // The prefix's count field (+14 of the prefix, 8 + 24n for n = 4: 104)
@@ -310,25 +378,224 @@ TEST(SeekHostile, IndexOszBelow56) {
   }
 }
 
-// Entries in raw units in a file of 10-microsecond objects (flags 1, raw
-// (i + 1) x 100, so object i at (i + 1) ms; object 0 at 10 s), except that
-// object 100 is a flags-2 object whose raw value is its entry's, 10100
-// (10.1 microseconds as ns). The first entry checked (object 150's, picked
-// while the unit is unknown) shows the raw unit; under it object 100's entry
-// reads as 101 ms and is picked for 120.5 ms, but its object's key is
-// 10100: the entries follow no one rule, and the index is not used.
-TEST(SeekHostile, MixedUnitsInvalidateIndex) {
+// --- The list over several index objects ----------------------------------
+//
+// The base file's four entries split over a first index object (entries 0
+// and 1, 24-byte prefix) and a later one (entries 2 and 3, 16-byte prefix):
+// one list (docs/format-notes.md §15).
+namespace {
+
+indexed_file split_file(const std::function<void(bytes& first, bytes& later)>& edit = {},
+                        bool later_first_form = false) {
   std::vector<bytes> data;
   for (std::size_t i = 0; i < 200; ++i) {
-    const std::uint64_t raw = i == 0 ? 1000000 : (i + 1) * 100;
-    data.push_back(timed_object(i == 100 ? 2 : 1, raw, static_cast<std::uint32_t>(i + 100)));
+    data.push_back(timed_object(2, time_of(i), static_cast<std::uint32_t>(i + 100)));
   }
-  indexed_file f(data, 1000, 0);
-  std::vector<index_point> entries;
-  for (std::size_t i = 0; i < 200; i += 50) {
-    entries.push_back(f.point(i, i == 0 ? 1000000 : (i + 1) * 100));
+  indexed_file f(std::move(data), 1000, 0);
+  const std::vector<index_point> head{f.point(0, 1 * ms), f.point(50, 51 * ms)};
+  const std::vector<index_point> rest{f.point(100, 101 * ms), f.point(150, 151 * ms)};
+  bytes first = index_object(head);
+  bytes later = later_first_form ? index_object(rest) : blfx::test::index_later_object(rest);
+  if (edit) {
+    edit(first, later);
   }
-  f.close({index_object(entries), blfx::test::tail_v1_object()});
+  f.close({first, later, blfx::test::tail_v1_object()});
+  return f;
+}
+
+}  // namespace
+
+// Entry 1's container offset one byte on (+8 of the second entry, after
+// the first object's 24-byte prefix): a seek that picks it scans from the
+// first object (object 0).
+namespace {
+
+void break_entry1(bytes& first) {
+  const std::size_t at = 56 + 24 + 8;
+  blfx::test::put_field(first, at, blfx::test::read_le(first, at, 8) + 1, 8);
+}
+
+}  // namespace
+
+// The later object's entries are used: with entry 1 broken, the 120.5-ms
+// seek lands on object 120 only from entry 2, which the later object holds
+// (without it the seek would pick entry 1 and land on object 0).
+TEST(SeekHostile, LaterIndexObjectUsed) {
+  const indexed_file f = split_file([](bytes& first, bytes&) { break_entry1(first); });
   EXPECT_TRUE(index_decoded(f.bytes()));
+  EXPECT_EQ(lands(f.bytes()), f.objects[120]);
+}
+
+// A broken first object: no index (the list cannot start), whatever
+// follows; the seek scans from the first object (object 0).
+TEST(SeekHostile, BrokenFirstIndexObjectNoIndex) {
+  const indexed_file f = split_file([](bytes& first, bytes&) { blfx::test::put_field(first, 32 + 14, 0, 2); });
+  EXPECT_FALSE(index_decoded(f.bytes()));
   expect_unused(f);
+}
+
+// A later object off its form holds no entries, and the list goes on with
+// the next one (docs/format-notes.md §16: the reference library still used
+// the entries after a second object whose count field was 0). Entries 0
+// and 1 (entry 1 broken) in the first object, entry 2 (object 100, 101 ms)
+// in the second, entry 3 (object 150, 151 ms) in a third. With the second
+// object off its form the list is entries 0, 1 and 3: a 120.5-ms seek picks
+// entry 1 and scans from the first object (object 0; with the second object
+// intact it starts at entry 2 and lands on object 120), and a 170.5-ms seek
+// starts at entry 3 and lands on object 170 (a list ending at the second
+// object would pick entry 1 and land on object 0).
+namespace {
+
+indexed_file split3_file(const std::function<void(bytes& later)>& edit, bool later_first_form = false) {
+  std::vector<bytes> data;
+  for (std::size_t i = 0; i < 200; ++i) {
+    data.push_back(timed_object(2, time_of(i), static_cast<std::uint32_t>(i + 100)));
+  }
+  indexed_file f(std::move(data), 1000, 0);
+  bytes first = index_object({f.point(0, 1 * ms), f.point(50, 51 * ms)});
+  break_entry1(first);
+  bytes second = later_first_form ? index_object({f.point(100, 101 * ms)})
+                                  : blfx::test::index_later_object({f.point(100, 101 * ms)});
+  if (edit) {
+    edit(second);
+  }
+  const bytes third = blfx::test::index_later_object({f.point(150, 151 * ms)});
+  f.close({first, second, third, blfx::test::tail_v1_object()});
+  return f;
+}
+
+std::optional<bytes> lands_at(const bytes& file, std::uint64_t t) {
+  auto opened = reader::open(blfx::make_memory_source(file));
+  EXPECT_TRUE(opened.has_value());
+  if (!opened.has_value()) {
+    return std::nullopt;
+  }
+  auto s = opened.value().seek_time(t);
+  EXPECT_TRUE(s.has_value() && s.value());
+  auto v = opened.value().next();
+  if (!v.has_value() || !v.value().has_value()) {
+    return std::nullopt;
+  }
+  const auto got = v.value()->bytes();
+  return bytes(got.begin(), got.end());
+}
+
+}  // namespace
+
+TEST(SeekHostile, LaterIndexObjectOffItsFormSkipped) {
+  {
+    const indexed_file intact = split3_file({});
+    EXPECT_EQ(lands_at(intact.bytes(), target), intact.objects[120]);
+    EXPECT_EQ(lands_at(intact.bytes(), 170500000), intact.objects[170]);
+  }
+  struct edit_case {
+    const char* what;
+    std::function<void(bytes&)> edit;
+  };
+  const std::vector<edit_case> cases{
+      {"count field 24n + 24", [](bytes& later) { blfx::test::put_field(later, 32 + 14, 48, 2); }},
+      {"count field 0", [](bytes& later) { blfx::test::put_field(later, 32 + 14, 0, 2); }},
+      {"count field 0xFFFF", [](bytes& later) { blfx::test::put_field(later, 32 + 14, 0xFFFF, 2); }},
+      {"header version 2", [](bytes& later) { blfx::test::put_field(later, 6, 2, 2); }},
+      {"header size 40", [](bytes& later) { blfx::test::put_field(later, 4, 40, 2); }},
+      {"size not 48 + 24n",
+       [](bytes& later) {
+         later.resize(later.size() - 1);
+         blfx::test::put_field(later, 8, later.size(), 4);
+       }},
+      {"no entries (48 bytes)",
+       [](bytes& later) {
+         later.resize(48);
+         blfx::test::put_field(later, 8, 48, 4);
+         blfx::test::put_field(later, 32 + 14, 0, 2);
+       }},
+  };
+  for (const edit_case& c : cases) {
+    SCOPED_TRACE(c.what);
+    const indexed_file f = split3_file(c.edit);
+    EXPECT_TRUE(index_decoded(f.bytes()));
+    EXPECT_EQ(lands_at(f.bytes(), target), f.objects[0]);
+    EXPECT_EQ(lands_at(f.bytes(), 170500000), f.objects[170]);
+  }
+  // A later object in the first object's form (24-byte prefix) is off the
+  // later form too.
+  const indexed_file f = split3_file({}, true);
+  EXPECT_TRUE(index_decoded(f.bytes()));
+  EXPECT_EQ(lands_at(f.bytes(), target), f.objects[0]);
+  EXPECT_EQ(lands_at(f.bytes(), 170500000), f.objects[170]);
+}
+
+// At most 65536 version-0 type-115 objects are looked at for the list: the
+// file of LaterIndexObjectOffItsFormSkipped with the second object replaced
+// by `fillers` index objects of 48 bytes and no entries (each off the later
+// form). With 65534 of them the third object is the 65536th looked at and
+// its entry is used (170.5 ms lands on object 170); with 65535 it is not
+// looked at, the list ends with entry 1, and the seek scans from the first
+// object (object 0).
+TEST(SeekHostile, IndexObjectsLookedAtAreBounded) {
+  for (const std::size_t fillers : {std::size_t{65534}, std::size_t{65535}}) {
+    SCOPED_TRACE(::testing::Message() << "fillers " << fillers);
+    std::vector<bytes> data;
+    for (std::size_t i = 0; i < 200; ++i) {
+      data.push_back(timed_object(2, time_of(i), static_cast<std::uint32_t>(i + 100)));
+    }
+    indexed_file f(std::move(data), 1000, 0);
+    bytes first = index_object({f.point(0, 1 * ms), f.point(50, 51 * ms)});
+    break_entry1(first);
+    bytes filler = blfx::test::index_later_object({});
+    ASSERT_EQ(filler.size(), 48u);
+    std::vector<bytes> tail{first};
+    tail.insert(tail.end(), fillers, filler);
+    tail.push_back(blfx::test::index_later_object({f.point(150, 151 * ms)}));
+    tail.push_back(blfx::test::tail_v1_object());
+    f.close(tail);
+    EXPECT_TRUE(index_decoded(f.bytes()));
+    EXPECT_EQ(lands_at(f.bytes(), 170500000), f.objects[fillers == 65534 ? 170 : 0]);
+  }
+}
+
+// The running maximum (docs/format-notes.md §16): the base file (object 0 at
+// 10 s), entries for every 25th object (8 entries) at (i + 1) ms, entry 1
+// set to 2^63. For 160.5 ms the first entry at or after the target is entry
+// 1 (2^63), so the seek starts at entry 0 (object 0) and lands there (10
+// s). Picking by each entry's own timestamp instead of the running maximum
+// would find entry 7 (176 ms) first and start at entry 6 (object 150),
+// landing on object 160.
+TEST(SeekHostile, PickUsesRunningMaximum) {
+  std::vector<bytes> data;
+  for (std::size_t i = 0; i < 200; ++i) {
+    data.push_back(timed_object(2, time_of(i), static_cast<std::uint32_t>(i + 100)));
+  }
+  indexed_file f(std::move(data), 1000, 0);
+  std::vector<index_point> entries;
+  for (std::size_t i = 0; i < 200; i += 25) {
+    entries.push_back(f.point(i, (i + 1) * ms));
+  }
+  entries[1].timestamp = std::uint64_t{1} << 63;
+  f.close({index_object(entries), blfx::test::tail_v1_object()});
+  EXPECT_EQ(lands_at(f.bytes(), 160500000), f.objects[0]);
+}
+
+// More entries than blfx::detail's bound (65536) over the index objects: the
+// index is not used at all (fail closed), the seek scans from the first
+// object. One entry fewer than the bound past it is still used.
+TEST(SeekHostile, TooManyEntriesNoIndex) {
+  for (const std::size_t extra : {std::size_t{0}, std::size_t{1}}) {
+    SCOPED_TRACE(::testing::Message() << "entries 65536 + " << extra);
+    std::vector<bytes> data;
+    for (std::size_t i = 0; i < 200; ++i) {
+      data.push_back(timed_object(2, time_of(i), static_cast<std::uint32_t>(i + 100)));
+    }
+    indexed_file f(std::move(data), 1000, 0);
+    // Entries 0..65535(+1), all naming object 100 with 101 ms, then one for
+    // object 150 (151 ms): every entry but the last is below 120.5 ms, so
+    // the seek starts at the second last (object 100) when the index is used.
+    std::vector<index_point> entries((std::size_t{1} << 16) - 1 + extra, f.point(100, 101 * ms));
+    entries.push_back(f.point(150, 151 * ms));
+    std::vector<bytes> tail = blfx::test::index_objects(entries, 2000);
+    tail.push_back(blfx::test::tail_v1_object());
+    f.close(tail);
+    EXPECT_EQ(index_decoded(f.bytes()), extra == 0);
+    EXPECT_EQ(lands(f.bytes()), f.objects[extra == 0 ? 120 : 0]);
+  }
 }

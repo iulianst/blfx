@@ -24,11 +24,12 @@ enum class recovery_mode { strict, recover };
 // How reader::seek_time() finds its object. exact = true scans from the
 // first object for any file, never starting at a seek index entry: the
 // index's shortcut lands on the first object at or after the target only
-// in a file whose timestamps do not decrease and whose index entries name
-// objects of the file's object stream, which the reader's checks of an
-// entry cannot prove (an entry naming bytes inside another object's body
-// passes them). exact gives the file-order result from an index that is
-// not trusted (blfx/reader.hpp).
+// for an index written as the reference library writes one (each entry
+// the largest key up to the object it names, an object of the file's
+// object stream), which the reader's checks of an entry cannot prove (an
+// entry naming bytes inside another object's body passes them). exact
+// gives the file-order result from an index that is not trusted
+// (blfx/reader.hpp).
 struct seek_options {
   bool exact = false;
 };
