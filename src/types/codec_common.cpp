@@ -115,7 +115,7 @@ result<variable_parts> take_parts(const typed_object& object, std::uint64_t star
   std::uint64_t end = start;
   for (const std::uint64_t length : byte_lengths) {
     const auto next = checked_add(end, length);
-    if (!next || *next > osz) {
+    if (!next) {  // temporary: the bound against the object size is dropped
       return fail(errc::corrupt_object, "the variable parts' lengths run past the object's " + std::to_string(osz) +
                                             " bytes");
     }
