@@ -3,6 +3,7 @@
 
 #include "inner_padding.hpp"
 
+#include "../internal_error.hpp"
 #include "../result_util.hpp"
 
 #include <blfx/endian.hpp>
@@ -93,6 +94,31 @@ std::size_t object_stream::buffered() const noexcept {
 std::byte object_stream::at(std::size_t i) const noexcept {
   const std::size_t held = carry_end_ - carry_begin_;
   return i < held ? carry_[carry_begin_ + i] : cur_[cur_pos_ + (i - held)];
+}
+
+template <std::size_t Extent>
+void object_stream::copy_out(std::size_t from, std::span<std::byte, Extent> out) const noexcept {
+  const std::size_t total = buffered();
+  if (from > total || total - from < out.size()) {
+    internal_error("a copy from the stream's front past the bytes held");
+  }
+  // The carry's part (bytes below `held`), then the current payload's: the
+  // pieces at() reads byte by byte.
+  const std::size_t held = carry_end_ - carry_begin_;
+  if (held == 0) {
+    std::copy_n(cur_.begin() + static_cast<std::ptrdiff_t>(cur_pos_ + from), out.size(), out.begin());
+    return;
+  }
+  std::size_t done = 0;
+  if (from < held) {
+    done = std::min(held - from, out.size());
+    std::copy_n(carry_.begin() + static_cast<std::ptrdiff_t>(carry_begin_ + from), done, out.begin());
+  }
+  if (done < out.size()) {
+    const std::size_t in_cur = from + done - held;  // from + done >= held here
+    std::copy_n(cur_.begin() + static_cast<std::ptrdiff_t>(cur_pos_ + in_cur), out.size() - done,
+                out.begin() + static_cast<std::ptrdiff_t>(done));
+  }
 }
 
 object_stream::origin object_stream::origin_at(std::size_t i) const noexcept {
@@ -708,9 +734,7 @@ result<bool> object_stream::frame() {
 
   // Steps 2 and 3: the signature, and a size of at least 16 within the cap.
   std::array<std::byte, 16> b{};
-  for (std::size_t i = 0; i < b.size(); ++i) {
-    b[i] = at(skip + i);
-  }
+  copy_out(skip, std::span<std::byte, 16>{b});
   const std::uint32_t osz = u32_at(b, 8);
   const std::uint32_t type = u32_at(b, 12);
   const origin where = origin_at(skip);
@@ -801,9 +825,7 @@ result<std::span<const std::byte>> object_stream::header_bytes() {
       state_ = state::ended;
       return fail(std::move(err));
     }
-    for (std::size_t i = 0; i < want - have; ++i) {
-      head_[have + i] = at(i);
-    }
+    copy_out(0, std::span<std::byte>{head_}.subspan(have, want - have));
   }
   note_crossing(false);
   return std::span<const std::byte>{head_.data(), want};

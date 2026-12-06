@@ -269,6 +269,11 @@ private:
   // rest of the current payload.
   [[nodiscard]] std::size_t buffered() const noexcept;
   [[nodiscard]] std::byte at(std::size_t i) const noexcept;
+  // Copies the bytes `from` to `from + out.size()` (all held: at most
+  // buffered(), else an internal error) into `out`: the bytes at() gives,
+  // a piece of memory at a time (a fixed extent copies a fixed size).
+  template <std::size_t Extent>
+  void copy_out(std::size_t from, std::span<std::byte, Extent> out) const noexcept;
   [[nodiscard]] origin origin_at(std::size_t i) const noexcept;
   // The bytes at the front that lie in one piece of memory.
   [[nodiscard]] std::span<const std::byte> front_piece() const noexcept;
