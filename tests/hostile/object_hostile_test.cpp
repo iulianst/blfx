@@ -11,6 +11,7 @@
 #include "format/container_reader.hpp"
 #include "format/object_stream.hpp"
 
+#include <blfx/object_type.hpp>
 #include <blfx/reader.hpp>
 
 #include <gtest/gtest.h>
@@ -242,6 +243,29 @@ TEST(ObjectHostile, TypeChangedTo200) {
   ASSERT_TRUE(out.ended);
   ASSERT_EQ(out.objects(), 3u);
   EXPECT_EQ(out.events[1].type, 200u);
+}
+
+// Type numbers at and far past the end of the type table (256, 0x80000000,
+// 0xFFFFFFFF) are unknown types: each object is read as stored, unflagged,
+// with no inner pad after its odd size, and the next object follows it.
+TEST(ObjectHostile, TypeNumbersPastTheTableAreUnknown) {
+  for (const std::uint32_t type : {256u, 0x80000000u, 0xFFFFFFFFu}) {
+    SCOPED_TRACE(type);
+    std::vector<std::byte> stream;
+    const auto odd = make_object(type, 45, 2);
+    append(stream, can(1));
+    append(stream, odd);
+    append(stream, can(3));
+    const auto out = read_all(one_container(stream));
+    ASSERT_TRUE(out.ended);
+    ASSERT_EQ(out.events.size(), 3u);
+    ASSERT_EQ(out.objects(), 3u);
+    EXPECT_EQ(out.events[1].type, type);
+    EXPECT_EQ(out.events[1].flags, object_flags::none);
+    EXPECT_EQ(out.events[1].bytes, odd);
+    EXPECT_EQ(out.events[2].bytes, can(3));
+    EXPECT_EQ(blfx::name(static_cast<blfx::object_type>(type)), "");
+  }
 }
 
 // Header size and version are not used for framing.

@@ -336,16 +336,17 @@ void expect_verbatim(const scratch_dir& dir, std::uint32_t type, std::uint32_t s
 // Objects that are not pointer types, read and skipped through the C
 // calls (docs/format-notes.md §7, §18): a fixed-size type (1, the 48-byte
 // CAN message); the types without a documented layout 29, 30, 45 and 100
-// and an unknown type number (200), each at the odd size 45, which none of
-// them pads; and type 90, which has no documented layout but is padded: at
-// 69 bytes one pad byte follows it. A read copies the object as stored,
+// and the unknown type numbers 200, 256 and 0xFFFFFFFF (the last two past
+// the type table), each at the odd size 45, which none of them pads; and
+// type 90, which has no documented layout but is padded: at 69 bytes one
+// pad byte follows it. A read copies the object as stored,
 // zeros after it up to the buffer size (the pad byte is not copied); a
 // skip with the peeked header, and a skip without a peek, pass over it and
 // its padding. Each time the next peek names S.
 TEST(CabiRead, VerbatimTypesReadAndSkipped) {
   scratch_dir dir;
   expect_verbatim(dir, 1, 48, 0);
-  for (const std::uint32_t type : {29u, 30u, 45u, 100u, 200u}) {
+  for (const std::uint32_t type : {29u, 30u, 45u, 100u, 200u, 256u, 0xFFFFFFFFu}) {
     expect_verbatim(dir, type, 45, 0);
   }
   expect_verbatim(dir, 90, 69, 1);
