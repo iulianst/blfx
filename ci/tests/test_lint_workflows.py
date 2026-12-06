@@ -1065,7 +1065,7 @@ class JobShape(unittest.TestCase):
     CI_JOBS = {
         "gate": ("Linux", "10"), "workflow-lint": ("Linux", "10"), "ci-scripts": ("Linux", "10"),
         "ci-ok": ("Linux", "10"), "build-linux": ("Linux", "60"), "build-windows": ("Windows", "60"),
-        "package": None, "fuzz": ("Linux", "30"),
+        "package": None, "fuzz": ("Linux", "30"), "build-x86": ("Windows", "60"),
     }
 
     def test_ci_jobs(self):
@@ -1433,6 +1433,28 @@ class OracleRefusal(unittest.TestCase):
         ids = [lw._s(s.get("id")) for s in steps]
         self.assertLess(ids.index("configure"), found[0])
         self.assertNotIn("continue-on-error", st)
+
+
+class X86Job(unittest.TestCase):
+    """The experimental 32-bit Windows legs: both presets, an x86 developer
+    environment, allowed to fail and never blocking a merge."""
+
+    def test_shape(self):
+        _, jobs = load("ci.yml")
+        job = jobs["build-x86"]
+        self.assertEqual(str(job.get("continue-on-error")), "true")
+        self.assertEqual(lw._list_values(job.get("runs-on")), ["self-hosted", "Windows"])
+        got = lw._list_values(job["strategy"]["matrix"]["preset"])
+        self.assertEqual(got, ["win-msvc-x86", "win-msvc-x86-release"])
+        self.assertTrue(set(got) <= configured_presets())
+        dev = [s for s in lw._steps(job) if (lw._s(s.get("uses")) or "").startswith("ilammy/msvc-dev-cmd@")]
+        self.assertEqual(len(dev), 1)
+        self.assertEqual(lw._s(dev[0]["with"].get("arch")), "x86")
+
+    def test_never_blocks_a_merge(self):
+        _, jobs = load("ci.yml")
+        self.assertNotIn("build-x86", lw._list_values(jobs["ci-ok"].get("needs")))
+        self.assertIn("build-x86", lw.CI_OK_EXEMPT)
 
 
 if __name__ == "__main__":
