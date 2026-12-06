@@ -1416,5 +1416,24 @@ class FuzzJob(unittest.TestCase):
         self.assertEqual(str(self.job.get("timeout-minutes")), "30")
 
 
+class OracleRefusal(unittest.TestCase):
+    """The linux-gcc-debug leg proves the differential test is refused in
+    CI, after its own configure, with the leg's vcpkg arguments."""
+
+    def test_step(self):
+        _, jobs = load("ci.yml")
+        steps = lw._steps(jobs["build-linux"])
+        found = [i for i, s in enumerate(steps) if "ci/check_oracle_refused.py" in run_of(s)]
+        self.assertEqual(len(found), 1)
+        st = steps[found[0]]
+        self.assertEqual(lw._s(st.get("if")), "matrix.preset == 'linux-gcc-debug'")
+        self.assertIn("linux-gcc-debug", LINUX_PRESETS)
+        self.assertIn('--preset "$PRESET" -- -DVCPKG_MANIFEST_MODE=ON', run_of(st))
+        self.assertEqual(lw._s(st["env"].get("VCPKG_ROOT")), VCPKG_ROOT_EXPR)
+        ids = [lw._s(s.get("id")) for s in steps]
+        self.assertLess(ids.index("configure"), found[0])
+        self.assertNotIn("continue-on-error", st)
+
+
 if __name__ == "__main__":
     unittest.main()

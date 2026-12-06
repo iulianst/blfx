@@ -154,6 +154,17 @@ jobs:
           set -euo pipefail
           rm -rf "$RUNNER_TEMP/b/$PRESET"
           cmake --preset "$PRESET" -B "$RUNNER_TEMP/b/$PRESET" -DVCPKG_MANIFEST_MODE=ON -DCMAKE_TOOLCHAIN_FILE="$VCPKG_TOOLCHAIN" -DVCPKG_INSTALLED_DIR="$RUNNER_TEMP/b/$PRESET/vcpkg_installed"
+      - name: The differential test is refused in CI
+        # The test against the licensed library is local only: a configure
+        # that switches it on must fail here, beside a control configure
+        # with the same arguments that must pass.
+        if: matrix.preset == 'linux-gcc-debug'
+        env:
+          PRESET: ${{ matrix.preset }}
+          VCPKG_ROOT: ${{ steps.vcpkg.outputs.root }}
+          VCPKG_TOOLCHAIN: ${{ steps.vcpkg.outputs.toolchain }}
+          VCPKG_BINARY_SOURCES: ${{ steps.vcpkg.outputs.binary_sources }}
+        run: python3 -I ci/check_oracle_refused.py --preset "$PRESET" -- -DVCPKG_MANIFEST_MODE=ON -DCMAKE_TOOLCHAIN_FILE="$VCPKG_TOOLCHAIN" -DVCPKG_INSTALLED_DIR="$RUNNER_TEMP/b/$PRESET/vcpkg_installed"
       - name: Build
         id: build
         env:
