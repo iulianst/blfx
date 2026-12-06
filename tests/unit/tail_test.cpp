@@ -265,8 +265,11 @@ TEST(Tail, MovedFromReaderEmptyTail) {
 // An empty tail container (no object at all, osz 32) is a sequence of whole
 // type-115 objects too: valid, nothing in tail().
 TEST(Tail, EmptyTailContainerValid) {
+  // emplace() builds the empty payload in place: assigning a temporary
+  // vector to the disengaged optional trips gcc 13's -O3
+  // -Wmaybe-uninitialized on the optional's unused storage.
   tail_file_options o;
-  o.tail_payload = std::vector<std::byte>{};
+  o.tail_payload.emplace();
   const tail_file f(o);
   reader r = open(f.bytes());
   EXPECT_EQ(r.info().tail, tail_status::valid);
