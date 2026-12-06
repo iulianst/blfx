@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.1](https://github.com/iulianst/blfx/compare/v0.1.0...v0.1.1) (2026-12-06)
+
+
+### Performance
+
+* copy object headers in one piece and index the C read layouts ([8487bb1](https://github.com/iulianst/blfx/commit/8487bb16cb17fceb66b143b2c808b7de783c194e))
+* seek with the whole multi-object index and the library's entry rule ([60d2a88](https://github.com/iulianst/blfx/commit/60d2a88a4a707f1e54819c069936cc4369b60f68))
+
 ## [0.1.0](https://github.com/iulianst/blfx/compare/v0.1.0...v0.1.0) (2026-12-06)
 
 
