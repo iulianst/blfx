@@ -474,3 +474,8 @@ if(BLFX_USE_VENDORED_ZLIB)
             "-DSUBMODULE_DIR=${PROJECT_SOURCE_DIR}/vendors/zlib"
             -P ${CMAKE_CURRENT_SOURCE_DIR}/check_submodule_clean.cmake)
 endif()
+
+# Temporary: proves that a failure on 32-bit Windows does not block merges.
+if(CMAKE_SIZEOF_VOID_P EQUAL 4)
+  add_test(NAME blfx_ci_red_probe_x86 COMMAND ${CMAKE_COMMAND} -E false)
+endif()
