@@ -474,3 +474,8 @@ if(BLFX_USE_VENDORED_ZLIB)
             "-DSUBMODULE_DIR=${PROJECT_SOURCE_DIR}/vendors/zlib"
             -P ${CMAKE_CURRENT_SOURCE_DIR}/check_submodule_clean.cmake)
 endif()
+
+# Temporary: proves that one failing test turns the aggregate check red.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_test(NAME blfx_ci_red_probe COMMAND ${CMAKE_COMMAND} -E false)
+endif()
