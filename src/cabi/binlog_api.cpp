@@ -16,6 +16,7 @@
 #include <blfx/binlog_compat.h>
 
 #include "../api/reader_access.hpp"
+#include "../api/writer_access.hpp"
 #include "../types/wide.hpp"
 #include "handles.hpp"
 #include "memory_form.hpp"
@@ -609,8 +610,7 @@ int BLFX_CALL BLWriteObject(BLHANDLE handle, VBLObjectHeaderBase* object) {
                                                max_object_size, e.write_buffer)) {
         return false;
       }
-      auto view = blfx::object_view::from_bytes(e.write_buffer);
-      return view && e.write->write(view.value()).has_value();
+      return blfx::detail::writer_access::write_bytes(*e.write, e.write_buffer).has_value();
     }
     // Every other type: exactly its size field's bytes, as given; no byte
     // past them is read (docs/format-notes.md §3, §18).
@@ -618,8 +618,7 @@ int BLFX_CALL BLWriteObject(BLHANDLE handle, VBLObjectHeaderBase* object) {
       return false;
     }
     const std::span<const std::byte> given(reinterpret_cast<const std::byte*>(bytes), size);
-    auto view = blfx::object_view::from_bytes(given);
-    return view && e.write->write(view.value()).has_value();
+    return blfx::detail::writer_access::write_bytes(*e.write, given).has_value();
   });
 }
 

@@ -597,6 +597,68 @@ TEST(Writer, Type10AllowedWithOption) {
   EXPECT_EQ(out.events[1].bytes, after);
 }
 
+// A struct whose encoding is exactly `image`, whatever it holds.
+struct raw_encoding {
+  const std::vector<std::byte>* image = nullptr;
+  blfx::result<std::uint64_t> encoded_size(const blfx::encode_options&) const {
+    return std::uint64_t{image->size()};
+  }
+  blfx::result<void> encode_to(std::span<std::byte> out, const blfx::encode_options&) const {
+    std::copy(image->begin(), image->end(), out.begin());
+    return {};
+  }
+};
+
+// A typed write checks the encoded bytes as write(object_view) checks an
+// object: fewer than 16 bytes, no "LOBJ", a size field below 16 or other
+// than the encoded size, and a type-10 object without
+// allow_container_objects are each refused with errc::invalid_object,
+// nothing written, the writer still usable.
+TEST(Writer, TypedWriteChecksTheEncodedBytes) {
+  const auto good = make_object(86, 56, 3);
+  const auto whole16 = make_object(200, 16, 4);
+  std::vector<std::vector<std::byte>> bad;
+  bad.emplace_back(whole16.begin(), whole16.begin() + 15);
+  blfx::test::object_options no_lobj;
+  no_lobj.signature = "LOBK";
+  bad.push_back(make_object(86, 56, 5, no_lobj));
+  for (const std::uint32_t size : {0u, 15u, 16u, 40u, 55u, 57u, 0xFFFFFFFFu}) {
+    blfx::test::object_options field;
+    field.object_size = size;
+    bad.push_back(make_object(86, 56, 6, field));
+  }
+  bad.push_back(make_object(10, 48, 7));
+
+  auto s = make_sink_writer();
+  for (std::size_t i = 0; i < bad.size(); ++i) {
+    raw_encoding e{&bad[i]};
+    auto r = s->write(e);
+    ASSERT_FALSE(r.has_value()) << i;
+    EXPECT_EQ(r.error().code, errc::invalid_object) << i;
+    EXPECT_EQ(s->statistics().object_count, 0u) << i;
+    EXPECT_EQ(s->statistics().uncompressed_size, 144u) << i;
+  }
+  raw_encoding g{&good};
+  ASSERT_TRUE(s->write(g).has_value());
+  ASSERT_TRUE(s->close().has_value());
+  const auto out = blfx::test::read_all(s.bytes());
+  ASSERT_TRUE(out.ended);
+  ASSERT_EQ(out.objects(), 1u);
+  EXPECT_EQ(out.events[0].bytes, good);
+
+  // Allowed, the type-10 object is written as it is.
+  writer_options o;
+  o.allow_container_objects = true;
+  auto t = make_sink_writer(o);
+  raw_encoding ten{&bad.back()};
+  ASSERT_TRUE(t->write(ten).has_value());
+  ASSERT_TRUE(t->close().has_value());
+  const auto out10 = blfx::test::read_all(t.bytes());
+  ASSERT_TRUE(out10.ended);
+  ASSERT_EQ(out10.objects(), 1u);
+  EXPECT_EQ(out10.events[0].bytes, bad.back());
+}
+
 // The checked factory: at least 16 bytes, "LOBJ", a size field of at least
 // 16 equal to the span's size; the header decoded as for an object read.
 TEST(ObjectView, FromBytesChecks) {

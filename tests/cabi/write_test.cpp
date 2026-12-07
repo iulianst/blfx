@@ -434,6 +434,26 @@ TEST(CabiWrite, HugeLengthMemberRefusedBeforeReading) {
   EXPECT_EQ(objects[0], sentinel_bytes());
 }
 
+// A fixed-size or unknown type whose size field is above the largest object
+// blfx's reader takes (64 MiB) is refused before a byte past its base
+// header is read: the buffer holds 56 bytes (ASan legs).
+TEST(CabiWrite, SizeFieldAboveCapRefusedBeforeReading) {
+  scratch_dir dir;
+  write_file f(dir);
+  for (const std::uint32_t type : {std::uint32_t{BL_OBJ_TYPE_CAN_MESSAGE2}, 200u}) {
+    for (const std::uint32_t size : {(64u << 20) + 1u, 0xFFFFFFFFu}) {
+      auto buffer = std::make_unique<unsigned char[]>(56);
+      const std::uint32_t base[4] = {BL_OBJ_SIGNATURE, 32u | (1u << 16), size, type};
+      std::memcpy(buffer.get(), base, sizeof base);
+      EXPECT_EQ(f.write_raw(buffer.get()), 0) << type << " " << size;
+    }
+  }
+  f.write_sentinel();
+  const auto objects = f.close();
+  ASSERT_EQ(objects.size(), 1u);
+  EXPECT_EQ(objects[0], sentinel_bytes());
+}
+
 // ---------------------------------------------------------------------------
 // What a converted type reads of the caller's memory (format-notes §18):
 // its members that are not pointers, and a part's pointer slot only when

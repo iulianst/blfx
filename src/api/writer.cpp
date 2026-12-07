@@ -314,33 +314,7 @@ result<writer> writer::make(std::unique_ptr<byte_sink> sink, const writer_option
   return writer(std::move(state));
 }
 
-result<void> writer::write(object_view object) {
-  if (!impl_) {
-    return detail::fail(invalid_state(moved_from));
-  }
-  impl& s = *impl_;
-  if (s.closed) {
-    return detail::fail(invalid_state(already_closed));
-  }
-  if (s.finished) {
-    return detail::fail(invalid_state(closing));
-  }
-  if (s.failed) {
-    return detail::fail(s.failure());
-  }
-  const std::span<const std::byte> bytes = object.bytes();
-  auto checked = detail::check_object(bytes, s.options.allow_container_objects);
-  if (!checked) {
-    return checked;
-  }
-  return s.guarded([&]() -> result<void> {
-    auto r = s.objects.write(*s.sink, bytes, s.level);
-    if (!r) {
-      return detail::fail(s.on_io_error(std::move(r).error()));
-    }
-    return {};
-  });
-}
+result<void> writer::write(object_view object) { return write_encoded(object.bytes()); }
 
 result<encode_options> writer::typed_write_options() const {
   if (!impl_) {
@@ -381,12 +355,36 @@ result<std::span<std::byte>> writer::typed_write_buffer(std::uint64_t size) {
   return std::span<std::byte>{b.data(), n};
 }
 
-result<void> writer::write_encoded(std::span<const std::byte> object) {
-  auto view = object_view::from_bytes(object);
-  if (!view) {
-    return detail::fail(std::move(view).error());
+// The body of every write: write(object_view), the typed write and the C
+// interface's BLWriteObject. check_object() makes every check
+// object_view::from_bytes() makes (at least 16 bytes, "LOBJ", a size field
+// of at least 16 equal to the span's size) and adds the object cap and the
+// type-10 rule, so the bytes are checked here without building a view.
+result<void> writer::write_encoded(std::span<const std::byte> bytes) {
+  if (!impl_) {
+    return detail::fail(invalid_state(moved_from));
   }
-  return write(view.value());
+  impl& s = *impl_;
+  if (s.closed) {
+    return detail::fail(invalid_state(already_closed));
+  }
+  if (s.finished) {
+    return detail::fail(invalid_state(closing));
+  }
+  if (s.failed) {
+    return detail::fail(s.failure());
+  }
+  auto checked = detail::check_object(bytes, s.options.allow_container_objects);
+  if (!checked) {
+    return checked;
+  }
+  return s.guarded([&]() -> result<void> {
+    auto r = s.objects.write(*s.sink, bytes, s.level);
+    if (!r) {
+      return detail::fail(s.on_io_error(std::move(r).error()));
+    }
+    return {};
+  });
 }
 
 result<void> writer::set_application(std::uint8_t id, std::uint8_t major, std::uint8_t minor, std::uint8_t build) {
@@ -620,6 +618,10 @@ namespace detail {
 result<writer> writer_access::create_closing(std::unique_ptr<closing_sink> sink, const writer_options& options) {
   closing_sink* const file = sink.get();
   return writer::make(std::unique_ptr<byte_sink>(std::move(sink)), options, file);
+}
+
+result<void> writer_access::write_bytes(writer& w, std::span<const std::byte> object) {
+  return w.write_encoded(object);
 }
 
 void writer_access::count_more_objects(writer& w, std::uint64_t n) noexcept {
