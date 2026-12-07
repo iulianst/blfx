@@ -50,7 +50,12 @@ struct reader_access {
   // header decoded straight into `header`, only when an object was found
   // (true). An error or the end (false) leaves it as it was.
   static result<bool> peek_for_read(reader& r, std::optional<object_header>& header);
-  // The C interface's read after that peek: next().
+  // The C interface's read after that peek: next(), but the view of the
+  // object taken holds its bytes only, its header not decoded (no header,
+  // body offset 0, no anomalies; view_access::make_bytes_only), since the
+  // C interface uses only the bytes and reports the header its peek
+  // decoded. A tail object's view is the one next() gives. Never handed to
+  // a C++ caller.
   static result<std::optional<object_view>> next_for_read(reader& r);
 };
 

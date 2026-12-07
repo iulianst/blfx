@@ -1,7 +1,8 @@
 // The C interface's peek and the read after it (reader_access.hpp;
 // docs/format-notes.md §18): the steps of reader::peek() and reader::next()
 // (src/api/reader.cpp), kept in step with them, except that the peek's
-// header is decoded where the C interface keeps it, and that both make
+// header is decoded where the C interface keeps it, that the read's view
+// holds the object's bytes only (no header decode), and that both make
 // settle()'s first test (is a seek index crossing pending) themselves and
 // call settle() only then, where the reader's calls make that call on every
 // object. In a file of its own, so that reader.cpp compiles as before.
@@ -117,7 +118,24 @@ result<std::optional<object_view>> reader_access::next_for_read(reader& r) {
       return fail(std::move(settled).error());
     }
   }
-  return state.hand_out(taken.value());
+  // As reader::impl::hand_out(), but the view holds the bytes only: no
+  // header decode (the C interface uses the bytes alone).
+  std::span<const std::byte> bytes = taken.value();
+  const std::uint64_t* stamp_of = nullptr;
+#if BLFX_DEBUG_VIEWS
+  // As hand_out(): its own allocation, freed at the next invalidating call.
+  auto copy = std::make_unique_for_overwrite<std::byte[]>(bytes.size());
+  std::copy(bytes.begin(), bytes.end(), copy.get());
+  state.handed = std::move(copy);
+  bytes = std::span<const std::byte>{state.handed.get(), bytes.size()};
+  stamp_of = &state.generation;
+#endif
+  result<std::optional<object_view>> out{std::optional<object_view>{
+      view_access::make_bytes_only(bytes, stamp_of, stamp_of != nullptr ? state.generation : 0)}};
+  state.sync();
+  s.release();
+  ++state.info.objects_read;
+  return out;
 }
 
 }  // namespace detail

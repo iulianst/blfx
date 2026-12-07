@@ -87,7 +87,9 @@ result<typed_object> begin_decode(const object_view& view, const type_row& row, 
   // bytes and size (reader::next, the closing tail, from_bytes, and
   // object::view, which keeps its source view's header beside a copy of
   // those bytes): the common header decoded as the object's own version
-  // field says. When that version is the row's, it is exactly what
+  // field says. The one exception, the C interface's read of an object of
+  // the stream (reader_access::next_for_read), holds its bytes only; it
+  // never reaches a typed decode or a C++ caller. When that version is the row's, it is exactly what
   // decode_header_as would return here and is taken as it is; any other
   // version is decoded again as the type's version (docs/format-notes.md §9).
   // A view's header is decoded once, when the view is made; bytes changed

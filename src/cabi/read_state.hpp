@@ -40,16 +40,18 @@ struct read_state {
   // The header of the object the last successful peek announced and no
   // read or skip has consumed yet; empty when none is announced.
   std::optional<object_header> pending;
-  // The announced object's bytes once a read of a pointer type has taken
-  // it from the reader (the reader is then past it and its padding) and did
-  // not finish: its object check refused it, or an allocation failed after
-  // the reader gave it. Set only while `pending` is. The view is valid
-  // until the reader's next read, skip or peek (its own next(), skip() and
-  // peek(), or the C interface's reader_access::peek_for_read() and
+  // The announced object's bytes once a read of a pointer type has taken it
+  // from the reader (the reader is then past it and its padding) and did not
+  // finish: its object check refused it, or an allocation failed after the
+  // reader gave it. Set only while `pending` is. Its bytes only are used, not
+  // its header (reader_access::next_for_read gives an object of the stream
+  // with no header decoded; the object's header is `pending`). The view is
+  // valid until the reader's next read, skip or peek (its own next(), skip()
+  // and peek(), or the C interface's reader_access::peek_for_read() and
   // next_for_read()), seek_time() or rewind(), and until the reader is
-  // destroyed: every call that calls one of those clears it first
-  // (forget()), nothing calls the reader while it is set, and the close
-  // clears it before it destroys the reader.
+  // destroyed: every call that calls one of those clears it first (forget()),
+  // nothing calls the reader while it is set, and the close clears it before
+  // it destroys the reader.
   std::optional<object_view> taken;
   // The blocks the reads handed out, keyed by their address (each block
   // holds the parts of one read); freed by a free whose structure names the

@@ -154,13 +154,17 @@ struct read_step {
   blfx::object_header header;
   std::size_t body_offset = 0;
   object_flags anomalies = object_flags::none;
+  bool bytes_only = false;  // a C read's view with body offset 0: its header not decoded
 };
 
-// Reads `file` to its end, a peek before every read: with the reader's
-// peek() and next(), or with the C interface's entries (peek_for_read(),
-// then next_for_read()). A seek to `seek_ns` comes first when given. The
-// counts the reader reports at the end are appended as a last step's
-// stream_offset (objects_read) and body_offset (tail status).
+// Reads `file` to its end, a peek before every read: with the reader's peek()
+// and next(), or with the C interface's entries (peek_for_read(), then
+// next_for_read(), whose view holds the bytes only: its header, body offset
+// and anomalies are next()'s for a tail object only, and are not recorded for
+// an object of the stream, which is marked bytes_only). A seek to `seek_ns`
+// comes first when given. The counts the reader reports at the end are
+// appended as a last step's stream_offset (objects_read) and body_offset
+// (tail status).
 std::vector<read_step> read_steps(const bytes& file, const blfx::reader_options& options, bool c_style,
                                   std::optional<std::uint64_t> seek_ns = std::nullopt) {
   reader r = open(file, options);
@@ -213,9 +217,19 @@ std::vector<read_step> read_steps(const bytes& file, const blfx::reader_options&
     }
     const blfx::object_view& view = *v.value();
     st.object.assign(view.bytes().begin(), view.bytes().end());
-    st.header = view.header();
-    st.body_offset = view.bytes().size() - view.body().size();
-    st.anomalies = view.anomalies();
+    st.bytes_only = c_style && view.bytes().size() == view.body().size();
+    if (st.bytes_only) {
+      // Nothing but the bytes: an empty header, no anomalies.
+      const blfx::object_header none{};
+      expect_same_header(view.header(), none);
+      EXPECT_EQ(view.anomalies(), object_flags::none);
+    } else {
+      // A C read's view of a stream object has body offset 0 and nothing
+      // else; a tail object's (body offset 16 or more) is next()'s.
+      st.header = view.header();
+      st.body_offset = view.bytes().size() - view.body().size();
+      st.anomalies = view.anomalies();
+    }
     steps.push_back(std::move(st));
   }
   read_step counts;
@@ -238,26 +252,29 @@ void expect_same_steps(const std::vector<read_step>& c_read, const std::vector<r
     }
     expect_same_header(c_read[i].peeked, plain[i].peeked);
     EXPECT_EQ(c_read[i].object, plain[i].object);
-    expect_same_header(c_read[i].header, plain[i].header);
-    EXPECT_EQ(c_read[i].body_offset, plain[i].body_offset);
-    EXPECT_EQ(c_read[i].anomalies, plain[i].anomalies);
+    if (c_read[i].body_offset != 0 || i + 1 == plain.size()) {  // a tail object, or the counts
+      expect_same_header(c_read[i].header, plain[i].header);
+      EXPECT_EQ(c_read[i].body_offset, plain[i].body_offset);
+      EXPECT_EQ(c_read[i].anomalies, plain[i].anomalies);
+    }
   }
 }
 
 }  // namespace
 
 // The C interface's peek and read give exactly what peek() and next() give:
-// every peeked header, every object (bytes, header, body offset,
-// anomalies), every error at the same place, and the same objects_read and
-// tail status at the end. The objects: headers of versions 1, 2 and 3 with
-// every field set, objects shorter than their header (16 to 36 bytes;
-// CAN_and_General §3.1.3 to §3.1.6), an unknown header version, a version
-// on a type whose objects carry another one (header_mismatch,
+// every peeked header, every object's bytes (and a tail object's header, body
+// offset and anomalies), every error at the same place, and the same
+// objects_read and tail status at the end; the C read's view of every object
+// of the stream holds its bytes only. The objects: headers of versions 1, 2
+// and 3 with every field set, objects shorter than their header (16 to 36
+// bytes; CAN_and_General §3.1.3 to §3.1.6), an unknown header version, a
+// version on a type whose objects carry another one (header_mismatch,
 // docs/format-notes.md §9), and a padded type written without its pad byte
 // (padding_anomaly, §7); in one stored container, one compressed container
-// and split into pieces of 10, 30, 7 and 50 bytes. Also an object whose
-// size runs past the stream's end, in recovery mode (searched, §5) and in
-// strict mode, and a file with a seek index and a closing tail read with
+// and split into pieces of 10, 30, 7 and 50 bytes. Also an object whose size
+// runs past the stream's end, in recovery mode (searched, §5) and in strict
+// mode, and a file with a seek index and a closing tail read with
 // return_tail_objects (the tail's objects served after the data, §15).
 TEST(ReaderPeek, PeekAndReadAreTheReaders) {
   struct header_case {
@@ -319,13 +336,14 @@ TEST(ReaderPeek, PeekAndReadAreTheReaders) {
     const bytes* file;
     blfx::reader_options options;
     std::size_t objects;
+    std::size_t stream_objects;  // handed out by the C read as bytes only
   };
-  const file_case files[] = {{"stored", &stored_file.bytes(), strict, 16},
-                             {"compressed", &compressed_file.bytes(), strict, 16},
-                             {"split", &split_file.bytes(), strict, 16},
-                             {"cut, recovery", &cut_file.bytes(), recover, 4},
-                             {"cut, strict", &cut_file.bytes(), strict, 1},
-                             {"tail objects", &tailed, with_tail, 4}};
+  const file_case files[] = {{"stored", &stored_file.bytes(), strict, 16, 16},
+                             {"compressed", &compressed_file.bytes(), strict, 16, 16},
+                             {"split", &split_file.bytes(), strict, 16, 16},
+                             {"cut, recovery", &cut_file.bytes(), recover, 4, 4},
+                             {"cut, strict", &cut_file.bytes(), strict, 1, 1},
+                             {"tail objects", &tailed, with_tail, 4, 2}};
   bool padding_seen = false;
   bool mismatch_seen = false;
   for (const file_case& f : files) {
@@ -338,7 +356,13 @@ TEST(ReaderPeek, PeekAndReadAreTheReaders) {
       mismatch_seen = mismatch_seen || blfx::has(plain[i].anomalies, object_flags::header_mismatch);
     }
     EXPECT_EQ(objects, f.objects);
-    expect_same_steps(read_steps(*f.file, f.options, true), plain);
+    const auto c_read = read_steps(*f.file, f.options, true);
+    std::size_t bytes_only = 0;
+    for (const read_step& st : c_read) {
+      bytes_only += st.bytes_only ? 1u : 0u;
+    }
+    EXPECT_EQ(bytes_only, f.stream_objects);
+    expect_same_steps(c_read, plain);
   }
   EXPECT_TRUE(padding_seen);
   EXPECT_TRUE(mismatch_seen);

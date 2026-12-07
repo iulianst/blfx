@@ -30,6 +30,14 @@ struct view_access {
                                                                 std::uint32_t object_size, std::uint32_t type,
                                                                 object_flags stream_flags,
                                                                 const std::uint64_t* generation, std::uint64_t stamp);
+  // A view of `bytes` with no header, body offset 0 and no anomalies, for
+  // the C interface's read (reader_access::next_for_read), which uses only
+  // the bytes: the C interface reports the header its peek decoded.
+  // Internal: never handed to a C++ caller.
+  static object_view make_bytes_only(std::span<const std::byte> bytes, const std::uint64_t* generation,
+                                     std::uint64_t stamp) noexcept {
+    return make_undecoded(bytes, generation, stamp);
+  }
   // A copy of `view` (its stamp included) with these anomalies.
   static object_view with_anomalies(const object_view& view, object_flags anomalies) noexcept {
     object_view copy = view;
@@ -39,8 +47,9 @@ struct view_access {
 
 private:
   // Half of make_decoded(): a view of `bytes` with no header, body offset 0
-  // and no anomalies. It is never handed out as it is: make_decoded()
-  // decodes into it at once (decode_header).
+  // and no anomalies. It never reaches a C++ caller as it is: make_decoded()
+  // decodes into it at once (decode_header), and make_bytes_only() gives it
+  // only to the C interface's read.
   static object_view make_undecoded(std::span<const std::byte> bytes, const std::uint64_t* generation,
                                     std::uint64_t stamp) noexcept {
     return object_view(object_header{}, bytes, 0, object_flags::none, generation, stamp);
