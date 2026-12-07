@@ -3,8 +3,9 @@
 // sizes, the encode and decode of those images, truncation at every member
 // boundary, byte identity of a decode then encode at every object size
 // around the fixed part (docs/format-notes.md §11), the refusal of a short
-// struct reaching the fixed part, visit() dispatch, the header_mismatch
-// flag and a round trip through the writer and the reader.
+// struct reaching the fixed part, the re-encode into a span of exactly the
+// object's size (and the refusal of one byte less), visit() dispatch, the
+// header_mismatch flag and a round trip through the writer and the reader.
 //
 // A case C names its struct (`type`), its type `number`, where its fixed
 // part ends (`start`), its members' offsets and widths in order
@@ -527,6 +528,21 @@ void check_roundtrip() {
   }
 }
 
+// (f) fixed_object_checks.hpp's expect_exact_reencode on the hand image
+// (fixed part and parts) and on the image cut one byte short of the fixed
+// part (the short form: no parts); a wide-text case written at its own
+// unit's width.
+template <class C>
+void check_exact_span() {
+  blfx::encode_options o;
+  if constexpr (requires { C::unit; }) {
+    o.wide_char_width = static_cast<int>(C::unit);
+  }
+  const auto full = default_image<C>();
+  blfx_fixed_checks::expect_exact_reencode<typename C::type>(full, o);
+  blfx_fixed_checks::expect_exact_reencode<typename C::type>(cut(full, C::start - 1), o);
+}
+
 template <class C>
 void check_visit() {
   const auto bytes = default_image<C>();
@@ -675,6 +691,7 @@ void check_nonzero_gaps() {
   TEST(Suite, DecodeHandImage) { check_decode<Case>(); }                      \
   TEST(Suite, TruncatedAtEachMemberBoundary) { check_truncation<Case>(); }    \
   TEST(Suite, ByteIdentityAtEverySize) { check_every_size<Case>(); }          \
+  TEST(Suite, ExactSpanReEncode) { check_exact_span<Case>(); }                \
   TEST(Suite, VisitTyped) { check_visit<Case>(); }                            \
   TEST(Suite, LengthMembersWrittenFromParts) { check_lengths_from_parts<Case>(); } \
   TEST(Suite, AbsentPartsWrittenEmpty) { check_absent_parts<Case>(); }        \
