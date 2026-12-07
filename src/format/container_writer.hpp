@@ -7,9 +7,11 @@
 // its osz mod 4 pad bytes, in a single write to the sink, so a file is
 // always made of whole containers with their pads (format-notes §8).
 //
-// Both buffers (the uncompressed payload and the container image) and the
-// zlib stream are allocated once, when the container writer is made; writing
-// allocates nothing.
+// Both buffers (the payload buffer and the container image) and the zlib
+// stream are allocated once, when the container writer is made; writing
+// allocates nothing. The payload buffer keeps 32 bytes before the payload and
+// 3 after it, so a stored container is written from it without a copy; a
+// compressed container is built in the image.
 #ifndef BLFX_SRC_FORMAT_CONTAINER_WRITER_HPP
 #define BLFX_SRC_FORMAT_CONTAINER_WRITER_HPP
 
@@ -28,6 +30,8 @@ namespace blfx::detail {
 
 inline constexpr std::size_t container_payload_size = 131072;  // format-notes §4
 inline constexpr std::uint32_t container_header_size = 32;
+// A container's header, a full payload and up to 3 pad bytes.
+inline constexpr std::size_t payload_buffer_size = container_header_size + container_payload_size + 3;
 
 class container_writer {
 public:
@@ -77,8 +81,8 @@ private:
   // good_end_ + object_size + pad, or empty past 2^64 - 1.
   [[nodiscard]] std::optional<std::uint64_t> good_end_after(std::uint32_t object_size, std::size_t pad) const noexcept;
 
-  std::unique_ptr<std::byte[]> payload_;  // container_payload_size bytes
-  std::unique_ptr<std::byte[]> image_;    // header + largest stored or compressed payload + 3 pad bytes
+  std::unique_ptr<std::byte[]> payload_;  // payload_buffer_size bytes, the payload at offset 32
+  std::unique_ptr<std::byte[]> image_;    // header + largest compressed stream + 3 pad bytes (stored containers are written from payload_)
   std::size_t image_size_ = 0;
   deflater zlib_;
   std::size_t held_ = 0;

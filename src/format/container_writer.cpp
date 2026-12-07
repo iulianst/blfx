@@ -22,7 +22,8 @@ constexpr std::uint32_t container_type = 10;
 constexpr int max_level = 9;  // a higher level acts as 9 (format-notes §4)
 
 // Every offset used with this lies inside the 32-byte header at the start of
-// the image, which always holds it, so a failed store is a bug in this file.
+// the payload buffer or the image, which always hold it, so a failed store is
+// a bug in this file.
 template <class T>
 void store_field(std::span<std::byte> out, std::uint64_t offset, std::type_identity_t<T> value) noexcept {
   if (!store_le<T>(out, offset, value)) {
@@ -55,7 +56,9 @@ result<container_writer> container_writer::make(std::uint64_t first_offset) {
   }
   const std::uint64_t payload_room = std::max<std::uint64_t>(container_payload_size, *compressed);
   const std::size_t image_size = static_cast<std::size_t>(container_header_size + payload_room + 3);  // < 2^18
-  auto payload = std::make_unique_for_overwrite<std::byte[]>(container_payload_size);
+  // Value-initialised once here, so no byte this writer ever emits from the
+  // payload buffer is uninitialised memory.
+  auto payload = std::make_unique<std::byte[]>(payload_buffer_size);
   auto image = std::make_unique<std::byte[]>(image_size);
   deflater zlib;
   if (!zlib.ready()) {
@@ -77,7 +80,7 @@ result<void> container_writer::put(byte_sink& sink, std::span<const std::byte> b
     }
     const std::size_t room = container_payload_size - held_;  // held_ < the payload size here
     const std::size_t n = std::min(room, bytes.size());
-    std::memcpy(payload_.get() + held_, bytes.data(), n);
+    std::memcpy(payload_.get() + container_header_size + held_, bytes.data(), n);
     held_ += n;
     bytes = bytes.subspan(n);
   }
@@ -88,23 +91,26 @@ result<void> container_writer::end_container(byte_sink& sink) {
   if (held_ == 0) {
     return {};
   }
-  const std::span<std::byte> image{image_.get(), image_size_};
-  const std::span<std::byte> room = image.subspan(container_header_size, image_size_ - container_header_size - 3);
-  const std::span<const std::byte> payload{payload_.get(), held_};
-  std::size_t stored = 0;
+  const std::span<std::byte> buffer{payload_.get(), payload_buffer_size};
+  // A stored container is written from the payload buffer itself: its header
+  // goes into the 32 bytes before the payload and its pad into the 3 after it
+  // (held_ <= container_payload_size). A compressed one is built in the image.
+  std::span<std::byte> image = buffer;
+  std::size_t stored = held_;
   std::uint16_t method = method_stored;
-  if (level_ <= 0) {
-    std::memcpy(room.data(), payload.data(), held_);  // room holds at least a full payload
-    stored = held_;
-  } else {
-    const auto made = zlib_.compress_into(payload, std::min(level_, max_level), room);
+  if (level_ > 0) {
+    image = std::span<std::byte>{image_.get(), image_size_};
+    const std::span<std::byte> room = image.subspan(container_header_size, image_size_ - container_header_size - 3);
+    const auto made =
+        zlib_.compress_into(buffer.subspan(container_header_size, held_), std::min(level_, max_level), room);
     if (!made) {
       return fail(errc::io_error, "zlib could not compress a container", good_end_);
     }
     stored = *made;
     method = method_zlib;
   }
-  // stored <= room.size() < 2^18 - 35, so the object size fits in 32 bits.
+  // stored is at most the payload or the image's room (< 2^18 - 35), so the
+  // object size fits in 32 bits and object_size + 3 <= image.size().
   const auto object_size = static_cast<std::uint32_t>(container_header_size + stored);
   const std::size_t pad = object_size % 4;  // format-notes §4: osz mod 4, not "round up"
   const auto end = good_end_after(object_size, pad);
@@ -121,7 +127,7 @@ result<void> container_writer::end_container(byte_sink& sink) {
   store_field<std::uint32_t>(image, 20, 0);
   store_field<std::uint32_t>(image, 24, static_cast<std::uint32_t>(held_));  // <= 131072
   store_field<std::uint32_t>(image, 28, 0);
-  std::memset(image.data() + object_size, 0, pad);  // object_size + 3 <= image_size_
+  std::memset(image.data() + object_size, 0, pad);  // object_size + 3 <= image.size()
   // The pad goes with its container in one write, so a file whose writer
   // never closes it still ends with a whole, padded container
   // (format-notes §8).

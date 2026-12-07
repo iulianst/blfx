@@ -177,6 +177,137 @@ TEST(Writer, ContainerSplit131072) {
   }
 }
 
+// The bytes of one stored container, assembled by hand: the 32-byte header
+// (format-notes §4: "LOBJ", header size 16, header version 1, object size
+// 32 + payload, type 10, method 0, the reserved +18, +20 and +28 zero, +24
+// the payload length), the payload, then osz mod 4 zero pad bytes.
+namespace {
+std::vector<std::byte> stored_container_image(const std::vector<std::byte>& payload) {
+  std::vector<std::byte> out;
+  const auto put = [&](std::uint64_t v, int width) {
+    for (int i = 0; i < width; ++i) {
+      out.push_back(static_cast<std::byte>((v >> (8 * i)) & 0xFF));
+    }
+  };
+  const std::uint64_t object_size = 32 + payload.size();
+  put(0x4A424F4C, 4);  // "LOBJ"
+  put(16, 2);
+  put(1, 2);
+  put(object_size, 4);
+  put(10, 4);
+  put(0, 2);  // method 0: stored
+  put(0, 2);
+  put(0, 4);
+  put(payload.size(), 4);
+  put(0, 4);
+  out.insert(out.end(), payload.begin(), payload.end());
+  out.insert(out.end(), static_cast<std::size_t>(object_size % 4), std::byte{0});
+  return out;
+}
+}  // namespace
+
+// Level 0: every byte after the 144-byte header is the hand-assembled image
+// of its stored containers, after a flush (one container of 97 payload
+// bytes, osz 129, one pad byte) and again after close (a second container
+// of 59 bytes, osz 91, three pad bytes) (format-notes §4, §8).
+TEST(Writer, StoredContainersMatchHandImage) {
+  writer_options o;
+  o.compression_level = 0;
+  auto s = make_sink_writer(o);
+  const auto a = make_object(86, 57, 1);
+  const auto b = make_object(86, 40, 2);
+  const auto c = make_object(86, 59, 3);
+  ASSERT_TRUE(write_bytes(*s, a).has_value());
+  ASSERT_TRUE(write_bytes(*s, b).has_value());
+  ASSERT_TRUE(s->flush(flush_mode::container).has_value());
+  auto want = stored_container_image(concat({a, b}));
+  ASSERT_EQ(want.size(), 129u + 1u);
+  ASSERT_GE(s.bytes().size(), 144u);
+  EXPECT_EQ(std::vector<std::byte>(s.bytes().begin() + 144, s.bytes().end()), want);
+  ASSERT_TRUE(write_bytes(*s, c).has_value());
+  ASSERT_TRUE(s->close().has_value());
+  const auto second = stored_container_image(c);
+  ASSERT_EQ(second.size(), 91u + 3u);
+  want.insert(want.end(), second.begin(), second.end());
+  ASSERT_GE(s.bytes().size(), 144u);
+  EXPECT_EQ(std::vector<std::byte>(s.bytes().begin() + 144, s.bytes().end()), want);
+}
+
+// Level 0 at the container boundary: a payload of exactly 131072 bytes is
+// one container with no pad and no empty container after it; two objects
+// straddling the boundary give 131072 + 128 (format-notes §4).
+TEST(Writer, StoredContainerExactlyFullAndStraddling) {
+  writer_options o;
+  o.compression_level = 0;
+  {
+    auto s = make_sink_writer(o);
+    const auto full = make_object(86, 131072, 4);
+    ASSERT_TRUE(write_bytes(*s, full).has_value());
+    ASSERT_TRUE(s->close().has_value());
+    ASSERT_EQ(s.bytes().size(), 144u + 32u + 131072u);
+    EXPECT_EQ(std::vector<std::byte>(s.bytes().begin() + 144, s.bytes().end()), stored_container_image(full));
+    const auto out = blfx::test::read_all(s.bytes());
+    ASSERT_TRUE(out.ended);
+    ASSERT_EQ(out.objects(), 1u);
+    EXPECT_EQ(out.events[0].bytes, full);
+  }
+  {
+    auto s = make_sink_writer(o);
+    const auto first = make_object(86, 131000, 5);
+    const auto second = make_object(86, 200, 6);
+    ASSERT_TRUE(write_bytes(*s, first).has_value());
+    ASSERT_TRUE(write_bytes(*s, second).has_value());
+    ASSERT_TRUE(s->close().has_value());
+    const auto stream = concat({first, second});
+    auto want = stored_container_image(std::vector<std::byte>(stream.begin(), stream.begin() + 131072));
+    const auto tail = stored_container_image(std::vector<std::byte>(stream.begin() + 131072, stream.end()));
+    want.insert(want.end(), tail.begin(), tail.end());
+    ASSERT_GE(s.bytes().size(), 144u);
+    EXPECT_EQ(std::vector<std::byte>(s.bytes().begin() + 144, s.bytes().end()), want);
+    const auto out = blfx::test::read_all(s.bytes());
+    ASSERT_TRUE(out.ended);
+    ASSERT_EQ(out.objects(), 2u);
+    EXPECT_EQ(out.events[0].bytes, first);
+    EXPECT_EQ(out.events[1].bytes, second);
+  }
+}
+
+// Level 0: a full container of non-zero payload, then a short one of 59
+// bytes. The short container's object size (+8) and payload length (+24)
+// are its own (91 and 59, not 131104 and 131072), and its three pad bytes
+// are zero, not the earlier container's payload bytes at the same place
+// (format-notes §4, §8).
+TEST(Writer, ShortStoredContainerAfterFullOne) {
+  writer_options o;
+  o.compression_level = 0;
+  auto s = make_sink_writer(o);
+  const auto full = make_object(86, 131072, 7);
+  const auto short_one = make_object(86, 59, 8);
+  // The full container's payload bytes 59 to 61 lie where the short
+  // container's pad goes; they must be non-zero for the pad check to mean
+  // anything.
+  for (std::size_t i = 59; i < 62; ++i) {
+    ASSERT_NE(full[i], std::byte{0}) << i;
+  }
+  ASSERT_TRUE(write_bytes(*s, full).has_value());
+  ASSERT_TRUE(write_bytes(*s, short_one).has_value());
+  ASSERT_TRUE(s->close().has_value());
+  const std::size_t first = 144;
+  const std::size_t second = first + 32 + 131072;
+  ASSERT_EQ(s.bytes().size(), second + 91u + 3u);
+  EXPECT_EQ(read_le(s.bytes(), first + 8, 4), 32u + 131072u);
+  EXPECT_EQ(read_le(s.bytes(), first + 24, 4), 131072u);
+  EXPECT_EQ(read_le(s.bytes(), second + 8, 4), 91u);
+  EXPECT_EQ(read_le(s.bytes(), second + 24, 4), 59u);
+  for (std::size_t i = second + 91; i < second + 94; ++i) {
+    EXPECT_EQ(s.bytes()[i], std::byte{0}) << i;
+  }
+  auto want = stored_container_image(full);
+  const auto tail = stored_container_image(short_one);
+  want.insert(want.end(), tail.begin(), tail.end());
+  EXPECT_EQ(std::vector<std::byte>(s.bytes().begin() + 144, s.bytes().end()), want);
+}
+
 // Level 0 stores (method 0, declared length = stored bytes); levels 1 to 9
 // write one zlib stream (method 2) whose header bytes are 78 01 (1), 78 5E
 // (2 to 5), 78 9C (6), 78 DA (7 to 9); level 10 acts as 9, header byte 0x0D
