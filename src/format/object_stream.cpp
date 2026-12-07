@@ -9,6 +9,7 @@
 #include <blfx/endian.hpp>
 
 #include <algorithm>
+#include <cstring>
 #include <limits>
 #include <string>
 #include <utility>
@@ -19,6 +20,9 @@ namespace {
 
 constexpr std::uint32_t header_v1_size = 32;  // versions 1 and 3 (CAN_and_General §3.1.4, §3.1.6)
 constexpr std::uint32_t header_v2_size = 40;  // version 2 (CAN_and_General §3.1.5)
+
+// An object's signature (CAN_and_General §3.1.3; docs/format-notes.md §6).
+constexpr std::array<std::byte, 4> object_signature{std::byte{'L'}, std::byte{'O'}, std::byte{'B'}, std::byte{'J'}};
 
 std::string hex(std::uint64_t v) {
   constexpr char digits[] = "0123456789abcdef";
@@ -257,10 +261,9 @@ bool object_stream::byte_across(std::size_t i, std::byte& out) const noexcept {
 }
 
 bool object_stream::lobj_across(std::size_t i) const noexcept {
-  constexpr std::array<char, 4> signature{'L', 'O', 'B', 'J'};
-  for (std::size_t k = 0; k < signature.size(); ++k) {
+  for (std::size_t k = 0; k < object_signature.size(); ++k) {
     std::byte b{};
-    if (!byte_across(i + k, b) || b != static_cast<std::byte>(signature[k])) {
+    if (!byte_across(i + k, b) || b != object_signature[k]) {
       return false;
     }
   }
@@ -388,6 +391,13 @@ error object_stream::take_barrier() {
 bool object_stream::lobj_at(std::size_t i) const noexcept {
   if (i > buffered() || buffered() - i < 4) {
     return false;
+  }
+  // With the carry empty every byte held is in the current payload
+  // (buffered() == cur_.size() - cur_pos_), so the four bytes checked above
+  // are cur_[cur_pos_ + i, cur_pos_ + i + 4): one compare. Otherwise they may lie in the
+  // carry, the payload, or both.
+  if (carry_end_ == carry_begin_) {
+    return std::memcmp(cur_.data() + cur_pos_ + i, object_signature.data(), object_signature.size()) == 0;
   }
   return at(i) == std::byte{'L'} && at(i + 1) == std::byte{'O'} && at(i + 2) == std::byte{'B'} &&
          at(i + 3) == std::byte{'J'};
@@ -738,8 +748,11 @@ result<bool> object_stream::frame() {
   const std::uint32_t osz = u32_at(b, 8);
   const std::uint32_t type = u32_at(b, 12);
   const origin where = origin_at(skip);
-  if (!lobj_at(skip) || osz < object_base_header_size || osz > max_object_size_) {
-    std::string what = !lobj_at(skip) ? "no object signature at stream offset " + hex(stream_pos_ + skip)
+  // The signature from the 16 bytes copied at the frame position (step 2,
+  // docs/format-notes.md §6).
+  const bool signature = std::memcmp(b.data(), object_signature.data(), object_signature.size()) == 0;
+  if (!signature || osz < object_base_header_size || osz > max_object_size_) {
+    std::string what = !signature ? "no object signature at stream offset " + hex(stream_pos_ + skip)
                        : osz < object_base_header_size
                            ? "object size " + std::to_string(osz) + " is below 16"
                            : "object size " + std::to_string(osz) + " is above the object cap of " +

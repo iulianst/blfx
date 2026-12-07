@@ -471,3 +471,88 @@ TEST(ObjectStream, PeekedHeadersAtEveryContainerSplit) {
     }
   }
 }
+
+// Empty containers in the stream: a zero-length stored container and a
+// zero-length compressed one (a valid zlib stream of no bytes, method 2;
+// docs/format-notes.md §4) hold no stream bytes, so an object around them
+// is framed and read as without them. They lie between two objects, and
+// inside an object's signature (the carry spans them) at the frame
+// position, at a padding position after an unpadded object followed by
+// two zero bytes (§7), and at a recovery search position after a damaged
+// object (§5).
+TEST(ObjectStream, EmptyContainersInsideAndBetweenObjects) {
+  blfx::test::object_options bad;
+  bad.signature = "LOBX";
+  struct layout {
+    const char* name;
+    std::vector<std::byte> stream;
+    std::size_t cut;  // where the empty containers go
+    bool recover;
+  };
+  std::vector<layout> layouts;
+  {
+    std::vector<std::byte> s;
+    append(s, can(1));
+    append(s, can(2));
+    append(s, can(3));
+    layouts.push_back({"between", s, 56, false});
+    layouts.push_back({"frame position", s, 58, false});
+  }
+  {
+    std::vector<std::byte> s;
+    append(s, make_object(300, 49, 1), 2);
+    append(s, can(2));
+    append(s, can(3));
+    layouts.push_back({"padding position", s, 53, false});
+  }
+  {
+    std::vector<std::byte> s;
+    append(s, can(1));
+    append(s, make_object(86, 56, 2, bad));
+    append(s, can(3));
+    append(s, can(4));
+    layouts.push_back({"recovery search position", s, 114, true});
+  }
+  for (const layout& l : layouts) {
+    blfx::reader_options o;
+    if (l.recover) {
+      o.recovery = blfx::recovery_mode::recover;
+    }
+    const auto whole = read_all(one_container(l.stream), o);
+    ASSERT_TRUE(whole.ended);
+    ASSERT_GE(whole.objects(), 3u);
+    if (l.recover) {
+      // The damaged object at 56 (after the first, 56 bytes) is reported
+      // once, then the search finds the next object.
+      ASSERT_EQ(whole.events.size(), 4u);
+      ASSERT_TRUE(whole.events[1].is_error);
+      EXPECT_EQ(whole.events[1].error.code, errc::corrupt_object);
+      EXPECT_EQ(whole.events[1].error.stream_offset, 56u);
+    }
+    for (const std::vector<int>& empties : std::vector<std::vector<int>>{{0}, {6}, {0, 6, 0}}) {
+      SCOPED_TRACE(::testing::Message() << l.name << ", " << empties.size() << " empty containers, first level "
+                                        << empties.front());
+      blf_builder b;
+      const std::span<const std::byte> s{l.stream};
+      b.container(s.first(l.cut));
+      for (const int level : empties) {
+        container_options e;
+        e.level = level;
+        b.container({}, e);
+      }
+      b.container(s.subspan(l.cut));
+      const auto out = read_all(b.bytes(), o);
+      ASSERT_TRUE(out.ended);
+      ASSERT_EQ(out.events.size(), whole.events.size());
+      for (std::size_t i = 0; i < out.events.size(); ++i) {
+        SCOPED_TRACE(i);
+        EXPECT_EQ(out.events[i].is_error, whole.events[i].is_error);
+        EXPECT_EQ(out.events[i].error.code, whole.events[i].error.code);
+        EXPECT_EQ(out.events[i].error.stream_offset, whole.events[i].error.stream_offset);
+        EXPECT_EQ(out.events[i].type, whole.events[i].type);
+        EXPECT_EQ(out.events[i].flags, whole.events[i].flags);
+        EXPECT_TRUE(out.events[i].bytes == whole.events[i].bytes);
+      }
+    }
+  }
+}
