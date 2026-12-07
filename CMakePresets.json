@@ -152,6 +152,11 @@
         "BLFX_SANITIZE": "address;undefined",
         "BLFX_BUILD_FUZZERS": "ON"
       }
+    },
+    {
+      "name": "linux-clang-fuzz-zlib-ng-vendored",
+      "inherits": "linux-clang-fuzz",
+      "cacheVariables": { "BLFX_USE_VENDORED_ZLIB_NG": "ON" }
     }
   ],
   "buildPresets": [

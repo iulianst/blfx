@@ -246,7 +246,9 @@ These run on a developer's machine. None is part of a release.
 **Fuzzing** (Linux, Clang). The preset `linux-clang-fuzz` builds four
 libFuzzer targets (`fuzz_reader`, `fuzz_decode`, `fuzz_cabi`,
 `fuzz_zlib_container`) with AddressSanitizer and UBSan, and a seed corpus
-written by blfx's own writer into the build tree:
+written by blfx's own writer into the build tree (the preset
+`linux-clang-fuzz-zlib-ng-vendored` builds the same targets with
+`BLFX_USE_VENDORED_ZLIB_NG=ON`):
 
 ```sh
 cmake --preset linux-clang-fuzz -DBUILD_TESTING=OFF

@@ -1137,9 +1137,15 @@ class JobShape(unittest.TestCase):
 WF = REPO / ".github" / "workflows"
 TRIPWIRE_RUNS = ("python3 -I ci/env_tripwire.py", "py -3 -I ci/env_tripwire.py")
 LINUX_PRESETS = ["linux-gcc-debug", "linux-gcc-release", "linux-gcc-asan", "linux-clang-asan",
-                 "linux-gcc-cxx23", "linux-gcc-vendored"]
+                 "linux-gcc-cxx23", "linux-gcc-vendored", "linux-gcc-zlib-ng-vendored",
+                 "linux-gcc-zlib-ng-asan-vendored"]
 WINDOWS_PRESETS = ["win-msvc-debug", "win-msvc-release", "win-msvc-shared", "win-msvc-vendored",
-                   "win-clang-cl-debug", "win-msvc-asan"]
+                   "win-clang-cl-debug", "win-msvc-asan", "win-msvc-zlib-ng-vendored"]
+FUZZ_PRESETS = ["linux-clang-fuzz", "linux-clang-fuzz-zlib-ng-vendored"]
+# The checkout pair of a job whose matrix holds a preset named *-vendored:
+# only those legs check out the submodules (vendors/zlib, vendors/zlib-ng).
+VENDORED_CHECKOUTS = [("!endsWith(matrix.preset, '-vendored')", "false"),
+                      ("endsWith(matrix.preset, '-vendored')", "recursive")]
 VCPKG_ROOT_EXPR = "${{ steps.vcpkg.outputs.root }}"
 SYMBOLIZER = "/usr/bin/llvm-symbolizer-18"
 
@@ -1227,6 +1233,24 @@ class BuildJobs(unittest.TestCase):
                 self.assertEqual(got, want)
                 self.assertEqual(sorted(strat["matrix"]), ["preset"])
                 self.assertTrue(set(got) <= presets, set(got) - presets)
+
+    def test_vendored_legs_check_out_the_submodules(self):
+        # A leg built from vendors/ needs the submodules; a single checkout
+        # without them would pass the checkout rule above and fail late.
+        _, jobs = load("ci.yml")
+        found = 0
+        for job_id, job in build_jobs(jobs).items():
+            strat = job.get("strategy")
+            matrix = strat.get("matrix") if isinstance(strat, lw.Map) else None
+            presets = lw._list_values(matrix.get("preset")) if isinstance(matrix, lw.Map) else None
+            if not presets or not any(p.endswith("-vendored") for p in presets):
+                continue
+            found += 1
+            with self.subTest(job=job_id):
+                got = [(lw._s(s.get("if")), str(s["with"].get("submodules")))
+                       for s in lw._steps(job) if is_checkout(s)]
+                self.assertEqual(got, VENDORED_CHECKOUTS)
+        self.assertEqual(found, 3)
 
     def test_configure_builds_under_runner_temp(self):
         # A preset's own build directory sits outside the checkout and
@@ -1384,21 +1408,72 @@ class BuildJobs(unittest.TestCase):
 
 
 class FuzzJob(unittest.TestCase):
-    """The fuzz job: every target CMake defines, by name, one at a time,
-    in-process, for a minute each, symbolised."""
+    """The fuzz job: one leg per fuzz preset; the default leg runs every
+    target CMake defines, the zlib-ng leg a subset of them, by name, one at
+    a time, in-process, for a minute each, symbolised."""
 
     def setUp(self):
         _, jobs = load("ci.yml")
         self.job = jobs["fuzz"]
         self.fuzz_step = next(s for s in lw._steps(self.job) if lw._s(s.get("id")) == "fuzz")
 
+    def legs(self):
+        """preset -> target list, from the matrix's include entries."""
+        matrix = self.job["strategy"]["matrix"]
+        out = {}
+        for entry in matrix["include"]:
+            self.assertIsInstance(entry, lw.Map)
+            self.assertEqual(sorted(entry), ["preset", "targets"])
+            preset = lw._s(entry.get("preset"))
+            self.assertNotIn(preset, out)
+            out[preset] = (lw._s(entry.get("targets")) or "").split()
+        return out
+
+    def test_matrix(self):
+        strat = self.job["strategy"]
+        self.assertEqual(str(strat.get("fail-fast")), "false")
+        self.assertNotIn("max-parallel", strat)
+        self.assertEqual(sorted(strat["matrix"]), ["include", "preset"])
+        self.assertEqual(lw._list_values(strat["matrix"]["preset"]), FUZZ_PRESETS)
+        # An include entry naming another preset would add a leg of its own
+        # and leave a listed preset without targets.
+        self.assertEqual(sorted(self.legs()), sorted(FUZZ_PRESETS))
+        self.assertTrue(set(FUZZ_PRESETS) <= configured_presets())
+        self.assertEqual(lw._s(self.job["env"].get("FUZZ_TARGETS")), "${{ matrix.targets }}")
+
     def test_targets_equal_the_cmake_targets(self):
         text = (REPO / "tests" / "fuzz" / "CMakeLists.txt").read_text(encoding="utf-8")
         cmake = re.findall(r"(?m)^\s*blfx_add_fuzzer\((\w+)\s", text)
         self.assertEqual(len(cmake), 4, cmake)
-        listed = lw._s(self.job["env"].get("FUZZ_TARGETS")).split()
-        self.assertEqual(sorted(listed), sorted(cmake))
-        self.assertEqual(len(listed), len(set(listed)))
+        legs = self.legs()
+        self.assertEqual(sorted(legs["linux-clang-fuzz"]), sorted(cmake))
+        for preset, listed in legs.items():
+            with self.subTest(preset=preset):
+                self.assertTrue(listed, "no targets")
+                self.assertEqual(len(listed), len(set(listed)))
+                self.assertTrue(set(listed) <= set(cmake), set(listed) - set(cmake))
+        # The zlib-ng leg fuzzes what inflates the compressed containers,
+        # through the C++ reader and through the C interface.
+        self.assertTrue({"fuzz_reader", "fuzz_zlib_container", "fuzz_cabi"}
+                        <= set(legs["linux-clang-fuzz-zlib-ng-vendored"]))
+
+    def test_zlib_ng_preset(self):
+        data = json.loads((REPO / "CMakePresets.json").read_text(encoding="utf-8"))
+        p = next(x for x in data["configurePresets"] if x["name"] == "linux-clang-fuzz-zlib-ng-vendored")
+        self.assertEqual(p["inherits"], "linux-clang-fuzz")
+        self.assertEqual(p["cacheVariables"], {"BLFX_USE_VENDORED_ZLIB_NG": "ON"})
+
+    def test_empty_target_list_fails(self):
+        run = run_of(self.fuzz_step)
+        self.assertIn('if [[ -z "${FUZZ_TARGETS//[[:space:]]/}" ]]; then', run)
+        self.assertLess(run.index("FUZZ_TARGETS//[[:space:]]/"), run.index("for t in $FUZZ_TARGETS; do"))
+
+    def test_artifacts_named_per_leg(self):
+        # One fixed name with overwrite: true would let the second failing
+        # leg replace the first leg's reproducers.
+        up = [s for s in lw._steps(self.job) if (lw._s(s.get("uses")) or "").startswith("actions/upload-artifact@")]
+        self.assertEqual(len(up), 1)
+        self.assertEqual(lw._s(up[0]["with"].get("name")), "fuzz-artifacts-${{ matrix.preset }}")
 
     def test_run_flags(self):
         run = run_of(self.fuzz_step)
@@ -1416,8 +1491,13 @@ class FuzzJob(unittest.TestCase):
 
     def test_preset_and_timeout(self):
         runs = " ".join(run_of(s) for s in lw._steps(self.job))
-        self.assertIn("cmake --preset linux-clang-fuzz ", runs)
+        self.assertIn('cmake --preset "$PRESET" ', runs)
         self.assertIn("ci/check_tools.py fuzz", runs)
+        self.assertNotIn("linux-clang-fuzz", runs)
+        for st in lw._steps(self.job):
+            if re.search(r"\$PRESET\b", run_of(st)):
+                with self.subTest(step=lw._s(st.get("name"))):
+                    self.assertEqual(lw._s(st["env"].get("PRESET")), "${{ matrix.preset }}")
         self.assertEqual(str(self.job.get("timeout-minutes")), "30")
 
 

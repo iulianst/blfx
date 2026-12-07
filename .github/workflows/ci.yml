@@ -138,7 +138,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        preset: [linux-gcc-debug, linux-gcc-release, linux-gcc-asan, linux-clang-asan, linux-gcc-cxx23, linux-gcc-vendored]
+        preset: [linux-gcc-debug, linux-gcc-release, linux-gcc-asan, linux-clang-asan, linux-gcc-cxx23, linux-gcc-vendored, linux-gcc-zlib-ng-vendored, linux-gcc-zlib-ng-asan-vendored]
     steps:
       - name: Checkout
         if: "!endsWith(matrix.preset, '-vendored')"
@@ -146,7 +146,7 @@ jobs:
         with:
           persist-credentials: false
           submodules: false
-      - name: Checkout with the vendored zlib
+      - name: Checkout with the vendored submodules
         if: endsWith(matrix.preset, '-vendored')
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -230,7 +230,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        preset: [win-msvc-debug, win-msvc-release, win-msvc-shared, win-msvc-vendored, win-clang-cl-debug, win-msvc-asan]
+        preset: [win-msvc-debug, win-msvc-release, win-msvc-shared, win-msvc-vendored, win-clang-cl-debug, win-msvc-asan, win-msvc-zlib-ng-vendored]
     steps:
       - name: Checkout
         if: "!endsWith(matrix.preset, '-vendored')"
@@ -238,7 +238,7 @@ jobs:
         with:
           persist-credentials: false
           submodules: false
-      - name: Checkout with the vendored zlib
+      - name: Checkout with the vendored submodules
         if: endsWith(matrix.preset, '-vendored')
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -320,27 +320,46 @@ jobs:
       windows_labels: '["self-hosted","Windows"]'
 
   fuzz:
-    # Every libFuzzer target for 60 seconds, one at a time and in-process
+    # The libFuzzer targets for 60 seconds each, one at a time and in-process
     # (with -jobs or -workers libFuzzer moves the crash report into a log
     # file the job never shows), each from a fresh copy of the seed corpus
     # the build writes with blfx's own writer: no corpus is kept between
     # runs, so a PR cannot poison a later one and every result can be
-    # reproduced from the tree. The targets are listed by name; a test
-    # keeps the list equal to tests/fuzz/CMakeLists.txt.
+    # reproduced from the tree. Two legs: the default build runs every
+    # target, the zlib-ng build the targets that inflate compressed
+    # containers (through the C++ reader and the C interface). The targets
+    # are listed by name; a test keeps the default leg's list equal to
+    # tests/fuzz/CMakeLists.txt and the other a subset.
     needs: gate
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, Linux]
     timeout-minutes: 30
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [linux-clang-fuzz, linux-clang-fuzz-zlib-ng-vendored]
+        include:
+          - preset: linux-clang-fuzz
+            targets: fuzz_reader fuzz_decode fuzz_zlib_container fuzz_cabi
+          - preset: linux-clang-fuzz-zlib-ng-vendored
+            targets: fuzz_reader fuzz_zlib_container fuzz_cabi
     env:
-      FUZZ_TARGETS: fuzz_reader fuzz_decode fuzz_zlib_container fuzz_cabi
+      FUZZ_TARGETS: ${{ matrix.targets }}
     steps:
       - name: Checkout
+        if: "!endsWith(matrix.preset, '-vendored')"
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           submodules: false
+      - name: Checkout with the vendored submodules
+        if: endsWith(matrix.preset, '-vendored')
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: recursive
       - name: Environment tripwire
         id: tripwire
         run: python3 -I ci/env_tripwire.py
@@ -352,28 +371,35 @@ jobs:
       - name: Configure
         id: configure
         env:
+          PRESET: ${{ matrix.preset }}
           VCPKG_ROOT: ${{ steps.vcpkg.outputs.root }}
           VCPKG_TOOLCHAIN: ${{ steps.vcpkg.outputs.toolchain }}
           VCPKG_BINARY_SOURCES: ${{ steps.vcpkg.outputs.binary_sources }}
         run: |
           set -euo pipefail
-          rm -rf "$RUNNER_TEMP/b/linux-clang-fuzz"
-          cmake --preset linux-clang-fuzz -B "$RUNNER_TEMP/b/linux-clang-fuzz" -DVCPKG_MANIFEST_MODE=ON -DCMAKE_TOOLCHAIN_FILE="$VCPKG_TOOLCHAIN" -DVCPKG_INSTALLED_DIR="$RUNNER_TEMP/b/linux-clang-fuzz/vcpkg_installed"
+          rm -rf "$RUNNER_TEMP/b/$PRESET"
+          cmake --preset "$PRESET" -B "$RUNNER_TEMP/b/$PRESET" -DVCPKG_MANIFEST_MODE=ON -DCMAKE_TOOLCHAIN_FILE="$VCPKG_TOOLCHAIN" -DVCPKG_INSTALLED_DIR="$RUNNER_TEMP/b/$PRESET/vcpkg_installed"
       - name: Build the targets and the seed corpus
         id: build
         env:
+          PRESET: ${{ matrix.preset }}
           VCPKG_ROOT: ${{ steps.vcpkg.outputs.root }}
         run: |
           set -euo pipefail
           # shellcheck disable=SC2086
-          cmake --build "$RUNNER_TEMP/b/linux-clang-fuzz" --target $FUZZ_TARGETS blfx_fuzz_corpus
+          cmake --build "$RUNNER_TEMP/b/$PRESET" --target $FUZZ_TARGETS blfx_fuzz_corpus
       - name: Fuzz
         id: fuzz
         env:
+          PRESET: ${{ matrix.preset }}
           ASAN_SYMBOLIZER_PATH: /usr/bin/llvm-symbolizer-18
         run: |
           set -euo pipefail
-          b="$RUNNER_TEMP/b/linux-clang-fuzz"
+          if [[ -z "${FUZZ_TARGETS//[[:space:]]/}" ]]; then
+            echo "::error::no fuzz targets for $PRESET"
+            exit 1
+          fi
+          b="$RUNNER_TEMP/b/$PRESET"
           art="$RUNNER_TEMP/fuzz-artifacts"
           mkdir -p "$art"
           failed=""
@@ -399,7 +425,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fuzz-artifacts
+          name: fuzz-artifacts-${{ matrix.preset }}
           path: ${{ runner.temp }}/fuzz-artifacts/
           retention-days: 7
           overwrite: true
