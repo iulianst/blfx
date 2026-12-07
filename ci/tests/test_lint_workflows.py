@@ -1385,6 +1385,54 @@ class BuildJobs(unittest.TestCase):
                     self.assertIn(script, runs)
         self.assertIn("ci/check_artifacts.py --source", " ".join(run_of(s) for s in lw._steps(jobs["source-check"])))
 
+    def test_archive_jobs_build_both_zlib_variants(self):
+        # One leg per zlib variant on each OS, every leg run to the end.
+        _, jobs = load("release-build.yml")
+        for job_id in ("archive-linux", "archive-windows"):
+            with self.subTest(job=job_id):
+                strat = jobs[job_id]["strategy"]
+                self.assertEqual(sorted(strat), ["fail-fast", "matrix"])
+                self.assertEqual(lw._s(strat.get("fail-fast")), "false")
+                self.assertEqual(sorted(strat["matrix"]), ["zlib"])
+                self.assertEqual(lw._list_values(strat["matrix"]["zlib"]), ["zlib", "zlib-ng"])
+        for job_id in ("source-check", "checksums"):
+            with self.subTest(job=job_id):
+                self.assertNotIn("strategy", jobs[job_id])
+
+    def test_every_archive_script_gets_the_variant(self):
+        # A leg whose scripts did not get --zlib would build, guard and
+        # upload a second zlib archive and stay green until a release's
+        # checksums job: each script step takes the variant from the matrix
+        # through env and passes it as --zlib.
+        _, jobs = load("release-build.yml")
+        scripts = ("ci/archive_configure.py", "ci/stage_archive.py", "ci/check_artifacts.py --version",
+                   "ci/archive_smoke.py")
+        for job_id, ref in (("archive-linux", '--zlib "$ZLIB_VARIANT" '),
+                            ("archive-windows", '--zlib "$env:ZLIB_VARIANT" ')):
+            steps = [s for s in lw._steps(jobs[job_id]) if any(x in run_of(s) for x in scripts)]
+            self.assertEqual(len(steps), 4)
+            for st in steps:
+                with self.subTest(job=job_id, step=lw._s(st.get("name"))):
+                    env = st.get("env")
+                    self.assertIsInstance(env, lw.Map)
+                    self.assertEqual(lw._s(env.get("ZLIB_VARIANT")), "${{ matrix.zlib }}")
+                    lines = [ln for ln in run_of(st).split("\n") if any(x in ln for x in scripts)]
+                    self.assertEqual(len(lines), 1)
+                    self.assertEqual(lines[0].count("--zlib"), 1)
+                    self.assertIn(ref, lines[0])
+
+    def test_archive_artifacts_named_per_variant(self):
+        # Four uploads with four names; checksums and attach take dist-*.
+        _, jobs = load("release-build.yml")
+        for job_id, name in (("archive-linux", "dist-archive-linux-${{ matrix.zlib }}"),
+                             ("archive-windows", "dist-archive-windows-${{ matrix.zlib }}")):
+            with self.subTest(job=job_id):
+                up = [s for s in lw._steps(jobs[job_id])
+                      if (lw._s(s.get("uses")) or "").startswith("actions/upload-artifact@")]
+                self.assertEqual(len(up), 1)
+                self.assertEqual(lw._s(up[0]["with"].get("name")), name)
+                self.assertEqual(lw._s(up[0]["with"].get("overwrite")), "true")
+
     def test_version_steps_pass_the_joined_expect(self):
         # "--expect=$VERSION" stays one argument when the input is empty;
         # a separate "" may be dropped by PowerShell.

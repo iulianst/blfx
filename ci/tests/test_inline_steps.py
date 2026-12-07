@@ -774,6 +774,10 @@ class ReleasePlanTest(_GhBase):
 
 WIN_ZIP = "blfx-0.1.0-windows-x64-msvc-md.zip"
 LINUX_TGZ = "blfx-0.1.0-linux-x86_64-gcc13.tar.gz"
+WIN_NG_ZIP = "blfx-0.1.0-windows-x64-msvc-md-zlib-ng.zip"
+LINUX_NG_TGZ = "blfx-0.1.0-linux-x86_64-gcc13-zlib-ng.tar.gz"
+# The four archives a release ships.
+ARCHIVES = (WIN_ZIP, LINUX_TGZ, WIN_NG_ZIP, LINUX_NG_TGZ)
 
 
 @unittest.skipUnless(STUB_GH_OK and shutil.which("sha256sum"),
@@ -788,9 +792,9 @@ class ReleaseAttachTest(_GhBase):
         self.d = Path(tempfile.mkdtemp(dir=self.tmp))
         self.dist = self.d / "runner_temp" / "attach" / "dist"
         self.dist.mkdir(parents=True)
-        (self.dist / WIN_ZIP).write_bytes(b"zip bytes")
-        (self.dist / LINUX_TGZ).write_bytes(b"tar bytes")
-        sums = subprocess.run(["sha256sum", "--", WIN_ZIP, LINUX_TGZ], cwd=self.dist, capture_output=True, text=True,
+        for name in ARCHIVES:
+            (self.dist / name).write_bytes(name.encode() + b" bytes")
+        sums = subprocess.run(["sha256sum", "--", *ARCHIVES], cwd=self.dist, capture_output=True, text=True,
                               check=True).stdout
         (self.dist.parent / "SHA256SUMS").write_text(sums, encoding="utf-8")
 
@@ -821,8 +825,8 @@ class ReleaseAttachTest(_GhBase):
         calls = self.calls()
         self.assertEqual(len(calls), 2, calls)
         self.assertEqual(calls[0][:3], ["release", "upload", "v0.1.0"])
-        self.assertEqual(sorted(calls[0][3:5]), sorted([f"dist/{WIN_ZIP}", f"dist/{LINUX_TGZ}"]))
-        self.assertEqual(calls[0][5:], ["SHA256SUMS", "--clobber"])
+        self.assertEqual(sorted(calls[0][3:7]), sorted(f"dist/{n}" for n in ARCHIVES))
+        self.assertEqual(calls[0][7:], ["SHA256SUMS", "--clobber"])
         self.assertEqual(calls[1], ["release", "edit", "v0.1.0", "--draft=false"])
 
     def test_failed_upload_does_not_publish(self):
@@ -833,8 +837,13 @@ class ReleaseAttachTest(_GhBase):
         self.assertEqual([c[:2] for c in self.calls()], [["release", "upload"]])
 
     def test_tampered_archive(self):
-        (self.dist / LINUX_TGZ).write_bytes(b"other bytes")
-        self.assertNotEqual(self.run_attach(self.verify).rc, 0)
+        for name in ARCHIVES:
+            with self.subTest(name=name):
+                good = (self.dist / name).read_bytes()
+                (self.dist / name).write_bytes(b"other bytes")
+                self.assertNotEqual(self.run_attach(self.verify).rc, 0)
+                (self.dist / name).write_bytes(good)
+        self.assertEqual(self.run_attach(self.verify).rc, 0)
 
     def test_extra_file(self):
         (self.dist / "notes.txt").write_bytes(b"x")
@@ -847,8 +856,12 @@ class ReleaseAttachTest(_GhBase):
         self.assertNotEqual(self.run_attach(self.verify).rc, 0)
 
     def test_missing_file(self):
-        (self.dist / WIN_ZIP).unlink()
-        self.assertNotEqual(self.run_attach(self.verify).rc, 0)
+        for name in ARCHIVES:
+            with self.subTest(name=name):
+                good = (self.dist / name).read_bytes()
+                (self.dist / name).unlink()
+                self.assertNotEqual(self.run_attach(self.verify).rc, 0)
+                (self.dist / name).write_bytes(good)
 
     def test_malformed_checksum_line(self):
         sums = self.dist.parent / "SHA256SUMS"

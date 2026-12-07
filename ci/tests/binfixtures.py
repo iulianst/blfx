@@ -418,16 +418,17 @@ TARGETS = (b"set(_IMPORT_PREFIX \"${CMAKE_CURRENT_LIST_DIR}/../../..\")\n"
            b"# installs include/blfx/binlog_compat.h\n")
 
 
-def good_tree(os_: str) -> Dict[str, bytes]:
-    """Every allowlisted and required member of a package archive, relative
-    to its top directory."""
-    lib, zlib = (("lib/blfx.lib", "lib/blfx_zlib.lib") if os_ == "windows"
-                 else ("lib/libblfx.a", "lib/libblfx_zlib.a"))
+def good_tree(os_: str, zlib_variant: str = "zlib") -> Dict[str, bytes]:
+    """Every allowlisted and required member of a package archive of this
+    OS and zlib variant (zlib or zlib-ng), relative to its top directory."""
+    z = {"zlib": "blfx_zlib", "zlib-ng": "blfx_zlibng"}[zlib_variant]
+    lib, zlib = (("lib/blfx.lib", f"lib/{z}.lib") if os_ == "windows"
+                 else ("lib/libblfx.a", f"lib/lib{z}.a"))
     return {
         "LICENSE": b"Apache License\n",
         "README.md": b"# blfx\n",
         "share/licenses/blfx/LICENSE": b"Apache License\n",
-        "share/licenses/blfx/zlib-LICENSE": b"zlib licence\n",
+        f"share/licenses/blfx/{zlib_variant}-LICENSE": b"zlib licence\n",
         lib: library(os_),
         zlib: library(os_),
         "lib/cmake/blfx/blfxConfig.cmake": CONFIG,

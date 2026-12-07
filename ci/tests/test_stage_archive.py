@@ -1,6 +1,7 @@
 """Tests for ci/stage_archive.py: the compiler is read from the build and
 must be the release compiler, licences must be installed, and what it packs
-passes the artifact guard as a zip (Windows) and a tar.gz (Linux)."""
+passes the artifact guard as a zip (Windows) and a tar.gz (Linux), for the
+zlib and the zlib-ng variant."""
 
 import os
 import shutil
@@ -24,6 +25,8 @@ TOP = f"blfx-{VER}"
 SCRIPT = Path(__file__).resolve().parents[1] / "stage_archive.py"
 GNU = 'set(CMAKE_CXX_COMPILER "/usr/bin/g++")\nset(CMAKE_CXX_COMPILER_ID "GNU")\nset(CMAKE_CXX_COMPILER_VERSION "13.3.0")\n'
 MSVC = 'set(CMAKE_CXX_COMPILER_ID "MSVC")\nset(CMAKE_CXX_COMPILER_VERSION "19.50.35721.0")\n'
+ZLIBNG_H = '#ifndef ZNGLIB_H_\n#define ZLIBNG_VERSION "2.3.3"\n#define ZLIBNG_VERNUM 0x020303F0L\n'
+SEPARATE = "The zlib and zlib-ng archives unpack to the same directory name:\nunpack them into separate directories.\n"
 
 
 class Stage(unittest.TestCase):
@@ -31,24 +34,32 @@ class Stage(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="stage-test-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
-    def build_dir(self, text, versions=("3.28.3",)):
+    def build_dir(self, text, versions=("3.28.3",), zlibng_h=None):
         b = self.tmp / "build"
         for v in versions:
             d = b / "CMakeFiles" / v
             d.mkdir(parents=True)
             (d / "CMakeCXXCompiler.cmake").write_text(text, encoding="utf-8")
+        if zlibng_h is not None:
+            h = b / "vendors" / "zlib-ng" / "zlib-ng.h"
+            h.parent.mkdir(parents=True)
+            h.write_text(zlibng_h, encoding="utf-8")
         return b
 
-    def install(self, os_, drop=()):
+    def install(self, os_, drop=(), zlib="zlib"):
         """An install tree as cmake --install leaves it (no top-level LICENSE
         or README.md: staging adds those)."""
-        files = {k: v for k, v in bf.good_tree(os_).items() if k not in ("LICENSE", "README.md", *drop)}
+        files = {k: v for k, v in bf.good_tree(os_, zlib).items() if k not in ("LICENSE", "README.md", *drop)}
         bf.write_dir(self.tmp / "stage" / TOP, files)
         return self.tmp / "stage"
 
     def stage(self, os_, build, stage_dir=None, version=VER, **kw):
-        return sa.stage(os_, self.tmp / "out", stage_dir or self.install(os_), version, build,
-                        glibc="2.39" if os_ == "linux" else None, **kw)
+        return sa.stage(os_, self.tmp / "out", stage_dir or self.install(os_, zlib=kw.get("zlib", "zlib")),
+                        version, build, glibc="2.39" if os_ == "linux" else None, **kw)
+
+    def reset(self):
+        for d in ("build", "stage", "out"):
+            shutil.rmtree(self.tmp / d, ignore_errors=True)
 
     def test_linux_tar_passes_the_guard(self):
         res = self.stage("linux", self.build_dir(GNU))
@@ -78,6 +89,79 @@ class Stage(unittest.TestCase):
         self.assertIn("MSVC 19.50.35721.0", readme)
         self.assertIn("/MD", readme)
         self.assertNotIn("glibc", readme)
+
+    def test_zlib_ng_linux_tar_passes_the_guard(self):
+        res = self.stage("linux", self.build_dir(GNU, zlibng_h=ZLIBNG_H), zlib="zlib-ng")
+        self.assertEqual(res["name"], f"{TOP}-linux-x86_64-gcc13-zlib-ng.tar.gz")
+        path = Path(res["archive"])
+        self.assertEqual([str(f) for f in ca.check_archive(path, VER, "linux", "zlib-ng")], [])
+        # The same archive is not a zlib archive.
+        self.assertIn("1-variant", {f.rule for f in ca.check_archive(path, VER, "linux", "zlib")})
+        with tarfile.open(path) as tf:
+            names = tf.getnames()
+            readme = tf.extractfile(f"{TOP}/README.md").read().decode()
+        # The top directory is the same as the zlib variant's.
+        self.assertEqual({n.split("/")[0] for n in names}, {TOP})
+        for want in ("zlib-ng 2.3.3 is built in", "native API", "zng_", "static zlib-ng",
+                     "share/licenses/blfx/zlib-ng-LICENSE", "use the zlib archive or a shared build"):
+            self.assertIn(want, readme)
+        for unwanted in ("Z_PREFIX", "zlib-LICENSE"):
+            self.assertNotIn(unwanted, readme)
+
+    def test_zlib_ng_windows_zip_passes_the_guard(self):
+        res = self.stage("windows", self.build_dir(MSVC, zlibng_h=ZLIBNG_H), zlib="zlib-ng")
+        self.assertEqual(res["name"], f"{TOP}-windows-x64-msvc-md-zlib-ng.zip")
+        path = Path(res["archive"])
+        self.assertEqual([str(f) for f in ca.check_archive(path, VER, "windows", "zlib-ng")], [])
+        with zipfile.ZipFile(path) as zf:
+            readme = zf.read(f"{TOP}/README.md").decode()
+        self.assertIn("zlib-ng 2.3.3 is built in", readme)
+
+    def test_both_readmes_say_unpack_separately(self):
+        for os_, text in (("linux", GNU), ("windows", MSVC)):
+            for zlib in ("zlib", "zlib-ng"):
+                with self.subTest(os=os_, zlib=zlib):
+                    comp = sa.compiler(self.build_dir(text))
+                    self.reset()
+                    got = sa.readme(os_, VER, comp, "2.39", zlib, "2.3.3" if zlib == "zlib-ng" else None)
+                    self.assertTrue(got.endswith("\n\n" + SEPARATE), got)
+
+    def test_zlib_ng_version_is_read_from_the_build(self):
+        for bad, why in ((None, "cannot read"), ("/* nothing */\n", "found 0"),
+                         (ZLIBNG_H + '#define ZLIBNG_VERSION "2.3.4"\n', "found 2"),
+                         ('#define ZLIBNG_VERSION "two"\n', "found 0")):
+            with self.subTest(header=bad):
+                with self.assertRaisesRegex(sa.StageError, why):
+                    self.stage("linux", self.build_dir(GNU, zlibng_h=bad), zlib="zlib-ng")
+                self.reset()
+        self.stage("linux", self.build_dir(GNU, zlibng_h='#define ZLIBNG_VERSION "2.4.0.1-x"\n'), zlib="zlib-ng")
+        self.reset()
+        self.assertEqual(sa.zlibng_version(self.build_dir(GNU, zlibng_h=ZLIBNG_H)), "2.3.3")
+
+    def test_zlib_ng_licence_required(self):
+        # A zlib-ng install without zlib-ng's licence, or one holding only
+        # zlib's, is refused before anything is packed.
+        for stage_dir in (lambda: self.install("linux", drop=("share/licenses/blfx/zlib-ng-LICENSE",),
+                                               zlib="zlib-ng"),
+                          lambda: self.install("linux", zlib="zlib")):
+            with self.assertRaisesRegex(sa.StageError, "holds no share/licenses/blfx/zlib-ng-LICENSE"):
+                self.stage("linux", self.build_dir(GNU, zlibng_h=ZLIBNG_H), stage_dir(), zlib="zlib-ng")
+            self.assertFalse((self.tmp / "out").exists())
+            self.reset()
+
+    def test_unknown_variant_refused(self):
+        with self.assertRaisesRegex(sa.StageError, "unknown zlib variant"):
+            self.stage("linux", self.build_dir(GNU), self.install("linux"), zlib="zng")
+
+    def test_staged_zlib_ng_header_is_refused_by_the_guard(self):
+        for header in ("include/zlib-ng.h", "include/zconf-ng.h", "include/zlib_name_mangling-ng.h"):
+            with self.subTest(header=header):
+                stage_dir = self.install("linux", zlib="zlib-ng")
+                (stage_dir / TOP / header).write_bytes(b"/* zlib-ng */\n")
+                res = self.stage("linux", self.build_dir(GNU, zlibng_h=ZLIBNG_H), stage_dir, zlib="zlib-ng")
+                self.assertIn("1-allow", {f.rule for f in ca.check_archive(Path(res["archive"]), VER, "linux",
+                                                                            "zlib-ng")})
+                self.reset()
 
     def test_staged_zlib_header_is_refused_by_the_guard(self):
         stage_dir = self.install("linux")
@@ -139,6 +223,26 @@ class Stage(unittest.TestCase):
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)   # a GNU build is not a Windows archive
         self.assertIn("MSVC is required", p.stdout)
         self.assertFalse(out.exists())
+
+    def test_cli_variant(self):
+        build = self.build_dir(GNU, zlibng_h=ZLIBNG_H)
+        stage_dir = self.install("linux", zlib="zlib-ng")
+        out = self.tmp / "gh_output"
+        env = dict(os.environ, GITHUB_OUTPUT=str(out))
+        base = [sys.executable, "-I", str(SCRIPT), "--os", "linux", "--out", str(self.tmp / "dist")]
+        tail = [str(stage_dir), VER, str(build)]
+        for bad in (["--zlib", ""], ["--zlib", "zng"], ["--zli", "zlib-ng"]):
+            with self.subTest(args=bad):
+                p = subprocess.run(base + bad + tail, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                                   env=env)
+                self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+                self.assertFalse(out.exists())
+        if not sys.platform.startswith("linux"):
+            self.skipTest("the glibc version is read on Linux only")
+        p = subprocess.run(base + ["--zlib", "zlib-ng"] + tail, capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, env=env)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn(f"name={TOP}-linux-x86_64-gcc13-zlib-ng.tar.gz\n", out.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@ The real build against real archives runs in the package job."""
 
 import io
 import os
+import re
 import subprocess
 import sys
 import tarfile
@@ -138,6 +139,27 @@ class Smoke(unittest.TestCase):
             tf.addfile(ti)
         with self.assertRaisesRegex(sm.SmokeError, "not a regular file"):
             self.run_smoke(FakeCMake(), t)
+
+    def test_main_takes_the_variant(self):
+        # --zlib only names the variant: both variants run the same consumer
+        # build against the same top directory.
+        calls = {}
+        for zlib in ("zlib", "zlib-ng"):
+            fake = FakeCMake()
+            with mock.patch.object(sm.subprocess, "run", fake):
+                self.assertEqual(sm.main(["--os", "linux", "--zlib", zlib, str(self.tar), VER]), 0)
+            # The temporary directory's name differs per run.
+            calls[zlib] = [[re.sub(r"blfx-smoke-[^\\/]+", "T", a) for a in c] for c, _, _ in fake.calls]
+        self.assertEqual(calls["zlib"], calls["zlib-ng"])
+        self.assertEqual(len(calls["zlib"]), 3)
+
+    def test_bad_variant_is_a_usage_error(self):
+        for bad in (["--zlib", ""], ["--zlib", "zng"], ["--zli", "zlib-ng"], ["--zlib"]):
+            with self.subTest(args=bad):
+                fake = FakeCMake()
+                with mock.patch.object(sm.subprocess, "run", fake):
+                    self.assertEqual(sm.main(["--os", "linux", *bad, str(self.tar), VER]), 2)
+                self.assertEqual(fake.calls, [])
 
     def test_main_exit_codes(self):
         self.assertEqual(sm.main(["--os", "linux", str(self.tmp / "missing.tar.gz"), VER]), 1)

@@ -16,8 +16,13 @@ Rules:
    backslash or NUL, or with an empty, `.` or `..` component; it must lie
    under the one top directory blfx-X.Y.Z (a component test); any other
    non-regular member (symlink, hardlink, device, FIFO) is refused. A file
-   must be on the allowlist of its OS, and every required member must be
-   there. Independently, a member whose basename (any case) is binlog.dll,
+   must be on the allowlist of its OS and zlib variant, and every required
+   member must be there: the zlib variant holds lib/(lib)blfx_zlib and
+   zlib-LICENSE, the zlib-ng variant lib/(lib)blfx_zlibng and
+   zlib-ng-LICENSE, never the other's. An archive file's name ends in
+   -zlib-ng before its extension exactly when it is checked as the zlib-ng
+   variant, and a zlib archive's name holds no `zlib-ng` (a directory has
+   no archive name and is checked by content alone). Independently, a member whose basename (any case) is binlog.dll,
    binlog-*.dll, binlog.lib, libbinlog.so*, binlog.h, binlog_objects.h or
    binlog*.pdb, or whose path has a `binlog` component, is refused
    (binlog_compat.h is not such a name), and so is a path with an `oracle`
@@ -73,9 +78,9 @@ Rules:
    *.dump (any case).
 
 Usage:
-  check_artifacts.py --version X.Y.Z --os linux|windows ARCHIVE_OR_DIR...
+  check_artifacts.py --version X.Y.Z --os linux|windows [--zlib zlib|zlib-ng] ARCHIVE_OR_DIR...
       (rules 1-3 and 5; a directory is laid out as the archive's top
-      directory)
+      directory; --zlib names the variant, zlib by default)
   check_artifacts.py --source TAR...         (rules 4 and 5)
   check_artifacts.py --scan-binaries FILE... (rule 2 with rule 1's parse)
   check_artifacts.py --scan-cmake FILE...    (rule 3)
@@ -1159,25 +1164,50 @@ def data_file(name: str) -> bool:
     return name.rstrip("/").lower().endswith(DATA_SUFFIXES)
 
 
-def library_paths(os_: str) -> Tuple[str, str]:
+ZLIB_VARIANTS = ("zlib", "zlib-ng")
+# The compression library's archive name and licence file, per variant.
+ZLIB_LIBRARY = {"zlib": "blfx_zlib", "zlib-ng": "blfx_zlibng"}
+ZLIB_LICENCE = {"zlib": "share/licenses/blfx/zlib-LICENSE", "zlib-ng": "share/licenses/blfx/zlib-ng-LICENSE"}
+ZLIB_NG_MARK = "-zlib-ng"
+ARCHIVE_EXTENSIONS = (".tar.gz", ".tgz", ".tar", ".zip")
+
+
+def library_paths(os_: str, zlib: str = "zlib") -> Tuple[str, str]:
+    z = ZLIB_LIBRARY[zlib]
     if os_ == "windows":
-        return "lib/blfx.lib", "lib/blfx_zlib.lib"
-    return "lib/libblfx.a", "lib/libblfx_zlib.a"
+        return "lib/blfx.lib", f"lib/{z}.lib"
+    return "lib/libblfx.a", f"lib/lib{z}.a"
 
 
-def archive_allowlist(os_: str) -> List[re.Pattern]:
+def archive_allowlist(os_: str, zlib: str = "zlib") -> List[re.Pattern]:
     pats = [r"include/blfx/(.+/)?[^/]+\.(hpp|h)",
             r"lib/cmake/blfx/[^/]+\.cmake",
             r"LICENSE", r"README\.md",
-            r"share/licenses/blfx/LICENSE", r"share/licenses/blfx/zlib-LICENSE"]
-    pats += [re.escape(p) for p in library_paths(os_)]
+            r"share/licenses/blfx/LICENSE", re.escape(ZLIB_LICENCE[zlib])]
+    pats += [re.escape(p) for p in library_paths(os_, zlib)]
     return [re.compile(p) for p in pats]
 
 
-def archive_required(os_: str) -> List[str]:
-    return ["LICENSE", "README.md", "share/licenses/blfx/LICENSE", "share/licenses/blfx/zlib-LICENSE",
-            *library_paths(os_), "lib/cmake/blfx/blfxConfig.cmake", "include/blfx/blfx.hpp",
+def archive_required(os_: str, zlib: str = "zlib") -> List[str]:
+    return ["LICENSE", "README.md", "share/licenses/blfx/LICENSE", ZLIB_LICENCE[zlib],
+            *library_paths(os_, zlib), "lib/cmake/blfx/blfxConfig.cmake", "include/blfx/blfx.hpp",
             "include/blfx/binlog_compat.h"]
+
+
+def variant_name_problem(name: str, zlib: str) -> Optional[str]:
+    """Rule 1: an archive file's name says its zlib variant. The zlib-ng
+    variant's name ends in -zlib-ng right before the archive extension; a
+    zlib archive's name holds no zlib-ng at all."""
+    low = name.lower()
+    ext = next((e for e in ARCHIVE_EXTENSIONS if low.endswith(e)), None)
+    stem = low[: -len(ext)] if ext else low
+    if zlib == "zlib-ng":
+        if not stem.endswith(ZLIB_NG_MARK):
+            return f"a zlib-ng archive's name must end in {ZLIB_NG_MARK} before its extension"
+        return None
+    if ZLIB_NG_MARK.lstrip("-") in low:
+        return "a zlib archive's name must not name zlib-ng"
+    return None
 
 
 # --------------------------------------------------------------------------
@@ -1263,13 +1293,13 @@ def read_any(path: Path) -> List[Member]:
 
 
 def check_members(members: List[Member], where: str, ver: str, os_: str,
-                  under_top: bool = True) -> List[Finding]:
+                  under_top: bool = True, zlib: str = "zlib") -> List[Finding]:
     """Rules 1-3 and 5 on a package archive's members. With under_top
     False (a directory), member names are relative to the top directory."""
     out: List[Finding] = []
     top = f"blfx-{ver}"
-    allow = archive_allowlist(os_)
-    libs = library_paths(os_)
+    allow = archive_allowlist(os_, zlib)
+    libs = library_paths(os_, zlib)
     kinds = OS_KINDS[os_]
     seen = set()
 
@@ -1321,23 +1351,30 @@ def check_members(members: List[Member], where: str, ver: str, os_: str,
         if name.lower().endswith(".cmake"):
             out += scan_cmake(data.decode("utf-8", "replace"), where, name)
 
-    for req in archive_required(os_):
+    for req in archive_required(os_, zlib):
         if req not in seen:
             add(req, "1-required", "required member missing")
     return out
 
 
-def check_archive(path: Path, version: str, os_: str) -> List[Finding]:
+def check_archive(path: Path, version: str, os_: str, zlib: str = "zlib") -> List[Finding]:
     where = str(path)
+    if zlib not in ZLIB_VARIANTS:
+        raise UsageError(f"unknown zlib variant {zlib!r}")
+    head: List[Finding] = []
+    if not path.is_dir():
+        prob = variant_name_problem(path.name, zlib)
+        if prob:
+            head.append(Finding(where, "", "1-variant", prob))
     try:
         members = read_any(path)
-        return check_members(members, where, version, os_, under_top=not path.is_dir())
+        return head + check_members(members, where, version, os_, under_top=not path.is_dir(), zlib=zlib)
     except UsageError:
         raise
     except Exception as e:  # noqa: BLE001 - any read failure refuses as a
         # finding, not a traceback: zlib.error, an unknown compression, an
         # encrypted member, an unreadable directory, ...
-        return [Finding(where, "", "read", f"cannot read the artifact: {type(e).__name__}: {e}")]
+        return head + [Finding(where, "", "read", f"cannot read the artifact: {type(e).__name__}: {e}")]
 
 
 def check_source(path: Path) -> List[Finding]:
@@ -1372,11 +1409,14 @@ def scan_cmake_file(path: Path) -> List[Finding]:
 
 
 def main(argv: List[str]) -> int:
-    ap = argparse.ArgumentParser(prog="check_artifacts.py",
+    ap = argparse.ArgumentParser(prog="check_artifacts.py", allow_abbrev=False,
                                  description="Refuse artifacts that could ship Vector files, a dependency "
                                              "on them, or the oracle harness.")
     ap.add_argument("--version", help="X.Y.Z the archives must carry")
     ap.add_argument("--os", choices=["linux", "windows"], dest="os_")
+    ap.add_argument("--zlib", choices=list(ZLIB_VARIANTS), default="zlib",
+                    help="the archives' zlib variant (default zlib); an archive file's name must say it, "
+                         "a directory is checked by content alone")
     ap.add_argument("--source", nargs="+", metavar="TAR", default=[])
     ap.add_argument("--scan-binaries", nargs="+", metavar="FILE", default=[])
     ap.add_argument("--scan-cmake", nargs="+", metavar="FILE", default=[])
@@ -1402,7 +1442,7 @@ def main(argv: List[str]) -> int:
                 raise UsageError(f"{p}: not a file")
         kinds = OS_KINDS[a.os_] if a.os_ else ANY_KIND
         for p in a.paths:
-            findings += check_archive(Path(p), a.version, a.os_)
+            findings += check_archive(Path(p), a.version, a.os_, a.zlib)
         for p in a.source:
             findings += check_source(Path(p))
         for p in a.scan_binaries:

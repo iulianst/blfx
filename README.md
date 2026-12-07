@@ -333,8 +333,8 @@ from them. That pull request updates `CMakeLists.txt`,
 `.release-please-manifest.json` and `CHANGELOG.md`; CI checks that the
 first two agree and that no other version source exists. Merging it tags
 the release `vX.Y.Z` and starts the release build. The GitHub Release stays
-a draft until both archives are built, checked, attested and attached; it
-is then published. A failed build leaves the draft, which is rebuilt (re-run only
+a draft until all four archives are built, checked, attested and attached;
+it is then published. A failed build leaves the draft, which is rebuilt (re-run only
 the failed jobs of that run, or start the release workflow by hand with the
 tag) or replaced by the next release; re-running all jobs of the run builds
 nothing, because the release was already created. A published release is
@@ -348,20 +348,36 @@ rule: `find_package(blfx 0.2 CONFIG)` accepts any 0.2.x and nothing else.
 A release ships:
 
 - `blfx-X.Y.Z-windows-x64-msvc-md.zip`: Windows x64, built with MSVC
-  against the `/MD` runtime;
-- `blfx-X.Y.Z-linux-x86_64-gccN.tar.gz`: Linux x86_64, built with GCC N;
-- `SHA256SUMS`: the SHA-256 of both archives;
+  against the `/MD` runtime, with zlib;
+- `blfx-X.Y.Z-linux-x86_64-gccN.tar.gz`: Linux x86_64, built with GCC N,
+  with zlib;
+- `blfx-X.Y.Z-windows-x64-msvc-md-zlib-ng.zip` and
+  `blfx-X.Y.Z-linux-x86_64-gccN-zlib-ng.tar.gz`: the same two builds with
+  zlib-ng instead of zlib;
+- `SHA256SUMS`: the SHA-256 of the four archives;
 - GitHub's source archives of the tag (without the optional differential
   test's sources).
 
 Each archive holds the release build of blfx as a static library, built
 for C++20 with the C interface, the headers, the CMake package files and
-the licences: blfx's and that of the zlib built into it. That zlib is built
-with `Z_PREFIX`, so its symbols cannot clash with another zlib a program
-links. The archive's own `README.md` names the compiler, its version and
-(on Linux) the glibc it was built with: a static C++ library needs a
-compatible toolchain. Shared libraries and 32-bit builds are not
-released.
+the licences: blfx's and that of the compression library built into it.
+In the zlib archives that is the vendored zlib, built with `Z_PREFIX`, so
+its symbols cannot clash with another zlib a program links. In the zlib-ng
+archives it is the vendored zlib-ng, used through its native API (`zng_`
+names), which cannot clash with a zlib either; a program that also links
+its own static zlib-ng cannot use them (see `BLFX_USE_VENDORED_ZLIB_NG`
+above): use a zlib archive. Neither variant installs the compression
+library's headers. The archive's own `README.md` names the compiler, its
+version, (on Linux) the glibc it was built with and the compression
+library: a static C++ library needs a compatible toolchain. Shared
+libraries and 32-bit builds are not released.
+
+Choosing a variant: on Linux (gcc 13), compressed writes were about 40%
+and reads about 15% faster with zlib-ng in blfx's benchmarks (that much
+less time for the same objects at compression level 6). The compressed bytes they write may differ from those of the zlib
+build, but the files are the same format: each build reads what the other
+writes. Both variants unpack to the same directory, `blfx-X.Y.Z/`: unpack
+them into separate directories, or one overwrites the other.
 
 To use an archive, check it against `SHA256SUMS`, unpack it and point CMake
 at the unpacked directory:
@@ -378,7 +394,7 @@ target_link_libraries(your_target PRIVATE blfx::blfx)
 ```
 
 Releases after 0.1.0 also carry a GitHub build provenance attestation for
-both archives and `SHA256SUMS`, made by the release workflow before the
+the archives and `SHA256SUMS`, made by the release workflow before the
 release is published. With the GitHub CLI, check that a file was built by
 that workflow from this repository:
 
@@ -499,7 +515,8 @@ No open-source BLF implementation or its documentation was consulted.
 An install puts blfx's licence at `share/licenses/blfx/LICENSE` under the
 prefix and, when the vendored zlib is built in, zlib's licence beside it as
 `share/licenses/blfx/zlib-LICENSE`; when the vendored zlib-ng is built in,
-zlib-ng's licence as `share/licenses/blfx/zlib-ng-LICENSE`.
+zlib-ng's licence as `share/licenses/blfx/zlib-ng-LICENSE`. The release
+archives carry the one that matches the library built into them.
 
 ---
 
