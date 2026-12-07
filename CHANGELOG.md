@@ -1,5 +1,40 @@
 # Changelog
 
+## [0.2.0](https://github.com/iulianst/blfx/compare/v0.1.1...v0.2.0) (2026-12-07)
+
+
+### ⚠ BREAKING CHANGES
+
+* encode typed objects in place and refuse writer calls made from inside encode_to
+
+### Features
+
+* add an optional zlib-ng build and release archives ([#15](https://github.com/iulianst/blfx/issues/15)) ([0b23c70](https://github.com/iulianst/blfx/commit/0b23c7046f89fb7d61b3e13525a3c4cf54f76b9b))
+* encode typed objects with one size-and-encode call ([399599b](https://github.com/iulianst/blfx/commit/399599bb286b5c47bbfc69664f65e3c71d3f17f5))
+
+
+### Bug Fixes
+
+* refuse writer calls made from inside a sink callback ([399599b](https://github.com/iulianst/blfx/commit/399599bb286b5c47bbfc69664f65e3c71d3f17f5))
+
+
+### Performance
+
+* check the object signature from the copied header bytes ([399599b](https://github.com/iulianst/blfx/commit/399599bb286b5c47bbfc69664f65e3c71d3f17f5))
+* decode an object's header once into the view ([399599b](https://github.com/iulianst/blfx/commit/399599bb286b5c47bbfc69664f65e3c71d3f17f5))
+* encode typed objects in place and refuse writer calls made from inside encode_to ([399599b](https://github.com/iulianst/blfx/commit/399599bb286b5c47bbfc69664f65e3c71d3f17f5))
+* fill C read blocks without a zero pass and reuse freed map nodes ([399599b](https://github.com/iulianst/blfx/commit/399599bb286b5c47bbfc69664f65e3c71d3f17f5))
+* give C reads the object's bytes without decoding its header ([399599b](https://github.com/iulianst/blfx/commit/399599bb286b5c47bbfc69664f65e3c71d3f17f5))
+* look up object types by number in a constant-time table ([399599b](https://github.com/iulianst/blfx/commit/399599bb286b5c47bbfc69664f65e3c71d3f17f5))
+* pass written objects to the writer's checks without building a view ([399599b](https://github.com/iulianst/blfx/commit/399599bb286b5c47bbfc69664f65e3c71d3f17f5))
+* plan a typed encode once ([399599b](https://github.com/iulianst/blfx/commit/399599bb286b5c47bbfc69664f65e3c71d3f17f5))
+* read a whole fixed part after one size check ([399599b](https://github.com/iulianst/blfx/commit/399599bb286b5c47bbfc69664f65e3c71d3f17f5))
+* reuse the view's decoded header in typed decodes ([399599b](https://github.com/iulianst/blfx/commit/399599bb286b5c47bbfc69664f65e3c71d3f17f5))
+* serve a peeked header in place when one payload holds it ([399599b](https://github.com/iulianst/blfx/commit/399599bb286b5c47bbfc69664f65e3c71d3f17f5))
+* test for a pending crossing before settling in C reads ([399599b](https://github.com/iulianst/blfx/commit/399599bb286b5c47bbfc69664f65e3c71d3f17f5))
+* write stored containers from the payload buffer ([399599b](https://github.com/iulianst/blfx/commit/399599bb286b5c47bbfc69664f65e3c71d3f17f5))
+* zero only the fixed part of a C write's disk form ([399599b](https://github.com/iulianst/blfx/commit/399599bb286b5c47bbfc69664f65e3c71d3f17f5))
+
 ## [0.1.1](https://github.com/iulianst/blfx/compare/v0.1.0...v0.1.1) (2026-12-06)
 
 
