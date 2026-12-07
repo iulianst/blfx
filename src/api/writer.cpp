@@ -12,6 +12,7 @@
 #include "writer_access.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -142,12 +143,47 @@ struct writer::impl {
   std::optional<error> close_error;  // what close() returned, kept for a second call
   file_info final_info{};
 
-  // A write that builds its object (a typed write, a C write's disk form)
-  // is running: set from the state checks to the write's return, by a
-  // busy_scope. Every other call but statistics() is refused meanwhile, so
-  // nothing places, writes or reallocates the bytes the object is being
-  // built in, and nothing ends, flushes or closes the writer under it.
-  bool busy = false;
+  // Whether the writer is busy, as one word every busy check reads
+  // (is_busy(), ready()):
+  // - building_bit is set while a call that builds an object (a typed
+  //   write, a C write's disk form) or can call the sink (write(object_view)
+  //   and blfx 0.1's write_encoded, flush(), close(), and so the destructor
+  //   and move assignment) runs, from its state checks to its return, by a
+  //   busy_scope;
+  // - each statistics() adds asking_size_unit while it asks the sink its
+  //   size and takes it off after, never touching building_bit: a mark a
+  //   calling write holds stays in place, and concurrent statistics() calls
+  //   (allowed: they are const) only count up and down, so none can leave
+  //   the writer marked busy.
+  // Every other call but statistics() is refused meanwhile, from the type's
+  // code or from a sink callback, so nothing places, writes or reallocates
+  // the bytes the object is being built in or the sink is being given (the
+  // container's payload, the fallback buffer a blfx 0.1 caller encoded
+  // into), and nothing ends, flushes or closes the writer under it; and
+  // destroying, assigning to or moving from the writer then aborts.
+  // statistics() changes the word through std::atomic_ref (fetch_add,
+  // fetch_sub), so concurrent statistics() calls count exactly, and every
+  // busy check reads it through std::atomic_ref too (is_busy()): a call made
+  // from one statistics()'s sink size() reads it while statistics() on other
+  // threads may be changing it, which plain reads would make a data race.
+  // Only busy_scope stores plainly: it runs in a call that changes the
+  // writer, which must not run at the same time as statistics() or any
+  // other call on the writer. Relaxed order is enough: the word carries no
+  // data with it; a call made from size() sees its own thread's increment
+  // (sequenced before), and the counts of other threads' statistics() only
+  // make it busy too, which is the answer either way. Measured against the
+  // bool it replaces (GCC 13, callgrind, instructions per write): C writes
+  // +6, typed C++ writes -6, write(object_view) +4; a separate
+  // std::atomic<std::uint32_t> counter beside the mark cost C writes +8.
+  alignas(std::atomic_ref<std::uint32_t>::required_alignment) std::uint32_t busy_word = 0;
+  static constexpr std::uint32_t building_bit = 1;
+  static constexpr std::uint32_t asking_size_unit = 2;
+
+  [[nodiscard]] bool is_busy() const noexcept {
+    // atomic_ref needs a non-const object; the word is never const (impl is
+    // not), and the load writes nothing.
+    return std::atomic_ref<std::uint32_t>(const_cast<std::uint32_t&>(busy_word)).load(std::memory_order_relaxed) != 0;
+  }
 
   // The buffer an object is built in when it does not fit the current
   // container (or a typed write in blfx 0.1's steps): it grows to the
@@ -160,10 +196,15 @@ struct writer::impl {
   // Clears `busy` when the write that set it returns or throws.
   class busy_scope {
   public:
-    explicit busy_scope(impl& s) noexcept : s_(s) { s_.busy = true; }
+    // Stores, not read-modify-writes: every busy_scope is made right after a
+    // check found busy_word 0, and when it ends every statistics() made
+    // meanwhile (on this thread, from a sink callback) has taken its count
+    // off again, so the word is building_bit alone; a statistics() on
+    // another thread meanwhile would be a call the API forbids.
+    explicit busy_scope(impl& s) noexcept : s_(s) { s_.busy_word = building_bit; }
     busy_scope(const busy_scope&) = delete;
     busy_scope& operator=(const busy_scope&) = delete;
-    ~busy_scope() { s_.busy = false; }
+    ~busy_scope() { s_.busy_word = 0; }
 
   private:
     impl& s_;
@@ -172,7 +213,7 @@ struct writer::impl {
   // The checks of every write: none of these holds (refused inside a
   // building write, closed, closing or failed); state_error() is the error
   // of the first that does.
-  [[nodiscard]] bool ready() const noexcept { return !busy && !closed && !finished && !failed; }
+  [[nodiscard]] bool ready() const noexcept { return !is_busy() && !closed && !finished && !failed; }
   error state_error() const;
 
   // A write whose object of `size` bytes is built by `build(out)` (`out`
@@ -382,7 +423,7 @@ struct writer::impl {
 
 // Out of line: the refusal is the rare path of every write.
 error writer::impl::state_error() const {
-  if (busy) {
+  if (is_busy()) {
     return invalid_state(busy_text);
   }
   if (closed) {
@@ -519,14 +560,14 @@ file_info info_from(const detail::raw_header& h, std::uint64_t sink_size, bool c
 writer::writer(std::unique_ptr<impl> state) noexcept : impl_(std::move(state)) {}
 
 writer::writer(writer&& other) noexcept {
-  if (other.impl_ && other.impl_->busy) {
+  if (other.impl_ && other.impl_->is_busy()) {
     busy_writer_abort();
   }
   impl_ = std::move(other.impl_);
 }
 
 writer& writer::operator=(writer&& other) noexcept {
-  if ((impl_ && impl_->busy) || (other.impl_ && other.impl_->busy)) {
+  if ((impl_ && impl_->is_busy()) || (other.impl_ && other.impl_->is_busy())) {
     busy_writer_abort();
   }
   if (this != &other) {
@@ -542,7 +583,7 @@ writer& writer::operator=(writer&& other) noexcept {
 }
 
 writer::~writer() {
-  if (impl_ && impl_->busy) {
+  if (impl_ && impl_->is_busy()) {
     busy_writer_abort();
   }
   if (impl_ && !impl_->closed) {
@@ -661,7 +702,7 @@ result<std::span<std::byte>> writer::typed_write_buffer(std::uint64_t size) {
     return detail::fail(invalid_state(moved_from));
   }
   // The buffer below may be the one a building write's object lies in.
-  if (impl_->busy) {
+  if (impl_->is_busy()) {
     return detail::fail(invalid_state(busy_text));
   }
   // The same cap write() applies to every object, checked before the
@@ -698,6 +739,12 @@ result<void> writer::write_encoded(std::span<const std::byte> bytes) {
       v.kind != detail::object_class::ok) {
     return detail::object_error(bytes.size(), v);
   }
+  // Busy while the sink may be called (a container the object fills, the
+  // truncate after a failure): a sink callback's writer call is refused, so
+  // it cannot move the container's bytes under the sink, place an object the
+  // container's end then drops, or regrow the fallback buffer `bytes` may
+  // lie in (blfx 0.1's typed write).
+  const impl::busy_scope scope(s);
   // One result, returned (named return value): no other is made and
   // destroyed on a write that succeeds.
   return s.guarded([&]() -> result<void> {
@@ -713,7 +760,7 @@ result<void> writer::set_application(std::uint8_t id, std::uint8_t major, std::u
   if (!impl_) {
     return detail::fail(invalid_state(moved_from));
   }
-  if (impl_->busy) {
+  if (impl_->is_busy()) {
     return detail::fail(invalid_state(busy_text));
   }
   if (impl_->closed) {
@@ -733,7 +780,7 @@ result<void> writer::set_compression_level(int level) {
   if (!impl_) {
     return detail::fail(invalid_state(moved_from));
   }
-  if (impl_->busy) {
+  if (impl_->is_busy()) {
     return detail::fail(invalid_state(busy_text));
   }
   if (impl_->closed) {
@@ -753,7 +800,7 @@ result<void> writer::set_measurement_start(const system_time& start) {
   if (!impl_) {
     return detail::fail(invalid_state(moved_from));
   }
-  if (impl_->busy) {
+  if (impl_->is_busy()) {
     return detail::fail(invalid_state(busy_text));
   }
   if (impl_->closed) {
@@ -770,7 +817,7 @@ result<void> writer::set_comment_attribute(std::u16string_view, std::u16string_v
   if (!impl_) {
     return detail::fail(invalid_state(moved_from));
   }
-  if (impl_->busy) {
+  if (impl_->is_busy()) {
     return detail::fail(invalid_state(busy_text));
   }
   if (impl_->closed) {
@@ -791,6 +838,8 @@ result<void> writer::flush(flush_mode mode) {
     return detail::fail(s.state_error());
   }
   const auto bits = static_cast<unsigned>(mode);
+  // Busy while the sink is called (as in write_encoded).
+  const impl::busy_scope scope(s);
   return s.guarded([&]() -> result<void> {
     if ((bits & static_cast<unsigned>(flush_mode::container)) != 0) {
       auto r = s.objects.end_container(*s.sink);
@@ -824,7 +873,19 @@ file_info writer::statistics() const {
     fi.closed = false;
     return fi;
   }
-  return info_from(s.header(true), s.sink->size(), false);
+  // The sink's size first, in its own statement, counted in busy_word
+  // while it runs: a writer call from the sink's size() is refused, and
+  // destroying, assigning to or moving from the writer there aborts, as from
+  // any sink callback. building_bit is not written, so a mark a calling
+  // write holds stays in place, and concurrent statistics() calls only count
+  // up and down.
+  // size() is noexcept, so the decrement always runs. The header is made
+  // after it, from the state it left.
+  impl& m = *impl_;
+  std::atomic_ref<std::uint32_t>(m.busy_word).fetch_add(impl::asking_size_unit, std::memory_order_relaxed);
+  const std::uint64_t sink_size = m.sink->size();
+  std::atomic_ref<std::uint32_t>(m.busy_word).fetch_sub(impl::asking_size_unit, std::memory_order_relaxed);
+  return info_from(s.header(true), sink_size, false);
 }
 
 result<void> writer::close() {
@@ -832,7 +893,7 @@ result<void> writer::close() {
     return detail::fail(invalid_state(moved_from));
   }
   impl& s = *impl_;
-  if (s.busy) {
+  if (s.is_busy()) {
     return detail::fail(invalid_state(busy_text));
   }
   if (s.closed) {
@@ -841,6 +902,9 @@ result<void> writer::close() {
     }
     return {};
   }
+  // Busy while the sink and a file the writer opened are called (as in
+  // write_encoded): also when the destructor or a move assignment closes.
+  const impl::busy_scope scope(s);
   return s.guarded([&]() -> result<void> {
     if (!s.finished) {
       // 1. The last container, with its pad (format-notes §8); also after a

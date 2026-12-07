@@ -51,6 +51,8 @@ public:
   // Shrinks the sink to `size` bytes; later writes append there. A size above
   // size() is errc::invalid_argument. The default is errc::not_supported.
   virtual result<void> truncate(std::uint64_t size);
+  // A writer's statistics() calls it; when statistics() runs on several
+  // threads at once, size() is called concurrently.
   virtual std::uint64_t size() const noexcept = 0;
 };
 

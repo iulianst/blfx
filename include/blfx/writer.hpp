@@ -47,14 +47,21 @@
 // that the header already written would not hold; statistics() reports
 // that header, with closed false.
 //
-// While the writer is busy writing an object it builds (a typed write, from
-// the state checks to its return: encode_to or encode_with, the copy into
-// the container and the sink calls that write makes), every other call on
-// the same writer, from encode_to, encode_with or a sink callback, returns
-// errc::invalid_state ("the writer is busy writing an object (a call from
-// encode_to, encode_with or a sink callback)") and changes nothing, except
-// statistics(); destroying, assigning to or moving from the writer then
-// aborts the program (see write(const T&)).
+// The writer is busy while a call that builds an object or can call the
+// sink runs, from its state checks to its return: a typed write (encode_to
+// or encode_with, the copy into the container and the sink calls that write
+// makes), write(object_view), flush() and close() (the destructor's and an
+// assignment's close() included). Meanwhile every other call on the same
+// writer, from encode_to, encode_with or any callback of the sink (write,
+// write_at, flush, truncate, size), returns errc::invalid_state ("the writer
+// is busy writing an object (a call from encode_to, encode_with or a sink
+// callback)") and changes nothing, except statistics(); destroying,
+// assigning to or moving from the writer then aborts the program (see
+// write(const T&)). A sink callback's write would otherwise be placed in the
+// container the sink is being given, and lost when it ends. While
+// statistics() asks the sink its size, a call from the sink's size() is
+// refused, or aborts, the same way; statistics() keeps any existing mark
+// in place.
 //
 // A sink given to create() is owned by the writer until the writer is
 // destroyed (its bytes stay readable after close()); a file the writer
@@ -269,7 +276,11 @@ public:
   // compressed sizes are known only once written), actual_file_size the
   // sink's size, closed whether close() has run. After close(), and while
   // the writer is closing (see above), it is the header written. All zero
-  // on a moved-from writer.
+  // on a moved-from writer. A call made from the sink's size() while
+  // statistics() asks it is refused (see the top of this file).
+  // statistics() calls may run at the same time as each other, on other
+  // threads too (the sink's size() must allow that); like any const call,
+  // not at the same time as a call that changes the writer.
   file_info statistics() const;
 
   // Writes the current container, rewrites the header, flushes the sink and

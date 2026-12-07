@@ -370,3 +370,79 @@ TEST(Writer, LegacyAndInternalEntriesRefusedInsideEncode) {
   ASSERT_EQ(out.objects(), 2u);
   EXPECT_EQ(out.events[1].bytes, outer);
 }
+
+// blfx 0.1's typed-write steps encode into the writer's fallback buffer
+// (typed_write_buffer) and then write those bytes (write_encoded). An
+// object larger than the container's room is put in two parts, the full
+// container written to the sink between them; a sink that then makes a
+// typed write larger than the fallback buffer would regrow it, freeing the
+// bytes the second part is still to be copied from (a use after free), and
+// place its object in the container being written. The sink's call is
+// refused with the busy error instead, and the file is the one written
+// without it, at level 0 and level 6.
+TEST(Writer, LegacyBufferNotRegrownByASinkCallback) {
+  struct big_typed {
+    blfx::result<std::uint64_t> encoded_size(const blfx::encode_options&) const { return std::uint64_t{1} << 20; }
+    blfx::result<void> encode_to(std::span<std::byte> out, const blfx::encode_options&) const {
+      const auto o = make_object(86, 32, 5);
+      std::copy(o.begin(), o.end(), out.begin());
+      out[8] = std::byte{0x00};
+      out[9] = std::byte{0x00};
+      out[10] = std::byte{0x10};  // size field 1 MiB
+      out[11] = std::byte{0x00};
+      return {};
+    }
+  };
+  struct calling_sink : blfx::test::failing_sink {
+    calling_sink(std::shared_ptr<blfx::test::sink_state> s, blfx::writer** back, std::vector<blfx::errc>* codes)
+        : failing_sink(std::move(s)), back_(back), codes_(codes) {}
+    blfx::result<void> write(std::span<const std::byte> data) override {
+      if (*back_ != nullptr) {
+        blfx::writer& w = **back_;
+        *back_ = nullptr;
+        const auto r = w.write(big_typed{});
+        codes_->push_back(r.has_value() ? blfx::errc{} : r.error().code);
+      }
+      return failing_sink::write(data);
+    }
+    blfx::writer** back_;
+    std::vector<blfx::errc>* codes_;
+  };
+  const auto object = make_object(86, 140000, 3);  // larger than a container's payload
+  for (const int level : {0, 6}) {
+    std::vector<std::byte> files[2];
+    for (const bool armed : {false, true}) {
+      auto state = std::make_shared<blfx::test::sink_state>();
+      blfx::writer* back = nullptr;
+      std::vector<blfx::errc> codes;
+      blfx::writer_options o;
+      o.compression_level = level;
+      auto made = blfx::writer::create(std::make_unique<calling_sink>(state, &back, &codes), o);
+      ASSERT_TRUE(made.has_value());
+      blfx::writer& w = made.value();
+      using blfx::detail::writer_access;
+      ASSERT_TRUE(writer_access::typed_write_options(w).has_value());
+      auto buffer = writer_access::typed_write_buffer(w, object.size());
+      ASSERT_TRUE(buffer.has_value());
+      std::copy(object.begin(), object.end(), buffer.value().begin());
+      if (armed) {
+        back = &w;
+      }
+      const auto r = writer_access::write_bytes(w, buffer.value());
+      ASSERT_TRUE(r.has_value()) << r.error().message;
+      back = nullptr;
+      ASSERT_TRUE(w.close().has_value());
+      if (armed) {
+        ASSERT_EQ(codes.size(), 1u) << level;
+        EXPECT_EQ(codes[0], errc::invalid_state) << level;
+      }
+      files[armed ? 1 : 0] = state->bytes;
+    }
+    EXPECT_TRUE(files[0] == files[1]) << level;
+    const auto out = blfx::test::read_all(files[1]);
+    ASSERT_TRUE(out.ended) << level;
+    ASSERT_EQ(out.objects(), 1u) << level;
+    EXPECT_EQ(out.events[0].bytes, object) << level;
+    EXPECT_EQ(read_le(files[1], 0x20, 4), 1u) << level;
+  }
+}

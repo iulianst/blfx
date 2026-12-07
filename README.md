@@ -126,6 +126,17 @@ target `blfx::blfx`. The C++ API is in `blfx/blfx.hpp`, the C interface in
   Builds with `BLFX_DEBUG_VIEWS` encode each typed write into an
   allocation of its own, freed when the write returns, so a span kept past
   the call is reported by AddressSanitizer.
+- **A sink must not call its writer.** While `write`, `flush` or `close`
+  (the destructor's and an assignment's included) runs, a call on the same
+  writer from any callback of its `byte_sink` returns
+  `errc::invalid_state`, except `statistics()`, and destroying, assigning
+  to or moving from the writer there aborts the program: such a write
+  would land in the container the sink is being given and be lost. The
+  same holds for the sink's `size()` while `statistics()` asks it.
+  `statistics()` calls may still run at the same time as each other, on
+  other threads too, so the sink's `size()` must allow concurrent calls
+  then; like any const call, `statistics()` must not run beside a call
+  that changes the writer.
 - **One size-and-encode call.** A type may also have `encode_with(options,
   output)`, taking a `blfx::output_provider` (`blfx/options.hpp`) by const
   reference and returning `result<void>`, declared in the same class as
