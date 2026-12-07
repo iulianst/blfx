@@ -437,61 +437,68 @@ result<S> decode_fixed(const object_view& view) {
   return s;
 }
 
-// What a fixed-size struct is written as: its size and its members' extent,
-// computed once. encoded_size() and encode_to() both take them from
-// plan_fixed(), and encode_fixed() writes with the very values it checked
-// the output's size against.
+// What a fixed-size struct is written as: its size, its members' extent
+// and its trailing bytes, taken once. encoded_size(), encode_to() and
+// encode_with() take them from plan_fixed(), and emit_fixed() writes with the
+// very values it checked the output's size against: the planned size,
+// extent and trailing span, never the struct's span again (encode_with()
+// runs a provider's code in between). The members' values, and which
+// optional members are present, are read from the struct at the encode;
+// blfx/options.hpp forbids changing the struct during encode_with().
 struct fixed_plan {
   std::uint64_t size = 0;
   member_extent extent;
+  std::span<const std::byte> trailing;
 };
 
 // The decoded extent (last present member, then trailing), widened to the
 // whole structure only when every member is present and the struct was not
 // decoded from a short object.
 template <class S>
-result<fixed_plan> plan_fixed(const S& s) {
+result<void> plan_fixed(const S& s, fixed_plan& p) {
   static_assert(rows_ok<S>, "the layout rows of this struct do not match its members");
   check_header_row<S>();
-  fixed_plan p;
-  p.extent = extent_of(s);
-  const std::array<std::uint64_t, 1> sizes{s.trailing.size()};
-  auto size = encoded_object_size(p.extent.end, sizes);
+  // Worked on locals and stored field by field: a whole-struct copy right
+  // after extent_of() returns would reload its two stores as one 16-byte
+  // load (as in writer.cpp's take_target).
+  const member_extent e = extent_of(s);
+  const std::span<const std::byte> trailing = s.trailing;
+  const std::array<std::uint64_t, 1> sizes{trailing.size()};
+  auto size = encoded_object_size(e.end, sizes);
   if (!size) {
-    return error_result<fixed_plan>(std::move(size).error());
+    return error_result<void>(std::move(size).error());
   }
-  p.size = size.value();
-  if (p.extent.all_present && !has(s.anomalies, object_flags::fixed_part_short)) {
-    p.size = std::max<std::uint64_t>(p.size, S::disk_fixed_size);
+  std::uint64_t planned = size.value();
+  if (e.all_present && !has(s.anomalies, object_flags::fixed_part_short)) {
+    planned = std::max<std::uint64_t>(planned, S::disk_fixed_size);
   }
-  return p;
+  p.size = planned;
+  p.extent.end = e.end;
+  p.extent.all_present = e.all_present;
+  p.trailing = trailing;
+  return {};
 }
 
 template <class S>
 result<std::uint64_t> fixed_size(const S& s) {
   static_assert(rows_ok<S>, "the layout rows of this struct do not match its members");
-  auto planned = plan_fixed(s);
+  fixed_plan p;
+  auto planned = plan_fixed(s, p);
   if (!planned) {
     return error_result<std::uint64_t>(std::move(planned).error());
   }
-  return planned.value().size;
+  return p.size;
 }
 
-// The encode every fixed-size struct shares. The trailing bytes are moved
-// into place first, with memmove: `out` may be the very buffer they point
-// into (an in-place re-encode). Then the header (which zeroes everything
-// before the trailing bytes, so absent members and gaps are zero), the
-// present members, and zeros in any widening after the trailing bytes. A
-// member is written only when present, so none ever lands on the trailing
-// bytes.
+// The encode every fixed-size struct shares, with the plan plan_fixed()
+// made. The trailing bytes are moved into place first, with memmove: `out`
+// may be the very buffer they point into (an in-place re-encode). Then the
+// header (which zeroes everything before the trailing bytes, so absent
+// members and gaps are zero), the present members, and zeros in any
+// widening after the trailing bytes. A member is written only when present,
+// so none ever lands on the trailing bytes.
 template <class S>
-result<void> encode_fixed(const S& s, std::span<std::byte> out) {
-  static_assert(rows_ok<S>, "the layout rows of this struct do not match its members");
-  auto planned = plan_fixed(s);
-  if (!planned) {
-    return error_result<void>(std::move(planned).error());
-  }
-  const fixed_plan& p = planned.value();
+result<void> emit_fixed(const S& s, const fixed_plan& p, std::span<std::byte> out) {
   auto room = check_output(out, p.size);
   if (!room) {
     return room;
@@ -499,9 +506,9 @@ result<void> encode_fixed(const S& s, std::span<std::byte> out) {
   const auto osz = static_cast<std::uint32_t>(p.size);
   const std::span<std::byte> o = out.first(osz);
   const auto end = static_cast<std::size_t>(p.extent.end);  // <= osz, and >= the header's size
-  const std::size_t tail = s.trailing.size();                // end + tail <= osz
+  const std::size_t tail = p.trailing.size();                // end + tail <= osz
   if (tail != 0) {
-    std::memmove(o.data() + end, s.trailing.data(), tail);
+    std::memmove(o.data() + end, p.trailing.data(), tail);
   }
   write_header(o.first(end), typed_row_of(S::type), static_cast<std::uint32_t>(S::type), osz, s.header);
   std::fill(o.begin() + static_cast<std::ptrdiff_t>(end + tail), o.end(), std::byte{0});
@@ -511,6 +518,34 @@ result<void> encode_fixed(const S& s, std::span<std::byte> out) {
     }
   });
   return {};
+}
+
+template <class S>
+result<void> encode_fixed(const S& s, std::span<std::byte> out) {
+  static_assert(rows_ok<S>, "the layout rows of this struct do not match its members");
+  fixed_plan p;
+  auto planned = plan_fixed(s, p);
+  if (!planned) {
+    return planned;
+  }
+  return emit_fixed(s, p, out);
+}
+
+// encode_with(): the plan, one request for exactly its size, the encode.
+template <class S>
+result<void> encode_fixed_with(const S& s, const output_provider& output) {
+  static_assert(rows_ok<S>, "the layout rows of this struct do not match its members");
+  fixed_plan p;
+  auto planned = plan_fixed(s, p);
+  if (!planned) {
+    return planned;
+  }
+  std::span<std::byte> out;
+  auto granted = request_output(output, p.size, out);
+  if (!granted) {
+    return granted;
+  }
+  return emit_fixed(s, p, out);
 }
 
 // ---------------------------------------------------------------------------
@@ -822,9 +857,12 @@ result<S> decode_variable(const object_view& view) {
 // type number, its form (short_form: flagged fixed_part_short, so written to
 // its decoded extent without parts), where that extent or the fixed part
 // ends (`start`), its parts' sources and what each part writes.
-// encoded_size() and encode_to() both take them from plan_variable(), and
-// encode_variable() writes with the very values it checked the output's
-// size against. plan_variable() fills the caller's plan and returns only
+// encoded_size(), encode_to() and encode_with() take them from
+// plan_variable(), and the encode writes with the very values it checked the
+// output's size against: the planned lengths, offsets and spans. The
+// members' values, and which optional members are present, are read from the
+// struct at the encode; blfx/options.hpp forbids changing the struct during
+// encode_with(). plan_variable() fills the caller's plan and returns only
 // success or an error, so its refusals share one result type in every
 // struct's code.
 template <class S>
@@ -835,6 +873,7 @@ struct variable_plan {
   std::uint64_t start = 0;
   part_sources<S> sources;
   std::array<part_plan, part_count<S>> parts{};
+  std::span<const std::byte> trailing;
 };
 
 template <class S>
@@ -847,6 +886,7 @@ result<void> plan_variable(const S& s, const encode_options& options, variable_p
   }
   v.type = type.value();
   v.sources = sources_of(s);
+  v.trailing = s.trailing;
   const part_sources<S>& p = v.sources;
   if constexpr (wide_parts<S>) {
     // Checked first, so that a short struct is refused the same way.
@@ -861,10 +901,10 @@ result<void> plan_variable(const S& s, const encode_options& options, variable_p
                                         "to write its fixed part and parts)");
     }
     const std::uint64_t end = extent_of(s).end;
-    if (short_reaches_fixed_part(end, s.trailing.size(), S::disk_fixed_size)) {
+    if (short_reaches_fixed_part(end, v.trailing.size(), S::disk_fixed_size)) {
       return fail(errc::invalid_object, short_reaches_fixed_part_message);
     }
-    const std::array<std::uint64_t, 1> sizes{s.trailing.size()};
+    const std::array<std::uint64_t, 1> sizes{v.trailing.size()};
     auto size = encoded_object_size(end, sizes);
     if (!size) {
       return error_result<void>(std::move(size).error());
@@ -877,7 +917,7 @@ result<void> plan_variable(const S& s, const encode_options& options, variable_p
   if constexpr (wide_parts<S>) {
     // A reader derives the width from the object's size, which must end
     // exactly at the last part (format-notes §14).
-    if (!s.trailing.empty()) {
+    if (!v.trailing.empty()) {
       return fail(errc::invalid_object, "an object of wide-text parts cannot hold trailing bytes after them: its "
                                         "width is read from its size");
     }
@@ -895,7 +935,7 @@ result<void> plan_variable(const S& s, const encode_options& options, variable_p
     // At most 2^32 - 1 units (checked above) of at most 4 bytes.
     sizes[i] = plans.value()[i].units * static_cast<std::uint64_t>(plans.value()[i].width);
   }
-  sizes[part_count<S>] = s.trailing.size();
+  sizes[part_count<S>] = v.trailing.size();
   auto size = encoded_object_size(S::disk_fixed_size, sizes);
   if (!size) {
     return error_result<void>(std::move(size).error());
@@ -926,14 +966,10 @@ inline bool overlaps(std::span<const std::byte> a, std::span<const std::byte> b)
   return before(a.data(), b.data() + b.size()) && before(b.data(), a.data() + a.size());
 }
 
+// The encode every variable-length struct shares, with the plan
+// plan_variable() made.
 template <class S>
-result<void> encode_variable(const S& s, std::span<std::byte> out, const encode_options& options) {
-  static_assert(variable_rows_ok<S>, "the layout rows of this struct do not match its members and parts");
-  variable_plan<S> v;
-  auto planned = plan_variable(s, options, v);
-  if (!planned) {
-    return planned;
-  }
+result<void> emit_variable(const S& s, const variable_plan<S>& v, std::span<std::byte> out) {
   auto room = check_output(out, v.size);
   if (!room) {
     return room;
@@ -956,8 +992,8 @@ result<void> encode_variable(const S& s, std::span<std::byte> out, const encode_
       tail_at += plan.units * static_cast<std::uint64_t>(plan.width);
     }
   }
-  if (!s.trailing.empty()) {
-    std::memmove(o.data() + tail_at, s.trailing.data(), s.trailing.size());
+  if (!v.trailing.empty()) {
+    std::memmove(o.data() + tail_at, v.trailing.data(), v.trailing.size());
   }
   object_header h = s.header;
   if constexpr (requires { S::static_part_size; }) {
@@ -979,11 +1015,39 @@ result<void> encode_variable(const S& s, std::span<std::byte> out, const encode_
   return {};
 }
 
+template <class S>
+result<void> encode_variable(const S& s, std::span<std::byte> out, const encode_options& options) {
+  static_assert(variable_rows_ok<S>, "the layout rows of this struct do not match its members and parts");
+  variable_plan<S> v;
+  auto planned = plan_variable(s, options, v);
+  if (!planned) {
+    return planned;
+  }
+  return emit_variable(s, v, out);
+}
+
+// encode_with(): the plan, one request for exactly its size, the encode.
+template <class S>
+result<void> encode_variable_with(const S& s, const encode_options& options, const output_provider& output) {
+  static_assert(variable_rows_ok<S>, "the layout rows of this struct do not match its members and parts");
+  variable_plan<S> v;
+  auto planned = plan_variable(s, options, v);
+  if (!planned) {
+    return planned;
+  }
+  std::span<std::byte> out;
+  auto granted = request_output(output, v.size, out);
+  if (!granted) {
+    return granted;
+  }
+  return emit_variable(s, v, out);
+}
+
 }  // namespace blfx::detail
 
-// Define S::decode, S::encoded_size and S::encode_to (in namespace blfx)
-// through the shared codec: BLFX_VARIABLE_CODEC for a variable-length
-// struct, BLFX_FIXED_CODEC for a fixed-size one.
+// Define S::decode, S::encoded_size, S::encode_to and S::encode_with (in
+// namespace blfx) through the shared codec: BLFX_VARIABLE_CODEC for a
+// variable-length struct, BLFX_FIXED_CODEC for a fixed-size one.
 #define BLFX_VARIABLE_CODEC(S)                                                                                      \
   result<S> S::decode(object_view view) { return detail::decode_variable<S>(view); }                               \
   result<std::uint64_t> S::encoded_size(const encode_options& options) const {                                     \
@@ -991,6 +1055,9 @@ result<void> encode_variable(const S& s, std::span<std::byte> out, const encode_
   }                                                                                                                \
   result<void> S::encode_to(std::span<std::byte> out, const encode_options& options) const {                       \
     return detail::encode_variable(*this, out, options);                                                           \
+  }                                                                                                                \
+  result<void> S::encode_with(const encode_options& options, const output_provider& output) const {                \
+    return detail::encode_variable_with(*this, options, output);                                                   \
   }
 
 #define BLFX_FIXED_CODEC(S)                                                                                         \
@@ -998,6 +1065,9 @@ result<void> encode_variable(const S& s, std::span<std::byte> out, const encode_
   result<std::uint64_t> S::encoded_size(const encode_options&) const { return detail::fixed_size(*this); }        \
   result<void> S::encode_to(std::span<std::byte> out, const encode_options&) const {                              \
     return detail::encode_fixed(*this, out);                                                                       \
+  }                                                                                                                \
+  result<void> S::encode_with(const encode_options&, const output_provider& output) const {                       \
+    return detail::encode_fixed_with(*this, output);                                                               \
   }
 
 #endif

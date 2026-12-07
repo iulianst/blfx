@@ -31,6 +31,17 @@
 // `trailing` points into the bytes the struct was decoded from and is valid
 // exactly as long as those are (blfx/object.hpp). Every other member is a
 // copy held by the struct.
+//
+// encode_with(options, output) encodes in one call: it computes the encoded
+// size (and what encode_to() would write) once, refusing what
+// encoded_size() refuses without a request, then calls output.request(size)
+// exactly once, writing nothing before that (blfx/options.hpp,
+// output_provider). An error from request() is returned
+// unchanged. The span it returns must hold exactly `size` bytes: any other
+// size, an empty span included, or a span without data, is
+// errc::invalid_argument and nothing is written. On success every one of the
+// `size` bytes is written, with the bytes encoded_size() and encode_to()
+// give. writer::write() uses it.
 #ifndef BLFX_OBJECTS_FLEXRAY_HPP
 #define BLFX_OBJECTS_FLEXRAY_HPP
 
@@ -71,6 +82,7 @@ struct flexray_v6_start_cycle_event {
   BLFX_API static result<flexray_v6_start_cycle_event> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 41 (FlexRay §3.6); layout: format-notes §12.3. Kept by the document
@@ -105,6 +117,7 @@ struct flexray_v6_message {
   BLFX_API static result<flexray_v6_message> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 50 (FlexRay §3.7); layout: format-notes §12.3. Kept by the document
@@ -140,6 +153,7 @@ struct flexray_vfr_receive_msg {
   BLFX_API static result<flexray_vfr_receive_msg> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 66 (FlexRay §3.8); layout: format-notes §12.3. Direction and cycle
@@ -181,6 +195,7 @@ struct flexray_vfr_receive_msg_ex {
   BLFX_API static result<flexray_vfr_receive_msg_ex> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 49 (FlexRay §3.9); layout: format-notes §12.3. 62..63 are an
@@ -213,6 +228,7 @@ struct flexray_vfr_start_cycle {
   BLFX_API static result<flexray_vfr_start_cycle> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 48 (FlexRay §3.10); layout: format-notes §12.3. 39 is an alignment
@@ -242,6 +258,7 @@ struct flexray_vfr_status {
   BLFX_API static result<flexray_vfr_status> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 47 (FlexRay §3.11); layout: format-notes §12.3. 39 is an alignment
@@ -266,6 +283,7 @@ struct flexray_vfr_error {
   BLFX_API static result<flexray_vfr_error> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 }  // namespace blfx

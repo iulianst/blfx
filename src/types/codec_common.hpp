@@ -1,5 +1,5 @@
 // The typed-decode framework (internal): what every typed struct's decode(),
-// encoded_size() and encode_to() are built from (docs/format-notes.md §9,
+// encoded_size(), encode_to() and encode_with() are built from (docs/format-notes.md §9,
 // §11).
 //
 // Decoding never reads a byte at or past the object's size (osz). A member
@@ -22,6 +22,7 @@
 #include <blfx/object.hpp>
 #include <blfx/object_header.hpp>
 #include <blfx/object_type.hpp>
+#include <blfx/options.hpp>
 
 #include <array>
 #include <cstddef>
@@ -141,6 +142,28 @@ struct part_plan {
 
 // errc::invalid_argument when `out` is smaller than `size`.
 [[nodiscard]] result<void> check_output(std::span<const std::byte> out, std::uint64_t size);
+
+// errc::invalid_argument: a provider gave a span of `given` bytes at
+// `data` for an object of `size`.
+[[nodiscard]] result<void> output_span_error(const std::byte* data, std::size_t given, std::uint64_t size);
+
+// encode_with()'s one request: output.request(size) into `out`, its error
+// returned unchanged; errc::invalid_argument, `out` left empty, for a span
+// of any size but exactly `size` bytes or one without data. An exception
+// from the provider propagates.
+[[nodiscard]] inline result<void> request_output(const output_provider& output, std::uint64_t size,
+                                                 std::span<std::byte>& out) {
+  auto granted = output.request(size);
+  if (!granted) {
+    return error_result<void>(std::move(granted).error());
+  }
+  const std::span<std::byte> given = std::move(granted).value_or(std::span<std::byte>{});
+  if (std::uint64_t{given.size()} != size || given.data() == nullptr) {
+    return output_span_error(given.data(), given.size(), size);
+  }
+  out = given;
+  return {};
+}
 
 // Writes the header of an object of `size` bytes and type `type` at the
 // front of `out` (which holds at least row.header_size bytes): the base

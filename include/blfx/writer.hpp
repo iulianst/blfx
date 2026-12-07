@@ -48,13 +48,13 @@
 // that header, with closed false.
 //
 // While the writer is busy writing an object it builds (a typed write, from
-// the state checks to its return: encode_to, the copy into the container
-// and the sink calls that write makes), every other call on the same writer,
-// from encode_to or from a sink callback, returns errc::invalid_state ("the
-// writer is busy writing an object (a call from encode_to or a sink
-// callback)") and changes nothing, except statistics(); destroying,
-// assigning to or moving from the writer then aborts the program (see
-// write(const T&)).
+// the state checks to its return: encode_to or encode_with, the copy into
+// the container and the sink calls that write makes), every other call on
+// the same writer, from encode_to, encode_with or a sink callback, returns
+// errc::invalid_state ("the writer is busy writing an object (a call from
+// encode_to, encode_with or a sink callback)") and changes nothing, except
+// statistics(); destroying, assigning to or moving from the writer then
+// aborts the program (see write(const T&)).
 //
 // A sink given to create() is owned by the writer until the writer is
 // destroyed (its bytes stay readable after close()); a file the writer
@@ -109,6 +109,58 @@ concept encodable_object = requires(const T& typed, const encode_options& option
   { typed.encoded_size(options) } -> std::same_as<result<std::uint64_t>>;
   { typed.encode_to(out, options) } -> std::same_as<result<void>>;
 };
+
+// The class that declares the member function a pointer of type M points
+// to (no `type` for any other M: a static or ref-qualified member, a data
+// member, an overload set).
+template <class M>
+struct declaring_class {};
+template <class R, class C, class... A>
+struct declaring_class<R (C::*)(A...) const> {
+  using type = C;
+};
+template <class R, class C, class... A>
+struct declaring_class<R (C::*)(A...) const noexcept> {
+  using type = C;
+};
+
+// An encodable_object that also encodes in one call: encode_with(options,
+// output) taking the provider by const reference and returning result<void>,
+// as blfx's typed structs do (blfx/objects/*.hpp), declared in the same
+// class as its encoded_size and encode_to, each of the three one function
+// (not an overload set). A caller's own type may add one; writer::write then
+// calls it instead of encoded_size() and encode_to(). A type without one,
+// with one of another return type, taking the provider by value (it cannot
+// be copied), or whose encode_with, encoded_size and encode_to are not all
+// declared in one class (a type deriving from a blfx struct that overrides
+// any of the two calls, or brings the struct's encode_with in with a
+// using-declaration, would otherwise have the struct's encode_with encode
+// the struct, not the type) is written through encoded_size() and
+// encode_to(). For a caller's own type, writer::write holds encode_with to
+// this contract: it calls output.request(size) once, `size` being the
+// object's whole size (16 bytes to 64 MiB, else the request returns
+// errc::invalid_object below 16 or errc::invalid_argument above, and no
+// span); the span returned is exactly `size` bytes, zero, and valid during
+// the call only, as encode_to's `out` is (a provider or span kept past the
+// call is undefined behaviour; builds with BLFX_DEBUG_VIEWS catch it); the
+// object written there must say `size` in its size field. A second request
+// is refused (errc::invalid_state, or the first request's refusal again).
+// The write returns the error of encode_with, else the first refused
+// request's error, else errc::invalid_object when encode_with returned
+// without a granted request; in each case nothing is written. Calls on the
+// writer from encode_with are refused as from encode_to.
+template <class T>
+concept encodable_with =
+    encodable_object<T> &&
+    requires(const T& typed, const encode_options& options, const output_provider& output) {
+      { typed.encode_with(options, output) } -> std::same_as<result<void>>;
+    } &&
+    requires {
+      requires std::same_as<typename declaring_class<decltype(&T::encode_with)>::type,
+                            typename declaring_class<decltype(&T::encode_to)>::type>;
+      requires std::same_as<typename declaring_class<decltype(&T::encoded_size)>::type,
+                            typename declaring_class<decltype(&T::encode_to)>::type>;
+    };
 }  // namespace detail
 
 class BLFX_API writer {
@@ -125,8 +177,8 @@ public:
   // A moved-from writer reports errc::invalid_state. Assigning to a writer
   // that is not closed closes it first, as its destructor would. Moving
   // from, assigning to or destroying a writer while it is busy writing an
-  // object (from encode_to or a sink callback) aborts the program (see the
-  // top of this file).
+  // object (from encode_to, encode_with or a sink callback) aborts the
+  // program (see the top of this file).
   writer(writer&& other) noexcept;
   writer& operator=(writer&& other) noexcept;
   writer(const writer&) = delete;
@@ -168,17 +220,28 @@ public:
   // write runs (encode_to, the copy, the sink calls) the writer refuses every
   // other call (see the top of this file). The struct's spans are read during
   // the call only.
+  //
+  // A type with encode_with (detail::encodable_with: every blfx typed struct)
+  // is written through it instead, in one call: neither encoded_size() nor
+  // encode_to() is called, the state is checked first as above, then
+  // encode_with runs with the writer busy, and the size checks apply to its
+  // one request (a blfx struct's own refusals, the 2^32 - 1 limit included,
+  // come before it). The bytes written are the same.
   template <detail::encodable_object T>
   result<void> write(const T& typed) {
     auto options = typed_write_options();
     if (!options) {
       return detail::error_result<void>(std::move(options).error());
     }
-    auto size = typed.encoded_size(options.value());
-    if (!size) {
-      return detail::error_result<void>(std::move(size).error());
+    if constexpr (detail::encodable_with<T>) {
+      return write_typed_with(options.value(), encoder_with_ref{std::addressof(typed), &encode_with_thunk<T>});
+    } else {
+      auto size = typed.encoded_size(options.value());
+      if (!size) {
+        return detail::error_result<void>(std::move(size).error());
+      }
+      return write_typed(size.value(), options.value(), encoder_ref{std::addressof(typed), &encode_thunk<T>});
     }
-    return write_typed(size.value(), options.value(), encoder_ref{std::addressof(typed), &encode_thunk<T>});
   }
 
   // The header values; they take effect at close(), also after objects were
@@ -233,12 +296,28 @@ private:
   static result<void> encode_thunk(const void* object, std::span<std::byte> out, const encode_options& options) {
     return static_cast<const T*>(object)->encode_to(out, options);
   }
+  // A typed struct as write_typed_with() calls it: the struct and a function
+  // that encodes it through `output`.
+  struct encoder_with_ref {
+    const void* object;
+    result<void> (*encode)(const void* object, const encode_options& options, const output_provider& output);
+  };
+  template <class T>
+  static result<void> encode_with_thunk(const void* object, const encode_options& options,
+                                        const output_provider& output) {
+    return static_cast<const T*>(object)->encode_with(options, output);
+  }
   // The state checks and the options to encode with (write(const T&)'s
   // first step).
   result<encode_options> typed_write_options() const;
   // The rest of write(const T&): the state and size checks, then the encode
   // into the current container or the writer's buffer, then the write.
   result<void> write_typed(std::uint64_t size, const encode_options& options, encoder_ref encoder);
+  // write(const T&)'s rest for a type with encode_with: the state checks,
+  // then encode_with through the writer's provider (its one request checked
+  // for size and given the current container's room when the object fits
+  // there, else the writer's buffer), then the write.
+  result<void> write_typed_with(const encode_options& options, encoder_with_ref encoder);
   // The typed write's later steps in blfx 0.1 (a buffer of exactly `size`
   // bytes, the size checks first; writing the encoded object), kept for
   // code compiled against those headers; write_encoded is also

@@ -1,7 +1,8 @@
 // Typed writes of a caller's own encodable type that breaks its contract
-// (blfx/writer.hpp, the encodable_object contract): a short encode, a failed
-// or throwing one, one that calls the writer back, one whose bytes or size
-// are wrong, and sizes the writer refuses before encode_to runs. The struct
+// (blfx/writer.hpp, the encodable_object and encodable_with contracts): a
+// short encode, a failed or throwing one, one that calls the writer back,
+// one whose bytes or size are wrong, sizes the writer refuses before
+// encode_to runs, and for encode_with requests the writer refuses. The struct
 // is encoded straight into the current container when it fits there, else
 // into the writer's fallback buffer; either may hold an earlier object's or
 // container's bytes, which must never reach the file. Builds with
@@ -36,7 +37,8 @@ using blfx::test::make_sink_writer;
 using blfx::test::walk_file;
 using blfx::test::write_bytes;
 
-constexpr const char* busy_message = "the writer is busy writing an object (a call from encode_to or a sink callback)";
+constexpr const char* busy_message =
+    "the writer is busy writing an object (a call from encode_to, encode_with or a sink callback)";
 
 void put_le(std::span<std::byte> out, std::size_t at, std::uint64_t v, std::size_t n) {
   for (std::size_t i = 0; i < n; ++i) {
@@ -414,6 +416,324 @@ TEST(TypedWriteHostile, SinkCallbackCallsAreRefused) {
   EXPECT_EQ(w.statistics().object_count, 2u);
   EXPECT_EQ(w.statistics().compression_level, 0u);
   EXPECT_EQ(w.statistics().application_id, 0u);
+}
+
+// ---------------------------------------------------------------------------
+// The same contract for a caller's type with encode_with (blfx/writer.hpp,
+// detail::encodable_with): the writer's provider grants one request of 16
+// bytes to 64 MiB, zeroed, in place or in the fallback buffer, and writes
+// nothing for a second request, a refused one, none, or bytes that are not
+// the object asked for.
+
+constexpr const char* no_output_message = "encode_with returned without an output granted to it";
+
+// encode_with() asks for each of `sizes` in turn (recording what each
+// request returned), then writes a valid 32-byte header into the first span
+// granted, of size field `size_field` (0: the size asked for) and type
+// `type`; it throws instead when `throw_after` is set, after writing half
+// of the span. encode_to() is never called (it fails the test).
+struct with_requests {
+  std::vector<std::uint64_t> sizes;
+  std::uint32_t size_field = 0;
+  std::uint32_t type = 65;
+  bool throw_after = false;
+  std::vector<blfx::result<std::span<std::byte>>>* seen = nullptr;
+
+  blfx::result<std::uint64_t> encoded_size(const blfx::encode_options&) const {
+    return sizes.empty() ? std::uint64_t{16} : sizes.front();
+  }
+  blfx::result<void> encode_to(std::span<std::byte>, const blfx::encode_options&) const {
+    ADD_FAILURE() << "encode_to called for a type with encode_with";
+    return {};
+  }
+  blfx::result<void> encode_with(const blfx::encode_options&, const blfx::output_provider& output) const {
+    std::span<std::byte> first;
+    for (const std::uint64_t size : sizes) {
+      auto r = output.request(size);
+      if (r && first.empty()) {
+        first = r.value();
+      }
+      if (seen != nullptr) {
+        seen->push_back(std::move(r));
+      }
+    }
+    if (first.size() >= 32) {
+      put_header(first, size_field != 0 ? size_field : static_cast<std::uint32_t>(first.size()), type);
+      if (throw_after) {
+        std::fill(first.begin() + 32, first.begin() + static_cast<std::ptrdiff_t>(first.size() / 2),
+                  std::byte{0xEE});
+        throw std::runtime_error("caller's encode_with threw");
+      }
+    }
+    return {};
+  }
+};
+static_assert(blfx::detail::encodable_with<with_requests>);
+
+// 4. A short encode_with: the bytes it leaves unwritten are written as
+// zeros, in place over an earlier container's 0xFF bytes (its 1-byte inner
+// pad too), and in the fallback buffer after an earlier 0xFF object built
+// there (as test 1).
+TEST(TypedWriteHostile, ShortEncodeWithLeavesZeros) {
+  const with_requests short_object{{201}, 0, 65, false, nullptr};
+  std::vector<std::byte> expected(201, std::byte{0});
+  put_header(expected, 201, 65);
+  {
+    SCOPED_TRACE("in place");
+    auto s = make_sink_writer(level0());
+    fill_container_with_ff(*s);
+    ASSERT_TRUE(s->write(short_object).has_value());
+    ASSERT_TRUE(s->close().has_value());
+    const auto walked = walk_file(s.bytes());
+    ASSERT_TRUE(walked.clean) << walked.problem;
+    ASSERT_EQ(walked.containers.size(), 2u);
+    const std::vector<std::byte>& first = walked.containers[0].payload;
+    for (std::size_t i = 32; i <= 201; ++i) {
+      ASSERT_EQ(first[i], std::byte{0xFF}) << i;
+    }
+    std::vector<std::byte> with_pad = expected;
+    with_pad.push_back(std::byte{0});
+    EXPECT_EQ(walked.containers[1].payload, with_pad);
+  }
+  {
+    SCOPED_TRACE("fallback");
+    auto s = make_sink_writer(level0());
+    ASSERT_TRUE(write_bytes(*s, blfx::test::make_object(86, 131072 - 100, 1)).has_value());
+    const auto ff = filled_object(86, 300, std::byte{0xFF});
+    ASSERT_TRUE(s->write(image_object{&ff}).has_value());
+    ASSERT_TRUE(write_bytes(*s, blfx::test::make_object(86, 131072 - 200 - 50, 2)).has_value());
+    ASSERT_TRUE(s->write(short_object).has_value());
+    ASSERT_TRUE(s->close().has_value());
+    const auto out = blfx::test::read_all(s.bytes());
+    ASSERT_TRUE(out.ended);
+    ASSERT_EQ(out.objects(), 4u);
+    EXPECT_EQ(out.events[1].bytes, ff);
+    EXPECT_EQ(out.events[3].bytes, expected);
+  }
+}
+
+// 5. Two requests: the second returns errc::invalid_state and the write
+// returns it; no request: errc::invalid_object. Nothing is written either
+// time, the writer is not failed, and the next untyped write succeeds.
+TEST(TypedWriteHostile, SecondRequestOrNoneWritesNothing) {
+  const auto good = blfx::test::make_object(86, 56, 3);
+  auto s = make_sink_writer(level0());
+  std::vector<blfx::result<std::span<std::byte>>> seen;
+  const auto twice = s->write(with_requests{{200, 200}, 0, 65, false, &seen});
+  ASSERT_FALSE(twice.has_value());
+  EXPECT_EQ(twice.error().code, errc::invalid_state);
+  ASSERT_EQ(seen.size(), 2u);
+  EXPECT_TRUE(seen[0].has_value());
+  ASSERT_FALSE(seen[1].has_value());
+  EXPECT_EQ(seen[1].error().code, errc::invalid_state);
+  EXPECT_EQ(s->statistics().object_count, 0u);
+  ASSERT_TRUE(write_bytes(*s, good).has_value());
+
+  const auto none = s->write(with_requests{{}, 0, 65, false, nullptr});
+  ASSERT_FALSE(none.has_value());
+  EXPECT_EQ(none.error().code, errc::invalid_object);
+  EXPECT_EQ(none.error().message, no_output_message);
+  EXPECT_EQ(s->statistics().object_count, 1u);
+  ASSERT_TRUE(s->close().has_value());
+  EXPECT_EQ(s.bytes(), one_object_file(good));
+}
+
+// 6. A request the writer refuses (above the 64 MiB cap), ignored by a type
+// that returns success: the write returns that refusal, errc::invalid_argument,
+// and nothing is written.
+TEST(TypedWriteHostile, IgnoredRefusalWritesNothing) {
+  const std::uint64_t cap = blfx::reader_options{}.max_object_size;
+  auto s = make_sink_writer(level0());
+  std::vector<blfx::result<std::span<std::byte>>> seen;
+  const auto r = s->write(with_requests{{cap + 1}, 0, 65, false, &seen});
+  ASSERT_EQ(seen.size(), 1u);
+  ASSERT_FALSE(seen[0].has_value());
+  EXPECT_EQ(seen[0].error().code, errc::invalid_argument);
+  ASSERT_FALSE(r.has_value());
+  EXPECT_EQ(r.error().code, errc::invalid_argument);
+  EXPECT_EQ(r.error().message, seen[0].error().message);
+  EXPECT_EQ(s->statistics().object_count, 0u);
+  ASSERT_TRUE(s->close().has_value());
+  EXPECT_EQ(s.bytes().size(), 144u);
+}
+
+// 7. An object whose size field (196) is not the size asked for (200) is
+// refused as write(object_view) refuses it: errc::invalid_object, nothing
+// written.
+TEST(TypedWriteHostile, EncodeWithSizeFieldMismatchRefused) {
+  auto s = make_sink_writer(level0());
+  const auto r = s->write(with_requests{{200}, 196, 86, false, nullptr});
+  ASSERT_FALSE(r.has_value());
+  EXPECT_EQ(r.error().code, errc::invalid_object);
+  EXPECT_EQ(s->statistics().object_count, 0u);
+  ASSERT_TRUE(s->close().has_value());
+  EXPECT_EQ(s.bytes().size(), 144u);
+}
+
+// 8. An encode_with that throws after its request: the exception reaches the
+// caller, nothing is written, the writer is neither failed nor busy.
+TEST(TypedWriteHostile, ThrowingEncodeWithWritesNothing) {
+  const auto good = blfx::test::make_object(86, 56, 3);
+  auto s = make_sink_writer(level0());
+  EXPECT_THROW((void)s->write(with_requests{{200}, 0, 86, true, nullptr}), std::runtime_error);
+  EXPECT_EQ(s->statistics().object_count, 0u);
+  const auto next = write_bytes(*s, good);
+  ASSERT_TRUE(next.has_value()) << next.error().message;
+  ASSERT_TRUE(s->close().has_value());
+  EXPECT_EQ(s.bytes(), one_object_file(good));
+}
+
+// encode_with() calls every other writer function on its own writer (as
+// reentering_encode does), then requests and copies its 56-byte object.
+struct reentering_with {
+  reentering_encode calls;
+  blfx::result<std::uint64_t> encoded_size(const blfx::encode_options& o) const { return calls.encoded_size(o); }
+  blfx::result<void> encode_to(std::span<std::byte>, const blfx::encode_options&) const {
+    ADD_FAILURE() << "encode_to called for a type with encode_with";
+    return {};
+  }
+  blfx::result<void> encode_with(const blfx::encode_options& o, const blfx::output_provider& output) const {
+    auto out = output.request(calls.image->size());
+    if (!out) {
+      return blfx::test::failed(out.error());
+    }
+    return calls.encode_to(out.value(), o);
+  }
+};
+
+// 8. Calls on the writer from inside encode_with() return
+// errc::invalid_state and change nothing; the outer write succeeds, in place
+// and in the fallback buffer (as test 4).
+TEST(TypedWriteHostile, ReenteringCallsFromEncodeWithAreRefused) {
+  const auto outer = blfx::test::make_object(86, 56, 3);
+  for (const bool in_place : {true, false}) {
+    SCOPED_TRACE(in_place);
+    auto s = make_sink_writer(level0());
+    if (!in_place) {
+      ASSERT_TRUE(write_bytes(*s, blfx::test::make_object(86, 131072 - 20, 1)).has_value());
+    }
+    std::vector<blfx::result<void>> results;
+    std::uint64_t count_seen = 99;
+    const reentering_with e{reentering_encode{&*s.w, &outer, &results, &count_seen}};
+    const auto r = s->write(e);
+    ASSERT_TRUE(r.has_value()) << r.error().message;
+    ASSERT_EQ(results.size(), 9u);
+    for (std::size_t i = 0; i < results.size(); ++i) {
+      ASSERT_FALSE(results[i].has_value()) << i;
+      EXPECT_EQ(results[i].error().code, errc::invalid_state) << i;
+      EXPECT_EQ(results[i].error().message, busy_message) << i;
+    }
+    EXPECT_EQ(count_seen, in_place ? 0u : 1u);
+    ASSERT_TRUE(s->close().has_value());
+    const auto out = blfx::test::read_all(s.bytes());
+    ASSERT_TRUE(out.ended);
+    ASSERT_EQ(out.objects(), in_place ? 1u : 2u);
+    EXPECT_EQ(out.events.back().bytes, outer);
+    EXPECT_EQ(s->statistics().compression_level, 0u);
+    EXPECT_EQ(s->statistics().application_id, 0u);
+  }
+}
+
+// 11. Requests below 16 bytes (0 and 15) return errc::invalid_object and no
+// span; the write returns that refusal and writes nothing.
+TEST(TypedWriteHostile, SmallRequestsRefused) {
+  for (const std::uint64_t size : {std::uint64_t{0}, std::uint64_t{15}}) {
+    SCOPED_TRACE(size);
+    auto s = make_sink_writer(level0());
+    std::vector<blfx::result<std::span<std::byte>>> seen;
+    const auto r = s->write(with_requests{{size}, 0, 86, false, &seen});
+    ASSERT_EQ(seen.size(), 1u);
+    ASSERT_FALSE(seen[0].has_value());
+    EXPECT_EQ(seen[0].error().code, errc::invalid_object);
+    ASSERT_FALSE(r.has_value());
+    EXPECT_EQ(r.error().code, errc::invalid_object);
+    EXPECT_EQ(s->statistics().object_count, 0u);
+    ASSERT_TRUE(s->close().has_value());
+    EXPECT_EQ(s.bytes().size(), 144u);
+  }
+}
+
+// 11 and 12 through encode_with: a typed write that fills the container
+// exactly commits it, so the sink is written inside the write. A throw there
+// fails the writer; a call back from the sink is refused with the busy
+// error.
+TEST(TypedWriteHostile, SinkThrowAtEncodeWithCommitFailsTheWriter) {
+  auto state = std::make_shared<blfx::test::sink_state>();
+  auto made = blfx::writer::create(std::make_unique<blfx::test::failing_sink>(state), level0());
+  ASSERT_TRUE(made.has_value());
+  blfx::writer& w = made.value();
+  state->fail_write = state->writes;
+  state->throw_instead = true;
+  EXPECT_THROW((void)w.write(with_requests{{131072}, 0, 86, false, nullptr}), std::runtime_error);
+  const auto next = write_bytes(w, blfx::test::make_object(86, 56, 2));
+  ASSERT_FALSE(next.has_value());
+  EXPECT_EQ(next.error().code, errc::io_error);
+  EXPECT_EQ(next.error().message, "a write was interrupted by an exception");
+}
+
+TEST(TypedWriteHostile, SinkCallbackDuringEncodeWithCommitRefused) {
+  auto state = std::make_shared<blfx::test::sink_state>();
+  auto sink = std::make_unique<calling_back_sink>(state);
+  calling_back_sink* const back = sink.get();
+  auto made = blfx::writer::create(std::move(sink), level0());
+  ASSERT_TRUE(made.has_value());
+  blfx::writer& w = made.value();
+  back->w = &w;
+  ASSERT_TRUE(w.write(with_requests{{131072}, 0, 86, false, nullptr}).has_value());
+  ASSERT_EQ(back->results.size(), 5u);
+  for (std::size_t i = 0; i < back->results.size(); ++i) {
+    ASSERT_FALSE(back->results[i].has_value()) << i;
+    EXPECT_EQ(back->results[i].error().code, errc::invalid_state) << i;
+    EXPECT_EQ(back->results[i].error().message, busy_message) << i;
+  }
+  ASSERT_TRUE(w.close().has_value());
+  EXPECT_EQ(w.statistics().object_count, 1u);
+  EXPECT_EQ(w.statistics().compression_level, 0u);
+  EXPECT_EQ(w.statistics().application_id, 0u);
+}
+
+// A second request after a refused first one returns the first refusal
+// again; the write returns it and writes nothing.
+TEST(TypedWriteHostile, SecondRequestAfterARefusalRefused) {
+  const std::uint64_t cap = blfx::reader_options{}.max_object_size;
+  auto s = make_sink_writer(level0());
+  std::vector<blfx::result<std::span<std::byte>>> seen;
+  const auto r = s->write(with_requests{{cap + 1, 200}, 0, 86, false, &seen});
+  ASSERT_EQ(seen.size(), 2u);
+  ASSERT_FALSE(seen[0].has_value());
+  ASSERT_FALSE(seen[1].has_value());
+  EXPECT_EQ(seen[1].error().code, errc::invalid_argument);
+  EXPECT_EQ(seen[1].error().message, seen[0].error().message);
+  ASSERT_FALSE(r.has_value());
+  EXPECT_EQ(r.error().code, errc::invalid_argument);
+  EXPECT_EQ(s->statistics().object_count, 0u);
+}
+
+// encode_with() asks for `size` bytes, records the span's size, then
+// returns an error (so nothing is written).
+struct asks_then_fails {
+  std::uint64_t size = 0;
+  std::uint64_t* granted = nullptr;
+  blfx::result<std::uint64_t> encoded_size(const blfx::encode_options&) const { return size; }
+  blfx::result<void> encode_to(std::span<std::byte>, const blfx::encode_options&) const { return {}; }
+  blfx::result<void> encode_with(const blfx::encode_options&, const blfx::output_provider& output) const {
+    auto out = output.request(size);
+    *granted = out ? out.value().size() : 0;
+    return blfx::test::failed(blfx::error{errc::invalid_argument, 0, 0, 0, false, "stop"});
+  }
+};
+
+// The 64 MiB cap is the largest request granted: exactly the cap gives a
+// span of that size; one byte more is refused (test 6).
+TEST(TypedWriteHostile, RequestOfExactlyTheCapGranted) {
+  const std::uint64_t cap = blfx::reader_options{}.max_object_size;
+  auto s = make_sink_writer(level0());
+  std::uint64_t granted = 0;
+  const auto r = s->write(asks_then_fails{cap, &granted});
+  ASSERT_FALSE(r.has_value());
+  EXPECT_EQ(r.error().message, "stop");
+  EXPECT_EQ(granted, cap);
+  EXPECT_EQ(s->statistics().object_count, 0u);
 }
 
 }  // namespace

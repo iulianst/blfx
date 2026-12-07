@@ -1,0 +1,670 @@
+// encode_with() on the typed structs (blfx/objects/*.hpp) and its detection
+// by writer::write (blfx/writer.hpp, detail::encodable_with): one
+// size-and-encode call through an output_provider (blfx/options.hpp) gives
+// the bytes encoded_size() and encode_to() give, asks for them once, and
+// refuses a span of any other size without writing; the writer calls it
+// instead of the two calls for a type that has it, and keeps the two calls
+// for a type that has none, another return type, or takes the provider by
+// value. Public API only.
+#include "blf_builder.hpp"
+#include "expected_images.hpp"
+#include "failing_sink.hpp"
+#include "object_read.hpp"
+#include "writer_helpers.hpp"
+
+#include <blfx/object.hpp>
+#include <blfx/objects/can.hpp>
+#include <blfx/objects/general.hpp>
+#include <blfx/options.hpp>
+#include <blfx/visit.hpp>
+#include <blfx/writer.hpp>
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <type_traits>
+#include <vector>
+
+namespace {
+
+using blfx::encode_options;
+using blfx::errc;
+using blfx::fd64_form;
+using blfx::output_provider;
+using blfx::detail::type_list;
+using blfx::detail::typed_structs;
+
+template <class... Ts>
+constexpr std::size_t count_of(type_list<Ts...>) {
+  return sizeof...(Ts);
+}
+static_assert(count_of(typed_structs{}) == 103);
+
+// 2. Every blfx typed struct is detected as encoding in one call.
+template <class... Ts>
+constexpr bool all_encodable_with(type_list<Ts...>) {
+  return (blfx::detail::encodable_with<Ts> && ...);
+}
+static_assert(all_encodable_with(typed_structs{}));
+
+// A caller-built provider over its own buffer: each request is counted and
+// answered with a buffer of `give(size)` bytes of 0xA5 (the size asked for
+// unless a test says otherwise).
+struct buffer_provider {
+  std::vector<std::byte> buffer;
+  int calls = 0;
+  std::uint64_t asked = 0;
+  std::int64_t delta = 0;     // the span given holds size + delta bytes
+  bool give_empty = false;    // an empty span instead
+  bool null_data = false;     // a span of the size asked for, without data
+  bool fail = false;          // errc::io_error instead of a span
+
+  static blfx::result<std::span<std::byte>> request(void* context, std::uint64_t size) {
+    auto& p = *static_cast<buffer_provider*>(context);
+    ++p.calls;
+    p.asked = size;
+    if (p.fail) {
+      return blfx::detail::error_result<std::span<std::byte>>(
+          blfx::error{errc::io_error, 0, 0, 0, false, "the caller's provider failed"});
+    }
+    const auto n = static_cast<std::size_t>(static_cast<std::int64_t>(size) + p.delta);
+    p.buffer.assign(n + 8, std::byte{0xA5});  // 8 guard bytes past the span
+    if (p.give_empty) {
+      return std::span<std::byte>{};
+    }
+    if (p.null_data) {
+      return std::span<std::byte>{static_cast<std::byte*>(nullptr), n};
+    }
+    return std::span<std::byte>{p.buffer.data(), n};
+  }
+};
+
+// encode_with() against encoded_size() + encode_to() for one struct and one
+// set of options: the same bytes (each output first filled with a different
+// byte, so every byte is written), one request of exactly the size; a
+// struct encoded_size() refuses is refused the same way, without a request.
+template <class T>
+void expect_equivalent(const T& s, const encode_options& o) {
+  buffer_provider p;
+  const output_provider output{&p, &buffer_provider::request};
+  const auto size = s.encoded_size(o);
+  const auto with = s.encode_with(o, output);
+  if (!size) {
+    ASSERT_FALSE(with.has_value());
+    EXPECT_EQ(with.error().code, size.error().code);
+    EXPECT_EQ(with.error().message, size.error().message);
+    EXPECT_EQ(p.calls, 0);
+    return;
+  }
+  ASSERT_TRUE(with.has_value()) << with.error().message;
+  std::vector<std::byte> two_calls(static_cast<std::size_t>(size.value()), std::byte{0x5A});
+  const auto to = s.encode_to(two_calls, o);
+  ASSERT_TRUE(to.has_value()) << to.error().message;
+  EXPECT_EQ(p.calls, 1);
+  EXPECT_EQ(p.asked, size.value());
+  ASSERT_EQ(p.buffer.size(), two_calls.size() + 8);
+  EXPECT_TRUE(std::equal(two_calls.begin(), two_calls.end(), p.buffer.begin()));
+  EXPECT_TRUE(std::all_of(p.buffer.end() - 8, p.buffer.end(), [](std::byte b) { return b == std::byte{0xA5}; }));
+}
+
+std::vector<encode_options> option_sets() {
+  std::vector<encode_options> v;
+  for (const int width : {2, 4}) {
+    for (const fd64_form form : {fd64_form::full, fd64_form::compact}) {
+      encode_options o;
+      o.wide_char_width = width;
+      o.can_fd_form = form;
+      v.push_back(o);
+    }
+  }
+  return v;
+}
+
+// Objects to decode: for every struct a pattern object of its fixed size
+// under each header version, the variable-length structs' hand-made images,
+// and CAN FD 64 objects with 8 data bytes, without and with an extension
+// block.
+std::vector<std::vector<std::byte>> candidate_objects() {
+  namespace img = blfx_expected_images;
+  std::vector<std::vector<std::byte>> v;
+  const auto add_fixed = [&v]<class... Ts>(type_list<Ts...>) {
+    (
+        [&v] {
+          for (const int version : {1, 2, 3}) {
+            blfx::test::object_options oo;
+            oo.header_version = static_cast<std::uint16_t>(version);
+            oo.header_size = static_cast<std::uint16_t>(version == 2 ? 40 : 32);
+            const std::uint32_t size = std::max<std::uint32_t>(Ts::disk_fixed_size, oo.header_size);
+            v.push_back(blfx::test::make_object(static_cast<std::uint32_t>(Ts::type), size, 7, oo));
+          }
+        }(),
+        ...);
+  };
+  add_fixed(typed_structs{});
+  for (const std::uint32_t n : {6u, 7u, 8u, 9u}) {
+    v.push_back(img::environment_variable_bytes(n));
+  }
+  v.push_back(img::app_text_bytes());
+  v.push_back(img::system_variable_bytes());
+  v.push_back(img::event_comment_bytes());
+  v.push_back(img::wlan_frame_bytes());
+  v.push_back(img::global_marker_bytes());
+  v.push_back(img::afdx_frame_bytes());
+  v.push_back(img::trigger_condition_bytes());
+  v.push_back(img::test_structure_bytes());
+  v.push_back(img::ethernet_frame_bytes());
+  v.push_back(img::ethernet_rx_error_bytes());
+  for (const std::uint32_t n : {120u, 121u, 122u, 123u}) {
+    v.push_back(img::frame_ex_bytes(n));
+  }
+  v.push_back(img::most_pkt_bytes());
+  v.push_back(img::most_pkt2_bytes());
+  v.push_back(img::most_alloc_tab_bytes());
+  v.push_back(img::most150_message_bytes());
+  v.push_back(img::most150_pkt_bytes());
+  v.push_back(img::most_ethernet_pkt_bytes());
+  v.push_back(img::most150_message_fragment_bytes());
+  v.push_back(img::most150_pkt_fragment_bytes());
+  v.push_back(img::most_ethernet_pkt_fragment_bytes());
+  v.push_back(img::most150_alloc_tab_bytes());
+  v.push_back(img::most50_message_bytes());
+  v.push_back(img::most50_pkt_bytes());
+  v.push_back(img::diag_request_interpretation_bytes());
+  // CAN FD 64 (format-notes §13): the fixed part, then 8 data bytes; the DLC
+  // and the valid data bytes say 8; no extension block (offset 0).
+  for (const std::uint32_t type : {101u, 104u}) {
+    const std::uint32_t fixed = type == 101 ? 72 : 76;
+    auto o = blfx::test::make_object(type, fixed + 8, 9);
+    o[33] = std::byte{8};  // DLC
+    o[34] = std::byte{8};  // valid data bytes
+    o[type == 101 ? 67 : 42] = std::byte{0};  // extension data offset
+    v.push_back(std::move(o));
+  }
+  return v;
+}
+
+// 1. Every typed struct, as built (T{}) and as decoded from every candidate
+// object of its type, under every set of options: encode_with() gives the
+// bytes encoded_size() + encode_to() give, with one request of exactly
+// that size. Each struct is checked on at least one decoded object.
+template <class T>
+void check_struct(const std::vector<std::vector<std::byte>>& objects, std::vector<std::string>& unchecked) {
+  SCOPED_TRACE("type " + std::to_string(static_cast<std::uint32_t>(T::type)));
+  int decoded = 0;
+  for (const encode_options& o : option_sets()) {
+    expect_equivalent(T{}, o);
+    for (const auto& bytes : objects) {
+      const auto view = blfx::object_view::from_bytes(bytes);
+      if (!view) {
+        ADD_FAILURE() << "a candidate object is not an object";
+        continue;
+      }
+      auto s = T::decode(view.value());
+      if (!s) {
+        continue;
+      }
+      ++decoded;
+      expect_equivalent(s.value(), o);
+      if constexpr (requires { s.value().ext_frame_data; }) {
+        auto with_block = s.value();
+        with_block.ext_frame_data = blfx::can_fd_ext_frame_data{0x11223344u, 0x55667788u};
+        expect_equivalent(with_block, o);
+      }
+    }
+  }
+  if (decoded == 0) {
+    unchecked.push_back(std::to_string(static_cast<std::uint32_t>(T::type)));
+  }
+}
+
+template <class... Ts>
+void check_structs(type_list<Ts...>, const std::vector<std::vector<std::byte>>& objects,
+                   std::vector<std::string>& unchecked) {
+  (check_struct<Ts>(objects, unchecked), ...);
+}
+
+TEST(EncodeWith, GivesTheTwoCallBytesForEveryStruct) {
+  const auto objects = candidate_objects();
+  std::vector<std::string> unchecked;
+  check_structs(typed_structs{}, objects, unchecked);
+  EXPECT_TRUE(unchecked.empty()) << "no decoded object of type " << ::testing::PrintToString(unchecked);
+}
+
+// A caller's type with both forms; each counts its calls.
+struct counted_both {
+  int* to_calls = nullptr;
+  int* with_calls = nullptr;
+  blfx::result<std::uint64_t> encoded_size(const encode_options&) const { return std::uint64_t{56}; }
+  blfx::result<void> encode_to(std::span<std::byte> out, const encode_options&) const {
+    ++*to_calls;
+    const auto o = blfx::test::make_object(86, 56, 1);
+    std::copy(o.begin(), o.end(), out.begin());
+    return {};
+  }
+  blfx::result<void> encode_with(const encode_options&, const output_provider& output) const {
+    ++*with_calls;
+    auto out = output.request(56);
+    if (!out) {
+      return blfx::test::failed(out.error());
+    }
+    const auto o = blfx::test::make_object(86, 56, 1);
+    std::copy(o.begin(), o.end(), out.value().begin());
+    return {};
+  }
+};
+static_assert(blfx::detail::encodable_with<counted_both>);
+
+// The fallback types: no encode_with, one returning int, one taking the
+// provider by value (it cannot be copied).
+struct counted_to_only {
+  int* to_calls = nullptr;
+  blfx::result<std::uint64_t> encoded_size(const encode_options&) const { return std::uint64_t{56}; }
+  blfx::result<void> encode_to(std::span<std::byte> out, const encode_options&) const {
+    ++*to_calls;
+    const auto o = blfx::test::make_object(86, 56, 1);
+    std::copy(o.begin(), o.end(), out.begin());
+    return {};
+  }
+};
+struct with_returning_int : counted_to_only {
+  int encode_with(const encode_options&, const output_provider&) const { return 0; }
+};
+struct with_by_value : counted_to_only {
+  blfx::result<void> encode_with(const encode_options&, output_provider) const { return {}; }
+};
+static_assert(blfx::detail::encodable_object<counted_to_only>);
+static_assert(!blfx::detail::encodable_with<counted_to_only>);
+static_assert(!blfx::detail::encodable_with<with_returning_int>);
+static_assert(!blfx::detail::encodable_with<with_by_value>);
+static_assert(!std::is_copy_constructible_v<output_provider> && !std::is_move_constructible_v<output_provider>);
+static_assert(!std::is_copy_assignable_v<output_provider> && !std::is_move_assignable_v<output_provider>);
+
+// 2. The writer calls encode_with() once for a type that has it, and never
+// its encode_to(); the file holds the object.
+TEST(EncodeWith, WriterCallsEncodeWithWhenPresent) {
+  int to_calls = 0;
+  int with_calls = 0;
+  auto s = blfx::test::make_sink_writer();
+  const auto r = s->write(counted_both{&to_calls, &with_calls});
+  ASSERT_TRUE(r.has_value()) << r.error().message;
+  EXPECT_EQ(with_calls, 1);
+  EXPECT_EQ(to_calls, 0);
+  ASSERT_TRUE(s->close().has_value());
+  const auto out = blfx::test::read_all(s.bytes());
+  ASSERT_TRUE(out.ended);
+  ASSERT_EQ(out.objects(), 1u);
+  EXPECT_EQ(out.events[0].bytes, blfx::test::make_object(86, 56, 1));
+}
+
+// 3. The writer falls back to encoded_size() + encode_to() for the three
+// types encodable_with does not accept.
+TEST(EncodeWith, WriterFallsBackToEncodeTo) {
+  int calls = 0;
+  auto s = blfx::test::make_sink_writer();
+  ASSERT_TRUE(s->write(counted_to_only{&calls}).has_value());
+  EXPECT_EQ(calls, 1);
+  with_returning_int a;
+  a.to_calls = &calls;
+  ASSERT_TRUE(s->write(a).has_value());
+  EXPECT_EQ(calls, 2);
+  with_by_value b;
+  b.to_calls = &calls;
+  ASSERT_TRUE(s->write(b).has_value());
+  EXPECT_EQ(calls, 3);
+  ASSERT_TRUE(s->close().has_value());
+  EXPECT_EQ(blfx::test::read_all(s.bytes()).objects(), 3u);
+}
+
+// A CAN message as the encode_with() tests' struct: 56 bytes (type 86).
+blfx::can_message2 sample_can() {
+  blfx::can_message2 m;
+  m.channel = 1;
+  m.flags = 0;
+  m.dlc = 8;
+  m.id = 0x123;
+  m.data = std::array<std::byte, 8>{std::byte{1}, std::byte{2}, std::byte{3}, std::byte{4},
+                                   std::byte{5}, std::byte{6}, std::byte{7}, std::byte{8}};
+  m.frame_length = 100;
+  m.bit_count = 111;
+  m.reserved1 = 0;
+  m.reserved2 = 0;
+  return m;
+}
+
+// 10. Spans of the wrong size from a caller-built provider, for a
+// fixed-size, a variable-length and a CAN FD 64 struct (the three codec
+// forms): one byte short and empty are errc::invalid_argument with nothing
+// written (the short buffer still all 0xA5); one byte long is refused too;
+// a span of the size asked for without data is refused; a null function is
+// errc::invalid_argument without a call; a provider's error is returned
+// unchanged.
+template <class T>
+void expect_wrong_spans_refused(const T& m) {
+  const encode_options o;
+  const auto size = m.encoded_size(o);
+  ASSERT_TRUE(size.has_value());
+  const auto all_a5 = [](const buffer_provider& p) {
+    return std::all_of(p.buffer.begin(), p.buffer.end(), [](std::byte b) { return b == std::byte{0xA5}; });
+  };
+  {
+    SCOPED_TRACE("size - 1");
+    buffer_provider p;
+    p.delta = -1;
+    const output_provider output{&p, &buffer_provider::request};
+    const auto r = m.encode_with(o, output);
+    ASSERT_FALSE(r.has_value());
+    EXPECT_EQ(r.error().code, errc::invalid_argument);
+    EXPECT_EQ(p.calls, 1);
+    EXPECT_EQ(p.asked, size.value());
+    EXPECT_TRUE(all_a5(p));
+  }
+  {
+    SCOPED_TRACE("empty");
+    buffer_provider p;
+    p.give_empty = true;
+    const output_provider output{&p, &buffer_provider::request};
+    const auto r = m.encode_with(o, output);
+    ASSERT_FALSE(r.has_value());
+    EXPECT_EQ(r.error().code, errc::invalid_argument);
+    EXPECT_EQ(p.calls, 1);
+  }
+  {
+    SCOPED_TRACE("size + 1");
+    buffer_provider p;
+    p.delta = 1;
+    const output_provider output{&p, &buffer_provider::request};
+    const auto r = m.encode_with(o, output);
+    ASSERT_FALSE(r.has_value());
+    EXPECT_EQ(r.error().code, errc::invalid_argument);
+    EXPECT_TRUE(all_a5(p));
+  }
+  {
+    SCOPED_TRACE("no data");
+    buffer_provider p;
+    p.null_data = true;
+    const output_provider output{&p, &buffer_provider::request};
+    const auto r = m.encode_with(o, output);
+    ASSERT_FALSE(r.has_value());
+    EXPECT_EQ(r.error().code, errc::invalid_argument);
+    EXPECT_EQ(p.calls, 1);
+  }
+  {
+    SCOPED_TRACE("null function");
+    const output_provider output{nullptr, nullptr};
+    const auto direct = output.request(size.value());
+    ASSERT_FALSE(direct.has_value());
+    EXPECT_EQ(direct.error().code, errc::invalid_argument);
+    const auto r = m.encode_with(o, output);
+    ASSERT_FALSE(r.has_value());
+    EXPECT_EQ(r.error().code, errc::invalid_argument);
+  }
+  {
+    SCOPED_TRACE("provider error");
+    buffer_provider p;
+    p.fail = true;
+    const output_provider output{&p, &buffer_provider::request};
+    const auto r = m.encode_with(o, output);
+    ASSERT_FALSE(r.has_value());
+    EXPECT_EQ(r.error().code, errc::io_error);
+    EXPECT_EQ(r.error().message, "the caller's provider failed");
+    EXPECT_EQ(p.calls, 1);
+  }
+}
+
+// A decoded struct of type T from `bytes` (which outlive it).
+template <class T>
+T decoded(const std::vector<std::byte>& bytes) {
+  const auto view = blfx::object_view::from_bytes(bytes);
+  if (!view) {
+    throw std::runtime_error("not an object");
+  }
+  auto s = T::decode(view.value());
+  if (!s) {
+    throw std::runtime_error("not decoded: " + s.error().message);
+  }
+  return s.value();
+}
+
+// A CAN FD 64 object (type 101) with 8 data bytes and no extension block.
+std::vector<std::byte> fd64_bytes() {
+  auto o = blfx::test::make_object(101, 72 + 8, 9);
+  o[33] = std::byte{8};
+  o[34] = std::byte{8};
+  o[67] = std::byte{0};
+  return o;
+}
+
+TEST(EncodeWith, WrongSpansAreRefused) {
+  {
+    SCOPED_TRACE("fixed");
+    expect_wrong_spans_refused(sample_can());
+  }
+  {
+    SCOPED_TRACE("variable");
+    const auto bytes = blfx_expected_images::app_text_bytes();
+    expect_wrong_spans_refused(decoded<blfx::app_text>(bytes));
+  }
+  {
+    SCOPED_TRACE("CAN FD 64");
+    const auto bytes = fd64_bytes();
+    expect_wrong_spans_refused(decoded<blfx::can_fd_message64>(bytes));
+  }
+}
+
+// The struct's spans as planned are what is encoded: a provider that points
+// the struct's `trailing` at 4096 other bytes during the request (a caller
+// breaking options.hpp's rule) gets the bytes of the struct as it was when
+// encode_with() planned, and nothing is written past the span.
+template <class T>
+struct retargeting_provider {
+  T* target = nullptr;
+  std::vector<std::byte> other = std::vector<std::byte>(4096, std::byte{0x77});
+  std::vector<std::byte> buffer;
+  static blfx::result<std::span<std::byte>> request(void* context, std::uint64_t size) {
+    auto& p = *static_cast<retargeting_provider*>(context);
+    p.target->trailing = p.other;
+    p.buffer.assign(static_cast<std::size_t>(size), std::byte{0xA5});
+    return std::span<std::byte>{p.buffer};
+  }
+};
+
+template <class T>
+void expect_planned_spans_encoded(T m) {
+  const encode_options o;
+  const auto size = m.encoded_size(o);
+  ASSERT_TRUE(size.has_value());
+  std::vector<std::byte> two_calls(static_cast<std::size_t>(size.value()));
+  ASSERT_TRUE(m.encode_to(two_calls, o).has_value());
+  retargeting_provider<T> p;
+  p.target = &m;
+  const output_provider output{&p, &retargeting_provider<T>::request};
+  const auto r = m.encode_with(o, output);
+  ASSERT_TRUE(r.has_value()) << r.error().message;
+  EXPECT_EQ(m.trailing.size(), 4096u);  // the provider did change it
+  EXPECT_EQ(p.buffer, two_calls);
+}
+
+TEST(EncodeWith, SpansChangedByTheProviderAreNotFollowed) {
+  {
+    SCOPED_TRACE("fixed");
+    expect_planned_spans_encoded(sample_can());
+  }
+  {
+    SCOPED_TRACE("variable");
+    const auto bytes = blfx_expected_images::app_text_bytes();
+    expect_planned_spans_encoded(decoded<blfx::app_text>(bytes));
+  }
+  {
+    SCOPED_TRACE("CAN FD 64");
+    const auto bytes = fd64_bytes();
+    expect_planned_spans_encoded(decoded<blfx::can_fd_message64>(bytes));
+  }
+}
+
+// A type deriving from a blfx struct, with an encoded_size() and encode_to()
+// of its own: the encode_with it inherits encodes the base struct, so the
+// writer must not use it (encodable_with requires encode_with beside the
+// type's own encode_to). The object written is the type's own, built here
+// by hand.
+struct derived_can : blfx::can_message2 {
+  int* to_calls = nullptr;
+  blfx::result<std::uint64_t> encoded_size(const encode_options&) const { return std::uint64_t{56}; }
+  blfx::result<void> encode_to(std::span<std::byte> out, const encode_options&) const {
+    ++*to_calls;
+    const auto o = blfx::test::make_object(86, 56, 5);
+    std::copy(o.begin(), o.end(), out.begin());
+    return {};
+  }
+};
+static_assert(!blfx::detail::encodable_with<derived_can>);
+
+// The same-class rule over the three calls (declarations only: the concept
+// reads them unevaluated).
+using can_result = blfx::result<void>;
+using size_result = blfx::result<std::uint64_t>;
+// All three declared again: encode_with is the type's own.
+struct redeclares_all : blfx::can_message2 {
+  size_result encoded_size(const encode_options&) const;
+  can_result encode_to(std::span<std::byte>, const encode_options&) const;
+  can_result encode_with(const encode_options&, const output_provider&) const;
+};
+static_assert(blfx::detail::encodable_with<redeclares_all>);
+// encode_to and encode_with again, encoded_size the base's.
+struct redeclares_two : blfx::can_message2 {
+  can_result encode_to(std::span<std::byte>, const encode_options&) const;
+  can_result encode_with(const encode_options&, const output_provider&) const;
+};
+static_assert(!blfx::detail::encodable_with<redeclares_two>);
+// Only encode_with again.
+struct only_encode_with : blfx::can_message2 {
+  can_result encode_with(const encode_options&, const output_provider&) const;
+};
+static_assert(!blfx::detail::encodable_with<only_encode_with>);
+// The base's encode_with brought in beside the type's own two calls.
+struct using_encode_with : blfx::can_message2 {
+  using blfx::can_message2::encode_with;
+  size_result encoded_size(const encode_options&) const;
+  can_result encode_to(std::span<std::byte>, const encode_options&) const;
+};
+static_assert(!blfx::detail::encodable_with<using_encode_with>);
+// encode_to overloaded: no one encode_to to compare with.
+struct overloaded_encode_to : blfx::can_message2 {
+  size_result encoded_size(const encode_options&) const;
+  can_result encode_to(std::span<std::byte>, const encode_options&) const;
+  can_result encode_to(std::span<std::byte>, const encode_options&, int) const;
+  can_result encode_with(const encode_options&, const output_provider&) const;
+};
+static_assert(!blfx::detail::encodable_with<overloaded_encode_to>);
+// encoded_size static: still an encodable_object, but not one function of
+// the class's own.
+struct static_encoded_size : blfx::can_message2 {
+  static size_result encoded_size(const encode_options&);
+  can_result encode_to(std::span<std::byte>, const encode_options&) const;
+  can_result encode_with(const encode_options&, const output_provider&) const;
+};
+static_assert(blfx::detail::encodable_object<static_encoded_size>);
+static_assert(!blfx::detail::encodable_with<static_encoded_size>);
+// encoded_size a template.
+struct template_encoded_size : blfx::can_message2 {
+  template <class O>
+  size_result encoded_size(const O&) const;
+  can_result encode_to(std::span<std::byte>, const encode_options&) const;
+  can_result encode_with(const encode_options&, const output_provider&) const;
+};
+static_assert(!blfx::detail::encodable_with<template_encoded_size>);
+// encoded_size overloaded.
+struct overloaded_encoded_size : blfx::can_message2 {
+  size_result encoded_size(const encode_options&) const;
+  size_result encoded_size(const encode_options&, int) const;
+  can_result encode_to(std::span<std::byte>, const encode_options&) const;
+  can_result encode_with(const encode_options&, const output_provider&) const;
+};
+static_assert(!blfx::detail::encodable_with<overloaded_encoded_size>);
+// The base's encoded_size brought in beside the type's own two calls.
+struct using_encoded_size : blfx::can_message2 {
+  using blfx::can_message2::encoded_size;
+  can_result encode_to(std::span<std::byte>, const encode_options&) const;
+  can_result encode_with(const encode_options&, const output_provider&) const;
+};
+static_assert(!blfx::detail::encodable_with<using_encoded_size>);
+// Two bases each with an encoded_size: the name is ambiguous.
+struct all_three_base {
+  size_result encoded_size(const encode_options&) const;
+  can_result encode_to(std::span<std::byte>, const encode_options&) const;
+  can_result encode_with(const encode_options&, const output_provider&) const;
+};
+struct size_only_base {
+  size_result encoded_size(const encode_options&) const;
+};
+struct two_encoded_size_bases : all_three_base, size_only_base {};
+static_assert(!blfx::detail::encodable_object<two_encoded_size_bases>);
+static_assert(!blfx::detail::encodable_with<two_encoded_size_bases>);
+
+// Only encoded_size overridden: the base's encode_with would write the base
+// struct at the base's size. The two calls are used instead: the base's
+// encode_to writes its own object, whose size field is the base's, into the
+// 80 bytes the type asks for, so the object check refuses the write
+// (errc::invalid_object) and nothing is written.
+struct sized_only_can : blfx::can_message2 {
+  size_result encoded_size(const encode_options&) const { return std::uint64_t{80}; }
+};
+static_assert(!blfx::detail::encodable_with<sized_only_can>);
+
+TEST(EncodeWith, OverriddenEncodedSizeAloneIsNotBypassed) {
+  sized_only_can d;
+  static_cast<blfx::can_message2&>(d) = sample_can();
+  auto s = blfx::test::make_sink_writer();
+  const auto r = s->write(d);
+  ASSERT_FALSE(r.has_value());
+  EXPECT_EQ(r.error().code, errc::invalid_object);
+  EXPECT_NE(r.error().message.find("differs from the 80 bytes given"), std::string::npos) << r.error().message;
+  ASSERT_TRUE(s->close().has_value());
+  const auto out = blfx::test::read_all(s.bytes());
+  ASSERT_TRUE(out.ended);
+  EXPECT_EQ(out.objects(), 0u);
+}
+
+TEST(EncodeWith, InheritedEncodeWithIsNotUsed) {
+  int to_calls = 0;
+  derived_can d;
+  static_cast<blfx::can_message2&>(d) = sample_can();
+  d.to_calls = &to_calls;
+  auto s = blfx::test::make_sink_writer();
+  ASSERT_TRUE(s->write(d).has_value());
+  EXPECT_EQ(to_calls, 1);
+  ASSERT_TRUE(s->close().has_value());
+  const auto out = blfx::test::read_all(s.bytes());
+  ASSERT_TRUE(out.ended);
+  ASSERT_EQ(out.objects(), 1u);
+  EXPECT_EQ(out.events[0].bytes, blfx::test::make_object(86, 56, 5));
+}
+
+// 13. An exception from the provider's function leaves encode_with()
+// unchanged.
+TEST(EncodeWith, ProviderExceptionPropagates) {
+  struct thrown {};
+  const auto m = sample_can();
+  const output_provider output{nullptr, [](void*, std::uint64_t) -> blfx::result<std::span<std::byte>> {
+                                 throw thrown{};
+                               }};
+  EXPECT_THROW((void)m.encode_with(encode_options{}, output), thrown);
+}
+
+// A provider can be built as a constant expression and passed as an
+// lvalue made by guaranteed elision.
+TEST(EncodeWith, ProviderBuiltByElision) {
+  buffer_provider p;
+  output_provider output = output_provider{&p, &buffer_provider::request};
+  const auto m = sample_can();
+  ASSERT_TRUE(m.encode_with(encode_options{}, output).has_value());
+  EXPECT_EQ(p.calls, 1);
+  static constexpr output_provider constant{nullptr, nullptr};
+  EXPECT_FALSE(constant.request(16).has_value());
+}
+
+}  // namespace

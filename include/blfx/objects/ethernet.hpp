@@ -41,6 +41,17 @@
 // of docs/format-notes.md §11 change (the header of an object flagged
 // header_mismatch). For 102 the encoder writes the
 // struct's value, 18 unless set (docs/format-notes.md §12.2).
+//
+// encode_with(options, output) encodes in one call: it computes the encoded
+// size (and what encode_to() would write) once, refusing what
+// encoded_size() refuses without a request, then calls output.request(size)
+// exactly once, writing nothing before that (blfx/options.hpp,
+// output_provider). An error from request() is returned
+// unchanged. The span it returns must hold exactly `size` bytes: any other
+// size, an empty span included, or a span without data, is
+// errc::invalid_argument and nothing is written. On success every one of the
+// `size` bytes is written, with the bytes encoded_size() and encode_to()
+// give. writer::write() uses it.
 #ifndef BLFX_OBJECTS_ETHERNET_HPP
 #define BLFX_OBJECTS_ETHERNET_HPP
 
@@ -93,6 +104,7 @@ struct ethernet_status {
   BLFX_API static result<ethernet_status> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 133 (Ethernet §3.3); layout: format-notes §12.2. Byte 39 is tail
@@ -113,6 +125,7 @@ struct ethernet_phy_state {
   BLFX_API static result<ethernet_phy_state> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 114 (Ethernet §3.4); layout: format-notes §12.2. Bytes 34..39 are an
@@ -138,6 +151,7 @@ struct ethernet_statistic {
   BLFX_API static result<ethernet_statistic> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // ---------------------------------------------------------------------------
@@ -169,6 +183,7 @@ struct ethernet_frame {
   BLFX_API static result<ethernet_frame> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 102 (Ethernet §3.5); layout: format-notes §12.2. Fixed part 52 bytes,
@@ -202,6 +217,7 @@ struct ethernet_rx_error {
   BLFX_API static result<ethernet_rx_error> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Types 120 and 121 (Ethernet §3.6, §3.7: the extended-logging frame and the
@@ -239,6 +255,7 @@ struct ethernet_frame_ex {
   BLFX_API static result<ethernet_frame_ex> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Types 122 and 123 (Ethernet §3.8, §3.9: the extended-logging error and the
@@ -271,6 +288,7 @@ struct ethernet_error_ex {
   BLFX_API static result<ethernet_error_ex> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 }  // namespace blfx

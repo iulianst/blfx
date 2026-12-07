@@ -304,6 +304,15 @@ result<void> check_output(std::span<const std::byte> out, std::uint64_t size) {
   return {};
 }
 
+result<void> output_span_error(const std::byte* data, std::size_t given, std::uint64_t size) {
+  if (data == nullptr) {
+    return fail(errc::invalid_argument, "the output provider gave a span without data for an object of " +
+                                            std::to_string(size) + " bytes");
+  }
+  return fail(errc::invalid_argument, "the output provider gave " + std::to_string(given) + " bytes for an object of " +
+                                          std::to_string(size) + " (exactly that many are needed)");
+}
+
 void write_header(std::span<std::byte> out, const type_row& row, std::uint32_t type, std::uint32_t size,
                   const object_header& header) noexcept {
   std::fill(out.begin(), out.end(), std::byte{0});

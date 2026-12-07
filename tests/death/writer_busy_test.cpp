@@ -27,7 +27,7 @@ namespace {
 
 constexpr const char* busy_message =
     "blfx: a writer was destroyed, assigned to or moved from while it was busy writing an object \\(from "
-    "encode_to or a sink callback\\)";
+    "encode_to, encode_with or a sink callback\\)";
 
 blfx::writer make_writer() {
   auto made =

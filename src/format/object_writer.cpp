@@ -129,7 +129,7 @@ result<void> object_writer::commit_slot(byte_sink& sink, const payload_slot& slo
   // Then the rest is write()'s after its put (kept apart from write(), on
   // the hot path of both): the count, the pad, a container it fills.
   containers_.commit(slot, level);
-  const std::span<const std::byte> object = slot.bytes;
+  const std::span<const std::byte> object = slot.bytes();
   const auto size = static_cast<std::uint32_t>(object.size());  // check_object(): the size field
   const std::uint32_t type = load_le<std::uint32_t>(object, 12).value_or(0);
   pending_.count += 1;

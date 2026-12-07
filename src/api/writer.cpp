@@ -15,12 +15,33 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
 #include <type_traits>
 #include <utility>
 #include <vector>
+
+// The steps every built write shares (writer::impl::grow_fallback,
+// take_target, commit_built with guarded() and its write,
+// provider_frame::finish) are forced inline: out of line they cost calls on
+// every typed and C write. guarded() holds a try block, which MSVC never
+// inlines (warning C4714 on a __forceinline), so BLFX_WRITE_GUARD_INLINE
+// forces it only with GCC and Clang (clang-cl included).
+#if defined(__GNUC__) || defined(__clang__)
+#define BLFX_WRITE_STEP_INLINE [[gnu::always_inline]] inline
+#define BLFX_WRITE_GUARD_INLINE [[gnu::always_inline]] inline
+#define BLFX_WRITE_LAMBDA_INLINE __attribute__((always_inline))
+#elif defined(_MSC_VER)
+#define BLFX_WRITE_STEP_INLINE __forceinline
+#define BLFX_WRITE_GUARD_INLINE inline
+#define BLFX_WRITE_LAMBDA_INLINE
+#else
+#define BLFX_WRITE_STEP_INLINE inline
+#define BLFX_WRITE_GUARD_INLINE inline
+#define BLFX_WRITE_LAMBDA_INLINE
+#endif
 
 namespace blfx {
 
@@ -33,15 +54,16 @@ error invalid_state(const char* what) { return error{errc::invalid_state, 0, 0, 
 constexpr const char* moved_from = "the writer was moved from";
 constexpr const char* already_closed = "the writer is closed";
 constexpr const char* closing = "the writer is closing; call close() again";
-constexpr const char* busy_text = "the writer is busy writing an object (a call from encode_to or a sink callback)";
+constexpr const char* busy_text =
+    "the writer is busy writing an object (a call from encode_to, encode_with or a sink callback)";
 
 // Destroying, assigning to or moving from a writer while it is busy writing
-// an object (from encode_to or a sink callback): the write would go on
-// through a writer that is gone, so the program stops (the writer's header
-// comment says so).
+// an object (from encode_to, encode_with or a sink callback): the write
+// would go on through a writer that is gone, so the program stops (the
+// writer's header comment says so).
 [[noreturn]] void busy_writer_abort() noexcept {
   std::fputs("blfx: a writer was destroyed, assigned to or moved from while it was busy writing an object (from "
-             "encode_to or a sink callback)\n",
+             "encode_to, encode_with or a sink callback)\n",
              stderr);
   std::fflush(stderr);
   std::abort();
@@ -168,6 +190,84 @@ struct writer::impl {
   template <class Build>
   result<void> built_write(std::uint64_t size, bool own_block, Build&& build);
 
+  // The size refusals of a write that builds its object, the cap first:
+  // above the 64 MiB cap errc::invalid_argument, below 16 bytes
+  // errc::invalid_object (size_error()).
+  [[nodiscard]] static bool size_refused(std::uint64_t size) noexcept {
+    return size > detail::max_written_object || size < 16;
+  }
+  static error size_error(std::uint64_t size);
+
+  // Where a built write's object of `n` bytes (16 to 64 MiB) is built: the
+  // current container's slot when it fits there, else the fallback buffer,
+  // or with `own_block` an allocation of its own, held by `own`.
+  // grow_fallback(n) runs first, before the slot is taken, so building
+  // allocates only for an object larger than every one before it; a
+  // bad_alloc leaves the writer as it was. The slot and the target are
+  // passed as values, never copied whole into another object right after
+  // they are made: that reloaded two 8-byte stores just written as one
+  // 16-byte load, and the C write ran about 10% slower with it.
+  BLFX_WRITE_STEP_INLINE void grow_fallback(std::size_t n) {
+    if (fallback.size() < n) {
+      fallback.resize(n);
+    }
+  }
+  BLFX_WRITE_STEP_INLINE std::span<std::byte> take_target(detail::payload_slot slot, std::size_t n, bool own_block,
+                                                          std::unique_ptr<std::byte[]>& own) {
+    if (own_block) {
+      own = std::make_unique<std::byte[]>(n);
+      return std::span<std::byte>{own.get(), n};
+    }
+    if (!slot.empty()) {
+      return slot.bytes();
+    }
+    return std::span<std::byte>{fallback.data(), n};
+  }
+  // The object built in `target` checked (check_object), then written
+  // inside guarded(): taken in place (copied into the slot first when it
+  // was built in its own allocation), else written from where it was built.
+  result<void> commit_built(detail::payload_slot slot, std::span<std::byte> target);
+
+  // The provider write_typed_with() hands to a type's encode_with, and what
+  // its requests did. The first request of 16 bytes to 64 MiB is granted: a
+  // target taken as built_write() takes one, zeroed. A request for a size
+  // the writer refuses, or any second request, is refused, and the first
+  // refusal is kept (its kind and size; the error is made from them); a
+  // bad_alloc taking the target leaves the request neither granted nor
+  // refused, but asked: a later request is refused as a second one
+  // (errc::invalid_state), and a return without one is "without an output
+  // granted to it".
+  class provider_frame {
+  public:
+    provider_frame(impl& s, bool own_block) noexcept : s_(s), own_block_(own_block), provider(this, &request) {}
+    provider_frame(const provider_frame&) = delete;
+    provider_frame& operator=(const provider_frame&) = delete;
+
+    // After encode_with returned success: the first refused request's
+    // error, else errc::invalid_object without a granted request, else the
+    // object granted, checked and written (commit_built()).
+    result<void> finish();
+
+  private:
+    static result<std::span<std::byte>> request(void* context, std::uint64_t size);
+
+    impl& s_;
+    bool own_block_;
+    enum class refusal : unsigned char { none, size, again };
+    error refusal_error() const;
+
+    bool asked_ = false;
+    bool granted_ = false;
+    refusal refused_ = refusal::none;
+    std::uint64_t refused_size_ = 0;
+    detail::payload_slot slot_;
+    std::span<std::byte> target_;
+    std::unique_ptr<std::byte[]> own_;
+
+  public:
+    const output_provider provider;
+  };
+
 
   // The error a failed writer reports.
   error failure() const {
@@ -236,7 +336,7 @@ struct writer::impl {
 
   // Runs `step`, turning an exception that leaves it into a failure.
   template <class F>
-  auto guarded(F&& step) {
+  BLFX_WRITE_GUARD_INLINE auto guarded(F&& step) {
     try {
       return step();
     } catch (...) {
@@ -294,36 +394,50 @@ error writer::impl::state_error() const {
   return failure();
 }
 
+error writer::impl::size_error(std::uint64_t size) {
+  if (size > detail::max_written_object) {
+    return error{errc::invalid_argument, 0, 0, 0, false,
+                 "an object of " + std::to_string(size) + " bytes is larger than the reader's default object cap of " +
+                     std::to_string(detail::max_written_object) + " bytes"};
+  }
+  return error{errc::invalid_object, 0, 0, 0, false, "an object needs at least 16 bytes, got " + std::to_string(size)};
+}
+
+BLFX_WRITE_STEP_INLINE result<void> writer::impl::commit_built(detail::payload_slot slot, std::span<std::byte> target) {
+  if (const auto v = detail::classify_object(target, options.allow_container_objects);
+      v.kind != detail::object_class::ok) {
+    return detail::object_error(target.size(), v);
+  }
+  // One result, made and returned (named return value): no other is made,
+  // moved or destroyed on a write that succeeds.
+  return guarded([&]() BLFX_WRITE_LAMBDA_INLINE -> result<void> {
+    const bool in_place = !slot.empty();
+    if (in_place && target.data() != slot.data) {
+      std::memcpy(slot.data, target.data(), target.size());
+    }
+    auto r = in_place ? objects.commit_slot(*sink, slot, level) : objects.write(*sink, target, level);
+    if (!r) {
+      r = detail::fail(on_io_error(std::move(r).error()));
+    }
+    return r;
+  });
+}
+
 template <class Build>
-result<void> writer::impl::built_write(std::uint64_t size, bool own_block, Build&& build) {
+BLFX_WRITE_STEP_INLINE result<void> writer::impl::built_write(std::uint64_t size, bool own_block, Build&& build) {
   if (!ready()) {
     return detail::fail(state_error());
   }
   // The cap first, before anything is narrowed or grown.
-  if (size > detail::max_written_object) {
-    return detail::fail(errc::invalid_argument, "an object of " + std::to_string(size) +
-                                                    " bytes is larger than the reader's default object cap of " +
-                                                    std::to_string(detail::max_written_object) + " bytes");
-  }
-  if (size < 16) {
-    return detail::fail(errc::invalid_object, "an object needs at least 16 bytes, got " + std::to_string(size));
+  if (size_refused(size)) {
+    return detail::fail(size_error(size));
   }
   const busy_scope scope(*this);
   const auto n = static_cast<std::size_t>(size);  // at most 64 MiB here
-  if (fallback.size() < n) {
-    fallback.resize(n);
-  }
+  grow_fallback(n);
   const detail::payload_slot slot = objects.slot(n);
   std::unique_ptr<std::byte[]> own;
-  std::span<std::byte> target;
-  if (own_block) {
-    own = std::make_unique<std::byte[]>(n);
-    target = std::span<std::byte>{own.get(), n};
-  } else if (!slot.bytes.empty()) {
-    target = slot.bytes;
-  } else {
-    target = std::span<std::byte>{fallback.data(), n};
-  }
+  const std::span<std::byte> target = take_target(slot, n, own_block, own);
   if constexpr (std::is_same_v<decltype(build(target)), bool>) {
     if (!build(target)) {
       return detail::fail(errc::invalid_object, "the object's disk form could not be built");
@@ -334,29 +448,49 @@ result<void> writer::impl::built_write(std::uint64_t size, bool own_block, Build
       return built;
     }
   }
-  if (const auto v = detail::classify_object(target, options.allow_container_objects);
-      v.kind != detail::object_class::ok) {
-    return detail::object_error(target.size(), v);
+  return commit_built(slot, target);
+}
+
+error writer::impl::provider_frame::refusal_error() const {
+  if (refused_ == refusal::size) {
+    return size_error(refused_size_);
   }
-  // Each branch returns its own one result (named return value): no other
-  // is made, assigned or destroyed on a write that succeeds.
-  return guarded([&]() -> result<void> {
-    if (!slot.bytes.empty()) {
-      if (target.data() != slot.bytes.data()) {
-        std::memcpy(slot.bytes.data(), target.data(), n);
-      }
-      auto r = objects.commit_slot(*sink, slot, level);
-      if (!r) {
-        r = detail::fail(on_io_error(std::move(r).error()));
-      }
-      return r;
+  return error{errc::invalid_state, 0, 0, 0, false, "encode_with asked for its output more than once"};
+}
+
+result<std::span<std::byte>> writer::impl::provider_frame::request(void* context, std::uint64_t size) {
+  provider_frame& f = *static_cast<provider_frame*>(context);
+  if (f.asked_) {
+    if (f.refused_ == refusal::none) {
+      f.refused_ = refusal::again;
     }
-    auto r = objects.write(*sink, target, level);
-    if (!r) {
-      r = detail::fail(on_io_error(std::move(r).error()));
-    }
-    return r;
-  });
+    return detail::fail(f.refusal_error());
+  }
+  f.asked_ = true;
+  if (size_refused(size)) {
+    f.refused_ = refusal::size;
+    f.refused_size_ = size;
+    return detail::fail(size_error(size));
+  }
+  const auto n = static_cast<std::size_t>(size);  // at most 64 MiB here
+  f.s_.grow_fallback(n);
+  const detail::payload_slot slot = f.s_.objects.slot(n);
+  const std::span<std::byte> target = f.s_.take_target(slot, n, f.own_block_, f.own_);
+  std::memset(target.data(), 0, n);
+  f.slot_ = slot;
+  f.target_ = target;
+  f.granted_ = true;
+  return target;
+}
+
+BLFX_WRITE_STEP_INLINE result<void> writer::impl::provider_frame::finish() {
+  if (refused_ != refusal::none) {
+    return detail::fail(refusal_error());
+  }
+  if (!granted_) {
+    return detail::fail(errc::invalid_object, "encode_with returned without an output granted to it");
+  }
+  return s_.commit_built(slot_, target_);
 }
 
 namespace {
@@ -488,10 +622,38 @@ result<void> writer::write_typed(std::uint64_t size, const encode_options& optio
   }
   // The span is zeroed before the encoder runs, so bytes it leaves unwritten
   // are zeros, never an earlier object's or container's.
-  return impl_->built_write(size, BLFX_DEBUG_VIEWS != 0, [&](std::span<std::byte> out) -> result<void> {
+  const auto build = [&](std::span<std::byte> out) BLFX_WRITE_LAMBDA_INLINE -> result<void> {
     std::memset(out.data(), 0, out.size());
     return encoder.encode(encoder.object, out, options);
-  });
+  };
+  return impl_->built_write(size, BLFX_DEBUG_VIEWS != 0, build);
+}
+
+result<void> writer::write_typed_with(const encode_options& options, encoder_with_ref encoder) {
+  if (!impl_) {
+    return detail::fail(invalid_state(moved_from));
+  }
+  impl& s = *impl_;
+  if (!s.ready()) {
+    return detail::fail(s.state_error());
+  }
+  const impl::busy_scope scope(s);
+  // With BLFX_DEBUG_VIEWS the provider lives in an allocation of its own,
+  // freed on return, so a provider kept past encode_with is a use after
+  // free a sanitizer reports (as the target is: an allocation of its own).
+#if BLFX_DEBUG_VIEWS
+  const auto held = std::make_unique<impl::provider_frame>(s, true);
+  impl::provider_frame& frame = *held;
+#else
+  impl::provider_frame frame(s, false);
+#endif
+  // The type's code runs outside guarded(): its error or exception, or a
+  // bad_alloc taking the target, leaves the writer as it was.
+  auto encoded = encoder.encode(encoder.object, options, frame.provider);
+  if (!encoded) {
+    return encoded;
+  }
+  return frame.finish();
 }
 
 result<std::span<std::byte>> writer::typed_write_buffer(std::uint64_t size) {
@@ -799,8 +961,10 @@ result<void> writer_access::write_disk_form(writer& w, std::uint64_t size, fill_
   }
   // Built in the slot in every build: no caller code runs, so nothing can
   // keep the span (and the build runs under the sanitizers in place).
-  return w.impl_->built_write(size, false,
-                              [&](std::span<std::byte> out) -> bool { return fill.fill(fill.context, out); });
+  const auto build = [&](std::span<std::byte> out) BLFX_WRITE_LAMBDA_INLINE -> bool {
+    return fill.fill(fill.context, out);
+  };
+  return w.impl_->built_write(size, false, build);
 }
 
 std::size_t writer_access::fallback_capacity(const writer& w) noexcept {
@@ -822,3 +986,7 @@ void writer_access::count_more_objects(writer& w, std::uint64_t n) noexcept {
 }  // namespace detail
 
 }  // namespace blfx
+
+#undef BLFX_WRITE_STEP_INLINE
+#undef BLFX_WRITE_GUARD_INLINE
+#undef BLFX_WRITE_LAMBDA_INLINE

@@ -34,13 +34,21 @@ inline constexpr std::uint32_t container_header_size = 32;
 inline constexpr std::size_t payload_buffer_size = container_header_size + container_payload_size + 3;
 
 // Room in the current container's payload for an object built in place:
-// `bytes` is the payload buffer's span [32 + held, 32 + held + n), payload
+// bytes() is the payload buffer's span [32 + held, 32 + held + n), payload
 // offsets [held, held + n); `held_at` is the payload length it was taken at.
-// Empty `bytes` when there is no such room.
+// Empty bytes() when there is no such room. Both lengths are at most a
+// container's payload, so the slot is 16 bytes and a call returns it in
+// registers.
 struct payload_slot {
-  std::span<std::byte> bytes;
-  std::size_t held_at = 0;
+  std::byte* data = nullptr;
+  std::uint32_t size = 0;
+  std::uint32_t held_at = 0;
+
+  [[nodiscard]] std::span<std::byte> bytes() const noexcept { return {data, size}; }
+  [[nodiscard]] bool empty() const noexcept { return size == 0; }
 };
+static_assert(container_payload_size <= UINT32_MAX, "a slot's size and held_at are at most a container's payload");
+static_assert(sizeof(void*) != 8 || sizeof(payload_slot) == 16, "a slot is returned in two registers");
 
 class container_writer {
 public:

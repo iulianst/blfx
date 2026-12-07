@@ -285,22 +285,22 @@ TEST(ContainerSlot, AtPayloadOffsetHeldAndOnlyWhenItFits) {
   const auto first = make_object(86, 40, 1);
   ASSERT_TRUE(c.put(sink, first, 0).has_value());
   ASSERT_EQ(c.held(), 40u);
-  EXPECT_TRUE(c.slot(0).bytes.empty());
-  EXPECT_TRUE(c.slot(131072 - 40 + 1).bytes.empty());
+  EXPECT_TRUE(c.slot(0).bytes().empty());
+  EXPECT_TRUE(c.slot(131072 - 40 + 1).bytes().empty());
   const blfx::detail::payload_slot whole = c.slot(131072 - 40);  // exactly the room left
-  EXPECT_EQ(whole.bytes.size(), 131072u - 40u);
+  EXPECT_EQ(whole.bytes().size(), 131072u - 40u);
   EXPECT_EQ(whole.held_at, 40u);
 
   const blfx::detail::payload_slot slot = c.slot(56);
-  ASSERT_EQ(slot.bytes.size(), 56u);
+  ASSERT_EQ(slot.bytes().size(), 56u);
   EXPECT_EQ(slot.held_at, 40u);
-  EXPECT_EQ(slot.bytes.data(), whole.bytes.data());
+  EXPECT_EQ(slot.bytes().data(), whole.bytes().data());
   EXPECT_EQ(c.held(), 40u);  // taking a slot moves nothing
   const auto second = make_object(86, 56, 2);
-  std::memcpy(slot.bytes.data(), second.data(), second.size());
+  std::memcpy(slot.bytes().data(), second.data(), second.size());
   c.commit(slot, 0);
   EXPECT_EQ(c.held(), 96u);
-  EXPECT_EQ(c.slot(8).bytes.data(), slot.bytes.data() + 56);
+  EXPECT_EQ(c.slot(8).bytes().data(), slot.bytes().data() + 56);
   ASSERT_TRUE(c.end_container(sink).has_value());
 
   // The stored container: its header, then both objects exactly where they
@@ -316,7 +316,7 @@ TEST(ContainerSlot, AtPayloadOffsetHeldAndOnlyWhenItFits) {
   const auto big = make_object(86, 131072, 3);
   ASSERT_TRUE(c.put(sink, big, 0).has_value());
   ASSERT_TRUE(c.full());
-  EXPECT_TRUE(c.slot(16).bytes.empty());
+  EXPECT_TRUE(c.slot(16).bytes().empty());
 }
 
 // A writer call from inside encode_to through blfx 0.1's typed-write steps

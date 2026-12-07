@@ -11,11 +11,13 @@
 #ifndef BLFX_OPTIONS_HPP
 #define BLFX_OPTIONS_HPP
 
+#include <blfx/error.hpp>
 #include <blfx/system_time.hpp>
 
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 
 namespace blfx {
 
@@ -62,11 +64,53 @@ enum class flush_mode : unsigned { container = 1, file = 2, both = 3 };
 // by the extension block, as real logs hold them (docs/format-notes.md §13).
 enum class fd64_form { full, compact };
 
-// How a typed struct is encoded (its encoded_size() and encode_to());
-// writer::write(const T&) takes both values from its writer_options.
+// How a typed struct is encoded (its encoded_size(), encode_to() and
+// encode_with()); writer::write(const T&) takes both values from its
+// writer_options.
 struct encode_options {
   int wide_char_width = 2;                  // bytes per wide character written: 2 or 4
   fd64_form can_fd_form = fd64_form::full;  // the CAN FD 64 form written
+};
+
+// Where a typed struct's encode_with() (blfx/objects/*.hpp) encodes to: a
+// function and its context, asked once for exactly the encoded size's
+// bytes. writer::write(const T&) passes one of its own; a caller may build
+// one to encode a struct into its own buffer in one call:
+//   blfx::output_provider output{&context, &function};
+//   auto r = message.encode_with(options, output);
+// It is neither copied nor moved. The provider, and every span it returns,
+// are valid only during the encode_with() call that received them. blfx
+// keeps no state in a caller's provider, so whether one may be used again,
+// re-entrantly or from several threads is up to its function. The span
+// needs no alignment: blfx stores the bytes one by one or with memcpy. The
+// struct, and the bytes its spans view, must not change during
+// encode_with(), the provider's function included: blfx encodes the sizes,
+// offsets and spans it planned before the request (a span changed meanwhile
+// is not followed, and its old bytes are read), while the members' values
+// and which optional members are present are read when it encodes.
+class output_provider {
+public:
+  constexpr output_provider(void* context, result<std::span<std::byte>> (*function)(void*, std::uint64_t)) noexcept
+      : context_(context), function_(function) {}
+  output_provider(const output_provider&) = delete;
+  output_provider(output_provider&&) = delete;
+  output_provider& operator=(const output_provider&) = delete;
+  output_provider& operator=(output_provider&&) = delete;
+  ~output_provider() = default;
+
+  // The function's result for `size` bytes; errc::invalid_argument, without
+  // a call, when the function is null. An exception from the function
+  // propagates (out of encode_with() too).
+  result<std::span<std::byte>> request(std::uint64_t size) const {
+    if (function_ == nullptr) {
+      return detail::error_result<std::span<std::byte>>(error{errc::invalid_argument, 0, 0, 0, false, {}});
+    }
+    return function_(context_, size);
+  }
+
+private:
+  void* context_;
+  result<std::span<std::byte>> (*function_)(void*, std::uint64_t);
 };
 
 struct writer_options {

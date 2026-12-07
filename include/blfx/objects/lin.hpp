@@ -33,6 +33,17 @@
 // `trailing` points into the bytes the struct was decoded from and is valid
 // exactly as long as those are (blfx/object.hpp). Every other member is a
 // copy held by the struct.
+//
+// encode_with(options, output) encodes in one call: it computes the encoded
+// size (and what encode_to() would write) once, refusing what
+// encoded_size() refuses without a request, then calls output.request(size)
+// exactly once, writing nothing before that (blfx/options.hpp,
+// output_provider). An error from request() is returned
+// unchanged. The span it returns must hold exactly `size` bytes: any other
+// size, an empty span included, or a span without data, is
+// errc::invalid_argument and nothing is written. On success every one of the
+// `size` bytes is written, with the bytes encoded_size() and encode_to()
+// give. writer::write() uses it.
 #ifndef BLFX_OBJECTS_LIN_HPP
 #define BLFX_OBJECTS_LIN_HPP
 
@@ -132,6 +143,7 @@ struct lin_message {
   BLFX_API static result<lin_message> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 12 (LIN §3.2.2, obsolete); layout: format-notes §12.4. The layout of
@@ -161,6 +173,7 @@ struct lin_crc_error {
   BLFX_API static result<lin_crc_error> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 14 (LIN §3.2.3, obsolete); layout: format-notes §12.4. 44..47 tail
@@ -187,6 +200,7 @@ struct lin_receive_error {
   BLFX_API static result<lin_receive_error> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 15 (LIN §3.2.4, obsolete); layout: format-notes §12.4. No gap.
@@ -208,6 +222,7 @@ struct lin_send_error {
   BLFX_API static result<lin_send_error> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 18 (LIN §3.2.5, obsolete); layout: format-notes §12.4. 44..47 tail
@@ -226,6 +241,7 @@ struct lin_sync_error {
   BLFX_API static result<lin_sync_error> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 21 (LIN §3.2.6, obsolete); layout: format-notes §12.4. 36..39 tail
@@ -244,6 +260,7 @@ struct lin_wakeup_event {
   BLFX_API static result<lin_wakeup_event> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 43 (LIN §3.2.7, obsolete); layout: format-notes §12.4. 34..35 an
@@ -261,6 +278,7 @@ struct lin_spike_event {
   BLFX_API static result<lin_spike_event> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 64 (LIN §3.2.8, obsolete); layout: format-notes §12.4. 52..55 tail
@@ -281,6 +299,7 @@ struct lin_long_dom_signal_event {
   BLFX_API static result<lin_long_dom_signal_event> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 54 (LIN §3.2.9, obsolete); layout: format-notes §12.4. 34..39 an
@@ -303,6 +322,7 @@ struct lin_statistic_event {
   BLFX_API static result<lin_statistic_event> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 62 (LIN §3.8); layout: format-notes §12.4. 52..55 tail padding.
@@ -322,6 +342,7 @@ struct lin_wakeup_event2 {
   BLFX_API static result<lin_wakeup_event2> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 63 (LIN §3.9); layout: format-notes §12.4. No gap.
@@ -340,6 +361,7 @@ struct lin_spike_event2 {
   BLFX_API static result<lin_spike_event2> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 75 (LIN §3.10); layout: format-notes §12.4. No gap.
@@ -360,6 +382,7 @@ struct lin_long_dom_signal_event2 {
   BLFX_API static result<lin_long_dom_signal_event2> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 13 (LIN §3.11); layout: format-notes §12.4. 36..39 tail padding.
@@ -377,6 +400,7 @@ struct lin_dlc_info {
   BLFX_API static result<lin_dlc_info> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 42 (LIN §3.12); layout: format-notes §12.4. 36..39 tail padding.
@@ -394,6 +418,7 @@ struct lin_checksum_info {
   BLFX_API static result<lin_checksum_info> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 16 (LIN §3.13); layout: format-notes §12.4. No gap.
@@ -412,6 +437,7 @@ struct lin_slave_timeout {
   BLFX_API static result<lin_slave_timeout> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 19 (LIN §3.15); layout: format-notes §12.4. No gap.
@@ -429,6 +455,7 @@ struct lin_baudrate_event {
   BLFX_API static result<lin_baudrate_event> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 20 (LIN §3.16); layout: format-notes §12.4. 36..39 tail padding.
@@ -448,6 +475,7 @@ struct lin_sleep_mode_event {
   BLFX_API static result<lin_sleep_mode_event> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 87 (LIN §3.17); layout: format-notes §12.4. No gap.
@@ -466,6 +494,7 @@ struct lin_unexpected_wakeup {
   BLFX_API static result<lin_unexpected_wakeup> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 89 (LIN §3.19); layout: format-notes §12.4. No gap.
@@ -488,6 +517,7 @@ struct lin_disturbance_event {
   BLFX_API static result<lin_disturbance_event> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // ---------------------------------------------------------------------------
@@ -509,6 +539,7 @@ struct lin_sync_error2 {
   BLFX_API static result<lin_sync_error2> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 88 (LIN §3.18); layout: format-notes §12.4. No gap. The response byte
@@ -536,6 +567,7 @@ struct lin_short_or_slow_response {
   BLFX_API static result<lin_short_or_slow_response> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 105 (LIN §3.20); layout: format-notes §12.4. 172..175 tail padding.
@@ -563,6 +595,7 @@ struct lin_short_or_slow_response2 {
   BLFX_API static result<lin_short_or_slow_response2> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // ---------------------------------------------------------------------------
@@ -631,6 +664,7 @@ struct lin_scheduler_mode_change {
   BLFX_API static result<lin_scheduler_mode_change> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 57 (LIN §3.3); layout: format-notes §12.4. No gap. Version 1 is 168
@@ -672,6 +706,7 @@ struct lin_message2 {
   BLFX_API static result<lin_message2> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 58 (LIN §3.6); layout: format-notes §12.4. 100..103 tail padding.
@@ -704,6 +739,7 @@ struct lin_send_error2 {
   BLFX_API static result<lin_send_error2> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 60 (LIN §3.4); layout: format-notes §12.4. No gap. Version 1 is 160
@@ -744,6 +780,7 @@ struct lin_crc_error2 {
   BLFX_API static result<lin_crc_error2> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 61 (LIN §3.5); layout: format-notes §12.4. No gap. Version 1 is 160
@@ -785,6 +822,7 @@ struct lin_receive_error2 {
   BLFX_API static result<lin_receive_error2> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 }  // namespace blfx

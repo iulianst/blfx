@@ -126,6 +126,32 @@ target `blfx::blfx`. The C++ API is in `blfx/blfx.hpp`, the C interface in
   Builds with `BLFX_DEBUG_VIEWS` encode each typed write into an
   allocation of its own, freed when the write returns, so a span kept past
   the call is reported by AddressSanitizer.
+- **One size-and-encode call.** A type may also have `encode_with(options,
+  output)`, taking a `blfx::output_provider` (`blfx/options.hpp`) by const
+  reference and returning `result<void>`, declared in the same class as
+  its `encoded_size` and `encode_to` (none of the three overloaded);
+  `writer::write` then calls it instead of `encoded_size` and
+  `encode_to`. (A type deriving from a blfx struct that overrides
+  `encoded_size` or `encode_to`, or brings the struct's `encode_with` in
+  with a using-declaration, keeps the two calls: the `encode_with` it
+  inherits would encode the base struct.) Every blfx typed struct has
+  one: it computes its size once, asks the provider once for exactly that
+  many bytes and encodes into them, giving the same bytes as `encode_to`;
+  a span of any other size, or without data, is `errc::invalid_argument`
+  and nothing is written. The struct and the bytes it views must not
+  change during the call, the provider included. A caller can build a
+  provider (a context pointer and a function) to encode a struct into its
+  own buffer in one call. For a
+  caller's own type, `writer::write` holds `encode_with` to this contract:
+  - it calls `output.request(size)` once, `size` being the whole object
+    (16 bytes to 64 MiB; otherwise the request returns the error and no
+    span); the span is exactly `size` bytes, zeroed, and the object
+    written there says `size` in its size field;
+  - the provider and the span are valid during the call only, as above
+    (`BLFX_DEBUG_VIEWS` builds give both an allocation of their own);
+  - a second request, a refused request, or a return without a request
+    writes nothing, as do an error or exception from it; calls on the
+    writer from it are refused as from `encode_to`.
 
 ---
 

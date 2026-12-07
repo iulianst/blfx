@@ -62,6 +62,7 @@ blfx_add_test_executable(blfx_unit_tests
   unit/tail_test.cpp
   unit/timestamp_test.cpp
   unit/typed_write_hostile_test.cpp
+  unit/encode_with_test.cpp
   unit/writer_test.cpp)
 target_link_libraries(blfx_unit_tests PRIVATE blfx_test_support)
 target_compile_definitions(blfx_unit_tests PRIVATE
@@ -72,11 +73,11 @@ target_compile_definitions(blfx_unit_tests PRIVATE
 # The general, LIN, fixed-size MOST and variable-length MOST object tests
 # instantiate the shared checks for thirteen, nineteen, fifteen and eleven
 # types, each with a blfx::visit()
-# over every typed struct: more sections than a default MSVC object file
-# holds.
+# over every typed struct, and the encode_with test its checks for every
+# typed struct: more sections than a default MSVC object file holds.
 if(MSVC)
   set_source_files_properties(unit/objects_general_test.cpp unit/objects_lin_test.cpp unit/objects_most_test.cpp
-    unit/objects_most_var_test.cpp PROPERTIES COMPILE_OPTIONS /bigobj)
+    unit/objects_most_var_test.cpp unit/encode_with_test.cpp PROPERTIES COMPILE_OPTIONS /bigobj)
 endif()
 
 if("undefined" IN_LIST BLFX_SANITIZE)
