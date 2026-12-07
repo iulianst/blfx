@@ -805,6 +805,15 @@ result<std::span<const std::byte>> object_stream::header_bytes() {
     return fail(errc::invalid_state, "no framed object to peek");
   }
   const std::size_t want = std::min<std::size_t>(framed_.object_size, max_common_header);
+  if (state_ == state::framed && carry_end_ == carry_begin_ && cur_.size() - cur_pos_ >= want) {
+    // Nothing taken yet and the carry empty: the front is cur_[cur_pos_],
+    // and the current payload holds all `want` bytes (cur_pos_ <= cur_.size()
+    // always), so they are served where they lie. No container is loaded,
+    // as the copy below loads none when the bytes are held; the crossing
+    // check is the copy's.
+    note_crossing(false);
+    return cur_.subspan(cur_pos_, want);
+  }
   std::size_t have = 0;
   if (state_ == state::taken || state_ == state::taking) {
     // Bytes already taken: in out_ (taken, or zero copy) or the assembly buffer.
