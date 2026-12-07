@@ -112,8 +112,11 @@ struct image_struct {
 };
 }  // namespace
 
-// The typed write's encode buffer is kept: once it has grown to the largest
-// object, further typed writes of that size or smaller allocate nothing.
+// The typed write's buffer is kept: once it has grown to the largest object,
+// further typed writes of that size or smaller allocate nothing, also when
+// the objects are encoded in place and one then does not fit the room left
+// (the buffer grows to the largest object either way). 1000 rounds of 420
+// bytes cross three containers.
 TEST(WriterAlloc, TypedWriteNoAllocationOnceGrown) {
   auto made = blfx::writer::create(std::make_unique<counting_sink>(), writer_options{});
   ASSERT_TRUE(made.has_value());
@@ -122,7 +125,7 @@ TEST(WriterAlloc, TypedWriteNoAllocationOnceGrown) {
   const auto small = make_object(72, 120, 2);
   ASSERT_TRUE(w.write(image_struct{&large}).has_value());  // the buffer grows to 300 bytes
   cn::reset();
-  for (int round = 0; round < 200; ++round) {
+  for (int round = 0; round < 1000; ++round) {
     ASSERT_TRUE(w.write(image_struct{&small}).has_value());
     ASSERT_TRUE(w.write(image_struct{&large}).has_value());
   }

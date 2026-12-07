@@ -33,6 +33,15 @@ inline constexpr std::uint32_t container_header_size = 32;
 // A container's header, a full payload and up to 3 pad bytes.
 inline constexpr std::size_t payload_buffer_size = container_header_size + container_payload_size + 3;
 
+// Room in the current container's payload for an object built in place:
+// `bytes` is the payload buffer's span [32 + held, 32 + held + n), payload
+// offsets [held, held + n); `held_at` is the payload length it was taken at.
+// Empty `bytes` when there is no such room.
+struct payload_slot {
+  std::span<std::byte> bytes;
+  std::size_t held_at = 0;
+};
+
 class container_writer {
 public:
   // The first container goes at file offset `first_offset` (the end of the
@@ -54,6 +63,24 @@ public:
   // and the container that failed stays held, whole; nothing past
   // good_end() counts.
   result<void> put(byte_sink& sink, std::span<const std::byte> bytes, int level);
+
+  // The room for an object of `n` bytes built in place, right after the
+  // bytes already held: the payload buffer's span
+  // [32 + held(), 32 + held() + n) when the container is not full and n is
+  // at most its remaining room (and not 0), else an empty span. It changes
+  // nothing and allocates nothing. The slot stays valid until commit() or
+  // until any other call that places or writes bytes; leaving it unused
+  // needs nothing (held() has not moved). The payload buffer is never
+  // reallocated, but bytes past held() may be an earlier container's or a
+  // refused build's, so whoever builds into the slot writes every byte of
+  // it.
+  [[nodiscard]] payload_slot slot(std::size_t n) const noexcept;
+  // Takes the object built in `slot` (from slot(), nothing placed since) as
+  // placed: the container takes `level` when the object is its first byte,
+  // and held() moves past it. A slot that is not this container's current
+  // one (held() moved, or past the room) is a bug in blfx: the process
+  // aborts, nothing taken.
+  void commit(const payload_slot& slot, int level) noexcept;
 
   // Writes the current container, with its pad, when it holds any byte;
   // nothing when it is empty. It is written at its own level (see put):

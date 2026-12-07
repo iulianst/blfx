@@ -10,6 +10,7 @@
 #include "writer_helpers.hpp"
 
 #include <blfx/object.hpp>
+#include <blfx/objects/ethernet.hpp>
 #include <blfx/reader.hpp>
 #include <blfx/writer.hpp>
 
@@ -1046,4 +1047,87 @@ TEST(Writer, CommentAttributesNotSupported) {
   auto r = s->set_comment_attribute(u"N", u"V");
   ASSERT_FALSE(r.has_value());
   EXPECT_EQ(r.error().code, errc::not_supported);
+}
+
+// A type-71 Ethernet frame of `size` bytes (64 + its payload; type 71 has
+// an inner pad of size mod 4), payload bytes from `seed`.
+struct sized_frame {
+  std::vector<std::byte> payload;
+  blfx::ethernet_frame frame;
+  sized_frame(std::uint32_t size, std::uint32_t seed) : payload(blfx::test::pattern(size - 64, seed)) {
+    frame.header.signature = 0x4A424F4Cu;
+    frame.header.header_size = 32;
+    frame.header.header_version = 1;
+    frame.header.flags = 2;
+    frame.header.timestamp = seed;
+    frame.source_address = std::array<std::byte, 6>{};
+    frame.channel = 1;
+    frame.destination_address = std::array<std::byte, 6>{};
+    frame.dir = 0;
+    frame.ether_type = 0x0800;
+    frame.tpid = 0;
+    frame.tci = 0;
+    frame.payload = std::span<const std::byte>(payload);
+  }
+};
+
+// Typed writes of blfx's own structs at the container's edges: an object
+// of exactly the room left (in place, filling the container; once with an
+// inner pad, which then starts the next container), one byte more
+// than the room (built in the fallback buffer, across two containers), and
+// the first object of a container after a level change (in place: the
+// container takes the level in force when its first byte is placed, kept
+// after a later change). The file is byte for byte the one written with
+// write(object_view) of the same encoded objects (docs/format-notes.md §4,
+// §7, §8).
+TEST(Writer, TypedWritesAtContainerEdgesMatchUntyped) {
+  std::vector<std::byte> files[2];
+  for (const bool typed : {true, false}) {
+    SCOPED_TRACE(typed);
+    writer_options o;
+    o.compression_level = 0;
+    auto s = make_sink_writer(o);
+    const auto put = [&](std::uint32_t size, std::uint32_t seed) {
+      const sized_frame f(size, seed);
+      ASSERT_EQ(f.frame.encoded_size(blfx::encode_options{}).value(), size);
+      if (typed) {
+        ASSERT_TRUE(s->write(f.frame).has_value());
+        return;
+      }
+      std::vector<std::byte> bytes(size);
+      ASSERT_TRUE(f.frame.encode_to(bytes, blfx::encode_options{}).has_value());
+      ASSERT_TRUE(write_bytes(*s, bytes).has_value());
+    };
+    const auto filler = [&](std::uint32_t size, std::uint32_t seed) {
+      ASSERT_TRUE(write_bytes(*s, make_object(86, size, seed)).has_value());
+    };
+    filler(131072 - 1064, 1);  // 1064 bytes of room
+    put(1064, 2);              // exactly the room: the container is full and written
+    ASSERT_TRUE(s->set_compression_level(6).has_value());
+    put(1065, 3);  // the second container's first byte: level 6; pad 1
+    ASSERT_TRUE(s->set_compression_level(0).has_value());
+    filler(131072 - 1066 - 1000, 4);  // 1000 bytes of room
+    put(1001, 5);                     // the room + 1: across into the third container (level 0); pad 1
+    filler(131072 - 2 - 2000, 6);     // 2000 bytes of room
+    put(2000, 7);                     // fills the third container exactly
+    ASSERT_TRUE(s->set_compression_level(6).has_value());
+    put(100, 8);  // the fourth container's first byte: level 6
+    filler(131072 - 100 - 1065, 9);  // 1065 bytes of room
+    put(1065, 10);                   // exactly the room, in place; its 1-byte pad goes to the fifth container
+    ASSERT_TRUE(s->close().has_value());
+    const auto walked = walk_file(s.bytes());
+    ASSERT_TRUE(walked.clean) << walked.problem;
+    ASSERT_EQ(walked.containers.size(), 5u);
+    EXPECT_EQ(walked.containers[0].method, 0u);
+    EXPECT_EQ(walked.containers[1].method, 2u);
+    EXPECT_EQ(walked.containers[2].method, 0u);
+    EXPECT_EQ(walked.containers[3].method, 2u);
+    EXPECT_EQ(walked.containers[4].method, 2u);
+    for (std::size_t i = 0; i < 4; ++i) {
+      EXPECT_EQ(walked.containers[i].declared_length, 131072u) << i;
+    }
+    EXPECT_EQ(walked.containers[4].payload, std::vector<std::byte>(1));
+    files[typed ? 0 : 1] = s.bytes();
+  }
+  EXPECT_EQ(files[0], files[1]);
 }

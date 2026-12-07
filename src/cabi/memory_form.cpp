@@ -358,45 +358,46 @@ std::optional<std::uint64_t> place_parts(std::span<const disk_part> parts, std::
   return at;
 }
 
-bool build_disk_form(const memory_layout& layout, const unsigned char* object, int disk_width,
-                     std::uint64_t max_object_size, std::vector<std::byte>& out, convert_fn convert) {
+std::optional<disk_plan> plan_disk_form(const memory_layout& layout, const unsigned char* object, int disk_width,
+                                        std::uint64_t max_object_size) noexcept {
   if (disk_width != 2 && disk_width != 4) {
-    return false;
+    return std::nullopt;
   }
-  const std::uint64_t start = layout.start;
+  disk_plan plan;
+  plan.disk_width = disk_width;
+  plan.start = layout.start;
   const std::size_t part_count = layout.parts.size();  // at most max_parts (checked at compile time)
 
-  // What is read of the caller's memory (format-notes §18): the length
+  // What is read of the caller's memory here (format-notes §18): the length
   // members first; then the pointer slot of each part whose length is not
-  // 0 (an empty part's slot may lie past what the caller owns); later the
-  // other members that are not pointers, and the parts (converted wide
-  // text twice: counted, then converted). The pointers and the size are
-  // checked before any part byte is read or anything is allocated, except
-  // that converted wide text is checked on a lower bound before it is read
-  // and on its exact size after it is counted (a count that reads each
-  // part within its length member), still before anything is allocated.
-  std::array<disk_part, max_parts> parts{};
+  // 0 (an empty part's slot may lie past what the caller owns); then
+  // converted wide text, counted. The pointers and the size are checked
+  // before any part byte is read, except that converted wide text is
+  // checked on a lower bound before it is read and on its exact size after
+  // it is counted (a count that reads each part within its length member).
+  // Each length and pointer is read once: the fill takes them from the plan.
   for (std::size_t j = 0; j < part_count; ++j) {
-    parts[j].length = read_length(object, layout.members[layout.length_rows[j]]);
+    plan.parts[j].length = read_length(object, layout.members[layout.length_rows[j]]);
   }
   for (std::size_t j = 0; j < part_count; ++j) {
-    disk_part& in = parts[j];
+    disk_part& in = plan.parts[j];
     if (in.length == 0) {
       continue;
     }
     const void* pointer = nullptr;
     std::memcpy(&pointer, object + pointer_offset(layout.parts[j]), sizeof pointer);
     if (pointer == nullptr) {
-      return false;
+      return std::nullopt;
     }
     in.data = static_cast<const unsigned char*>(pointer);
   }
 
   constexpr std::uint64_t caller_unit = sizeof(wchar_t);
-  const bool converting = layout.wide_text && caller_unit != static_cast<std::uint64_t>(disk_width);
-  std::uint64_t least = start;  // the smallest the object can be, in 64 bits
+  plan.converting = layout.wide_text && caller_unit != static_cast<std::uint64_t>(disk_width);
+  const bool converting = plan.converting;
+  std::uint64_t least = plan.start;  // the smallest the object can be, in 64 bits
   for (std::size_t j = 0; j < part_count; ++j) {
-    disk_part& in = parts[j];
+    disk_part& in = plan.parts[j];
     if (!layout.wide_text) {
       in.disk_bytes = in.length;
       in.disk_length = in.length;
@@ -410,15 +411,15 @@ bool build_disk_form(const memory_layout& layout, const unsigned char* object, i
   }
   constexpr std::uint64_t size_field_max = std::numeric_limits<std::uint32_t>::max();
   if (least > size_field_max || least > max_object_size) {
-    return false;
+    return std::nullopt;
   }
 
   // Wide text whose width differs from the disk's: converted, and refused
   // when a unit cannot be (the C++ writer's rule, format-notes §14); the
   // length members count the disk's units.
-  std::uint64_t size = start;
+  std::uint64_t size = plan.start;
   for (std::size_t j = 0; j < part_count; ++j) {
-    disk_part& in = parts[j];
+    disk_part& in = plan.parts[j];
     if (converting && in.length != 0) {
       const wide_units units{
           std::span<const std::byte>(reinterpret_cast<const std::byte*>(in.data),
@@ -426,7 +427,7 @@ bool build_disk_form(const memory_layout& layout, const unsigned char* object, i
           static_cast<int>(caller_unit)};
       const std::optional<std::uint64_t> count = count_valid(units, disk_width);
       if (!count) {
-        return false;
+        return std::nullopt;
       }
       in.disk_length = *count;
       in.disk_bytes = *count * static_cast<std::uint64_t>(disk_width);
@@ -434,57 +435,62 @@ bool build_disk_form(const memory_layout& layout, const unsigned char* object, i
     size += in.disk_bytes;
   }
   if (size > size_field_max || size > max_object_size) {
-    return false;
+    return std::nullopt;
   }
   for (std::size_t j = 0; j < part_count; ++j) {
-    if (parts[j].disk_length > (layout.parts[j].length_width == 2 ? 0xFFFFu : size_field_max)) {
-      return false;  // a converted length too wide for its member
+    if (plan.parts[j].disk_length > (layout.parts[j].length_width == 2 ? 0xFFFFu : size_field_max)) {
+      return std::nullopt;  // a converted length too wide for its member
     }
   }
+  plan.size = size;
+  return plan;
+}
 
-  // The buffer only grows, so it may hold an earlier object's bytes (the
-  // handle's buffer, kept between writes): every byte of this object is
-  // written below. The fixed part: zeroed, then each member that is not a
-  // pointer or a length at its offset (the same in the structure and on
-  // disk), each length member from the part written; every other byte of it
-  // (pointer slots, gaps, tail padding) stays zero.
-  if (out.size() < size) {
-    out.resize(static_cast<std::size_t>(size));
+bool fill_disk_form(const disk_plan& plan, const memory_layout& layout, const unsigned char* object,
+                    std::span<std::byte> out, convert_fn convert) noexcept {
+  if (out.size() != plan.size) {
+    return false;
   }
-  const std::span<std::byte> form(out.data(), static_cast<std::size_t>(size));
-  std::memset(form.data(), 0, static_cast<std::size_t>(start));
+  const std::size_t part_count = layout.parts.size();
+  // `out` may hold bytes of an earlier object or container (it is the
+  // writer's fallback buffer or the current container's payload): every
+  // byte of this object is written below. The fixed part: zeroed, then
+  // each member that is not a pointer or a length at its offset (the same
+  // in the structure and on disk), each length member from the plan; every
+  // other byte of it (pointer slots, gaps, tail padding) stays zero.
+  std::memset(out.data(), 0, static_cast<std::size_t>(plan.start));
   for (std::size_t i = 0; i < layout.members.size(); ++i) {
     const member_row& r = layout.members[i];
     if (r.kind != member_kind::pointer && !is_length_row(layout, i)) {
-      std::memcpy(form.data() + r.disk_offset, object + r.disk_offset, r.size);
+      std::memcpy(out.data() + r.disk_offset, object + r.disk_offset, r.size);
     }
   }
   // The signature and the type number as the caller checked them (the
   // signature "LOBJ", the type this layout was found for), not a second
   // read of the caller's memory, which may have changed since.
-  put_le(form, 0, object_signature, 4);
-  put_le(form, 12, layout.number, 4);
-  put_le(form, 8, size, 4);  // the object size, computed
+  put_le(out, 0, object_signature, 4);
+  put_le(out, 12, layout.number, 4);
+  put_le(out, 8, plan.size, 4);  // the object size, planned
   if (layout.struct_length_30) {
-    put_le(form, 32, 30, 2);
+    put_le(out, 32, 30, 2);
   }
   if (layout.static_size_12) {
-    put_le(form, 20, 12, 2);
+    put_le(out, 20, 12, 2);
   }
   for (std::size_t j = 0; j < part_count; ++j) {
     const variable_part_row& p = layout.parts[j];
-    put_le(form, p.length_disk_offset, parts[j].disk_length, p.length_width);
+    put_le(out, p.length_disk_offset, plan.parts[j].disk_length, p.length_width);
   }
   // The parts back to back over the rest of the object, every byte of it
   // (checked): a conversion that writes fewer units than were counted, the
   // caller's text having changed in between, refuses the object rather than
   // leave bytes it did not write.
-  const std::optional<std::uint64_t> at = place_parts(std::span<const disk_part>(parts.data(), part_count), start,
-                                                      converting, disk_width, form, convert);
+  const std::optional<std::uint64_t> at = place_parts(std::span<const disk_part>(plan.parts.data(), part_count),
+                                                      plan.start, plan.converting, plan.disk_width, out, convert);
   if (!at) {
     return false;
   }
-  if (*at != size) {
+  if (*at != plan.size) {
     internal_error("the parts of a disk form do not end at its size");
   }
   return true;

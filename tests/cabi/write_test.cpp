@@ -1062,7 +1062,8 @@ TEST(CabiWrite, NullObjectAndWrongHandles) {
 
 // One handle, a type-65 object with 40 bytes of text, then a smaller
 // type-96 object: the second is written at its own size (the disk form is
-// built in the handle's buffer, which keeps the first object's longer
+// built straight into the writer's span of its own size, the current
+// container or the fallback buffer that kept the first object's longer
 // bytes) and exactly as a fresh handle writes it (docs/format-notes.md §18).
 TEST(CabiWrite, SmallerObjectAfterALargerOneWrittenAsAlone) {
   char text[40];

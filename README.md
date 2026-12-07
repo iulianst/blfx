@@ -102,6 +102,33 @@ target `blfx::blfx`. The C++ API is in `blfx/blfx.hpp`, the C interface in
 
 ---
 
+## C++ interface notes
+
+- **Typed writes encode in place.** `writer::write` of a typed struct
+  encodes it straight into the current log container when it fits there,
+  else into a buffer the writer keeps; a typed write allocates only for an
+  object larger than every one before it.
+- **A caller's own encodable type** (any type with `encoded_size` and
+  `encode_to`, as `blfx/writer.hpp` names them) is held to this contract:
+  - the span given to `encode_to` is exactly the encoded size, zeroed
+    before the call, and valid during the call only: a span kept past the
+    call is undefined behaviour (writing through it can corrupt objects
+    already accepted or the file, and is a use after free once the
+    writer's buffer regrows; `BLFX_DEBUG_VIEWS` builds catch it);
+  - bytes `encode_to` leaves unwritten are written as zeros;
+  - an error or exception from it writes nothing and leaves the writer as
+    it was;
+  - it must not call the writer, nor may a sink callback during the write:
+    every call but `statistics()` returns `errc::invalid_state`, and
+    destroying, assigning to or moving from the writer there aborts the
+    program.
+
+  Builds with `BLFX_DEBUG_VIEWS` encode each typed write into an
+  allocation of its own, freed when the write returns, so a span kept past
+  the call is reported by AddressSanitizer.
+
+---
+
 ## C interface notes
 
 - **Identifiers and layouts.** The C header declares binlog's functions,

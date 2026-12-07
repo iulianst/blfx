@@ -824,7 +824,9 @@ result<S> decode_variable(const object_view& view) {
 // ends (`start`), its parts' sources and what each part writes.
 // encoded_size() and encode_to() both take them from plan_variable(), and
 // encode_variable() writes with the very values it checked the output's
-// size against.
+// size against. plan_variable() fills the caller's plan and returns only
+// success or an error, so its refusals share one result type in every
+// struct's code.
 template <class S>
 struct variable_plan {
   std::uint64_t size = 0;
@@ -836,14 +838,13 @@ struct variable_plan {
 };
 
 template <class S>
-result<variable_plan<S>> plan_variable(const S& s, const encode_options& options) {
+result<void> plan_variable(const S& s, const encode_options& options, variable_plan<S>& v) {
   static_assert(variable_rows_ok<S>, "the layout rows of this struct do not match its members and parts");
   check_header_row<S>();
   auto type = encode_type(s);
   if (!type) {
-    return error_result<variable_plan<S>>(std::move(type).error());
+    return error_result<void>(std::move(type).error());
   }
-  variable_plan<S> v;
   v.type = type.value();
   v.sources = sources_of(s);
   const part_sources<S>& p = v.sources;
@@ -866,12 +867,12 @@ result<variable_plan<S>> plan_variable(const S& s, const encode_options& options
     const std::array<std::uint64_t, 1> sizes{s.trailing.size()};
     auto size = encoded_object_size(end, sizes);
     if (!size) {
-      return error_result<variable_plan<S>>(std::move(size).error());
+      return error_result<void>(std::move(size).error());
     }
     v.size = size.value();
     v.short_form = true;
     v.start = end;
-    return v;
+    return {};
   }
   if constexpr (wide_parts<S>) {
     // A reader derives the width from the object's size, which must end
@@ -883,11 +884,11 @@ result<variable_plan<S>> plan_variable(const S& s, const encode_options& options
   }
   auto plans = plan_parts<S>(p, options);
   if (!plans) {
-    return error_result<variable_plan<S>>(std::move(plans).error());
+    return error_result<void>(std::move(plans).error());
   }
   auto widths = check_length_widths(std::span<const variable_part_row>{binding<S>::parts}, plans.value());
   if (!widths) {
-    return error_result<variable_plan<S>>(std::move(widths).error());
+    return error_result<void>(std::move(widths).error());
   }
   std::array<std::uint64_t, part_count<S> + 1> sizes{};
   for (std::size_t i = 0; i < part_count<S>; ++i) {
@@ -897,22 +898,23 @@ result<variable_plan<S>> plan_variable(const S& s, const encode_options& options
   sizes[part_count<S>] = s.trailing.size();
   auto size = encoded_object_size(S::disk_fixed_size, sizes);
   if (!size) {
-    return error_result<variable_plan<S>>(std::move(size).error());
+    return error_result<void>(std::move(size).error());
   }
   v.size = size.value();
   v.start = S::disk_fixed_size;
   v.parts = plans.value();
-  return v;
+  return {};
 }
 
 template <class S>
 result<std::uint64_t> variable_size(const S& s, const encode_options& options) {
   static_assert(variable_rows_ok<S>, "the layout rows of this struct do not match its members and parts");
-  auto planned = plan_variable(s, options);
+  variable_plan<S> v;
+  auto planned = plan_variable(s, options, v);
   if (!planned) {
     return error_result<std::uint64_t>(std::move(planned).error());
   }
-  return planned.value().size;
+  return v.size;
 }
 
 // True when `a` and `b` share a byte (std::less: a total order on pointers).
@@ -927,11 +929,11 @@ inline bool overlaps(std::span<const std::byte> a, std::span<const std::byte> b)
 template <class S>
 result<void> encode_variable(const S& s, std::span<std::byte> out, const encode_options& options) {
   static_assert(variable_rows_ok<S>, "the layout rows of this struct do not match its members and parts");
-  auto planned = plan_variable(s, options);
+  variable_plan<S> v;
+  auto planned = plan_variable(s, options, v);
   if (!planned) {
-    return error_result<void>(std::move(planned).error());
+    return planned;
   }
-  const variable_plan<S>& v = planned.value();
   auto room = check_output(out, v.size);
   if (!room) {
     return room;

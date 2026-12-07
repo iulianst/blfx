@@ -1,13 +1,18 @@
-// The writer's own object checks, the header's object count and the
-// closing of a file the writer opened (internal API: object views made
-// directly, bypassing object_view::from_bytes, so that the writer's checks
-// are tested on their own; a writer made over a test sink it closes as its
-// own file; docs/format-notes.md §8).
+// The writer's own object checks, the header's object count, the closing
+// of a file the writer opened, the container's slot for an object built in
+// place, and the writer's private entries called from inside a typed
+// write (internal API: object views made directly, bypassing
+// object_view::from_bytes, so that the writer's checks are tested on their
+// own; a writer made over a test sink it closes as its own file;
+// docs/format-notes.md §4, §8).
 #include "api/view_access.hpp"
 #include "api/writer_access.hpp"
 #include "blf_builder.hpp"
 #include "closing_test_sink.hpp"
+#include "failing_sink.hpp"
+#include "format/container_writer.hpp"
 #include "format/object_writer.hpp"
+#include "object_read.hpp"
 #include "writer_helpers.hpp"
 
 #include <blfx/object.hpp>
@@ -15,9 +20,12 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -153,4 +161,212 @@ TEST(Writer, OwnFileClosedOnceAndItsErrorReported) {
     EXPECT_EQ(state->closes, 1);
     EXPECT_TRUE(state->destroyed);
   }
+}
+
+// classify_object() (the writes' one reading of the object rules) gives
+// each object the first rule it breaks, in the order writer.hpp states, and
+// check_object() the errc and message of that rule; object_is_writable() is
+// true for exactly the objects classified ok. Expected values are worked
+// from the rules here, not taken from the classifier: spans below, at and
+// above 16 bytes and above the cap, each signature byte wrong, size fields
+// of 15, 16, the span's size, one either side of it and the span's size
+// with a high byte set (0x00010038 against 56 bytes), types 10, 1, 65 and
+// 0x0A00000A, with and without container objects allowed.
+TEST(Writer, ObjectClassifiedByTheDefinedRules) {
+  using blfx::detail::object_class;
+  std::size_t counts[7] = {};
+  const auto expect_class = [&](std::span<const std::byte> s, bool allow, object_class want, std::uint32_t field) {
+    const auto v = blfx::detail::classify_object(s, allow);
+    EXPECT_EQ(static_cast<int>(v.kind), static_cast<int>(want));
+    EXPECT_EQ(blfx::detail::object_is_writable(s, allow), want == object_class::ok);
+    const auto checked = blfx::detail::check_object(s, allow);
+    ++counts[static_cast<int>(want)];
+    if (want == object_class::ok) {
+      EXPECT_TRUE(checked.has_value());
+      return;
+    }
+    ASSERT_FALSE(checked.has_value());
+    const std::string n = std::to_string(s.size());
+    const std::string f = std::to_string(field);
+    std::string message;
+    blfx::errc code = blfx::errc::invalid_object;
+    switch (want) {
+      case object_class::too_large:
+        code = blfx::errc::invalid_argument;
+        message = "an object of " + n + " bytes is larger than the reader's default object cap of " +
+                  std::to_string(blfx::detail::max_written_object) + " bytes";
+        break;
+      case object_class::too_small: message = "an object needs at least 16 bytes, got " + n; break;
+      case object_class::no_lobj: message = "the object does not start with \"LOBJ\""; break;
+      case object_class::size_below_16: message = "object size " + f + " is below 16"; break;
+      case object_class::size_mismatch: message = "object size " + f + " differs from the " + n + " bytes given"; break;
+      default:
+        message = "a type-10 object (a log container) would end the reference reader's read; "
+                  "writer_options::allow_container_objects writes it";
+        break;
+    }
+    EXPECT_EQ(checked.error().code, code);
+    EXPECT_EQ(checked.error().message, message);
+  };
+  for (const std::size_t span_size : {0u, 4u, 15u, 16u, 17u, 32u, 48u, 56u, 57u}) {
+    for (int signature = 0; signature < 5; ++signature) {  // 0: "LOBJ"; 1-4: byte signature - 1 wrong
+      for (const std::uint64_t size_field :
+           {std::uint64_t{15}, std::uint64_t{16}, std::uint64_t{span_size}, std::uint64_t{span_size} + 1,
+            std::uint64_t{span_size} - 1, std::uint64_t{span_size} | 0x00010000u,
+            std::uint64_t{span_size} | 0x01000000u}) {
+        for (const std::uint32_t type : {10u, 1u, 65u, 0x0A00000Au}) {
+          for (const bool allow : {false, true}) {
+            std::vector<std::byte> o(std::max<std::size_t>(span_size, 16));
+            const char lobj[4] = {'L', 'O', 'B', 'J'};
+            for (std::size_t i = 0; i < 4; ++i) {
+              o[i] = static_cast<std::byte>(lobj[i]);
+            }
+            if (signature != 0) {
+              o[static_cast<std::size_t>(signature - 1)] ^= std::byte{0x20};
+            }
+            for (std::size_t i = 0; i < 4; ++i) {
+              o[8 + i] = static_cast<std::byte>((size_field >> (8 * i)) & 0xFF);
+              o[12 + i] = static_cast<std::byte>((type >> (8 * i)) & 0xFF);
+            }
+            const auto field = static_cast<std::uint32_t>(size_field & 0xFFFFFFFFu);
+            object_class want = object_class::ok;
+            if (span_size < 16) {
+              want = object_class::too_small;
+            } else if (signature != 0) {
+              want = object_class::no_lobj;
+            } else if (field < 16) {
+              want = object_class::size_below_16;
+            } else if (field != span_size) {
+              want = object_class::size_mismatch;
+            } else if (type == 10 && !allow) {
+              want = object_class::container;
+            }
+            SCOPED_TRACE(::testing::Message() << span_size << " " << signature << " " << size_field << " " << type
+                                              << " " << allow);
+            expect_class(std::span<const std::byte>{o.data(), span_size}, allow, want, field);
+          }
+        }
+      }
+    }
+  }
+  // Above the cap, whatever the bytes hold; at the cap, written.
+  std::vector<std::byte> big(blfx::detail::max_written_object + 1);
+  const std::uint64_t n = big.size();
+  const char lobj[4] = {'L', 'O', 'B', 'J'};
+  for (std::size_t i = 0; i < 4; ++i) {
+    big[i] = static_cast<std::byte>(lobj[i]);
+    big[8 + i] = static_cast<std::byte>((n >> (8 * i)) & 0xFF);
+  }
+  big[12] = std::byte{1};
+  expect_class(big, false, object_class::too_large, 0);
+  big.pop_back();
+  for (std::size_t i = 0; i < 4; ++i) {
+    big[8 + i] = static_cast<std::byte>(((n - 1) >> (8 * i)) & 0xFF);
+  }
+  expect_class(big, false, object_class::ok, 0);
+  for (const std::size_t c : counts) {
+    EXPECT_GT(c, 0u);  // every class was met
+  }
+}
+
+// The slot for an object built in place is the payload buffer's span at
+// [32 + held, 32 + held + n): payload offset `held`, right after the bytes
+// held, so a stored container is written from that buffer with the object
+// in place behind its 32-byte header (docs/format-notes.md §4). The slot is
+// empty when the object does not fit the room left (or is empty), and
+// taking it changes nothing until it is committed.
+TEST(ContainerSlot, AtPayloadOffsetHeldAndOnlyWhenItFits) {
+  auto made = blfx::detail::container_writer::make(144);
+  ASSERT_TRUE(made.has_value());
+  blfx::detail::container_writer& c = made.value();
+  auto state = std::make_shared<blfx::test::sink_state>();
+  blfx::test::failing_sink sink(state);
+
+  const auto first = make_object(86, 40, 1);
+  ASSERT_TRUE(c.put(sink, first, 0).has_value());
+  ASSERT_EQ(c.held(), 40u);
+  EXPECT_TRUE(c.slot(0).bytes.empty());
+  EXPECT_TRUE(c.slot(131072 - 40 + 1).bytes.empty());
+  const blfx::detail::payload_slot whole = c.slot(131072 - 40);  // exactly the room left
+  EXPECT_EQ(whole.bytes.size(), 131072u - 40u);
+  EXPECT_EQ(whole.held_at, 40u);
+
+  const blfx::detail::payload_slot slot = c.slot(56);
+  ASSERT_EQ(slot.bytes.size(), 56u);
+  EXPECT_EQ(slot.held_at, 40u);
+  EXPECT_EQ(slot.bytes.data(), whole.bytes.data());
+  EXPECT_EQ(c.held(), 40u);  // taking a slot moves nothing
+  const auto second = make_object(86, 56, 2);
+  std::memcpy(slot.bytes.data(), second.data(), second.size());
+  c.commit(slot, 0);
+  EXPECT_EQ(c.held(), 96u);
+  EXPECT_EQ(c.slot(8).bytes.data(), slot.bytes.data() + 56);
+  ASSERT_TRUE(c.end_container(sink).has_value());
+
+  // The stored container: its header, then both objects exactly where they
+  // were placed (offset 144 + 32 in the sink: the file header is not here,
+  // so the container starts at the sink's offset 0).
+  const std::vector<std::byte>& out = state->bytes;
+  ASSERT_EQ(out.size(), 32u + 96u);
+  EXPECT_EQ(read_le(out, 24, 4), 96u);
+  EXPECT_TRUE(std::equal(first.begin(), first.end(), out.begin() + 32));
+  EXPECT_TRUE(std::equal(second.begin(), second.end(), out.begin() + 32 + 40));
+
+  // A full container has no slot.
+  const auto big = make_object(86, 131072, 3);
+  ASSERT_TRUE(c.put(sink, big, 0).has_value());
+  ASSERT_TRUE(c.full());
+  EXPECT_TRUE(c.slot(16).bytes.empty());
+}
+
+// A writer call from inside encode_to through blfx 0.1's typed-write steps
+// (typed_write_options, typed_write_buffer, write_encoded) and the C
+// interface's internal entries (write_bytes, write_disk_form) returns
+// errc::invalid_state, touching no buffer: typed_write_buffer would resize
+// the fallback buffer the outer object is being built in. The outer write
+// (built in the fallback buffer: 20 bytes of room) then succeeds, and a
+// flush after the refused write_disk_form is refused too (the refused call
+// did not end the outer write's busy state).
+TEST(Writer, LegacyAndInternalEntriesRefusedInsideEncode) {
+  struct reentering {
+    blfx::writer* w = nullptr;
+    const std::vector<std::byte>* image = nullptr;
+    std::vector<blfx::errc>* codes = nullptr;
+    blfx::result<std::uint64_t> encoded_size(const blfx::encode_options&) const {
+      return std::uint64_t{image->size()};
+    }
+    blfx::result<void> encode_to(std::span<std::byte> out, const blfx::encode_options&) const {
+      using blfx::detail::writer_access;
+      const auto code = [](const auto& r) { return r.has_value() ? blfx::errc{} : r.error().code; };
+      codes->push_back(code(writer_access::typed_write_buffer(*w, std::uint64_t{1} << 20)));
+      codes->push_back(code(writer_access::typed_write_options(*w)));
+      const auto nested = make_object(86, 40, 9);
+      codes->push_back(code(writer_access::write_bytes(*w, nested)));
+      const writer_access::fill_ref fill{nullptr, [](const void*, std::span<std::byte> o) noexcept {
+                                           std::memset(o.data(), 0, o.size());
+                                           return true;
+                                         }};
+      codes->push_back(code(writer_access::write_disk_form(*w, 100, fill)));
+      codes->push_back(code(w->flush(flush_mode::container)));
+      std::copy(image->begin(), image->end(), out.begin());
+      return {};
+    }
+  };
+  blfx::writer_options o;
+  o.compression_level = 0;
+  auto s = make_sink_writer(o);
+  ASSERT_TRUE(write_bytes(*s, make_object(86, 131072 - 20, 1)).has_value());
+  const auto outer = make_object(86, 300, 2);
+  std::vector<blfx::errc> codes;
+  const auto r = s->write(reentering{&*s.w, &outer, &codes});
+  ASSERT_TRUE(r.has_value()) << r.error().message;
+  ASSERT_EQ(codes.size(), 5u);
+  for (std::size_t i = 0; i < codes.size(); ++i) {
+    EXPECT_EQ(codes[i], errc::invalid_state) << i;
+  }
+  ASSERT_TRUE(s->close().has_value());
+  const auto out = blfx::test::read_all(s.bytes());
+  ASSERT_TRUE(out.ended);
+  ASSERT_EQ(out.objects(), 2u);
+  EXPECT_EQ(out.events[1].bytes, outer);
 }

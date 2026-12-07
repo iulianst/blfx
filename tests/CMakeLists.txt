@@ -61,6 +61,7 @@ blfx_add_test_executable(blfx_unit_tests
   unit/seek_test.cpp
   unit/tail_test.cpp
   unit/timestamp_test.cpp
+  unit/typed_write_hostile_test.cpp
   unit/writer_test.cpp)
 target_link_libraries(blfx_unit_tests PRIVATE blfx_test_support)
 target_compile_definitions(blfx_unit_tests PRIVATE
@@ -301,11 +302,12 @@ else()
     "the allocation tests need a static blfx without sanitizers")
 endif()
 
-# View lifetime death tests: a span read after the next call must be a
-# use after free AddressSanitizer reports, and a stale view's accessor must
-# abort. They need both, and gtest death tests (fork) are run on Linux only.
+# View lifetime death tests: a span read after the next call (or kept by a
+# typed write's encode_to past its write) must be a use after free
+# AddressSanitizer reports, and a stale view's accessor must abort. They
+# need both, and gtest death tests (fork) are run on Linux only.
 if(NOT WIN32 AND "address" IN_LIST BLFX_SANITIZE AND BLFX_DEBUG_VIEWS)
-  blfx_add_test_executable(blfx_view_death_tests death/view_lifetime_test.cpp)
+  blfx_add_test_executable(blfx_view_death_tests death/view_lifetime_test.cpp death/typed_span_lifetime_test.cpp)
   target_link_libraries(blfx_view_death_tests PRIVATE blfx_test_support)
 else()
   blfx_add_skipped_test(blfx_view_death_tests
@@ -322,6 +324,18 @@ if(NOT WIN32 AND NOT BLFX_BUILD_SHARED)
 else()
   blfx_add_skipped_test(blfx_codec_death_tests
     "the layout-row death tests need a static blfx and run on Linux only")
+endif()
+
+# The writer's aborts: a writer destroyed, assigned to or moved from inside
+# a typed write's encode_to, and a stale slot committed to a container
+# (internal). gtest death tests (fork) are run on Linux only.
+if(NOT WIN32 AND NOT BLFX_BUILD_SHARED)
+  blfx_add_test_executable(blfx_writer_death_tests death/writer_busy_test.cpp)
+  target_include_directories(blfx_writer_death_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+  target_link_libraries(blfx_writer_death_tests PRIVATE blfx_test_support)
+else()
+  blfx_add_skipped_test(blfx_writer_death_tests
+    "the writer's death tests need a static blfx and run on Linux only")
 endif()
 
 # Defines fsync to inject EINTR; it reaches blfx's call only when blfx is

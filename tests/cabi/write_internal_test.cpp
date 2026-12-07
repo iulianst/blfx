@@ -2,15 +2,21 @@
 // static blfx only; docs/format-notes.md §18): the conversion writes the
 // signature and type number the caller checked, not what the structure
 // holds, and a type-118 text whose exact converted size passes the 64 MiB
-// the reader takes is refused before the handle's write buffer grows. The
-// handle's write buffer only grows, so it holds an earlier object's bytes:
-// none of them reaches the next object, whose fixed part is zeroed and
-// whose parts cover the rest of it; a conversion that writes fewer units
-// than were counted refuses the object.
+// the reader takes is refused before the writer's fallback buffer grows. The
+// disk form is built straight into the current container (or the writer's
+// fallback buffer), which holds an earlier container's bytes: none of them
+// reaches the object or its inner pad, whose fixed part is zeroed and whose
+// parts cover the rest of it; a conversion that writes fewer units than
+// were counted, or any refused build, writes nothing. A fixed-size object is
+// copied once: a copy whose header the caller changed after the first read
+// is refused, and a change after the copy reaches nothing.
+#include "api/writer_access.hpp"
 #include "cabi/handles.hpp"
 #include "cabi/memory_form.hpp"
 
+#include "blf_builder.hpp"
 #include "cabi_files.hpp"
+#include "writer_helpers.hpp"
 
 #include <blfx/binlog_compat.h>
 #include <blfx/options.hpp>
@@ -22,6 +28,8 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -64,15 +72,15 @@ std::vector<std::vector<std::byte>> objects_of(const std::filesystem::path& p) {
   }
 }
 
-// The handle's write buffer, read under its lock.
-std::vector<std::byte> write_buffer_of(BLHANDLE h) {
-  const std::shared_ptr<blfx::detail::cabi::handle_entry> entry = blfx::detail::cabi::registry().find(h);
-  if (entry == nullptr) {
-    ADD_FAILURE() << "no handle entry";
-    return {};
+// The bytes of the file at `p`.
+std::vector<std::byte> file_bytes(const std::filesystem::path& p) {
+  std::ifstream in(p, std::ios::binary);
+  const std::vector<char> chars((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  std::vector<std::byte> out(chars.size());
+  for (std::size_t i = 0; i < chars.size(); ++i) {
+    out[i] = static_cast<std::byte>(chars[i]);
   }
-  const std::lock_guard<std::mutex> lock(entry->mutex);
-  return entry->write_buffer;
+  return out;
 }
 
 // The offsets of `layout`'s fixed part its disk form holds as zero: every
@@ -137,6 +145,19 @@ VBLGlobalMarker global_marker(char* group, char* marker, char* description) {
   return s;
 }
 
+VBLTestStructure test_structure(wchar_t* text, std::uint32_t length) {
+  VBLTestStructure s;
+  std::memset(&s, 0, sizeof s);
+  s.mHeader.mBase.mSignature = BL_OBJ_SIGNATURE;
+  s.mHeader.mBase.mHeaderSize = 32;
+  s.mHeader.mBase.mHeaderVersion = 1;
+  s.mHeader.mBase.mObjectSize = sizeof s;
+  s.mHeader.mBase.mObjectType = BL_OBJ_TYPE_TEST_STRUCTURE;
+  s.mText = text;
+  s.mTextLength = length;
+  return s;
+}
+
 // A converter that writes one unit less than the text holds (and reports
 // what it wrote): a text that changed between counting and converting.
 std::uint64_t one_unit_short(blfx::detail::wide_units in, int to_width, std::span<std::byte> out) noexcept {
@@ -164,10 +185,12 @@ TEST(CabiWriteInternal, SignatureAndTypeWrittenAsChecked) {
   static const char name[3] = {'a', 'b', 'c'};
   s.mName = const_cast<char*>(name);
   s.mNameLength = 3;
-  std::vector<std::byte> out;
-  ASSERT_TRUE(blfx::detail::cabi::build_disk_form(*layout, reinterpret_cast<const unsigned char*>(&s), 2,
-                                                  blfx::reader_options{}.max_object_size, out));
-  ASSERT_EQ(out.size(), 48u + 3u);
+  const auto plan = blfx::detail::cabi::plan_disk_form(*layout, reinterpret_cast<const unsigned char*>(&s), 2,
+                                                       blfx::reader_options{}.max_object_size);
+  ASSERT_TRUE(plan.has_value());
+  ASSERT_EQ(plan->size, 48u + 3u);
+  std::vector<std::byte> out(static_cast<std::size_t>(plan->size), std::byte{0xEE});
+  ASSERT_TRUE(blfx::detail::cabi::fill_disk_form(*plan, *layout, reinterpret_cast<const unsigned char*>(&s), out));
   EXPECT_EQ(le32(out, 0), 0x4A424F4Cu);
   EXPECT_EQ(le32(out, 8), 51u);
   EXPECT_EQ(le32(out, 12), 8u);
@@ -176,7 +199,7 @@ TEST(CabiWriteInternal, SignatureAndTypeWrittenAsChecked) {
 // Type 118's text converted from 4-byte wchar_t (Linux) to the disk width
 // 2: astral characters (U+1F600) whose 2-bytes-a-unit lower bound fits in
 // 64 MiB but whose exact size, 4 bytes each on disk, passes it. The write
-// returns 0, writes nothing, and the handle's write buffer has not grown
+// returns 0, writes nothing, and the writer's fallback buffer has not grown
 // past 64 MiB (the exact size is checked after counting, before the buffer
 // is sized). About 64 MiB of wchar_t.
 TEST(CabiWriteInternal, TestStructureConvertedSizeAboveLimitRefused) {
@@ -210,7 +233,8 @@ TEST(CabiWriteInternal, TestStructureConvertedSizeAboveLimitRefused) {
       const std::shared_ptr<blfx::detail::cabi::handle_entry> entry = blfx::detail::cabi::registry().find(h);
       ASSERT_NE(entry, nullptr);
       const std::lock_guard<std::mutex> lock(entry->mutex);
-      EXPECT_LE(entry->write_buffer.capacity(), limit);
+      ASSERT_TRUE(entry->write.has_value());
+      EXPECT_LE(blfx::detail::writer_access::fallback_capacity(*entry->write), limit);
     }
     ASSERT_EQ(BLCloseHandle(h), 1);
 
@@ -248,73 +272,97 @@ TEST(CabiWriteInternal, LayoutFoundForTheConvertedTypesOnly) {
   EXPECT_EQ(found, converted.size());
 }
 
-// The handle's write buffer keeps a type-65 object's text when a smaller
-// type-96 object follows on the same handle; the type-96 object's fixed
-// part has zero bytes (pointer slots, gaps) where that text lies in the
-// buffer, and the file holds the type-96 object exactly as a fresh handle
-// writes it (docs/format-notes.md §18: every other byte of the fixed part
-// zero).
-TEST(CabiWriteInternal, EarlierObjectBytesNeverReachTheNext) {
+// A handle whose first container was filled with type-65 objects of 0xFF
+// text, then ended (BLFlushFileBuffers bit 0), and the file it wrote.
+struct dirty_handle {
+  BLHANDLE h = BLINVALID_HANDLE_VALUE;
+  std::size_t ff_objects = 0;
+};
+
+constexpr std::uint32_t ff_text_length = 1000;  // each 0xFF object: 48 + 1000 bytes, no inner pad
+
+// Writes `count` type-65 objects of 0xFF text on `h`, then ends the
+// container. They fill most of it: 120 x 1048 = 125,760 of 131,072 bytes.
+void fill_with_ff(BLHANDLE h, std::size_t count = 120) {
+  std::vector<char> text(ff_text_length);
+  std::memset(text.data(), 0xFF, text.size());
+  VBLAppText ff = app_text(text.data(), ff_text_length);
+  for (std::size_t i = 0; i < count; ++i) {
+    ASSERT_EQ(BLWriteObject(h, reinterpret_cast<VBLObjectHeaderBase*>(&ff)), 1);
+  }
+  ASSERT_EQ(BLFlushFileBuffers(h, 1), 1);
+}
+
+// The type-96 object below: 72 + 1 + 2 + 2 = 77 bytes, so its type's inner
+// pad is 1 byte (77 mod 4).
+constexpr std::uint64_t marker_size = 77;
+
+// A type-96 object is built straight into the second container, over the
+// first container's bytes: 96's fixed part has zero bytes (pointer slots,
+// gaps) where the 0xFF text lay, and its inner pad falls on 0xFF text too.
+// The file holds the object, and its pad, exactly as a fresh handle writes
+// them (docs/format-notes.md §7, §18: every other byte of the fixed part
+// zero; the pad zero).
+TEST(CabiWriteInternal, EarlierContainerBytesNeverReachTheNextObject) {
   const blfx::detail::cabi::memory_layout* text_layout = blfx::detail::cabi::find_memory_layout(65);
   const blfx::detail::cabi::memory_layout* marker_layout = blfx::detail::cabi::find_memory_layout(96);
   ASSERT_NE(text_layout, nullptr);
   ASSERT_NE(marker_layout, nullptr);
-  char text[40];
-  std::memset(text, 'T', sizeof text);
   const std::size_t text_start = text_layout->start;  // 48
-  const std::size_t text_end = text_start + sizeof text;
-  const std::vector<std::size_t> zeros = zero_written_offsets(*marker_layout);
+  const std::size_t text_end = text_start + ff_text_length;
   std::vector<std::size_t> overlap;
-  for (const std::size_t z : zeros) {
+  for (const std::size_t z : zero_written_offsets(*marker_layout)) {
     if (z >= text_start && z < text_end) {
       overlap.push_back(z);
     }
   }
   ASSERT_FALSE(overlap.empty()) << "type 96 writes no zero byte where type 65's text lies";
+  ASSERT_GE(marker_size, text_start);  // the pad byte (offset 77) lies on the text too
 
   char group[1] = {'g'};
   char marker[2] = {'m', 'k'};
-  char description[1] = {'d'};
-  VBLAppText first = app_text(text, sizeof text);
+  char description[2] = {'d', 'e'};
   VBLGlobalMarker second = global_marker(group, marker, description);
-  const std::uint64_t second_size = std::uint64_t{marker_layout->start} + 1 + 2 + 1;
-  ASSERT_LT(second_size, text_end);  // the buffer does not grow for it
+  second.mDescriptionLength = 2;
 
   scratch_dir dir;
-  std::vector<std::byte> alone;
+  std::vector<std::byte> alone;  // the fresh handle's payload: the object and its pad
   {
     const auto path = dir / "alone.blf";
     BLHANDLE h = BLCreateFile(narrow(path).c_str(), 0x40000000u);
     ASSERT_NE(h, BLINVALID_HANDLE_VALUE);
     EXPECT_EQ(BLWriteObject(h, reinterpret_cast<VBLObjectHeaderBase*>(&second)), 1);
     ASSERT_EQ(BLCloseHandle(h), 1);
-    const auto objects = objects_of(path);
-    ASSERT_EQ(objects.size(), 1u);
-    alone = objects[0];
+    const auto walked = blfx::test::walk_file(file_bytes(path));
+    ASSERT_TRUE(walked.clean) << walked.problem;
+    ASSERT_EQ(walked.containers.size(), 1u);
+    alone = walked.containers[0].payload;
   }
-  ASSERT_EQ(alone.size(), second_size);
+  ASSERT_EQ(alone.size(), marker_size + 1);
   for (const std::size_t z : overlap) {
     EXPECT_EQ(alone[z], std::byte{0}) << z;
   }
+  EXPECT_EQ(alone[marker_size], std::byte{0});
 
   const auto path = dir / "after.blf";
   BLHANDLE h = BLCreateFile(narrow(path).c_str(), 0x40000000u);
   ASSERT_NE(h, BLINVALID_HANDLE_VALUE);
-  EXPECT_EQ(BLWriteObject(h, reinterpret_cast<VBLObjectHeaderBase*>(&first)), 1);
-  {
-    // The buffer holds the text where type 96 has zero bytes.
-    const std::vector<std::byte> held = write_buffer_of(h);
-    ASSERT_GE(held.size(), text_end);
-    for (const std::size_t z : overlap) {
-      EXPECT_EQ(held[z], std::byte{'T'}) << z;
-    }
-  }
+  fill_with_ff(h);
   EXPECT_EQ(BLWriteObject(h, reinterpret_cast<VBLObjectHeaderBase*>(&second)), 1);
   ASSERT_EQ(BLCloseHandle(h), 1);
-  const auto objects = objects_of(path);
-  ASSERT_EQ(objects.size(), 2u);
-  EXPECT_EQ(objects[0].size(), text_end);
-  EXPECT_EQ(objects[1], alone);
+  const auto walked = blfx::test::walk_file(file_bytes(path));
+  ASSERT_TRUE(walked.clean) << walked.problem;
+  ASSERT_EQ(walked.containers.size(), 2u);
+  // The precondition: the object is the first of the second container, and
+  // the first container's bytes under its zero bytes and its pad are 0xFF.
+  const std::vector<std::byte>& first = walked.containers[0].payload;
+  ASSERT_GT(first.size(), marker_size);
+  for (const std::size_t z : overlap) {
+    ASSERT_EQ(first[z], std::byte{0xFF}) << z;
+  }
+  ASSERT_EQ(first[marker_size], std::byte{0xFF});
+  EXPECT_EQ(walked.containers[1].payload, alone);
+  EXPECT_EQ(objects_of(path).size(), 121u);
 }
 
 // place_converted takes a conversion only when it writes exactly the units
@@ -336,92 +384,255 @@ TEST(CabiWriteInternal, PlaceConvertedRefusesAShortConversion) {
   }
 }
 
-// build_disk_form refuses a type-118 object whose text converts to fewer
-// units than were counted (the width the conversion runs at is the one that
-// differs from wchar_t's): BLWriteObject then writes nothing. The same
-// object with the real conversion is taken.
-TEST(CabiWriteInternal, BuildDiskFormRefusesAShortConversion) {
+// The fill refuses a type-118 object whose text converts to fewer units
+// than were counted (the width the conversion runs at is the one that
+// differs from wchar_t's): BLWriteObject then writes nothing. The same plan
+// filled with the real conversion is taken, and so is a span of exactly the
+// planned size only.
+TEST(CabiWriteInternal, FillDiskFormRefusesAShortConversion) {
   const blfx::detail::cabi::memory_layout* layout = blfx::detail::cabi::find_memory_layout(118);
   ASSERT_NE(layout, nullptr);
   const int width = sizeof(wchar_t) == 4 ? 2 : 4;  // a conversion on every platform
   wchar_t text[3] = {L'x', L'y', L'z'};
-  VBLTestStructure s;
-  std::memset(&s, 0, sizeof s);
-  s.mHeader.mBase.mSignature = BL_OBJ_SIGNATURE;
-  s.mHeader.mBase.mHeaderSize = 32;
-  s.mHeader.mBase.mHeaderVersion = 1;
-  s.mHeader.mBase.mObjectSize = sizeof s;
-  s.mHeader.mBase.mObjectType = BL_OBJ_TYPE_TEST_STRUCTURE;
-  s.mText = text;
-  s.mTextLength = 3;
+  VBLTestStructure s = test_structure(text, 3);
   const auto* const object = reinterpret_cast<const unsigned char*>(&s);
   const std::uint64_t limit = blfx::reader_options{}.max_object_size;
-  std::vector<std::byte> out;
-  ASSERT_TRUE(blfx::detail::cabi::build_disk_form(*layout, object, width, limit, out));
-  ASSERT_GE(out.size(), 12u);
-  const std::uint32_t taken_size = le32(out, 8);
-  EXPECT_EQ(taken_size, layout->start + 3u * static_cast<std::uint32_t>(width));
-  EXPECT_FALSE(blfx::detail::cabi::build_disk_form(*layout, object, width, limit, out, &one_unit_short));
+  const auto plan = blfx::detail::cabi::plan_disk_form(*layout, object, width, limit);
+  ASSERT_TRUE(plan.has_value());
+  EXPECT_EQ(plan->size, layout->start + 3u * static_cast<std::uint32_t>(width));
+  std::vector<std::byte> out(static_cast<std::size_t>(plan->size));
+  ASSERT_TRUE(blfx::detail::cabi::fill_disk_form(*plan, *layout, object, out));
+  EXPECT_EQ(le32(out, 8), plan->size);
+  EXPECT_FALSE(blfx::detail::cabi::fill_disk_form(*plan, *layout, object, out, &one_unit_short));
+  std::vector<std::byte> longer(out.size() + 1);
+  EXPECT_FALSE(blfx::detail::cabi::fill_disk_form(*plan, *layout, object, longer));
+  std::vector<std::byte> shorter(out.size() - 1);
+  EXPECT_FALSE(blfx::detail::cabi::fill_disk_form(*plan, *layout, object, shorter));
 }
 
-// A refused build leaves the handle writing: a type-118 object whose
-// conversion comes up one unit short is refused in the handle's own write
-// buffer (the conversion seam; through BLWriteObject only a caller changing
-// the text during the call can cause it), then a smaller type-96 object is
-// written on that handle. The write succeeds and the file holds only the
-// type-96 object, exactly as a fresh handle writes it.
-TEST(CabiWriteInternal, HandleWritesAfterARefusedBuild) {
+// A planned type-118 object and the conversion its fill runs with.
+struct planned_fill {
+  const blfx::detail::cabi::disk_plan* plan;
+  const blfx::detail::cabi::memory_layout* layout;
+  const unsigned char* object;
+  blfx::detail::cabi::convert_fn convert;
+
+  static bool run(const void* context, std::span<std::byte> out) noexcept {
+    const auto* f = static_cast<const planned_fill*>(context);
+    return blfx::detail::cabi::fill_disk_form(*f->plan, *f->layout, f->object, out, f->convert);
+  }
+};
+
+// The real fill refusing in place: a type-118 object whose conversion comes
+// up one unit short (through BLWriteObject only a caller changing the text
+// during the call can cause it) is built straight into the second
+// container, over the first container's 0xFF text, and refused
+// (errc::invalid_object); then a type-96 object is written on the handle.
+// The file is the one the same handle writes without the refused call.
+TEST(CabiWriteInternal, RefusedFillInPlaceWritesNothing) {
   const blfx::detail::cabi::memory_layout* text_layout = blfx::detail::cabi::find_memory_layout(118);
   ASSERT_NE(text_layout, nullptr);
   const int width = sizeof(wchar_t) == 4 ? 2 : 4;  // a conversion on every platform
   std::vector<wchar_t> text(20, L'q');
-  VBLTestStructure refused;
-  std::memset(&refused, 0, sizeof refused);
-  refused.mHeader.mBase.mSignature = BL_OBJ_SIGNATURE;
-  refused.mHeader.mBase.mHeaderSize = 32;
-  refused.mHeader.mBase.mHeaderVersion = 1;
-  refused.mHeader.mBase.mObjectSize = sizeof refused;
-  refused.mHeader.mBase.mObjectType = BL_OBJ_TYPE_TEST_STRUCTURE;
-  refused.mText = text.data();
-  refused.mTextLength = static_cast<uint32_t>(text.size());
+  VBLTestStructure refused = test_structure(text.data(), static_cast<uint32_t>(text.size()));
+  const auto* const refused_bytes = reinterpret_cast<const unsigned char*>(&refused);
+  const auto plan = blfx::detail::cabi::plan_disk_form(*text_layout, refused_bytes, width,
+                                                       blfx::reader_options{}.max_object_size);
+  ASSERT_TRUE(plan.has_value());
+  const planned_fill fill{&*plan, text_layout, refused_bytes, &one_unit_short};
 
   char group[1] = {'g'};
   char marker[2] = {'m', 'k'};
   char description[1] = {'d'};
   VBLGlobalMarker good = global_marker(group, marker, description);
-  const std::uint64_t refused_size = std::uint64_t{text_layout->start} + text.size() * static_cast<std::size_t>(width);
 
   scratch_dir dir;
-  std::vector<std::byte> alone;
-  {
-    const auto path = dir / "alone.blf";
+  std::vector<std::vector<std::byte>> files;
+  for (const bool with_refused : {false, true}) {
+    SCOPED_TRACE(with_refused);
+    const auto path = dir / (with_refused ? "refused.blf" : "plain.blf");
     BLHANDLE h = BLCreateFile(narrow(path).c_str(), 0x40000000u);
     ASSERT_NE(h, BLINVALID_HANDLE_VALUE);
+    fill_with_ff(h);
+    if (with_refused) {
+      const std::shared_ptr<blfx::detail::cabi::handle_entry> entry = blfx::detail::cabi::registry().find(h);
+      ASSERT_NE(entry, nullptr);
+      const std::lock_guard<std::mutex> lock(entry->mutex);
+      ASSERT_TRUE(entry->write.has_value());
+      // In place: the first container is written whole and the second is
+      // empty, so the object would be its first.
+      ASSERT_EQ(entry->write->statistics().uncompressed_size, 144u + 32u + 120u * 1048u);
+      const auto r = blfx::detail::writer_access::write_disk_form(*entry->write, plan->size,
+                                                                  {&fill, &planned_fill::run});
+      ASSERT_FALSE(r.has_value());
+      EXPECT_EQ(r.error().code, blfx::errc::invalid_object);
+    }
     EXPECT_EQ(BLWriteObject(h, reinterpret_cast<VBLObjectHeaderBase*>(&good)), 1);
     ASSERT_EQ(BLCloseHandle(h), 1);
-    const auto objects = objects_of(path);
-    ASSERT_EQ(objects.size(), 1u);
-    alone = objects[0];
+    files.push_back(file_bytes(path));
   }
-  ASSERT_LT(alone.size(), refused_size);  // the good object is the smaller
+  EXPECT_EQ(files[0], files[1]);
+}
 
-  const auto path = dir / "after.blf";
-  BLHANDLE h = BLCreateFile(narrow(path).c_str(), 0x40000000u);
-  ASSERT_NE(h, BLINVALID_HANDLE_VALUE);
-  {
-    const std::shared_ptr<blfx::detail::cabi::handle_entry> entry = blfx::detail::cabi::registry().find(h);
-    ASSERT_NE(entry, nullptr);
-    const std::lock_guard<std::mutex> lock(entry->mutex);
-    EXPECT_FALSE(blfx::detail::cabi::build_disk_form(*text_layout, reinterpret_cast<const unsigned char*>(&refused),
-                                                     width, blfx::reader_options{}.max_object_size,
-                                                     entry->write_buffer, &one_unit_short));
-    EXPECT_GE(entry->write_buffer.size(), refused_size);  // the refused form's bytes stay in the buffer
+// A fill that writes a header write(object_view) would take ("LOBJ", header
+// size 32, version 1, the span's size, type 65), 0xEE over the rest, and
+// refuses the object.
+bool refusing_fill(const void*, std::span<std::byte> out) noexcept {
+  std::memset(out.data(), 0xEE, out.size());
+  const auto put = [&](std::size_t at, std::uint64_t v, std::size_t n) {
+    for (std::size_t i = 0; i < n; ++i) {
+      out[at + i] = static_cast<std::byte>((v >> (8 * i)) & 0xFF);
+    }
+  };
+  put(0, 0x4A424F4Cu, 4);
+  put(4, 32, 2);
+  put(6, 1, 2);
+  put(8, out.size(), 4);
+  put(12, 65, 4);
+  return false;
+}
+
+// The window between BLWriteObject's first read of a fixed-size object's
+// header and the writer's one copy of it (write_given's copy seam): the
+// change the caller makes to its object, before or after the copy.
+struct race_state {
+  std::byte* object = nullptr;
+  int change = 0;
+  bool after = false;
+};
+race_state race;
+
+constexpr int changes_refused = 6;  // changes 0 to 5 refuse a copy that has them
+constexpr int changes = 8;
+
+void put32(std::byte* o, std::size_t at, std::uint32_t v) {
+  for (std::size_t i = 0; i < 4; ++i) {
+    o[at + i] = static_cast<std::byte>((v >> (8 * i)) & 0xFF);
   }
-  EXPECT_EQ(BLWriteObject(h, reinterpret_cast<VBLObjectHeaderBase*>(&good)), 1);
-  ASSERT_EQ(BLCloseHandle(h), 1);
-  const auto objects = objects_of(path);
-  ASSERT_EQ(objects.size(), 1u);
-  EXPECT_EQ(objects[0], alone);
+}
+
+void change_object(std::byte* o, int change) {
+  switch (change) {
+    case 0: o[0] = std::byte{'X'}; break;    // the signature
+    case 1: put32(o, 8, 57 + 4); break;      // the size field, larger
+    case 2: put32(o, 8, 57 - 4); break;      // the size field, smaller
+    case 3: put32(o, 12, 65); break;         // a converted (and padded) type
+    case 4: put32(o, 12, 10); break;         // a log container
+    case 5: put32(o, 12, 87); break;         // another type that is not converted
+    case 6: put32(o, 24, 0x01020304); break; // the timestamp
+    default: o[40] ^= std::byte{0x5A}; break; // a body byte
+  }
+}
+
+void racing_copy(void* out, const void* in, std::size_t n) noexcept {
+  if (!race.after) {
+    change_object(race.object, race.change);
+  }
+  std::memcpy(out, in, n);
+  if (race.after) {
+    change_object(race.object, race.change);
+  }
+}
+
+// A fixed-size object (type 86, 57 bytes) that the caller changes between
+// BLWriteObject's first read of its header and the writer's copy: a copy
+// whose signature, size field or type is not the first read's is refused
+// (false, nothing written; a type changed to a converted one would put the
+// caller's pointer values on disk); a change to another byte is written as
+// the copy found it. A change after the copy reaches nothing: the object,
+// its inner pad and the header's last object time are the copy's (the
+// object written is the file's last). A refused write leaves the writer
+// usable: a later object is written. In place and in the fallback buffer;
+// each file equals the one written without the race (docs/format-notes.md
+// §18).
+TEST(CabiWriteInternal, FixedObjectChangedAroundTheCopy) {
+  blfx::test::object_options timed;
+  timed.timestamp = 5'000'000'000;  // 5 s, in nanoseconds (flags 2)
+  const std::vector<std::byte> original = blfx::test::make_object(86, 57, 7, timed);
+  const auto last_object_time = [](const std::vector<std::byte>& file) {
+    return blfx::test::time_text(blfx::test::read_time(file, 0x38));
+  };
+  for (const bool in_place : {true, false}) {
+    for (const bool after : {false, true}) {
+      for (int change = 0; change < changes; ++change) {
+        SCOPED_TRACE(::testing::Message() << "in_place " << in_place << " after " << after << " change " << change);
+        const bool refused = !after && change < changes_refused;
+        std::vector<std::byte> expected_object = original;
+        if (!after) {
+          change_object(expected_object.data(), change);
+        }
+        std::vector<std::vector<std::byte>> files;
+        for (const bool raced : {false, true}) {
+          blfx::writer_options o;
+          o.compression_level = 0;
+          o.measurement_start = blfx::system_time{2026, 12, 1, 7, 10, 0, 0, 0};
+          auto s = blfx::test::make_sink_writer(o);
+          if (!in_place) {
+            // 40 bytes of room left: the 57-byte object goes to the
+            // writer's fallback buffer.
+            ASSERT_TRUE(blfx::test::write_bytes(*s, blfx::test::make_object(86, 131072 - 40, 1)).has_value());
+          }
+          std::vector<std::byte> object = original;
+          const auto* const bytes = reinterpret_cast<const unsigned char*>(object.data());
+          if (raced) {
+            race = race_state{object.data(), change, after};
+            EXPECT_EQ(blfx::detail::cabi::write_given(*s, bytes, 57, 86, &racing_copy), !refused);
+            race = race_state{};
+          } else if (!refused) {
+            ASSERT_TRUE(blfx::test::write_bytes(*s, expected_object).has_value());
+          }
+          if (refused) {
+            ASSERT_TRUE(blfx::test::write_bytes(*s, blfx::test::make_object(86, 56, 2)).has_value());
+          }
+          ASSERT_TRUE(s->close().has_value());
+          files.push_back(s.bytes());
+        }
+        EXPECT_EQ(files[0], files[1]);
+        if (after && change == 6) {
+          // The header's last object time follows the timestamp: the changed
+          // object, written, gives another one.
+          blfx::writer_options o;
+          o.compression_level = 0;
+          o.measurement_start = blfx::system_time{2026, 12, 1, 7, 10, 0, 0, 0};
+          auto t = blfx::test::make_sink_writer(o);
+          std::vector<std::byte> changed = original;
+          change_object(changed.data(), change);
+          ASSERT_TRUE(blfx::test::write_bytes(*t, changed).has_value());
+          ASSERT_TRUE(t->close().has_value());
+          EXPECT_NE(last_object_time(t.bytes()), last_object_time(files[1]));
+        }
+      }
+    }
+  }
+}
+
+// A refused fill writes nothing (errc::invalid_object), in place and when
+// the object does not fit the container (built in the writer's fallback
+// buffer), and the writer goes on: the file equals the one written without
+// the refused call.
+TEST(CabiWriteInternal, RefusedFillWritesNothing) {
+  for (const bool in_place : {true, false}) {
+    SCOPED_TRACE(in_place);
+    std::vector<std::vector<std::byte>> files;
+    for (const bool with_refused : {false, true}) {
+      blfx::writer_options o;
+      o.compression_level = 0;
+      auto s = blfx::test::make_sink_writer(o);
+      if (!in_place) {
+        // 100 bytes of room left: the 200-byte object goes to the fallback.
+        ASSERT_TRUE(blfx::test::write_bytes(*s, blfx::test::make_object(86, 131072 - 100, 1)).has_value());
+      }
+      if (with_refused) {
+        const auto r = blfx::detail::writer_access::write_disk_form(*s, 200, {nullptr, &refusing_fill});
+        ASSERT_FALSE(r.has_value());
+        EXPECT_EQ(r.error().code, blfx::errc::invalid_object);
+      }
+      ASSERT_TRUE(blfx::test::write_bytes(*s, blfx::test::make_object(86, 56, 2)).has_value());
+      ASSERT_TRUE(s->close().has_value());
+      files.push_back(s.bytes());
+    }
+    EXPECT_EQ(files[0], files[1]);
+  }
 }
 
 // place_parts writes the parts back to back from the fixed part's end and

@@ -3483,7 +3483,20 @@ signature is not "LOBJ", whose size field is below 16, or whose type is 10
   bytes, as given, and no byte past them is read. So a last object shorter
   than 32 bytes adds nothing to the header's last object time (§3), where
   the reference library read flags and a timestamp from the caller's
-  memory past the object. Such an object above 64 MiB is refused.
+  memory past the object. Such an object above 64 MiB is refused. The
+  object is read twice: its 16-byte base header, for the checks above,
+  then exactly the size that read found, copied once into blfx's own
+  buffer (the current container when it fits, else a buffer the writer
+  keeps and grows to the largest object built, up to 64 MiB); the checks
+  of blfx's C++ writer, the inner pad and the last object time then read
+  only that copy. If the caller changes the object in between (which a
+  well-behaved caller never does), a copy whose signature, size field or
+  type differs from what the first read found is refused: the write
+  returns 0 and writes nothing (a type changed to a converted one would
+  otherwise put the caller's pointer values on disk). A change to any
+  other byte is written as the copy found it, and a change after the copy
+  reaches nothing. A buffer growth that fails (out of memory) returns 0,
+  writes nothing and leaves the handle usable.
 
 Established by: the reference library's size handling, by writing each
 variable-length type through the documented API once with the disk size in
