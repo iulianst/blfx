@@ -1,8 +1,11 @@
 // A read handle's read state from inside (internal API: a static blfx
 // only; docs/format-notes.md §18): a close releases the held object and the
-// blocks even while another holder keeps the entry, and the calls that do
-// not move the stream leave a held object's bytes where they were.
+// blocks even while another holder keeps the entry, the calls that do not
+// move the stream leave a held object's bytes where they were, a free keeps
+// its block's entry (emptied) for the next read, and a read's block is
+// written whole.
 #include "cabi/handles.hpp"
+#include "cabi/memory_form.hpp"
 
 #include "cabi_files.hpp"
 #include "read_files.hpp"
@@ -229,5 +232,124 @@ TEST(CabiReadInternal, HeldBytesSurviveStatisticsAndAttributeCount) {
   EXPECT_EQ(BLSkipObject(h.get(), &base), 1);
   blfx::test::expect_next_is(h.get(), blfx::test::id_s);
 }
+
+// A free keeps the entry of the block it freed, holding no block, and the
+// next read of a pointer type takes it back with its own block; the close
+// drops it (docs/format-notes.md §18). The type-120 reference twice after
+// A, each read and freed.
+TEST(CabiReadInternal, FreedEntryKeptEmptyAndReused) {
+  blfx::test::scratch_dir dir;
+  const auto path = dir / "spare.blf";
+  blfx::test::write_file(path, blfx::test::one_container_file({blfx::test::can_at(1000000, blfx::test::id_a),
+                                                               blfx::test::ethernet_frame_ex_reference(),
+                                                               blfx::test::ethernet_frame_ex_reference()}));
+  BLHANDLE h = BLCreateFile(blfx::test::narrow(path).c_str(), blfx::test::cabi_read_mode);
+  ASSERT_NE(h, BLINVALID_HANDLE_VALUE);
+  const std::shared_ptr<handle_entry> entry = blfx::detail::cabi::registry().find(h);
+  ASSERT_NE(entry, nullptr);
+  blfx::test::expect_next_is(h, blfx::test::id_a);
+  for (int i = 0; i < 2; ++i) {
+    SCOPED_TRACE(i);
+    VBLObjectHeaderBase base;
+    ASSERT_TRUE(blfx::test::peek(h, base));
+    blfx::test::guarded_buffer b(72 + 64);
+    b.put_base(base);
+    ASSERT_EQ(BLReadObjectSecure(h, b.object(), b.size()), 1);
+    const unsigned char* const frame = blfx::test::slot_at(b, 64);
+    {
+      const std::lock_guard<std::mutex> lock(entry->mutex);
+      // The second read took the entry the first free kept.
+      EXPECT_TRUE(entry->reading.spare_block.empty());
+      ASSERT_EQ(entry->reading.blocks.size(), 1u);
+      EXPECT_EQ(entry->reading.blocks.begin()->first, reinterpret_cast<std::uintptr_t>(frame));
+      EXPECT_EQ(reinterpret_cast<const unsigned char*>(entry->reading.blocks.begin()->second.get()), frame);
+    }
+    ASSERT_EQ(BLFreeObject(h, b.object()), 1);
+    {
+      const std::lock_guard<std::mutex> lock(entry->mutex);
+      EXPECT_TRUE(entry->reading.blocks.empty());
+      ASSERT_FALSE(entry->reading.spare_block.empty());
+      EXPECT_EQ(entry->reading.spare_block.mapped(), nullptr);  // its block freed by the free
+    }
+  }
+  EXPECT_EQ(BLCloseHandle(h), 1);
+  const std::lock_guard<std::mutex> lock(entry->mutex);
+  EXPECT_TRUE(entry->reading.spare_block.empty());
+}
+
+// A type-72 object (system variable, CAN_and_General §3.15; its parts
+// after a 64-byte fixed part) checked by hand with parts of 3 and 2 bytes
+// ("ABC", "DE"), and a plan that places them in a block (fill()).
+struct two_parts {
+  const blfx::detail::cabi::memory_layout* layout = blfx::detail::cabi::find_memory_layout(72);
+  std::vector<std::byte> object;
+  blfx::detail::cabi::checked_object checked;
+
+  two_parts() {
+    object.assign(layout->start + 5, std::byte{0x11});
+    for (std::size_t i = 0; i < 5; ++i) {
+      object[layout->start + i] = static_cast<std::byte>(0x41 + i);
+    }
+    checked.object_size = object.size();
+    checked.parts[0] = blfx::detail::cabi::part_extent{layout->start, 3, 3};
+    checked.parts[1] = blfx::detail::cabi::part_extent{layout->start + 3, 2, 2};
+  }
+
+  // The block of `block_size` bytes, every byte 0xA5 before, as fill_block
+  // leaves it with the parts planned at `first` and `second` (negative:
+  // not in the block).
+  std::vector<std::byte> fill(std::int64_t first, std::int64_t second, std::uint64_t block_size) const {
+    blfx::detail::cabi::memory_plan plan;
+    const std::int64_t offsets[2] = {first, second};
+    for (std::size_t j = 0; j < 2; ++j) {
+      plan.units[j] = checked.parts[j].units;
+      plan.mem_bytes[j] = checked.parts[j].bytes;
+      plan.slot_fits[j] = true;
+      plan.in_block[j] = offsets[j] >= 0;
+      plan.block_offset[j] = offsets[j] >= 0 ? static_cast<std::uint64_t>(offsets[j]) : 0;
+    }
+    plan.block_size = block_size;
+    std::vector<std::byte> block(static_cast<std::size_t>(block_size), std::byte{0xA5});
+    blfx::detail::cabi::fill_block(*layout, checked, plan, object, block);
+    return block;
+  }
+};
+
+// The bytes `text` as std::bytes, with every '.' a zero byte.
+std::vector<std::byte> bytes_of(const char* text) {
+  std::vector<std::byte> v;
+  for (const char* p = text; *p != 0; ++p) {
+    v.push_back(*p == '.' ? std::byte{0} : static_cast<std::byte>(*p));
+  }
+  return v;
+}
+
+// fill_block writes every byte of the block it is given, which a read
+// allocates uninitialised (docs/format-notes.md §18): the parts where the
+// plan puts them and the alignment gap before each one zeroed.
+TEST(CabiReadInternal, FillBlockWritesEveryByte) {
+  const two_parts t;
+  ASSERT_NE(t.layout, nullptr);
+  ASSERT_EQ(t.layout->parts.size(), 2u);
+  EXPECT_EQ(t.fill(0, 8, 10), bytes_of("ABC.....DE"));  // as plan_memory_form places them
+  EXPECT_EQ(t.fill(0, 3, 5), bytes_of("ABCDE"));
+  EXPECT_EQ(t.fill(-1, 0, 2), bytes_of("DE"));       // the first part not in the block
+  EXPECT_EQ(t.fill(-1, 4, 6), bytes_of("....DE"));   // a gap before the first part in it
+}
+
+#if !defined(_WIN32)
+// A plan that would leave a byte of the block unwritten, or put a part
+// before the previous one's end, is a bug in blfx and stops the process:
+// bytes after the last part (a block of 12 for parts ending at 10), and a
+// second part starting inside the first. Gtest death tests (fork) run on
+// Linux only.
+TEST(CabiReadInternal, FillBlockStopsOnUnwrittenBytes) {
+  const two_parts t;
+  ASSERT_NE(t.layout, nullptr);
+  EXPECT_DEATH((void)t.fill(0, 8, 12), "a block byte left unwritten");
+  EXPECT_DEATH((void)t.fill(-1, 0, 4), "a block byte left unwritten");
+  EXPECT_DEATH((void)t.fill(0, 2, 5), "a part starts before the previous part's end");
+}
+#endif
 
 }  // namespace

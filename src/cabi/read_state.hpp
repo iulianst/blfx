@@ -54,7 +54,14 @@ struct read_state {
   // block's address in a slot it may read (free_object), or by the close
   // (before the reader goes, even while another call still holds the
   // entry).
-  std::unordered_map<std::uintptr_t, std::unique_ptr<std::byte[]>> blocks;
+  using block_map = std::unordered_map<std::uintptr_t, std::unique_ptr<std::byte[]>>;
+  block_map blocks;
+  // The entry of `blocks` the latest free took out, its block already freed
+  // (it holds none: nothing a caller freed is ever handed out again); the
+  // next read of a pointer type puts its own block in it and inserts it,
+  // instead of allocating an entry. Empty when none is kept. Dropped by the
+  // close with the blocks.
+  block_map::node_type spare_block;
   // The read records: for each buffer address a sized read was given (of
   // any type and any size), the buffer size of the latest such read,
   // whether it succeeded, was refused or failed. A free of that address
@@ -69,6 +76,12 @@ struct read_state {
   void forget() noexcept {
     pending.reset();
     taken.reset();
+  }
+
+  // Every block freed, the kept entry with them (the close).
+  void release_blocks() noexcept {
+    blocks.clear();
+    spare_block = block_map::node_type();
   }
 };
 
@@ -143,8 +156,9 @@ bool read_object_secure(reader& r, read_state& s, unsigned char* object, std::si
 // size; otherwise (a buffer only a peek wrote, or the caller's own) every
 // slot (the caller's structure is the type's). Each
 // slot value is only looked up, never dereferenced: a registered block is
-// freed and unregistered, the empty-part sentinel counts as released, any
-// other value is ignored. The read record of `object`'s address is kept, so
+// freed and unregistered (its entry, emptied, kept as
+// read_state::spare_block, replacing any kept before), the empty-part
+// sentinel counts as released, any other value is ignored. The read record of `object`'s address is kept, so
 // a repeated free reads within the same size (a later read into that
 // address replaces it; the close drops it). True for a type without pointers, or when at least one slot named a
 // registered block or the sentinel. Never writes `object`, never calls the

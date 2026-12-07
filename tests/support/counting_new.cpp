@@ -3,9 +3,12 @@
 
 #include <atomic>
 #include <cstdlib>
+#include <cstring>
 #include <new>
 
 namespace {
+
+constexpr int fill_byte = 0xA5;
 
 std::atomic<bool> recording{false};
 std::atomic<std::size_t> largest{0};
@@ -49,6 +52,9 @@ void* allocate(std::size_t n, form f) {
   if (p == nullptr) {
     throw std::bad_alloc();
   }
+  // Never zero: a byte blfx hands out without writing it reads 0xA5, so a
+  // test can tell it from a byte blfx zeroed.
+  std::memset(p, fill_byte, n);
   if (recording.load()) {
     count.fetch_add(1);
     live.fetch_add(1);

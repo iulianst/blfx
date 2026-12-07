@@ -180,6 +180,12 @@ TEST(CabiReadAlloc, FailedSkipPassesOverTheObject) {
 // timestamp peek answers for it); the retry returns 1 with the parts, and
 // S is next. The type-120 reference object, and a test structure whose
 // text is converted to the platform's wchar_t (docs/format-notes.md §18).
+// The object is the second of two alike after A: the first is skipped, or
+// read and freed, so that the read under test runs both with no freed
+// record of a block to reuse and with one. Each case runs twice: once
+// counting the read alone (no block left after a failure), once counting
+// from before the handle is opened to after it is closed (every allocation
+// released: nothing a failure left behind outlives the handle).
 TEST(CabiReadPtrAlloc, FailedAllocationKeepsTheObject) {
   exempt_guard exempt;
   scratch_dir dir;
@@ -201,51 +207,152 @@ TEST(CabiReadPtrAlloc, FailedAllocationKeepsTheObject) {
        {0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7, 0xA8, 0xA9}},
       {"test_structure", wide, name_slot, blfx::test::wchars({'a', 'b'})},
   };
+  constexpr std::size_t size = 88 + 64;  // larger than either structure
   for (const pointer_case& c : cases) {
-    SCOPED_TRACE(c.name);
-    int failures = 0;
-    bool completed = false;
-    for (int k = 0; k < 200; ++k) {
-      SCOPED_TRACE(k);
-      read_handle h(dir, std::string("ptr_") + c.name + ".blf",
-                    blfx::test::one_container_file(blfx::test::around(c.object)));
-      expect_next_is(h.get(), id_a);
-      VBLObjectHeaderBase base;
-      ASSERT_TRUE(blfx::test::peek(h.get(), base));
-      constexpr std::size_t size = 88 + 64;  // larger than either structure
-      guarded_buffer b(size);
-      b.put_base(base);
-      const int before = cn::injected_failures();
-      cn::reset();
-      cn::fail_after(k);
-      const int returned = BLReadObjectSecure(h.get(), b.object(), size);
-      cn::fail_after(-1);
-      const cn::stats seen = cn::snapshot();
-      if (cn::injected_failures() == before) {
-        ASSERT_EQ(returned, 1);
-        EXPECT_EQ(blfx::test::part_bytes(blfx::test::slot_at(b, c.slot), c.first.size()), c.first);
-        expect_next_is(h.get(), id_s);
-        completed = true;
-        break;
+    const std::string file_name = std::string("ptr_") + c.name + ".blf";
+    const std::vector<std::byte> file = blfx::test::one_container_file(
+        {blfx::test::can_at(1000000, id_a), c.object, c.object, blfx::test::can_at(3000000, id_s, 3)});
+    for (const bool freed_first : {false, true}) {
+      for (const bool whole_handle : {false, true}) {
+        SCOPED_TRACE(std::string(c.name) + (freed_first ? " freed first" : " skipped first") +
+                     (whole_handle ? ", whole handle" : ", read alone"));
+        // Opens the file, passes over the first object (freed_first: reads
+        // and frees it), peeks the second and reads it with the k-th
+        // allocation failing (k < 0: none). Returns whether a failure was
+        // injected; `completed` when the read ran without one. `counted`
+        // false: the whole-handle window is not opened.
+        const auto attempt = [&](int k, bool& completed, bool counted) {
+          const bool whole = whole_handle && counted;
+          const int before = cn::injected_failures();
+          if (whole) {
+            cn::reset();
+          }
+          {
+            read_handle h(dir, file_name, file);
+            expect_next_is(h.get(), id_a);
+            VBLObjectHeaderBase first;
+            EXPECT_TRUE(blfx::test::peek(h.get(), first));
+            guarded_buffer b1(size);
+            if (freed_first) {
+              b1.put_base(first);
+              EXPECT_EQ(BLReadObjectSecure(h.get(), b1.object(), size), 1);
+              EXPECT_EQ(BLFreeObject(h.get(), b1.object()), 1);
+            } else {
+              EXPECT_EQ(BLSkipObject(h.get(), &first), 1);
+            }
+            VBLObjectHeaderBase base;
+            EXPECT_TRUE(blfx::test::peek(h.get(), base));
+            guarded_buffer b(size);
+            b.put_base(base);
+            if (!whole_handle) {
+              cn::reset();
+            }
+            cn::fail_after(k);
+            const int returned = BLReadObjectSecure(h.get(), b.object(), size);
+            cn::fail_after(-1);
+            if (!whole_handle) {
+              EXPECT_EQ(cn::snapshot().array_live, cn::injected_failures() == before ? 1 : 0)
+                  << "a failed read left a block";
+            }
+            if (cn::injected_failures() == before) {
+              EXPECT_EQ(returned, 1);
+              EXPECT_EQ(blfx::test::part_bytes(blfx::test::slot_at(b, c.slot), c.first.size()), c.first);
+              expect_next_is(h.get(), id_s);
+              completed = true;
+            } else {
+              EXPECT_EQ(returned, 0);
+              EXPECT_EQ(std::memcmp(b.data(), &base, sizeof base), 0);
+              EXPECT_EQ(b.changed_from(16), 0u);
+              std::uint64_t ts = canary;
+              EXPECT_EQ(BLPeekTimestamp(h.get(), &base, &ts), 1);
+              EXPECT_EQ(ts, 2000000u);
+              VBLObjectHeaderBase again = blfx::test::filled_base();
+              EXPECT_EQ(BLPeekObject(h.get(), &again), 0);
+              EXPECT_EQ(BLReadObjectSecure(h.get(), b.object(), size), 1);
+              EXPECT_EQ(blfx::test::part_bytes(blfx::test::slot_at(b, c.slot), c.first.size()), c.first);
+              EXPECT_TRUE(b.guard_intact());
+              expect_next_is(h.get(), id_s);
+            }
+          }
+          if (whole) {
+            const cn::stats seen = cn::snapshot();
+            EXPECT_EQ(seen.live, 0) << "an allocation outlived the handle";
+            EXPECT_EQ(seen.array_live, 0) << "a block outlived the handle";
+          }
+          return cn::injected_failures() != before;
+        };
+        // Once without a failure first: what the first handle of the run
+        // allocates for good (the handle registry's buckets) is not counted.
+        bool warmed = false;
+        attempt(-1, warmed, false);
+        ASSERT_TRUE(warmed);
+        int failures = 0;
+        bool completed = false;
+        for (int k = 0; k < 200 && !completed; ++k) {
+          SCOPED_TRACE(k);
+          if (attempt(k, completed, true)) {
+            ++failures;
+          }
+          if (::testing::Test::HasFailure()) {
+            return;
+          }
+        }
+        EXPECT_TRUE(completed) << "the read never ran without a failure";
+        EXPECT_GE(failures, 1) << "no failure hit the read";
       }
-      ++failures;
-      EXPECT_EQ(returned, 0);
-      EXPECT_EQ(seen.array_live, 0);  // no block left
-      EXPECT_EQ(std::memcmp(b.data(), &base, sizeof base), 0);
-      EXPECT_EQ(b.changed_from(16), 0u);
-      std::uint64_t ts = canary;
-      EXPECT_EQ(BLPeekTimestamp(h.get(), &base, &ts), 1);
-      EXPECT_EQ(ts, 2000000u);
-      VBLObjectHeaderBase again = blfx::test::filled_base();
-      EXPECT_EQ(BLPeekObject(h.get(), &again), 0);
-      ASSERT_EQ(BLReadObjectSecure(h.get(), b.object(), size), 1);
-      EXPECT_EQ(blfx::test::part_bytes(blfx::test::slot_at(b, c.slot), c.first.size()), c.first);
-      EXPECT_TRUE(b.guard_intact());
-      expect_next_is(h.get(), id_s);
     }
-    EXPECT_TRUE(completed) << "the read never ran without a failure";
-    EXPECT_GE(failures, 1) << "no failure hit the read";
   }
+}
+
+// The block of a read holds its parts one after the other, each at the next
+// multiple of 8 after the previous one's end (docs/format-notes.md §18):
+// the bytes between two parts are zero, never what the allocator left
+// there (it fills every allocation with 0xA5 here). A type-96 object
+// (global marker, CAN_and_General §3.23: three parts after a 72-byte fixed
+// part, length members at +48, +52 and +56) with parts of 1, 3 and 5
+// bytes: the block holds the parts at 0, 8 and 16, so 7 + 5 gap bytes.
+TEST(CabiReadPtrAlloc, AlignmentGapsAreZero) {
+  scratch_dir dir;
+  const std::uint32_t lengths[3] = {1, 3, 5};
+  constexpr std::size_t fixed = 72;
+  const std::size_t slots[3] = {blfx::test::win32 ? 60u : 64u, blfx::test::win32 ? 64u : 72u,
+                                blfx::test::win32 ? 68u : 80u};
+  const std::size_t mem = blfx::test::win32 ? 72 : 88;
+  constexpr std::size_t osz = fixed + 1 + 3 + 5;
+  auto object = blfx::test::case_object(96, static_cast<std::uint32_t>(osz), 1);
+  std::size_t at = fixed;
+  for (std::size_t j = 0; j < 3; ++j) {
+    blfx::test::put_field(object, 48 + 4 * j, lengths[j], 4);
+    for (std::uint32_t i = 0; i < lengths[j]; ++i) {
+      object.at(at++) = static_cast<std::byte>(0xB0 + 0x10 * j + i);
+    }
+  }
+  read_handle h(dir, "gaps.blf", blfx::test::around_padded(object, osz % 4));  // type 96 is padded (§7)
+  expect_next_is(h.get(), id_a);
+  VBLObjectHeaderBase base;
+  ASSERT_TRUE(blfx::test::peek(h.get(), base));
+  guarded_buffer b(mem);
+  b.put_base(base);
+  ASSERT_EQ(BLReadObjectSecure(h.get(), b.object(), b.size()), 1);
+  const unsigned char* block = blfx::test::slot_at(b, slots[0]);
+  ASSERT_NE(block, nullptr);
+  // The test's own precondition: the parts lie at 0, 8 and 16 of one block,
+  // so there are gap bytes to look at.
+  ASSERT_EQ(blfx::test::slot_at(b, slots[1]), block + 8);
+  ASSERT_EQ(blfx::test::slot_at(b, slots[2]), block + 16);
+  for (std::size_t j = 0; j < 3; ++j) {
+    for (std::uint32_t i = 0; i < lengths[j]; ++i) {
+      EXPECT_EQ(static_cast<std::size_t>(block[8 * j + i]), 0xB0 + 0x10 * j + i) << "part " << j << " byte " << i;
+    }
+    if (j < 2) {
+      for (std::size_t i = lengths[j]; i < 8; ++i) {
+        EXPECT_EQ(static_cast<unsigned>(block[8 * j + i]), 0u) << "gap after part " << j << ", byte " << i;
+      }
+    }
+  }
+  EXPECT_TRUE(b.guard_intact());
+  expect_next_is(h.get(), id_s);
+  EXPECT_EQ(BLFreeObject(h.get(), b.object()), 1);
 }
 
 // A seek that throws after a refused read (docs/format-notes.md §16, §18).

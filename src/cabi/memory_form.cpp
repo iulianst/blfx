@@ -637,15 +637,26 @@ void fill_block(const memory_layout& layout, const checked_object& checked, cons
     internal_error("a block of another size than planned");
   }
   const bool converting = layout.wide_text && static_cast<std::uint64_t>(checked.width) != wchar_unit;
+  // The block comes uninitialised: every byte before `filled` is written (a
+  // part's, or a zeroed alignment gap before a part), and the last part
+  // must end the block, so no byte of it reaches the caller unwritten.
+  std::uint64_t filled = 0;
   for (std::size_t j = 0; j < layout.parts.size(); ++j) {
     if (!plan.in_block[j]) {
       continue;
     }
     const part_extent& e = checked.parts[j];
     const std::span<const std::byte> from = extent_of(object, e.offset, e.bytes);
+    if (plan.block_offset[j] < filled) {
+      internal_error("a part starts before the previous part's end");
+    }
     if (!le_range_fits(block.size(), plan.block_offset[j], plan.mem_bytes[j])) {
       internal_error("a part outside its block");
     }
+    // filled <= block_offset[j] <= block.size() (both checked): the gap
+    // lies in the block.
+    std::memset(block.data() + filled, 0, static_cast<std::size_t>(plan.block_offset[j] - filled));
+    filled = plan.block_offset[j] + plan.mem_bytes[j];  // <= block.size() (checked)
     const std::span<std::byte> to = block.subspan(static_cast<std::size_t>(plan.block_offset[j]),
                                                   static_cast<std::size_t>(plan.mem_bytes[j]));
     if (converting) {
@@ -658,6 +669,9 @@ void fill_block(const memory_layout& layout, const checked_object& checked, cons
       }
       std::memcpy(to.data(), from.data(), to.size());
     }
+  }
+  if (filled != block.size()) {
+    internal_error("a block byte left unwritten");
   }
 }
 

@@ -211,7 +211,11 @@ struct memory_plan {
                                            std::span<const std::byte> object, std::size_t size) noexcept;
 
 // Copies (converting wide text) each part the plan puts in the block into
-// `block`, which holds plan.block_size bytes.
+// `block`, which holds plan.block_size bytes and may come uninitialised:
+// the alignment gap before each part is zeroed, so every byte of `block`
+// is written. A part that starts before the previous one's end or ends
+// past the block, or a last part that does not end the block, is an
+// internal error.
 void fill_block(const memory_layout& layout, const checked_object& checked, const memory_plan& plan,
                 std::span<const std::byte> object, std::span<std::byte> block) noexcept;
 
