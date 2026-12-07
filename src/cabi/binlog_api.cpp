@@ -17,6 +17,7 @@
 
 #include "../api/reader_access.hpp"
 #include "../api/writer_access.hpp"
+#include "../internal_error.hpp"
 #include "../types/wide.hpp"
 #include "handles.hpp"
 #include "memory_form.hpp"
@@ -610,7 +611,19 @@ int BLFX_CALL BLWriteObject(BLHANDLE handle, VBLObjectHeaderBase* object) {
                                                max_object_size, e.write_buffer)) {
         return false;
       }
-      return blfx::detail::writer_access::write_bytes(*e.write, e.write_buffer).has_value();
+      // The buffer only grows, so it may be longer than the object: the
+      // object is its first size-field bytes, the field the conversion wrote.
+      const std::vector<std::byte>& form = e.write_buffer;
+      std::uint32_t form_size = 0;
+      if (form.size() < 16) {
+        blfx::detail::internal_error("a disk form shorter than its base header");
+      }
+      std::memcpy(&form_size, form.data() + 8, sizeof form_size);
+      if (form_size > form.size()) {
+        blfx::detail::internal_error("a disk form's size field past its buffer");
+      }
+      return blfx::detail::writer_access::write_bytes(*e.write, std::span<const std::byte>(form.data(), form_size))
+          .has_value();
     }
     // Every other type: exactly its size field's bytes, as given; no byte
     // past them is read (docs/format-notes.md §3, §18).

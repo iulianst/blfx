@@ -3457,10 +3457,18 @@ signature is not "LOBJ", whose size field is below 16, or whose type is 10
   at the C interface's disk width, 2 bytes. Where the widths differ (Linux)
   the text is converted as blfx's C++ writer converts it (§14): a unit that
   is not a valid character (a surrogate value, or a value above 0x10FFFF)
-  fails the write, which returns 0 and writes nothing; it is never
-  replaced with U+FFFD, a replacement made only when text is read. Each
+  fails the write, which returns 0 and writes nothing; for a text that
+  does not change during the call it is never replaced with U+FFFD, a
+  replacement made only when text is read. Each
   length member then counts the units written, so a character above
-  U+FFFF, one wchar_t on Linux, counts 2 on disk. Where the widths are
+  U+FFFF, one wchar_t on Linux, counts 2 on disk. The text is read twice,
+  once to count and check its units and once to convert them. If the
+  caller changes it in between (which a well-behaved caller never does),
+  the write fails, returns 0 and writes nothing when the second read gives
+  fewer units than the first; otherwise the object is written with the
+  text as the second read finds it, cut to the counted units: a text made
+  longer loses what passes them, and a unit made invalid in between is
+  written as U+FFFD. Where the widths are
   equal (Windows) the units are copied as they are, invalid ones included,
   as the C++ writer does at equal widths. So the C interface writes type
   118's text in 2-byte units on every platform, where the reference

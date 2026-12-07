@@ -38,6 +38,19 @@
 // The signature and the type number are written as the caller checked
 // them ("LOBJ", the layout's number), not read from the structure again.
 //
+// The disk form is built in a buffer that only grows (the handle's, kept
+// from one write to the next), so it may hold bytes of an earlier object,
+// inside the new object's span and past it. None of them reaches the file:
+// the fixed part is zeroed, then its members written; the parts are written
+// back to back over the rest of the object, every byte of it, and a
+// conversion of wide text that writes fewer units than were counted (the
+// caller changed the text between the two reads) refuses the object; the
+// object passed on is exactly the size in its size field. A text changed in
+// between is otherwise written as the conversion finds it, cut to the
+// counted units: one made longer loses what passes them, and a unit made
+// invalid is written as U+FFFD (the check for invalid units ran on the first
+// read).
+//
 // Reading. The object's bytes come from a file and are untrusted. The
 // object check (check_object) bounds every part by the object's size before
 // anything is written or allocated, and returns the extents it validated;
@@ -53,6 +66,7 @@
 #define BLFX_SRC_CABI_MEMORY_FORM_HPP
 
 #include "../types/layout.hpp"
+#include "../types/wide.hpp"
 
 #include <array>
 #include <cstddef>
@@ -92,18 +106,56 @@ inline constexpr std::size_t max_memory_size = 128;
 // (fixed-size, opaque and CAN FD 64 types are written as the caller's bytes).
 [[nodiscard]] const memory_layout* find_memory_layout(std::uint32_t number) noexcept;
 
-// Writes into `out` the disk form of the structure at `object`, whose base
-// header the caller has already checked (signature "LOBJ", type `layout`'s
-// number; both written from those values, not from `object`), with wide
-// text in `disk_width`-byte
-// units (2 or 4). False, `out` unspecified, when the object is refused: a
-// null pointer with a non-zero length; a size above 2^32 - 1 or above
-// `max_object_size`; wide text holding a unit that cannot be converted to
-// `disk_width` (an unpaired surrogate, a surrogate value, a value above
-// 0x10FFFF), when its width differs from wchar_t's (equal widths copy the
-// units as they are). std::bad_alloc propagates.
+// The conversion of wide text to its disk units: convert_into, or a
+// stand-in a test passes. Like convert_into it writes only inside `out` and
+// returns the units it wrote.
+using convert_fn = std::uint64_t (*)(wide_units in, int to_width, std::span<std::byte> out) noexcept;
+
+// Converts `units` into `dest`, which holds exactly the units planned for
+// them, `disk_width` (2 or 4) bytes each. True when the conversion wrote
+// that many units, so every byte of `dest`; false when it wrote another
+// number (the text changed since it was counted), the bytes of `dest` past
+// what it wrote then left as they were.
+[[nodiscard]] bool place_converted(std::span<std::byte> dest, wide_units units, int disk_width,
+                                   convert_fn convert = &convert_into) noexcept;
+
+// One part of a disk form as planned from the caller's structure.
+struct disk_part {
+  const unsigned char* data = nullptr;  // read only for a length that is not 0
+  std::uint32_t length = 0;             // the caller's length member (bytes, or wchar_t units)
+  std::uint64_t disk_bytes = 0;         // the bytes it takes on disk
+  std::uint64_t disk_length = 0;        // the length member written (bytes, or disk units)
+};
+
+// Writes `parts` back to back into `out` from offset `start`, each its
+// disk_bytes: copied as they are, or (when `converting`) wchar_t text
+// converted to `disk_width`-byte units through place_converted. Returns the
+// offset past the last part, or empty when a conversion wrote another
+// number of units than planned. A part that would end past `out` is an
+// internal error (the caller sizes `out` from the same parts).
+[[nodiscard]] std::optional<std::uint64_t> place_parts(std::span<const disk_part> parts, std::uint64_t start,
+                                                       bool converting, int disk_width, std::span<std::byte> out,
+                                                       convert_fn convert = &convert_into) noexcept;
+
+// Writes into the first bytes of `out` the disk form of the structure at
+// `object`, whose base header the caller has already checked (signature
+// "LOBJ", type `layout`'s number; both written from those values, not from
+// `object`), with wide text in `disk_width`-byte units (2 or 4), converted
+// through `convert`. `out` grows to the object's size when it is smaller
+// and never shrinks, so it may be longer than the object: the object is its
+// first size-field bytes (the field at +8, written here). Its fixed part is
+// zeroed before its members are written, and every byte past it up to its
+// size is a part's (checked: an internal error otherwise). False, nothing
+// of `out` to be written, when the object is refused: a null pointer with a
+// non-zero length; a size above 2^32 - 1 or above `max_object_size`; wide
+// text holding a unit that cannot be converted to `disk_width` (an unpaired
+// surrogate, a surrogate value, a value above 0x10FFFF), when its width
+// differs from wchar_t's (equal widths copy the units as they are); a
+// conversion that writes fewer units than were counted (convert_into never
+// writes more: a longer text is cut to them). std::bad_alloc propagates.
 bool build_disk_form(const memory_layout& layout, const unsigned char* object, int disk_width,
-                     std::uint64_t max_object_size, std::vector<std::byte>& out);
+                     std::uint64_t max_object_size, std::vector<std::byte>& out,
+                     convert_fn convert = &convert_into);
 
 // ---------------------------------------------------------------------------
 // Reading
