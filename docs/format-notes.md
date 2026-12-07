@@ -1468,6 +1468,19 @@ result type inside the struct).
   for 15 characters from the Windows library, 120 from the Linux one (§14).
 - The alignment gap 38..39 is written as zero (§11).
 - The type number is class W and R (§10).
+- The verdict values are 0 undefined, 1 none, 2 passed, 3 inconclusive,
+  4 failed and 5 error in the test system, as the 2021 edition of
+  CAN_and_General §3.34 printed them. The 2026 edition (cover version 1.58)
+  numbers the same list from 1, so that 1 would be undefined and 6 an error
+  in the test system. That list disagrees with the 2021 edition and with
+  the verdict constants of both observed versions of the reference
+  interface (0 to 5 in each); blfx follows the observed values, and takes
+  the 2026 numbering to be an erratum. The 2026 revision list has a row
+  1.59 (2025-12-02) that edits §3.34 ("Extended VBLTestStructure regarding
+  concurrent test events") and the section adds element type 16; no
+  observed library has a constant for type 16 or for a verdict numbered 6.
+  blfx keeps 0 to 5: its C header's verdict constants carry those values,
+  and the C++ structure's `verdict` holds the value as found, unchanged.
 
 Established by: the C structure's size and member offsets were measured on
 Windows x64, Linux x86-64 and 32-bit Windows; an object with texts of 3, 5
@@ -1476,7 +1489,11 @@ interface on Windows and on Linux: the texts followed the 60-byte fixed part
 directly, in the document's order, and the object was 90 bytes on Windows
 (60 + 15 x 2) and 120 bytes on Linux (60 + 15 x 4); the library replaced a
 larger size given by the caller with that size, and reading the object
-back returned the texts through the library's own memory.
+back returned the texts through the library's own memory. The verdict
+values are the values the reference interface's six verdict constants
+carry (§17) in both of its versions observed (those of the libraries
+writing 5050600 and 5090200 at 0x08, §2): UNDEFINED 0 to
+ERRORINTESTSYSTEM 5 in each, the same on Linux x86-64 and Windows x64.
 
 ### 12.2 Ethernet
 
