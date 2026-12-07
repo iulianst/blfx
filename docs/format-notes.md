@@ -2387,6 +2387,43 @@ length counts characters is the document's (CAN_and_General §3.34). The convers
 and the writer's refusal are blfx's own; the reference library's handling
 of invalid units was not used.
 
+**The differential test, per library version.** blfx's optional
+differential test learns which reference library it runs against from the
+version field at 0x08 (§2) of a file of one object that library wrote:
+5050600 and 5090200 are the two versions observed, and any other value
+fails the test. The library writing 5090200 stores type-118 text in 2-byte
+units on Linux as well as on Windows, and its read returns 2-byte units in
+memory there. blfx's C interface keeps the platform's wchar_t (4 bytes on
+Linux) with either version. So against that library on Linux the test
+hands the library 2-byte text and reads blfx's side at 4 bytes, checks each
+read's size field against its own width (the 88-byte structure plus the
+texts' units at that width, §18), and compares the texts unit by unit,
+never byte by byte. The newer library's read size on Linux (the structure
+plus 2 bytes per unit) is inferred from the size its write takes, not
+observed; the differential run against it confirms it. With the same
+library, a read that follows a timestamp peek on an object shorter than
+its structure leaves the bytes past the object undefined (§16): observed on
+16- and 24-byte objects, not on objects of 32 to 55 bytes, though the test
+treats every object shorter than its structure alike. blfx writes zeros
+there, and the test compares only the object's own bytes. No header time
+case whose exact time offset (§3) reaches 2^63 ns is compared with either
+version: that is where the versions' Windows libraries can disagree, and
+an offset blfx is to refuse. The object types added in 2026 are compared
+only with the library that knows them.
+
+Established by: the same type-118 object, with texts of 3, 5 and 15
+characters followed by a CAN message, was written through both versions on
+Linux x86-64: 152 bytes (60 + 23 x 4) from the library writing 5050600, 106
+bytes (60 + 23 x 2) from the one writing 5090200, the fixed part identical;
+read back through the newer one, its pointers held 2-byte units; reading
+the other version's file, each Linux version returned only the objects up
+to and including the type-118 object. The short-object read was observed
+on 16- and 24-byte objects read with a 56-byte buffer after a timestamp
+peek: the newer library returned non-zero bytes past the object that came
+neither from the object nor from the caller, the older one zeros. The
+header time cases were observed with the same calls on both versions'
+Windows x64 libraries.
+
 ## 15. Tail container, seek index and comment attributes
 
 **What the reference library writes at close.** After the data containers

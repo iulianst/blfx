@@ -18,6 +18,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -25,8 +26,9 @@ namespace blfx::test::oracle {
 
 // A pointer member of an object's structure: where the pointer lies in the
 // 64-bit structure, the offset and width of the length member that counts
-// its part, and the bytes per counted unit in memory (1, or wchar_t's size
-// for type 118's text).
+// its part, and the bytes per counted unit in blfx's C interface (1, or
+// wchar_t's size for type 118's text; the other library's width for that
+// text is its expectations' library_width).
 struct pointer_slot {
   std::size_t slot = 0;
   std::size_t length_at = 0;
@@ -70,11 +72,12 @@ struct memory_form {
 // bytes, followed by zeros up to at least 32 bytes (so that a writer that
 // reads +16 and +24 of a short object reads zeros there); otherwise the
 // members before the first pointer, the parts behind the pointers (type
-// 118's text in the platform's wchar_t units), and the size field the one
-// the reference writer takes (docs/format-notes.md §18): the object's size
-// on disk for types 71, 78, 83, 92, 102, 120 to 123 and 128, else the
-// 64-bit structure's size plus the parts' bytes in memory.
-memory_form to_memory(const object_entry& e);
+// 118's text in units of `wide_width` bytes, the width of the library the
+// form is handed to), and the size field the one the reference writer
+// takes (docs/format-notes.md §18): the object's size on disk for types 71,
+// 78, 83, 92, 102, 120 to 123 and 128, else the 64-bit structure's size plus
+// the parts' bytes in memory.
+memory_form to_memory(const object_entry& e, int wide_width);
 
 enum class file_kind {
   // One object of each type blfx has a typed struct for, and the CAN FD 64
@@ -105,11 +108,50 @@ struct file_entry {
 // what the test hands to the other library's peek, read, skip and seek.
 std::vector<file_entry> oracle_files();
 
+// What the differential test expects of one version of the other library
+// on one platform (docs/format-notes.md §14): the width of type 118's text
+// in that library (in its files and in memory) and in blfx's C interface;
+// the size field each one's read of the test's type-118 object returns (the
+// 64-bit structure, 88 bytes, plus the texts' units at that side's width);
+// whether a short object read after a timestamp peek is compared past its
+// own bytes; and whether the library knows the object types added in 2026.
+struct library_expectations {
+  int library_width = 0;
+  int blfx_width = 0;
+  std::size_t library_type118_size = 0;
+  std::size_t blfx_type118_size = 0;
+  bool compare_bytes_after_peek = false;
+  bool knows_new_types = false;
+};
+
+// The expectations for the library that writes `version_field` at file
+// header 0x08 (5050600 or 5090200), on Linux or on Windows; none for any
+// other value.
+std::optional<library_expectations> expectations_for(std::uint32_t version_field, bool linux_library);
+
+// Whether `type` is one of the object types added in 2026 (108, 134 and 136
+// to 141), which a library that does not know them writes and reads as
+// unknown objects.
+bool added_in_2026(std::uint32_t type);
+
 // The objects the differential test writes through both libraries and
-// reads back, from `files` (oracle_files()): every type, then the type-118
-// file at this platform's wchar_t width, the only width the platform's
-// library reads (docs/format-notes.md §14).
-std::vector<object_entry> written_objects(const std::vector<file_entry>& files);
+// reads back, from `files` (oracle_files()): every type (those added in 2026
+// only when the library knows them), then the type-118 file at the
+// library's width, the only width it reads (docs/format-notes.md §14).
+std::vector<object_entry> written_objects(const std::vector<file_entry>& files, const library_expectations& x);
+
+// Whether `units` code units at `a` (`a_width` bytes each, little-endian)
+// and at `b` (`b_width` bytes each) hold the same values: each unit is
+// widened to 32 bits, so a 2-byte and a 4-byte text compare unit by unit.
+// Reads exactly units x a_width bytes at `a` and units x b_width at `b`.
+bool same_units(const unsigned char* a, int a_width, const unsigned char* b, int b_width, std::size_t units);
+
+// The bytes of `e`'s read compared between the two libraries when the read
+// follows a timestamp peek on that object: its structure's size; or, where
+// the library leaves the bytes past an object shorter than its structure
+// undefined there (observed on 16- and 24-byte objects), only the object's
+// own bytes.
+std::size_t bytes_compared_after_peek(const library_expectations& x, const object_entry& e);
 
 // The targets of the seeks on a file (nanoseconds).
 std::vector<std::uint64_t> seek_targets(const file_entry& file);
@@ -140,8 +182,11 @@ struct header_time_case {
   std::uint16_t header_version = 1;
   std::uint32_t flags = 2;
   std::uint64_t raw = 0;
-  bool compare_windows = true;  // 0x38 compared with the Windows library's
-  bool compare_linux = false;   // 0x38 compared with the Linux library's
+  // 0x38 compared with the Windows library's, with the Linux library's;
+  // with neither when the case's exact time offset reaches 2^63 ns, where
+  // the library's versions' Windows libraries can disagree.
+  bool compare_windows = true;
+  bool compare_linux = false;
   // has_object false only: blfx's own 0x38, asserted alone.
   start_time blfx_expected;
 };
