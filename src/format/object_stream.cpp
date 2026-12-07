@@ -45,45 +45,71 @@ std::uint32_t u32_at(const std::array<std::byte, 16>& b, std::size_t i) noexcept
 }  // namespace
 
 decoded_header decode_common_header(std::span<const std::byte> first, std::uint32_t object_size) noexcept {
-  return decode_header_as(first, object_size, load_le<std::uint16_t>(first, 6).value_or(0));
+  decoded_header d;
+  d.body_offset = decode_common_header_into(d.header, first, object_size);
+  return d;
 }
 
 decoded_header decode_header_as(std::span<const std::byte> first, std::uint32_t object_size,
                                  std::uint16_t version) noexcept {
   decoded_header d;
-  object_header& h = d.header;
+  d.body_offset = decode_header_into(d.header, first, object_size, version);
+  return d;
+}
+
+std::size_t decode_common_header_into(object_header& header, std::span<const std::byte> first,
+                                      std::uint32_t object_size) noexcept {
+  return decode_header_into(header, first, object_size, load_le<std::uint16_t>(first, 6).value_or(0));
+}
+
+std::size_t decode_header_into(object_header& header, std::span<const std::byte> first, std::uint32_t object_size,
+                               std::uint16_t version) noexcept {
+  // Each path assigns every field once (those the version does not hold as
+  // zero or empty), so `header`'s old content never shows through.
   // The base header (CAN_and_General §3.1.3): signature, header size, header
   // version, object size, object type.
-  h.signature = load_le<std::uint32_t>(first, 0).value_or(0);
-  h.header_size = load_le<std::uint16_t>(first, 4).value_or(0);
-  h.header_version = load_le<std::uint16_t>(first, 6).value_or(0);
-  h.object_size = load_le<std::uint32_t>(first, 8).value_or(0);
-  h.object_type_raw = load_le<std::uint32_t>(first, 12).value_or(0);
+  header.signature = load_le<std::uint32_t>(first, 0).value_or(0);
+  header.header_size = load_le<std::uint16_t>(first, 4).value_or(0);
+  header.header_version = load_le<std::uint16_t>(first, 6).value_or(0);
+  header.object_size = load_le<std::uint32_t>(first, 8).value_or(0);
+  header.object_type_raw = load_le<std::uint32_t>(first, 12).value_or(0);
   if ((version == 1 || version == 3) && object_size >= header_v1_size && first.size() >= header_v1_size) {
     // Versions 1 and 3: flags, client index (version 3: static part size),
     // object version, 64-bit timestamp.
-    h.flags = load_le<std::uint32_t>(first, 16).value_or(0);
-    h.client_index_or_static_size = load_le<std::uint16_t>(first, 20).value_or(0);
-    h.object_version = load_le<std::uint16_t>(first, 22).value_or(0);
-    h.timestamp = load_le<std::uint64_t>(first, 24).value_or(0);
-    d.body_offset = header_v1_size;
-  } else if (version == 2 && object_size >= header_v1_size && first.size() >= header_v1_size) {
+    header.flags = load_le<std::uint32_t>(first, 16).value_or(0);
+    header.client_index_or_static_size = load_le<std::uint16_t>(first, 20).value_or(0);
+    header.timestamp_status = 0;
+    header.object_version = load_le<std::uint16_t>(first, 22).value_or(0);
+    header.timestamp = load_le<std::uint64_t>(first, 24).value_or(0);
+    header.original_timestamp.reset();
+    return header_v1_size;
+  }
+  if (version == 2 && object_size >= header_v1_size && first.size() >= header_v1_size) {
     // Version 2: flags, timestamp status, a reserved byte, object version,
     // timestamp, all inside the first 32 bytes, so decoded from 32 bytes on
     // (the reference library reads the flags and the timestamp of any
     // object of 32 bytes or more, format-notes §9); the original timestamp
     // only when the whole 40-byte header is there. The body follows the
     // whole header; an object of 32 to 39 bytes keeps its body from +16.
-    h.flags = load_le<std::uint32_t>(first, 16).value_or(0);
-    h.timestamp_status = load_le<std::uint8_t>(first, 20).value_or(0);
-    h.object_version = load_le<std::uint16_t>(first, 22).value_or(0);
-    h.timestamp = load_le<std::uint64_t>(first, 24).value_or(0);
+    header.flags = load_le<std::uint32_t>(first, 16).value_or(0);
+    header.client_index_or_static_size = 0;
+    header.timestamp_status = load_le<std::uint8_t>(first, 20).value_or(0);
+    header.object_version = load_le<std::uint16_t>(first, 22).value_or(0);
+    header.timestamp = load_le<std::uint64_t>(first, 24).value_or(0);
     if (object_size >= header_v2_size && first.size() >= header_v2_size) {
-      h.original_timestamp = load_le<std::uint64_t>(first, 32).value_or(0);
-      d.body_offset = header_v2_size;
+      header.original_timestamp = load_le<std::uint64_t>(first, 32).value_or(0);
+      return header_v2_size;
     }
+    header.original_timestamp.reset();
+    return object_base_header_size;
   }
-  return d;
+  header.flags = 0;
+  header.client_index_or_static_size = 0;
+  header.timestamp_status = 0;
+  header.object_version = 0;
+  header.timestamp = 0;
+  header.original_timestamp.reset();
+  return object_base_header_size;
 }
 
 object_stream::object_stream(container_reader containers, const reader_options& options) noexcept

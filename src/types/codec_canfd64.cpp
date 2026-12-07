@@ -98,13 +98,12 @@ static_assert(fd64_rows_ok<can_fd_error_frame64>, "the layout rows of can_fd_err
 template <class S>
 result<S> decode_fd64(const object_view& view) {
   static_assert(fd64_rows_ok<S>, "the layout rows of this struct do not match its members");
-  auto begun = begin_decode(view, typed_row_of(S::type));
+  S s;
+  auto begun = begin_decode(view, typed_row_of(S::type), s.header);
   if (!begun) {
     return error_result<S>(std::move(begun).error());
   }
   const typed_object& t = begun.value();
-  S s;
-  s.header = t.header;
   read_members<S>(s, t);
   s.anomalies = t.anomalies;
   constexpr std::uint64_t fixed = S::disk_fixed_size;

@@ -35,11 +35,11 @@ namespace blfx::detail {
 inline constexpr std::uint64_t max_encoded_object = 0xFFFFFFFFu;  // osz is 32 bits
 inline constexpr std::size_t max_variable_parts = 4;
 
-// An object as the typed layer sees it: its osz bytes and its header decoded
-// with the header its type's objects carry.
+// An object as the typed layer sees it: its osz bytes. Its header, decoded
+// with the header its type's objects carry, is written by begin_decode()
+// straight into the typed struct's own header.
 struct typed_object {
   std::span<const std::byte> bytes;
-  object_header header;
   std::uint32_t header_size = 0;  // the type's header: 32 or 40
   object_flags anomalies = object_flags::none;  // header_mismatch
 };
@@ -47,11 +47,13 @@ struct typed_object {
 // The first step of a typed decode by `row`: errc::invalid_argument when the
 // view's type is not row.number, errc::corrupt_object when the object is
 // shorter than the type's header (it has no typed form: blfx::visit() passes
-// it on opaque, flagged typed_unavailable). Otherwise the header decoded as
-// row.header_version names, and header_mismatch when the object's own
+// it on opaque, flagged typed_unavailable). Otherwise `header` is assigned
+// the header decoded as row.header_version names (on an error it is left
+// as it was), and the result flags header_mismatch when the object's own
 // header version differs or, for a version-2 header, its reserved byte
 // (+21) is not zero (a typed encode writes it as zero).
-[[nodiscard]] result<typed_object> begin_decode(const object_view& view, const type_row& row);
+[[nodiscard]] result<typed_object> begin_decode(const object_view& view, const type_row& row,
+                                                object_header& header);
 
 // The member of type T at `offset`, or empty unless all sizeof(T) bytes lie
 // inside the object.

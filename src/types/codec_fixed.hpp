@@ -416,14 +416,13 @@ struct fixed_hooks {
 template <class S>
 result<S> decode_fixed(const object_view& view) {
   static_assert(rows_ok<S>, "the layout rows of this struct do not match its members");
-  auto begun = begin_decode(view, typed_row_of(S::type));
+  S s;
+  auto begun = begin_decode(view, typed_row_of(S::type), s.header);
   if (!begun) {
     return error_result<S>(std::move(begun).error());
   }
   check_header_row<S>();
   const typed_object& t = begun.value();
-  S s;
-  s.header = t.header;
   read_members<S>(s, t);
   if constexpr (requires { fixed_hooks<S>::members_by_version(s); }) {
     fixed_hooks<S>::members_by_version(s);
@@ -806,14 +805,13 @@ result<std::array<part_plan, part_count<S>>> plan_parts(const part_sources<S>& p
 template <class S>
 result<S> decode_variable(const object_view& view) {
   static_assert(variable_rows_ok<S>, "the layout rows of this struct do not match its members and parts");
-  auto begun = begin_decode(view, typed_row_of(decode_type<S>(view.type())));
+  S s;
+  auto begun = begin_decode(view, typed_row_of(decode_type<S>(view.type())), s.header);
   if (!begun) {
     return error_result<S>(std::move(begun).error());
   }
   check_header_row<S>();
   const typed_object& t = begun.value();
-  S s;
-  s.header = t.header;
   if constexpr (requires { s.kind; }) {
     s.kind = static_cast<object_type>(view.type());  // begin_decode checked it is one of S's numbers
   }

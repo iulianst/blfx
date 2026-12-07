@@ -136,8 +136,7 @@ result<std::optional<std::vector<object>>> read_container(byte_source& source, s
     // header version's.
     const std::span<const std::byte> bytes = taken.value();
     const decoded_header d = decode_common_header(bytes, stream.framed().object_size);
-    const object_flags flags =
-        stream.framed().flags | header_version_flags(stream.framed().type, d.header.header_version);
+    const object_flags flags = framed_anomalies(stream.framed().flags, stream.framed().type, d.header.header_version);
     objects.emplace_back(view_access::make(d.header, bytes, d.body_offset, flags, nullptr, 0));
     stream.release();
   }

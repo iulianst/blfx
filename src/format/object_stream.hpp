@@ -71,6 +71,14 @@ struct decoded_header {
 // header.header_version still reports the object's own field.
 [[nodiscard]] decoded_header decode_header_as(std::span<const std::byte> first, std::uint32_t object_size,
                                               std::uint16_t version) noexcept;
+// The same two decodes written straight into `header`, where the header is
+// kept (an object view's own header, a typed struct's): every field is
+// assigned, so nothing `header` held before survives. They return the body
+// offset.
+[[nodiscard]] std::size_t decode_common_header_into(object_header& header, std::span<const std::byte> first,
+                                                    std::uint32_t object_size) noexcept;
+[[nodiscard]] std::size_t decode_header_into(object_header& header, std::span<const std::byte> first,
+                                             std::uint32_t object_size, std::uint16_t version) noexcept;
 
 // A closing tail that open() found valid (docs/format-notes.md §15), as the
 // object stream needs it: where it lies, and what a read of the whole file

@@ -51,6 +51,14 @@ struct type_row {
 // (docs/format-notes.md §9).
 [[nodiscard]] object_flags header_version_flags(std::uint32_t number, std::uint16_t header_version) noexcept;
 
+// The anomalies of an object view the reader makes: the flags the object
+// stream set when it framed the object (its container's length mismatch, a
+// padding anomaly after it) and its header version's for its type.
+[[nodiscard]] inline object_flags framed_anomalies(object_flags stream_flags, std::uint32_t type,
+                                                   std::uint16_t header_version) noexcept {
+  return stream_flags | header_version_flags(type, header_version);
+}
+
 }  // namespace blfx::detail
 
 #endif

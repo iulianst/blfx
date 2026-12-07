@@ -23,6 +23,29 @@
 
 namespace blfx {
 
+namespace detail {
+
+inline void view_access::decode_header(object_view& view, std::uint32_t object_size, std::uint32_t type,
+                                object_flags stream_flags) noexcept {
+  const std::size_t body = decode_common_header_into(view.header_, view.bytes_, object_size);
+  view.body_offset_ = std::min(body, view.bytes_.size());  // as object_view's constructor clamps it
+  view.anomalies_ = framed_anomalies(stream_flags, type, view.header_.header_version);
+}
+
+// The result is made first and the view it holds decoded in place; its one
+// return is that result. Inline, and used only in this file, so that it is
+// built in next()'s own return slot.
+inline result<std::optional<object_view>> view_access::make_decoded(std::span<const std::byte> bytes,
+                                                             std::uint32_t object_size, std::uint32_t type,
+                                                             object_flags stream_flags,
+                                                             const std::uint64_t* generation, std::uint64_t stamp) {
+  result<std::optional<object_view>> out{std::optional<object_view>{make_undecoded(bytes, generation, stamp)}};
+  decode_header(*out.value(), object_size, type, stream_flags);
+  return out;
+}
+
+}  // namespace detail
+
 struct reader::impl {
   impl(std::unique_ptr<byte_source> src, const reader_options& opts, const file_info& fi, std::uint64_t end,
        detail::container_reader containers) noexcept
@@ -472,6 +495,31 @@ struct reader::impl {
     skip_pending = false;
     return true;
   }
+
+  // The view next() hands out for the object just taken (`bytes`, osz of
+  // them), its header decoded straight into the result returned
+  // (view_access::make_decoded; this function's one return is that result).
+  // header_mismatch is known once the object is framed: its type number names
+  // the header its objects carry (format-notes §9).
+  result<std::optional<object_view>> hand_out(std::span<const std::byte> bytes) {
+    const std::uint64_t* stamp_of = nullptr;
+#if BLFX_DEBUG_VIEWS
+    // Every object handed out gets its own allocation, freed at the next
+    // invalidating call: a span read after that is a use after free.
+    auto copy = std::make_unique_for_overwrite<std::byte[]>(bytes.size());
+    std::copy(bytes.begin(), bytes.end(), copy.get());
+    handed = std::move(copy);
+    bytes = std::span<const std::byte>{handed.get(), bytes.size()};
+    stamp_of = &generation;
+#endif
+    const detail::framed_object& f = stream.framed();
+    result<std::optional<object_view>> out = detail::view_access::make_decoded(
+        bytes, f.object_size, f.type, f.flags, stamp_of, stamp_of != nullptr ? generation : 0);
+    sync();
+    stream.release();
+    ++info.objects_read;
+    return out;
+  }
 };
 
 namespace {
@@ -672,28 +720,7 @@ result<std::optional<object_view>> reader::next() {
   if (auto settled = impl_->settle(); !settled) {
     return detail::fail(std::move(settled).error());
   }
-  std::span<const std::byte> bytes = taken.value();
-  const std::uint64_t* stamp_of = nullptr;
-#if BLFX_DEBUG_VIEWS
-  // Every object handed out gets its own allocation, freed at the next
-  // invalidating call: a span read after that is a use after free.
-  auto copy = std::make_unique_for_overwrite<std::byte[]>(bytes.size());
-  std::copy(bytes.begin(), bytes.end(), copy.get());
-  impl_->handed = std::move(copy);
-  bytes = std::span<const std::byte>{impl_->handed.get(), bytes.size()};
-  stamp_of = &impl_->generation;
-#endif
-  const detail::decoded_header d = detail::decode_common_header(bytes, s.framed().object_size);
-  // header_mismatch is known once the object is framed: its type number
-  // names the header its objects carry (format-notes §9).
-  const object_flags flags =
-      s.framed().flags | detail::header_version_flags(s.framed().type, d.header.header_version);
-  const object_view view = detail::view_access::make(d.header, bytes, d.body_offset, flags, stamp_of,
-                                                     stamp_of != nullptr ? impl_->generation : 0);
-  impl_->sync();
-  s.release();
-  ++impl_->info.objects_read;
-  return std::optional<object_view>{view};
+  return impl_->hand_out(taken.value());
 }
 
 result<bool> reader::skip() {

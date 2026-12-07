@@ -52,7 +52,8 @@ blfx::result<d::variable_parts> decode_then_continue(const std::vector<std::byte
   auto first = r.value().next();
   EXPECT_TRUE(first.has_value() && first.value().has_value());
   EXPECT_EQ(first.value()->bytes().size(), object.size());  // the raw object is delivered
-  auto t = d::begin_decode(*first.value(), row);
+  blfx::object_header header;
+  auto t = d::begin_decode(*first.value(), row, header);
   EXPECT_TRUE(t.has_value());
   auto result = d::take_parts(t.value(), 56, std::span<const d::variable_part_row>{parts});
   auto second = r.value().next();

@@ -67,7 +67,7 @@ bool same_header(const object_header& a, const object_header& b) noexcept {
 
 }  // namespace
 
-result<typed_object> begin_decode(const object_view& view, const type_row& row) {
+result<typed_object> begin_decode(const object_view& view, const type_row& row, object_header& header) {
   const std::uint32_t type = view.type();
   if (type != row.number) {
     return fail(errc::invalid_argument, "a type-" + std::to_string(type) + " object is not decoded as type " +
@@ -93,7 +93,8 @@ result<typed_object> begin_decode(const object_view& view, const type_row& row) 
   // A view's header is decoded once, when the view is made; bytes changed
   // under a live view are not supported. Builds that check views
   // (BLFX_DEBUG_VIEWS) decode the header again here and abort when it
-  // differs.
+  // differs. Either way the header is written once, into the typed
+  // struct's own header (`header`).
   const object_header& own = view.header();
   if (own.header_version == row.header_version) {
 #if BLFX_DEBUG_VIEWS
@@ -101,12 +102,12 @@ result<typed_object> begin_decode(const object_view& view, const type_row& row) 
       invariant_failed("an object view's bytes changed after its header was decoded");
     }
 #endif
-    t.header = own;
+    header = own;
   } else {
-    t.header = decode_header_as(bytes, osz, row.header_version).header;
+    (void)decode_header_into(header, bytes, osz, row.header_version);
   }
   t.header_size = row.header_size;
-  if (t.header.header_version != row.header_version) {
+  if (header.header_version != row.header_version) {
     t.anomalies = object_flags::header_mismatch;
   }
   // The version-2 header's reserved byte (+21; reserved and to be zero, MOST
