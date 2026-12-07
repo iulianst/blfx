@@ -13,6 +13,17 @@
 // The qualifiers and `trailing` point into the bytes the struct was decoded
 // from and are valid exactly as long as those are (blfx/object.hpp). Every
 // other member is a copy held by the struct.
+//
+// encode_with(options, output) encodes in one call: it computes the encoded
+// size (and what encode_to() would write) once, refusing what
+// encoded_size() refuses without a request, then calls output.request(size)
+// exactly once, writing nothing before that (blfx/options.hpp,
+// output_provider). An error from request() is returned
+// unchanged. The span it returns must hold exactly `size` bytes: any other
+// size, an empty span included, or a span without data, is
+// errc::invalid_argument and nothing is written. On success every one of the
+// `size` bytes is written, with the bytes encoded_size() and encode_to()
+// give. writer::write() uses it.
 #ifndef BLFX_OBJECTS_TPDIAG_HPP
 #define BLFX_OBJECTS_TPDIAG_HPP
 
@@ -51,6 +62,7 @@ struct diag_request_interpretation {
   BLFX_API static result<diag_request_interpretation> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 }  // namespace blfx

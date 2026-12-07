@@ -225,6 +225,26 @@ TEST(TestStructure, Width4Osz120) {
   EXPECT_EQ(encode_at(decode_ok<test_structure>(want2), 4), want4);
 }
 
+// The hand images of the 15 characters at 2 and at 4 bytes each (and of the
+// one non-BMP character, two units at width 2) decode and re-encode at
+// their own width byte for byte into a span of exactly their size; one byte
+// less is refused with invalid_argument and nothing is written.
+TEST(TestStructure, ExactSpanReEncodeAtWidths2And4) {
+  const std::vector<std::vector<std::uint32_t>> texts2{units(exec16), units(name16), units(text16)};
+  const std::vector<std::vector<std::uint32_t>> texts4{units(exec32), units(name32), units(text32)};
+  for (const int width : {2, 4}) {
+    SCOPED_TRACE(width);
+    blfx::encode_options o;
+    o.wide_char_width = width;
+    blfx_fixed_checks::expect_exact_reencode<test_structure>(image(width, width == 2 ? texts2 : texts4), o);
+  }
+  blfx::encode_options o2;
+  blfx_fixed_checks::expect_exact_reencode<test_structure>(image(2, {{}, {}, {0xD83D, 0xDE00}}), o2);
+  blfx::encode_options o4;
+  o4.wide_char_width = 4;
+  blfx_fixed_checks::expect_exact_reencode<test_structure>(image(4, {{}, {}, {0x1F600}}), o4);
+}
+
 // U+1F600 is two UTF-16 units and one UTF-32 unit: its length is 2 written
 // at width 2 and 1 at width 4, whatever form the caller gave it in.
 TEST(TestStructure, NonBmpLengths) {

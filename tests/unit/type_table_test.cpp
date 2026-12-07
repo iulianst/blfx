@@ -10,7 +10,9 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
+#include <random>
 #include <string_view>
 #include <vector>
 
@@ -206,6 +208,45 @@ TEST(TypeTable, NoRowForOtherNumbers) {
     SCOPED_TRACE(n);
     EXPECT_EQ(blfx::detail::find_type(n), nullptr);
   }
+}
+
+// find_type() returns the same row as a plain search of every row, for
+// every number below 1024, the edges of the index and of 32 bits, and
+// 10000 random 32-bit numbers (fixed seed): a type number read from a file
+// can be any of them.
+TEST(TypeTable, LookupEqualsLinearSearch) {
+  const auto rows = blfx::detail::type_rows();
+  const auto linear = [&rows](std::uint32_t n) -> const blfx::detail::type_row* {
+    for (const blfx::detail::type_row& r : rows) {
+      if (r.number == n) {
+        return &r;
+      }
+    }
+    return nullptr;
+  };
+  std::vector<std::uint32_t> numbers;
+  for (std::uint32_t n = 0; n < 1024; ++n) {
+    numbers.push_back(n);
+  }
+  for (std::uint32_t n : {255u, 256u, 257u, 0x7FFFFFFFu, 0x80000000u, 0xFFFFFFFEu, 0xFFFFFFFFu}) {
+    numbers.push_back(n);
+  }
+  std::mt19937 random(20261207u);
+  for (int i = 0; i < 10000; ++i) {
+    numbers.push_back(static_cast<std::uint32_t>(random()));
+  }
+  std::size_t found_below_1024 = 0;
+  for (std::size_t i = 0; i < numbers.size(); ++i) {
+    const std::uint32_t n = numbers[i];
+    const blfx::detail::type_row* expected = linear(n);
+    const blfx::detail::type_row* got = blfx::detail::find_type(n);
+    if (got != expected) {
+      ADD_FAILURE() << "type number " << n;
+    }
+    found_below_1024 += i < 1024 && got != nullptr ? 1 : 0;
+  }
+  // Every row has its number below 1024, so each was found there once.
+  EXPECT_EQ(found_below_1024, rows.size());
 }
 
 // The padded column is exactly the list of format-notes §7, and the inner

@@ -11,6 +11,7 @@
 #include "format/container_reader.hpp"
 #include "format/object_stream.hpp"
 
+#include <blfx/object_type.hpp>
 #include <blfx/reader.hpp>
 
 #include <gtest/gtest.h>
@@ -242,6 +243,29 @@ TEST(ObjectHostile, TypeChangedTo200) {
   ASSERT_TRUE(out.ended);
   ASSERT_EQ(out.objects(), 3u);
   EXPECT_EQ(out.events[1].type, 200u);
+}
+
+// Type numbers at and far past the end of the type table (256, 0x80000000,
+// 0xFFFFFFFF) are unknown types: each object is read as stored, unflagged,
+// with no inner pad after its odd size, and the next object follows it.
+TEST(ObjectHostile, TypeNumbersPastTheTableAreUnknown) {
+  for (const std::uint32_t type : {256u, 0x80000000u, 0xFFFFFFFFu}) {
+    SCOPED_TRACE(type);
+    std::vector<std::byte> stream;
+    const auto odd = make_object(type, 45, 2);
+    append(stream, can(1));
+    append(stream, odd);
+    append(stream, can(3));
+    const auto out = read_all(one_container(stream));
+    ASSERT_TRUE(out.ended);
+    ASSERT_EQ(out.events.size(), 3u);
+    ASSERT_EQ(out.objects(), 3u);
+    EXPECT_EQ(out.events[1].type, type);
+    EXPECT_EQ(out.events[1].flags, object_flags::none);
+    EXPECT_EQ(out.events[1].bytes, odd);
+    EXPECT_EQ(out.events[2].bytes, can(3));
+    EXPECT_EQ(blfx::name(static_cast<blfx::object_type>(type)), "");
+  }
 }
 
 // Header size and version are not used for framing.
@@ -1003,5 +1027,178 @@ TEST(ObjectRecovery, PeekAtObjectCutInItsHeaderByADamagedContainer) {
     auto end = r.next();
     ASSERT_TRUE(end.has_value());
     EXPECT_FALSE(end.value().has_value());
+  }
+}
+
+// The object signature (CAN_and_General §3.1.3; docs/format-notes.md §6
+// step 2) at each place the stream checks it, with each of its 4 bytes
+// damaged in turn and intact, the bytes in one payload or split across
+// container payloads at every point: at the frame position, at the padding
+// positions after an object (§7) and at a recovery search position (§5).
+namespace {
+
+// A CAN message whose signature has byte `damaged` replaced (-1: intact).
+std::vector<std::byte> can_signed(std::uint32_t seed, int damaged) {
+  object_options o;
+  if (damaged >= 0) {
+    o.signature[static_cast<std::size_t>(damaged)] = 'X';
+  }
+  return make_object(86, 56, seed, o);
+}
+
+// The file: `stream` in one container (cut < 0), or in two split at `cut`.
+std::vector<std::byte> stream_file(const std::vector<std::byte>& stream, std::ptrdiff_t cut) {
+  if (cut < 0) {
+    return one_container(stream);
+  }
+  blf_builder b;
+  b.split(stream, {static_cast<std::size_t>(cut)});
+  return b.bytes();
+}
+
+}  // namespace
+
+// At the frame position: the signature in one payload, wholly in the carry
+// (cut 4 and 8 bytes into it), split 1+3, 2+2 and 3+1, and starting the
+// next payload (cut 0).
+TEST(ObjectSignature, AtTheFramePosition) {
+  for (const int damaged : {-1, 0, 1, 2, 3}) {
+    for (const std::ptrdiff_t cut : {-1, 0, 1, 2, 3, 4, 8}) {
+      SCOPED_TRACE(::testing::Message() << "damaged " << damaged << " cut " << cut);
+      const auto mid = can_signed(2, damaged);
+      std::vector<std::byte> stream;
+      append(stream, can(1));
+      append(stream, mid);
+      append(stream, can(3));
+      const auto out = read_all(stream_file(stream, cut < 0 ? -1 : 56 + cut));
+      ASSERT_TRUE(out.ended);
+      if (damaged < 0) {
+        ASSERT_EQ(out.events.size(), 3u);
+        EXPECT_EQ(out.objects(), 3u);
+        EXPECT_EQ(out.events[1].bytes, mid);
+        EXPECT_EQ(out.events[2].bytes, can(3));
+        continue;
+      }
+      ASSERT_EQ(out.events.size(), 2u);
+      EXPECT_EQ(out.events[0].bytes, can(1));
+      ASSERT_TRUE(out.events[1].is_error);
+      EXPECT_EQ(out.events[1].error.code, errc::corrupt_object);
+      EXPECT_EQ(out.events[1].error.stream_offset, 56u);
+    }
+  }
+}
+
+// At a frame position after a padded object's pad: type 71 at osz 69 has 1
+// pad byte (docs/format-notes.md §7), so the next frame is at 70 (skip 1).
+// An intact signature there is read; a damaged one is a corrupt object at
+// stream offset 70, in one payload and with the payload cut at the pad, in
+// the signature (2+2) and past it.
+TEST(ObjectSignature, AtTheFramePositionAfterAPad) {
+  const auto padded71 = make_object(71, 69, 1);
+  for (const int damaged : {-1, 0, 1, 2, 3}) {
+    for (const std::ptrdiff_t cut : {-1, 69, 70, 72, 78}) {
+      SCOPED_TRACE(::testing::Message() << "damaged " << damaged << " cut " << cut);
+      const auto mid = can_signed(2, damaged);
+      std::vector<std::byte> stream;
+      append(stream, padded71, 1);
+      append(stream, mid);
+      append(stream, can(3));
+      const auto out = read_all(stream_file(stream, cut));
+      ASSERT_TRUE(out.ended);
+      ASSERT_FALSE(out.events.empty());
+      EXPECT_EQ(out.events[0].bytes, padded71);
+      EXPECT_EQ(out.events[0].flags, object_flags::none);
+      if (damaged < 0) {
+        ASSERT_EQ(out.events.size(), 3u);
+        EXPECT_EQ(out.objects(), 3u);
+        EXPECT_EQ(out.events[1].bytes, mid);
+        EXPECT_EQ(out.events[2].bytes, can(3));
+        continue;
+      }
+      ASSERT_EQ(out.events.size(), 2u);
+      ASSERT_TRUE(out.events[1].is_error);
+      EXPECT_EQ(out.events[1].error.code, errc::corrupt_object);
+      EXPECT_EQ(out.events[1].error.stream_offset, 70u);
+    }
+  }
+}
+
+// At the padding positions: an unpadded object (type 300) followed by 1 to
+// 3 zero bytes, then the next object. Read on from there (flagged) when its
+// signature is intact; otherwise the frame at the pad (0 bytes on) meets the
+// zero bytes. The payload is cut at the object's end (carry empty), inside
+// the zero bytes (carry holding only zeros, the signature wholly in the next
+// payload), inside the signature at each of its 3 points, and past it (the
+// signature wholly in the carry).
+TEST(ObjectSignature, AtThePaddingPositions) {
+  const auto first = make_object(300, 49, 1);
+  for (const std::size_t zeros : {1u, 2u, 3u}) {
+    for (const int damaged : {-1, 0, 1, 2, 3}) {
+      for (std::ptrdiff_t cut = -1; cut <= 6; ++cut) {
+        SCOPED_TRACE(::testing::Message() << "zeros " << zeros << " damaged " << damaged << " cut " << cut);
+        const auto mid = can_signed(2, damaged);
+        std::vector<std::byte> stream;
+        append(stream, first, zeros);
+        append(stream, mid);
+        append(stream, can(3));
+        const auto out = read_all(stream_file(stream, cut < 0 ? -1 : 49 + cut));
+        ASSERT_TRUE(out.ended);
+        ASSERT_FALSE(out.events.empty());
+        EXPECT_EQ(out.events[0].bytes, first);
+        if (damaged < 0) {
+          ASSERT_EQ(out.events.size(), 3u);
+          EXPECT_EQ(out.objects(), 3u);
+          EXPECT_EQ(out.events[0].flags, object_flags::padding_anomaly);
+          EXPECT_EQ(out.events[1].bytes, mid);
+          EXPECT_EQ(out.events[1].flags, object_flags::none);
+          EXPECT_EQ(out.events[2].bytes, can(3));
+          continue;
+        }
+        EXPECT_EQ(out.events[0].flags, object_flags::none);
+        ASSERT_EQ(out.events.size(), 2u);
+        ASSERT_TRUE(out.events[1].is_error);
+        EXPECT_EQ(out.events[1].error.code, errc::corrupt_object);
+        EXPECT_EQ(out.events[1].error.stream_offset, 49u);
+      }
+    }
+  }
+}
+
+// At a recovery search position: after a damaged object, the search finds
+// the next object when its signature is intact, else searches on to the one
+// after it. The payload is cut at that object's start (carry empty), inside
+// its signature at each of the 3 points, and past it (the signature wholly
+// in the carry).
+TEST(ObjectSignature, AtARecoverySearchPosition) {
+  object_options bad;
+  bad.signature = "LOBX";
+  for (const int damaged : {-1, 0, 1, 2, 3}) {
+    for (const std::ptrdiff_t cut : {-1, 0, 1, 2, 3, 4, 8}) {
+      SCOPED_TRACE(::testing::Message() << "damaged " << damaged << " cut " << cut);
+      const auto target = can_signed(3, damaged);
+      const auto last = can(4);
+      std::vector<std::byte> stream;
+      append(stream, can(1));
+      append(stream, make_object(86, 56, 2, bad));
+      append(stream, target);
+      append(stream, last);
+      const auto run = run_stream(stream_file(stream, cut < 0 ? -1 : 112 + cut), recovering(), 100);
+      ASSERT_TRUE(run.out.ended);
+      ASSERT_GE(run.out.events.size(), 3u);
+      EXPECT_EQ(run.out.events[0].bytes, can(1));
+      ASSERT_TRUE(run.out.events[1].is_error);
+      EXPECT_EQ(run.out.events[1].error.code, errc::corrupt_object);
+      EXPECT_EQ(run.out.events[1].error.stream_offset, 56u);
+      if (damaged < 0) {
+        ASSERT_EQ(run.out.events.size(), 4u);
+        EXPECT_EQ(run.out.events[2].bytes, target);
+        EXPECT_EQ(run.out.events[3].bytes, last);
+        EXPECT_EQ(run.positions, 56u);  // positions 57 to 112
+        continue;
+      }
+      ASSERT_EQ(run.out.events.size(), 3u);
+      EXPECT_EQ(run.out.events[2].bytes, last);
+      EXPECT_EQ(run.positions, 112u);  // positions 57 to 168
+    }
   }
 }

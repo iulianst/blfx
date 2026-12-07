@@ -1,5 +1,6 @@
 // A replaced global operator new for the allocation tests: it records the
-// allocations made inside a window, and can make a chosen allocation fail.
+// allocations made inside a window, can make a chosen allocation fail, and
+// fills every allocation it serves with 0xA5 bytes before returning it.
 //
 // Linked only into blfx_alloc_tests, which is built against a static,
 // unsanitized blfx (a sanitizer runtime brings its own operator new, and a

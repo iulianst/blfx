@@ -110,25 +110,101 @@ struct image_struct {
     return {};
   }
 };
+
+// The same, encoded in one call through the writer's provider
+// (blfx/writer.hpp, detail::encodable_with).
+struct image_struct_with : image_struct {
+  // Declared here too: encode_with is used only beside the type's own
+  // encoded_size and encode_to.
+  blfx::result<std::uint64_t> encoded_size(const blfx::encode_options& options) const {
+    return image_struct::encoded_size(options);
+  }
+  blfx::result<void> encode_to(std::span<std::byte> out, const blfx::encode_options& options) const {
+    return image_struct::encode_to(out, options);
+  }
+  blfx::result<void> encode_with(const blfx::encode_options&, const blfx::output_provider& output) const {
+    auto out = output.request(image->size());
+    if (!out) {
+      return blfx::detail::error_result<void>(out.error());
+    }
+    std::copy(image->begin(), image->end(), out.value().begin());
+    return {};
+  }
+};
+static_assert(blfx::detail::encodable_with<image_struct_with>);
 }  // namespace
 
-// The typed write's encode buffer is kept: once it has grown to the largest
-// object, further typed writes of that size or smaller allocate nothing.
-TEST(WriterAlloc, TypedWriteNoAllocationOnceGrown) {
+// The typed write's buffer is kept: once it has grown to the largest object,
+// further typed writes of that size or smaller allocate nothing, also when
+// the objects are encoded in place and one then does not fit the room left
+// (the buffer grows to the largest object either way). 1000 rounds of 420
+// bytes cross three containers. Through encoded_size() and encode_to(), and
+// through encode_with().
+template <class Struct>
+void expect_no_allocation_once_grown() {
   auto made = blfx::writer::create(std::make_unique<counting_sink>(), writer_options{});
   ASSERT_TRUE(made.has_value());
   blfx::writer& w = made.value();
   const auto large = make_object(86, 300, 1);
   const auto small = make_object(72, 120, 2);
-  ASSERT_TRUE(w.write(image_struct{&large}).has_value());  // the buffer grows to 300 bytes
+  ASSERT_TRUE(w.write(Struct{{&large}}).has_value());  // the buffer grows to 300 bytes
   cn::reset();
-  for (int round = 0; round < 200; ++round) {
-    ASSERT_TRUE(w.write(image_struct{&small}).has_value());
-    ASSERT_TRUE(w.write(image_struct{&large}).has_value());
+  for (int round = 0; round < 1000; ++round) {
+    ASSERT_TRUE(w.write(Struct{{&small}}).has_value());
+    ASSERT_TRUE(w.write(Struct{{&large}}).has_value());
   }
   const cn::stats s = cn::snapshot();
   EXPECT_EQ(s.count, 0u);
   ASSERT_TRUE(w.close().has_value());
+}
+
+struct image_struct_two_calls : image_struct {};
+
+TEST(WriterAlloc, TypedWriteNoAllocationOnceGrown) { expect_no_allocation_once_grown<image_struct_two_calls>(); }
+
+TEST(WriterAlloc, TypedWriteWithNoAllocationOnceGrown) { expect_no_allocation_once_grown<image_struct_with>(); }
+
+namespace {
+// encode_with() asks for its 1000 bytes, swallows a std::bad_alloc from the
+// request, and returns success.
+struct swallowing_with {
+  bool* threw = nullptr;
+  blfx::result<std::uint64_t> encoded_size(const blfx::encode_options&) const { return std::uint64_t{1000}; }
+  blfx::result<void> encode_to(std::span<std::byte>, const blfx::encode_options&) const { return {}; }
+  blfx::result<void> encode_with(const blfx::encode_options&, const blfx::output_provider& output) const {
+    try {
+      (void)output.request(1000);
+    } catch (const std::bad_alloc&) {
+      *threw = true;
+    }
+    return {};
+  }
+};
+}  // namespace
+
+// A bad_alloc taking the provider's target (the fallback buffer growing),
+// swallowed by the type: the request was neither granted nor refused, so
+// the write returns errc::invalid_object and writes nothing; the writer is
+// not failed and the next write succeeds.
+TEST(WriterAlloc, SwallowedTargetAllocationFailureWritesNothing) {
+  auto made = blfx::writer::create(std::make_unique<counting_sink>(), writer_options{});
+  ASSERT_TRUE(made.has_value());
+  blfx::writer& w = made.value();
+  bool threw = false;
+  const int before = cn::injected_failures();
+  cn::fail_after(0);
+  const auto r = w.write(swallowing_with{&threw});
+  cn::fail_after(-1);
+  EXPECT_TRUE(threw);
+  EXPECT_EQ(cn::injected_failures(), before + 1);
+  ASSERT_FALSE(r.has_value());
+  EXPECT_EQ(r.error().code, errc::invalid_object);
+  EXPECT_EQ(r.error().message, "encode_with returned without an output granted to it");
+  EXPECT_EQ(w.statistics().object_count, 0u);
+  const auto o = make_object(86, 56, 1);
+  ASSERT_TRUE(blfx::test::write_bytes(w, o).has_value());
+  ASSERT_TRUE(w.close().has_value());
+  EXPECT_EQ(w.statistics().object_count, 1u);
 }
 
 // Every allocation in turn is made to fail, from create() to close(). After

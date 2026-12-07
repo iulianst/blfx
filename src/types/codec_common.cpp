@@ -7,6 +7,7 @@
 #include "../result_util.hpp"
 #include "wide.hpp"
 
+#include <blfx/config.hpp>
 #include <blfx/visit.hpp>
 
 #include <algorithm>
@@ -54,9 +55,19 @@ void check_part_rows(std::span<const variable_part_row> rows, std::optional<std:
   }
 }
 
+#if BLFX_DEBUG_VIEWS
+bool same_header(const object_header& a, const object_header& b) noexcept {
+  return a.signature == b.signature && a.header_size == b.header_size && a.header_version == b.header_version &&
+         a.object_size == b.object_size && a.object_type_raw == b.object_type_raw && a.flags == b.flags &&
+         a.client_index_or_static_size == b.client_index_or_static_size &&
+         a.timestamp_status == b.timestamp_status && a.object_version == b.object_version &&
+         a.timestamp == b.timestamp && a.original_timestamp == b.original_timestamp;
+}
+#endif
+
 }  // namespace
 
-result<typed_object> begin_decode(const object_view& view, const type_row& row) {
+result<typed_object> begin_decode(const object_view& view, const type_row& row, object_header& header) {
   const std::uint32_t type = view.type();
   if (type != row.number) {
     return fail(errc::invalid_argument, "a type-" + std::to_string(type) + " object is not decoded as type " +
@@ -72,9 +83,33 @@ result<typed_object> begin_decode(const object_view& view, const type_row& row) 
   const auto osz = static_cast<std::uint32_t>(bytes.size());
   typed_object t;
   t.bytes = bytes;
-  t.header = decode_header_as(bytes, osz, row.header_version).header;
+  // Every object_view's header is decode_common_header of the view's own
+  // bytes and size (reader::next, the closing tail, from_bytes, and
+  // object::view, which keeps its source view's header beside a copy of
+  // those bytes): the common header decoded as the object's own version
+  // field says. The one exception, the C interface's read of an object of
+  // the stream (reader_access::next_for_read), holds its bytes only; it
+  // never reaches a typed decode or a C++ caller. When that version is the row's, it is exactly what
+  // decode_header_as would return here and is taken as it is; any other
+  // version is decoded again as the type's version (docs/format-notes.md §9).
+  // A view's header is decoded once, when the view is made; bytes changed
+  // under a live view are not supported. Builds that check views
+  // (BLFX_DEBUG_VIEWS) decode the header again here and abort when it
+  // differs. Either way the header is written once, into the typed
+  // struct's own header (`header`).
+  const object_header& own = view.header();
+  if (own.header_version == row.header_version) {
+#if BLFX_DEBUG_VIEWS
+    if (!same_header(own, decode_common_header(bytes, osz).header)) {
+      invariant_failed("an object view's bytes changed after its header was decoded");
+    }
+#endif
+    header = own;
+  } else {
+    (void)decode_header_into(header, bytes, osz, row.header_version);
+  }
   t.header_size = row.header_size;
-  if (t.header.header_version != row.header_version) {
+  if (header.header_version != row.header_version) {
     t.anomalies = object_flags::header_mismatch;
   }
   // The version-2 header's reserved byte (+21; reserved and to be zero, MOST
@@ -270,6 +305,15 @@ result<void> check_output(std::span<const std::byte> out, std::uint64_t size) {
                                             std::to_string(size));
   }
   return {};
+}
+
+result<void> output_span_error(const std::byte* data, std::size_t given, std::uint64_t size) {
+  if (data == nullptr) {
+    return fail(errc::invalid_argument, "the output provider gave a span without data for an object of " +
+                                            std::to_string(size) + " bytes");
+  }
+  return fail(errc::invalid_argument, "the output provider gave " + std::to_string(given) + " bytes for an object of " +
+                                          std::to_string(size) + " (exactly that many are needed)");
 }
 
 void write_header(std::span<std::byte> out, const type_row& row, std::uint32_t type, std::uint32_t size,

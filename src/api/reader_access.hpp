@@ -1,13 +1,18 @@
-// Internal access to blfx::reader (internal; for the C interface's seek,
-// docs/format-notes.md §16): reader::seek_time() with a progress hook that
-// can cancel the seek.
+// Internal access to blfx::reader (internal; for the C interface,
+// docs/format-notes.md §16, §18): reader::seek_time() with a progress hook
+// that can cancel the seek, and the C interface's own peek and read
+// (src/api/reader_peek.cpp).
 #ifndef BLFX_SRC_API_READER_ACCESS_HPP
 #define BLFX_SRC_API_READER_ACCESS_HPP
 
 #include <blfx/error.hpp>
 #include <blfx/reader.hpp>
 
+#include <blfx/object.hpp>
+#include <blfx/object_header.hpp>
+
 #include <cstdint>
+#include <optional>
 
 namespace blfx::detail {
 
@@ -40,6 +45,18 @@ struct reader_access {
   // object when it started there (or went back there because the index
   // was not used again); a pending peek is dropped, as by every seek.
   static result<hooked_seek> seek_time(reader& r, std::uint64_t ns, const seek_hook& hook);
+
+  // The C interface's peek (docs/format-notes.md §18): peek(), with the
+  // header decoded straight into `header`, only when an object was found
+  // (true). An error or the end (false) leaves it as it was.
+  static result<bool> peek_for_read(reader& r, std::optional<object_header>& header);
+  // The C interface's read after that peek: next(), but the view of the
+  // object taken holds its bytes only, its header not decoded (no header,
+  // body offset 0, no anomalies; view_access::make_bytes_only), since the
+  // C interface uses only the bytes and reports the header its peek
+  // decoded. A tail object's view is the one next() gives. Never handed to
+  // a C++ caller.
+  static result<std::optional<object_view>> next_for_read(reader& r);
 };
 
 }  // namespace blfx::detail

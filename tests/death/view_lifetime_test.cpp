@@ -8,6 +8,7 @@
 
 #include <blfx/io.hpp>
 #include <blfx/object.hpp>
+#include <blfx/objects/can.hpp>
 #include <blfx/reader.hpp>
 
 #include <gtest/gtest.h>
@@ -133,6 +134,24 @@ TEST(ViewLifetimeDeathTest, CheckAfterSeek) {
         sink = view.type();
       },
       "stale object_view");
+}
+
+// A view's header is decoded once, when the view is made; changing its
+// bytes under the live view is not supported. A typed decode checks, in
+// this build, that the header it takes from the view is still what the
+// bytes hold, and aborts when it is not. The same decode before the change
+// passes.
+TEST(ViewLifetimeDeathTest, TypedDecodeAfterBytesChanged) {
+  std::vector<std::byte> bytes = make_object(86, 56, 1);
+  const auto view = blfx::object_view::from_bytes(bytes);
+  ASSERT_TRUE(view.has_value());
+  ASSERT_TRUE(blfx::can_message2::decode(view.value()).has_value());
+  EXPECT_DEATH(
+      {
+        bytes[24] = static_cast<std::byte>(static_cast<unsigned>(bytes[24]) ^ 0xFFu);  // the timestamp's low byte
+        (void)blfx::can_message2::decode(view.value());
+      },
+      "an object view's bytes changed after its header was decoded");
 }
 
 // An owned copy is not tied to the reader: no check fires.

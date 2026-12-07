@@ -1,6 +1,8 @@
-// Internal access to blfx::writer (internal; for blfx's own tests): a writer
+// Internal access to blfx::writer (internal): for blfx's own tests, a writer
 // over a closing sink, made exactly as writer::create(path) makes one over
-// the file it opens, and a way to count more objects than a test can write.
+// the file it opens, a way to count more objects than a test can write, and
+// the writer's private steps; for the C interface, a write of an object's
+// bytes without a view, and a write of an object it builds in place.
 #ifndef BLFX_SRC_API_WRITER_ACCESS_HPP
 #define BLFX_SRC_API_WRITER_ACCESS_HPP
 
@@ -10,8 +12,10 @@
 #include <blfx/options.hpp>
 #include <blfx/writer.hpp>
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <span>
 
 namespace blfx::detail {
 
@@ -19,6 +23,32 @@ struct writer_access {
   // A writer that treats `sink` as a file it opened: close() closes it and
   // then destroys it.
   static result<writer> create_closing(std::unique_ptr<closing_sink> sink, const writer_options& options);
+  // Writes `object` as write(object_view) does, every check included,
+  // without building a view of it first.
+  static result<void> write_bytes(writer& w, std::span<const std::byte> object);
+
+  // Builds an object into the writer's span of exactly `size` bytes:
+  // `fill(context, out)` writes every byte of `out` and returns true, or
+  // returns false to refuse the object. It must not throw or call the writer.
+  struct fill_ref {
+    const void* context;
+    bool (*fill)(const void* context, std::span<std::byte> out) noexcept;
+  };
+  // Writes an object of `size` bytes that `fill` builds, as a typed write
+  // writes one: the state checks (a call while the writer is busy writing
+  // an object included), the 64 MiB cap (errc::invalid_argument) and
+  // `size` < 16 (errc::invalid_object) first, without calling `fill`; then
+  // the build, straight into the current container when it fits there, else
+  // into the writer's fallback buffer (grown here, the only allocation: a
+  // std::bad_alloc leaves the writer as it was); a refused fill is
+  // errc::invalid_object and writes nothing; then write(object_view)'s
+  // object checks on the bytes built, and the write.
+  static result<void> write_disk_form(writer& w, std::uint64_t size, fill_ref fill);
+  // The capacity of the writer's fallback buffer; 0 on a moved-from writer.
+  static std::size_t fallback_capacity(const writer& w) noexcept;
+  // The writer's steps of a typed write in blfx 0.1 (writer.hpp), for tests.
+  static result<encode_options> typed_write_options(const writer& w);
+  static result<std::span<std::byte>> typed_write_buffer(writer& w, std::uint64_t size);
   // Counts `n` more objects as written whole (see
   // object_writer::count_more_for_testing); nothing on a moved-from writer.
   static void count_more_objects(writer& w, std::uint64_t n) noexcept;

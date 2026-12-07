@@ -9,6 +9,7 @@
 #include <blfx/endian.hpp>
 
 #include <algorithm>
+#include <cstring>
 #include <limits>
 #include <string>
 #include <utility>
@@ -19,6 +20,9 @@ namespace {
 
 constexpr std::uint32_t header_v1_size = 32;  // versions 1 and 3 (CAN_and_General §3.1.4, §3.1.6)
 constexpr std::uint32_t header_v2_size = 40;  // version 2 (CAN_and_General §3.1.5)
+
+// An object's signature (CAN_and_General §3.1.3; docs/format-notes.md §6).
+constexpr std::array<std::byte, 4> object_signature{std::byte{'L'}, std::byte{'O'}, std::byte{'B'}, std::byte{'J'}};
 
 std::string hex(std::uint64_t v) {
   constexpr char digits[] = "0123456789abcdef";
@@ -41,45 +45,71 @@ std::uint32_t u32_at(const std::array<std::byte, 16>& b, std::size_t i) noexcept
 }  // namespace
 
 decoded_header decode_common_header(std::span<const std::byte> first, std::uint32_t object_size) noexcept {
-  return decode_header_as(first, object_size, load_le<std::uint16_t>(first, 6).value_or(0));
+  decoded_header d;
+  d.body_offset = decode_common_header_into(d.header, first, object_size);
+  return d;
 }
 
 decoded_header decode_header_as(std::span<const std::byte> first, std::uint32_t object_size,
                                  std::uint16_t version) noexcept {
   decoded_header d;
-  object_header& h = d.header;
+  d.body_offset = decode_header_into(d.header, first, object_size, version);
+  return d;
+}
+
+std::size_t decode_common_header_into(object_header& header, std::span<const std::byte> first,
+                                      std::uint32_t object_size) noexcept {
+  return decode_header_into(header, first, object_size, load_le<std::uint16_t>(first, 6).value_or(0));
+}
+
+std::size_t decode_header_into(object_header& header, std::span<const std::byte> first, std::uint32_t object_size,
+                               std::uint16_t version) noexcept {
+  // Each path assigns every field once (those the version does not hold as
+  // zero or empty), so `header`'s old content never shows through.
   // The base header (CAN_and_General §3.1.3): signature, header size, header
   // version, object size, object type.
-  h.signature = load_le<std::uint32_t>(first, 0).value_or(0);
-  h.header_size = load_le<std::uint16_t>(first, 4).value_or(0);
-  h.header_version = load_le<std::uint16_t>(first, 6).value_or(0);
-  h.object_size = load_le<std::uint32_t>(first, 8).value_or(0);
-  h.object_type_raw = load_le<std::uint32_t>(first, 12).value_or(0);
+  header.signature = load_le<std::uint32_t>(first, 0).value_or(0);
+  header.header_size = load_le<std::uint16_t>(first, 4).value_or(0);
+  header.header_version = load_le<std::uint16_t>(first, 6).value_or(0);
+  header.object_size = load_le<std::uint32_t>(first, 8).value_or(0);
+  header.object_type_raw = load_le<std::uint32_t>(first, 12).value_or(0);
   if ((version == 1 || version == 3) && object_size >= header_v1_size && first.size() >= header_v1_size) {
     // Versions 1 and 3: flags, client index (version 3: static part size),
     // object version, 64-bit timestamp.
-    h.flags = load_le<std::uint32_t>(first, 16).value_or(0);
-    h.client_index_or_static_size = load_le<std::uint16_t>(first, 20).value_or(0);
-    h.object_version = load_le<std::uint16_t>(first, 22).value_or(0);
-    h.timestamp = load_le<std::uint64_t>(first, 24).value_or(0);
-    d.body_offset = header_v1_size;
-  } else if (version == 2 && object_size >= header_v1_size && first.size() >= header_v1_size) {
+    header.flags = load_le<std::uint32_t>(first, 16).value_or(0);
+    header.client_index_or_static_size = load_le<std::uint16_t>(first, 20).value_or(0);
+    header.timestamp_status = 0;
+    header.object_version = load_le<std::uint16_t>(first, 22).value_or(0);
+    header.timestamp = load_le<std::uint64_t>(first, 24).value_or(0);
+    header.original_timestamp.reset();
+    return header_v1_size;
+  }
+  if (version == 2 && object_size >= header_v1_size && first.size() >= header_v1_size) {
     // Version 2: flags, timestamp status, a reserved byte, object version,
     // timestamp, all inside the first 32 bytes, so decoded from 32 bytes on
     // (the reference library reads the flags and the timestamp of any
     // object of 32 bytes or more, format-notes §9); the original timestamp
     // only when the whole 40-byte header is there. The body follows the
     // whole header; an object of 32 to 39 bytes keeps its body from +16.
-    h.flags = load_le<std::uint32_t>(first, 16).value_or(0);
-    h.timestamp_status = load_le<std::uint8_t>(first, 20).value_or(0);
-    h.object_version = load_le<std::uint16_t>(first, 22).value_or(0);
-    h.timestamp = load_le<std::uint64_t>(first, 24).value_or(0);
+    header.flags = load_le<std::uint32_t>(first, 16).value_or(0);
+    header.client_index_or_static_size = 0;
+    header.timestamp_status = load_le<std::uint8_t>(first, 20).value_or(0);
+    header.object_version = load_le<std::uint16_t>(first, 22).value_or(0);
+    header.timestamp = load_le<std::uint64_t>(first, 24).value_or(0);
     if (object_size >= header_v2_size && first.size() >= header_v2_size) {
-      h.original_timestamp = load_le<std::uint64_t>(first, 32).value_or(0);
-      d.body_offset = header_v2_size;
+      header.original_timestamp = load_le<std::uint64_t>(first, 32).value_or(0);
+      return header_v2_size;
     }
+    header.original_timestamp.reset();
+    return object_base_header_size;
   }
-  return d;
+  header.flags = 0;
+  header.client_index_or_static_size = 0;
+  header.timestamp_status = 0;
+  header.object_version = 0;
+  header.timestamp = 0;
+  header.original_timestamp.reset();
+  return object_base_header_size;
 }
 
 object_stream::object_stream(container_reader containers, const reader_options& options) noexcept
@@ -257,10 +287,9 @@ bool object_stream::byte_across(std::size_t i, std::byte& out) const noexcept {
 }
 
 bool object_stream::lobj_across(std::size_t i) const noexcept {
-  constexpr std::array<char, 4> signature{'L', 'O', 'B', 'J'};
-  for (std::size_t k = 0; k < signature.size(); ++k) {
+  for (std::size_t k = 0; k < object_signature.size(); ++k) {
     std::byte b{};
-    if (!byte_across(i + k, b) || b != static_cast<std::byte>(signature[k])) {
+    if (!byte_across(i + k, b) || b != object_signature[k]) {
       return false;
     }
   }
@@ -388,6 +417,13 @@ error object_stream::take_barrier() {
 bool object_stream::lobj_at(std::size_t i) const noexcept {
   if (i > buffered() || buffered() - i < 4) {
     return false;
+  }
+  // With the carry empty every byte held is in the current payload
+  // (buffered() == cur_.size() - cur_pos_), so the four bytes checked above
+  // are cur_[cur_pos_ + i, cur_pos_ + i + 4): one compare. Otherwise they may lie in the
+  // carry, the payload, or both.
+  if (carry_end_ == carry_begin_) {
+    return std::memcmp(cur_.data() + cur_pos_ + i, object_signature.data(), object_signature.size()) == 0;
   }
   return at(i) == std::byte{'L'} && at(i + 1) == std::byte{'O'} && at(i + 2) == std::byte{'B'} &&
          at(i + 3) == std::byte{'J'};
@@ -738,8 +774,11 @@ result<bool> object_stream::frame() {
   const std::uint32_t osz = u32_at(b, 8);
   const std::uint32_t type = u32_at(b, 12);
   const origin where = origin_at(skip);
-  if (!lobj_at(skip) || osz < object_base_header_size || osz > max_object_size_) {
-    std::string what = !lobj_at(skip) ? "no object signature at stream offset " + hex(stream_pos_ + skip)
+  // The signature from the 16 bytes copied at the frame position (step 2,
+  // docs/format-notes.md §6).
+  const bool signature = std::memcmp(b.data(), object_signature.data(), object_signature.size()) == 0;
+  if (!signature || osz < object_base_header_size || osz > max_object_size_) {
+    std::string what = !signature ? "no object signature at stream offset " + hex(stream_pos_ + skip)
                        : osz < object_base_header_size
                            ? "object size " + std::to_string(osz) + " is below 16"
                            : "object size " + std::to_string(osz) + " is above the object cap of " +
@@ -792,6 +831,15 @@ result<std::span<const std::byte>> object_stream::header_bytes() {
     return fail(errc::invalid_state, "no framed object to peek");
   }
   const std::size_t want = std::min<std::size_t>(framed_.object_size, max_common_header);
+  if (state_ == state::framed && carry_end_ == carry_begin_ && cur_.size() - cur_pos_ >= want) {
+    // Nothing taken yet and the carry empty: the front is cur_[cur_pos_],
+    // and the current payload holds all `want` bytes (cur_pos_ <= cur_.size()
+    // always), so they are served where they lie. No container is loaded,
+    // as the copy below loads none when the bytes are held; the crossing
+    // check is the copy's.
+    note_crossing(false);
+    return cur_.subspan(cur_pos_, want);
+  }
   std::size_t have = 0;
   if (state_ == state::taken || state_ == state::taking) {
     // Bytes already taken: in out_ (taken, or zero copy) or the assembly buffer.

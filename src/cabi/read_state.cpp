@@ -2,6 +2,7 @@
 // §18).
 #include "read_state.hpp"
 
+#include "../api/reader_access.hpp"
 #include "../internal_error.hpp"
 #include "../types/seek_key.hpp"
 #include "memory_form.hpp"
@@ -42,7 +43,7 @@ bool names(const object_header& pending, const unsigned char* base) noexcept {
 
 // The types read as stored, verbatim: everything but the pointer types.
 bool read_as_stored(reader& r, read_state& s, unsigned char* object, std::size_t size) {
-  auto next = r.next();
+  auto next = reader_access::next_for_read(r);
   if (!next || !next.value()) {
     // The object announced could not be read (its bytes run into a damaged
     // container or past the end): the reader is at its end, so nothing is
@@ -69,7 +70,7 @@ bool read_pointer_type(reader& r, read_state& s, const memory_layout& layout, un
     if (!holds_fixed_part(layout, s.pending->object_size)) {
       return false;
     }
-    auto next = r.next();
+    auto next = reader_access::next_for_read(r);
     if (!next || !next.value()) {
       s.forget();  // as for the types read as stored
       return false;
@@ -92,16 +93,42 @@ bool read_pointer_type(reader& r, read_state& s, const memory_layout& layout, un
   // throw (std::bad_alloc) undoes what was done, the read record apart,
   // and leaves the object announced. The block is freed by its owner,
   // whichever holds it.
+  //
+  // With an entry a free kept (read_state::spare_block), the block goes into
+  // it and it is inserted again, so no entry is allocated. The table held
+  // that entry before, so it has room for it, but whether the insert may
+  // still rehash (and throw) is the library's rehash policy: if it throws,
+  // the entry stays kept (an insert that throws has no effect) and the
+  // block in it is freed before the exception goes on, so no block is left
+  // behind. The table is not reserved first: a reserve may shrink a larger
+  // table, which reallocates it. Without a kept entry, the insert allocates
+  // the entry, as before (a throw there frees it with the block).
+  const bool reuse_entry = plan.block_size != 0 && !s.spare_block.empty();
+  // Not zeroed: fill_block writes every byte of it (checked there).
   std::unique_ptr<std::byte[]> block;
   if (plan.block_size != 0) {
-    block = std::make_unique<std::byte[]>(static_cast<std::size_t>(plan.block_size));
+    block = std::make_unique_for_overwrite<std::byte[]>(static_cast<std::size_t>(plan.block_size));
   }
   std::byte* const block_address = block.get();
   fill_block(layout, *checked, plan, bytes,
              std::span<std::byte>(block_address, static_cast<std::size_t>(plan.block_size)));
   if (block) {
     const auto block_key = reinterpret_cast<std::uintptr_t>(block_address);
-    const bool inserted = s.blocks.try_emplace(block_key, std::move(block)).second;
+    bool inserted = false;
+    if (reuse_entry) {
+      s.spare_block.key() = block_key;
+      s.spare_block.mapped() = std::move(block);
+      try {
+        inserted = s.blocks.insert(std::move(s.spare_block)).inserted;  // empties spare_block
+      } catch (...) {
+        if (!s.spare_block.empty()) {
+          s.spare_block.mapped().reset();
+        }
+        throw;
+      }
+    } else {
+      inserted = s.blocks.try_emplace(block_key, std::move(block)).second;
+    }
     if (!inserted) {
       internal_error("a live block's address was handed out again");
     }
@@ -120,17 +147,18 @@ bool peek_object(reader& r, read_state& s, unsigned char* base) {
   if (s.pending) {
     return false;  // an object is announced already: a second peek fails
   }
-  auto peeked = r.peek();
+  // The header is decoded into `pending` itself, only when an object is
+  // found (the call fails otherwise, nothing announced).
+  auto peeked = reader_access::peek_for_read(r, s.pending);
   if (!peeked || !peeked.value()) {
     return false;
   }
-  const object_header& h = *peeked.value();
+  const object_header& h = *s.pending;
   std::memcpy(base + signature_at, &h.signature, sizeof h.signature);
   std::memcpy(base + header_size_at, &h.header_size, sizeof h.header_size);
   std::memcpy(base + header_version_at, &h.header_version, sizeof h.header_version);
   std::memcpy(base + object_size_at, &h.object_size, sizeof h.object_size);
   std::memcpy(base + type_at, &h.object_type_raw, sizeof h.object_type_raw);
-  s.pending = h;
   return true;
 }
 
@@ -235,7 +263,11 @@ bool free_object(read_state& s, const unsigned char* object) noexcept {
       continue;
     }
     if (const auto block = s.blocks.find(reinterpret_cast<std::uintptr_t>(part)); block != s.blocks.end()) {
-      s.blocks.erase(block);
+      // The block is freed here; its entry is kept, holding nothing, for
+      // the next read (an entry kept before is freed in its place).
+      read_state::block_map::node_type entry = s.blocks.extract(block);
+      entry.mapped().reset();
+      s.spare_block = std::move(entry);
       released = true;
     }
   }

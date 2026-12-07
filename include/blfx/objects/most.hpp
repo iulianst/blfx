@@ -57,6 +57,17 @@
 // `trailing` and the variable parts point into the bytes the struct was
 // decoded from and are valid exactly as long as those are (blfx/object.hpp).
 // Every other member is a copy held by the struct.
+//
+// encode_with(options, output) encodes in one call: it computes the encoded
+// size (and what encode_to() would write) once, refusing what
+// encoded_size() refuses without a request, then calls output.request(size)
+// exactly once, writing nothing before that (blfx/options.hpp,
+// output_provider). An error from request() is returned
+// unchanged. The span it returns must hold exactly `size` bytes: any other
+// size, an empty span included, or a span without data, is
+// errc::invalid_argument and nothing is written. On success every one of the
+// `size` bytes is written, with the bytes encoded_size() and encode_to()
+// give. writer::write() uses it.
 #ifndef BLFX_OBJECTS_MOST_HPP
 #define BLFX_OBJECTS_MOST_HPP
 
@@ -100,6 +111,7 @@ struct most_spy {
   BLFX_API static result<most_spy> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 23 (MOST §3.3); layout: format-notes §12.5. Version-1 header; as
@@ -127,6 +139,7 @@ struct most_ctrl {
   BLFX_API static result<most_ctrl> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 24 (MOST §3.4); layout: format-notes §12.5. Version-1 header; 36..39
@@ -144,6 +157,7 @@ struct most_light_lock {
   BLFX_API static result<most_light_lock> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 25 (MOST §3.5); layout: format-notes §12.5. Version-1 header; no gap.
@@ -163,6 +177,7 @@ struct most_statistic {
   BLFX_API static result<most_statistic> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 34 (MOST §3.8); layout: format-notes §12.5. Version-2 header; no
@@ -182,6 +197,7 @@ struct most_hw_mode {
   BLFX_API static result<most_hw_mode> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 35 (MOST §3.9); layout: format-notes §12.5. Version-2 header; no gap.
@@ -207,6 +223,7 @@ struct most_reg {
   BLFX_API static result<most_reg> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 36 (MOST §3.10); layout: format-notes §12.5. Version-2 header; no
@@ -230,6 +247,7 @@ struct most_gen_reg {
   BLFX_API static result<most_gen_reg> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 37 (MOST §3.11); layout: format-notes §12.5. Version-2 header; no
@@ -249,6 +267,7 @@ struct most_net_state {
   BLFX_API static result<most_net_state> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 38 (MOST §3.12); layout: format-notes §12.5. Version-2 header; no
@@ -271,6 +290,7 @@ struct most_data_lost {
   BLFX_API static result<most_data_lost> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 39 (MOST §3.13); layout: format-notes §12.5. Version-2 header; no
@@ -292,6 +312,7 @@ struct most_trigger {
   BLFX_API static result<most_trigger> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 67 (MOST §3.14); layout: format-notes §12.5. Version-2 header; an
@@ -311,6 +332,7 @@ struct most_statistic_ex {
   BLFX_API static result<most_statistic_ex> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 68 (MOST §3.15); layout: format-notes §12.5. Version-2 header; 44..47
@@ -328,6 +350,7 @@ struct most_tx_light {
   BLFX_API static result<most_tx_light> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 70 (MOST §3.17); layout: format-notes §12.5. Version-2 header; no
@@ -347,6 +370,7 @@ struct most_stress {
   BLFX_API static result<most_stress> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 82 (MOST §3.24); layout: format-notes §12.5. Version-2 header; the
@@ -366,6 +390,7 @@ struct most_system_event {
   BLFX_API static result<most_system_event> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 95 (MOST §3.28); layout: format-notes §12.5. Version-2 header; no
@@ -385,6 +410,7 @@ struct most_ecl {
   BLFX_API static result<most_ecl> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 33 (MOST §3.7); layout: format-notes §12.5. Version-2 header; an
@@ -416,6 +442,7 @@ struct most_pkt2 {
   BLFX_API static result<most_pkt2> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 69 (MOST §3.16); layout: format-notes §12.5. Version-2 header;
@@ -434,6 +461,7 @@ struct most_alloc_tab {
   BLFX_API static result<most_alloc_tab> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 76 (MOST §3.18); layout: format-notes §12.5. Version-2 header;
@@ -467,6 +495,7 @@ struct most150_message {
   BLFX_API static result<most150_message> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 77 (MOST §3.19); layout: format-notes §12.5. Version-2 header; the
@@ -499,6 +528,7 @@ struct most150_pkt {
   BLFX_API static result<most150_pkt> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 78 (MOST §3.20); layout: format-notes §12.5. Version-2 header;
@@ -532,6 +562,7 @@ struct most_ethernet_pkt {
   BLFX_API static result<most_ethernet_pkt> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 79 (MOST §3.21); layout: format-notes §12.5. Version-2 header; an
@@ -564,6 +595,7 @@ struct most150_message_fragment {
   BLFX_API static result<most150_message_fragment> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 80 (MOST §3.22); layout: format-notes §12.5. Version-2 header; the
@@ -595,6 +627,7 @@ struct most150_pkt_fragment {
   BLFX_API static result<most150_pkt_fragment> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 81 (MOST §3.23); layout: format-notes §12.5. Version-2 header;
@@ -627,6 +660,7 @@ struct most_ethernet_pkt_fragment {
   BLFX_API static result<most_ethernet_pkt_fragment> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 83 (MOST §3.25); layout: format-notes §12.5. Version-2 header;
@@ -650,6 +684,7 @@ struct most150_alloc_tab {
   BLFX_API static result<most150_alloc_tab> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 84 (MOST §3.26); layout: format-notes §12.5. Version-2 header;
@@ -684,6 +719,7 @@ struct most50_message {
   BLFX_API static result<most50_message> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 85 (MOST §3.27); layout: format-notes §12.5. Version-2 header; the
@@ -716,6 +752,7 @@ struct most50_pkt {
   BLFX_API static result<most50_pkt> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 }  // namespace blfx

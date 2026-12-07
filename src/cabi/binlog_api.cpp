@@ -16,6 +16,8 @@
 #include <blfx/binlog_compat.h>
 
 #include "../api/reader_access.hpp"
+#include "../api/writer_access.hpp"
+#include "../internal_error.hpp"
 #include "../types/wide.hpp"
 #include "handles.hpp"
 #include "memory_form.hpp"
@@ -520,10 +522,11 @@ int BLFX_CALL BLCloseHandle(BLHANDLE handle) {
     const std::lock_guard<std::mutex> lock(entry->mutex);
     entry->closed = true;
     // The read state goes before the reader: no held view outlives the
-    // reader it points into, and the blocks and read records are freed here
-    // even while another call still holds the entry. Allocates nothing.
+    // reader it points into, and the blocks (with the entry a free kept)
+    // and read records are freed here even while another call still holds
+    // the entry. Allocates nothing.
     entry->reading.forget();
-    entry->reading.blocks.clear();
+    entry->reading.release_blocks();
     entry->reading.read_records.clear();
     int result = 1;
     if (entry->write) {
@@ -580,6 +583,79 @@ int BLFX_CALL BLSetMeasurementStartTime(BLHANDLE handle, SYSTEMTIME* startTime) 
   });
 }
 
+namespace {
+
+// BLWriteObject's fill of a planned disk form (writer_access::fill_ref).
+struct disk_fill {
+  const blfx::detail::cabi::disk_plan* plan;
+  const blfx::detail::cabi::memory_layout* layout;
+  const unsigned char* object;
+
+  static bool run(const void* context, std::span<std::byte> out) noexcept {
+    const auto* f = static_cast<const disk_fill*>(context);
+    return blfx::detail::cabi::fill_disk_form(*f->plan, *f->layout, f->object, out);
+  }
+};
+
+// BLWriteObject for a variable-length type: its structure converted to the
+// disk form, its size field not used (docs/format-notes.md §11, §18). The
+// plan reads each length and pointer once and computes the size; the fill
+// then builds the object straight into the writer's span of that size (the
+// current container when it fits) and writes the signature and the type
+// number the caller checked ("LOBJ", the type its layout was found for), not
+// a second read of the caller's memory, which another thread may change in
+// between.
+bool write_converted(blfx::writer& w, const blfx::detail::cabi::memory_layout& layout, const unsigned char* bytes,
+                     std::uint64_t max_object_size) {
+  const std::optional<blfx::detail::cabi::disk_plan> plan =
+      blfx::detail::cabi::plan_disk_form(layout, bytes, blfx::writer_options{}.wide_char_width, max_object_size);
+  if (!plan) {
+    return false;
+  }
+  const disk_fill fill{&*plan, &layout, bytes};
+  return blfx::detail::writer_access::write_disk_form(w, plan->size, {&fill, &disk_fill::run}).has_value();
+}
+
+// BLWriteObject's fill of a type that is not converted: one copy of the
+// caller's first-read size bytes (write_given), refused (false) when the
+// copy's signature, size field or type is not what the first read found.
+struct given_fill {
+  const unsigned char* object;
+  std::uint32_t size;
+  std::uint32_t type;
+  blfx::detail::cabi::copy_fn copy;
+
+  static bool run(const void* context, std::span<std::byte> out) noexcept {
+    const auto* f = static_cast<const given_fill*>(context);
+    if (out.size() != f->size) {
+      return false;
+    }
+    if (f->copy == nullptr) {
+      std::memcpy(out.data(), f->object, out.size());
+    } else {
+      f->copy(out.data(), f->object, out.size());
+    }
+    std::uint32_t signature = 0;
+    std::uint32_t size = 0;
+    std::uint32_t type = 0;
+    std::memcpy(&signature, out.data(), sizeof signature);
+    std::memcpy(&size, out.data() + 8, sizeof size);
+    std::memcpy(&type, out.data() + 12, sizeof type);
+    return signature == BL_OBJ_SIGNATURE && size == f->size && type == f->type;
+  }
+};
+
+}  // namespace
+
+bool blfx::detail::cabi::write_given(blfx::writer& w, const unsigned char* object, std::uint32_t size,
+                                     std::uint32_t type, copy_fn copy) {
+  // The writer's span is exactly `size` bytes (write_disk_form builds the
+  // object in a span of the size it is given), so the copy reads exactly
+  // them; the writer's checks then read only the copy.
+  const given_fill fill{object, size, type, copy};
+  return blfx::detail::writer_access::write_disk_form(w, size, {&fill, &given_fill::run}).has_value();
+}
+
 int BLFX_CALL BLWriteObject(BLHANDLE handle, VBLObjectHeaderBase* object) {
   if (object == nullptr) {
     return 0;
@@ -599,27 +675,17 @@ int BLFX_CALL BLWriteObject(BLHANDLE handle, VBLObjectHeaderBase* object) {
       return false;
     }
     const std::uint64_t max_object_size = blfx::reader_options{}.max_object_size;
-    // A variable-length type: its structure converted to the disk form, its
-    // size field not used (docs/format-notes.md §11, §18). The conversion
-    // writes the signature and the type number checked here ("LOBJ", the
-    // type its layout was found for), not a second read of the caller's
-    // memory, which another thread may change in between.
+    // A variable-length type: converted to its disk form (write_converted).
     if (const blfx::detail::cabi::memory_layout* layout = blfx::detail::cabi::find_memory_layout(type)) {
-      if (!blfx::detail::cabi::build_disk_form(*layout, bytes, blfx::writer_options{}.wide_char_width,
-                                               max_object_size, e.write_buffer)) {
-        return false;
-      }
-      auto view = blfx::object_view::from_bytes(e.write_buffer);
-      return view && e.write->write(view.value()).has_value();
+      return write_converted(*e.write, *layout, bytes, max_object_size);
     }
-    // Every other type: exactly its size field's bytes, as given; no byte
-    // past them is read (docs/format-notes.md §3, §18).
+    // Every other type: exactly the first-read size field's bytes, copied
+    // once (write_given); no byte past them is read (docs/format-notes.md
+    // §3, §18).
     if (size > max_object_size) {
       return false;
     }
-    const std::span<const std::byte> given(reinterpret_cast<const std::byte*>(bytes), size);
-    auto view = blfx::object_view::from_bytes(given);
-    return view && e.write->write(view.value()).has_value();
+    return blfx::detail::cabi::write_given(*e.write, bytes, size, type);
   });
 }
 

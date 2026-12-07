@@ -47,6 +47,22 @@
 // that the header already written would not hold; statistics() reports
 // that header, with closed false.
 //
+// The writer is busy while a call that builds an object or can call the
+// sink runs, from its state checks to its return: a typed write (encode_to
+// or encode_with, the copy into the container and the sink calls that write
+// makes), write(object_view), flush() and close() (the destructor's and an
+// assignment's close() included). Meanwhile every other call on the same
+// writer, from encode_to, encode_with or any callback of the sink (write,
+// write_at, flush, truncate, size), returns errc::invalid_state ("the writer
+// is busy writing an object (a call from encode_to, encode_with or a sink
+// callback)") and changes nothing, except statistics(); destroying,
+// assigning to or moving from the writer then aborts the program (see
+// write(const T&)). A sink callback's write would otherwise be placed in the
+// container the sink is being given, and lost when it ends. While
+// statistics() asks the sink its size, a call from the sink's size() is
+// refused, or aborts, the same way; statistics() keeps any existing mark
+// in place.
+//
 // A sink given to create() is owned by the writer until the writer is
 // destroyed (its bytes stay readable after close()); a file the writer
 // opened itself is closed by close().
@@ -83,13 +99,75 @@ namespace detail {
 class closing_sink;
 struct writer_access;
 
-// A typed struct (blfx/objects/*.hpp): it can say its encoded size and
-// encode itself.
+// A typed struct (blfx/objects/*.hpp), or a caller's own type: it can say
+// its encoded size and encode itself. For a caller's own type, writer::write
+// holds encode_to to this contract: `out` is exactly the encoded size's
+// bytes, zero when encode_to is called, and valid during the call only: a
+// span kept past the call is undefined behaviour (writing through it can
+// corrupt objects already accepted or the file, and is a use after free
+// once the fallback buffer regrows; builds with BLFX_DEBUG_VIEWS catch
+// it); encode_to must not
+// call the writer (such a call returns errc::invalid_state; destroying,
+// assigning to or moving from the writer there aborts the program); bytes it
+// leaves unwritten are written as zeros; an error or exception from it
+// writes nothing and leaves the writer as it was.
 template <class T>
 concept encodable_object = requires(const T& typed, const encode_options& options, std::span<std::byte> out) {
   { typed.encoded_size(options) } -> std::same_as<result<std::uint64_t>>;
   { typed.encode_to(out, options) } -> std::same_as<result<void>>;
 };
+
+// The class that declares the member function a pointer of type M points
+// to (no `type` for any other M: a static or ref-qualified member, a data
+// member, an overload set).
+template <class M>
+struct declaring_class {};
+template <class R, class C, class... A>
+struct declaring_class<R (C::*)(A...) const> {
+  using type = C;
+};
+template <class R, class C, class... A>
+struct declaring_class<R (C::*)(A...) const noexcept> {
+  using type = C;
+};
+
+// An encodable_object that also encodes in one call: encode_with(options,
+// output) taking the provider by const reference and returning result<void>,
+// as blfx's typed structs do (blfx/objects/*.hpp), declared in the same
+// class as its encoded_size and encode_to, each of the three one function
+// (not an overload set). A caller's own type may add one; writer::write then
+// calls it instead of encoded_size() and encode_to(). A type without one,
+// with one of another return type, taking the provider by value (it cannot
+// be copied), or whose encode_with, encoded_size and encode_to are not all
+// declared in one class (a type deriving from a blfx struct that overrides
+// any of the two calls, or brings the struct's encode_with in with a
+// using-declaration, would otherwise have the struct's encode_with encode
+// the struct, not the type) is written through encoded_size() and
+// encode_to(). For a caller's own type, writer::write holds encode_with to
+// this contract: it calls output.request(size) once, `size` being the
+// object's whole size (16 bytes to 64 MiB, else the request returns
+// errc::invalid_object below 16 or errc::invalid_argument above, and no
+// span); the span returned is exactly `size` bytes, zero, and valid during
+// the call only, as encode_to's `out` is (a provider or span kept past the
+// call is undefined behaviour; builds with BLFX_DEBUG_VIEWS catch it); the
+// object written there must say `size` in its size field. A second request
+// is refused (errc::invalid_state, or the first request's refusal again).
+// The write returns the error of encode_with, else the first refused
+// request's error, else errc::invalid_object when encode_with returned
+// without a granted request; in each case nothing is written. Calls on the
+// writer from encode_with are refused as from encode_to.
+template <class T>
+concept encodable_with =
+    encodable_object<T> &&
+    requires(const T& typed, const encode_options& options, const output_provider& output) {
+      { typed.encode_with(options, output) } -> std::same_as<result<void>>;
+    } &&
+    requires {
+      requires std::same_as<typename declaring_class<decltype(&T::encode_with)>::type,
+                            typename declaring_class<decltype(&T::encode_to)>::type>;
+      requires std::same_as<typename declaring_class<decltype(&T::encoded_size)>::type,
+                            typename declaring_class<decltype(&T::encode_to)>::type>;
+    };
 }  // namespace detail
 
 class BLFX_API writer {
@@ -104,7 +182,10 @@ public:
   static result<writer> create(std::unique_ptr<byte_sink> sink, writer_options options = {});
 
   // A moved-from writer reports errc::invalid_state. Assigning to a writer
-  // that is not closed closes it first, as its destructor would.
+  // that is not closed closes it first, as its destructor would. Moving
+  // from, assigning to or destroying a writer while it is busy writing an
+  // object (from encode_to, encode_with or a sink callback) aborts the
+  // program (see the top of this file).
   writer(writer&& other) noexcept;
   writer& operator=(writer&& other) noexcept;
   writer(const writer&) = delete;
@@ -120,40 +201,61 @@ public:
   // writer_options::allow_container_objects is set; errc::invalid_argument,
   // writing nothing, for an object larger than reader_options'
   // default max_object_size (64 MiB), which blfx's reader refuses by
-  // default. The writer keeps no pointer to the object after the call.
+  // default; errc::invalid_state, writing nothing, for a closed, closing or
+  // moved-from writer, and while the writer is busy writing an object (see
+  // the top of this file); a failed writer's error (its first I/O error),
+  // writing nothing. The writer keeps no pointer to the object
+  // after the call.
   result<void> write(object_view object);
 
-  // Encodes a typed struct with this writer's wide character width and CAN
-  // FD 64 form, then writes it as write(object_view) does. The writer's
-  // state is checked first (a closed, closing, failed or moved-from writer
-  // refuses as above), then the struct's encoded size (errc::invalid_object
-  // above 2^32 - 1 bytes, errc::invalid_argument above 64 MiB as above);
-  // the struct is encoded into a buffer the writer keeps for the next typed
-  // write, so a typed write allocates only when an object is larger than
-  // every one before it. The struct's spans are read during the call only.
+  // Encodes a typed struct with this writer's wide character width and CAN FD
+  // 64 form, then writes it as write(object_view) does. The writer's state is
+  // checked first (a closed, closing, failed or moved-from writer refuses as
+  // above, and so does a call made while the writer is busy writing an
+  // object), then the struct's encoded size: encoded_size() runs before the
+  // write is under way, so a writer call from inside it is not refused.
+  // errc::invalid_object above 2^32 - 1 bytes comes only from a blfx struct's
+  // own encoded_size(). Then the size itself, both before encode_to() is
+  // called: errc::invalid_argument above 64 MiB as above, checked first, then
+  // errc::invalid_object below 16. The struct is encoded straight into the
+  // current container when it fits there, else into a buffer the writer keeps
+  // for the next write, so a typed write allocates only when an object is
+  // larger than every one before it; builds configured with BLFX_DEBUG_VIEWS
+  // (blfx/config.hpp; on by default with sanitizers) encode each typed write
+  // into its own allocation instead, freed when the write returns, so that a
+  // span kept by encode_to is a use after free a sanitizer reports. While the
+  // write runs (encode_to, the copy, the sink calls) the writer refuses every
+  // other call (see the top of this file). The struct's spans are read during
+  // the call only.
+  //
+  // A type with encode_with (detail::encodable_with: every blfx typed struct)
+  // is written through it instead, in one call: neither encoded_size() nor
+  // encode_to() is called, the state is checked first as above, then
+  // encode_with runs with the writer busy, and the size checks apply to its
+  // one request (a blfx struct's own refusals, the 2^32 - 1 limit included,
+  // come before it). The bytes written are the same.
   template <detail::encodable_object T>
   result<void> write(const T& typed) {
     auto options = typed_write_options();
     if (!options) {
       return detail::error_result<void>(std::move(options).error());
     }
-    auto size = typed.encoded_size(options.value());
-    if (!size) {
-      return detail::error_result<void>(std::move(size).error());
+    if constexpr (detail::encodable_with<T>) {
+      return write_typed_with(options.value(), encoder_with_ref{std::addressof(typed), &encode_with_thunk<T>});
+    } else {
+      auto size = typed.encoded_size(options.value());
+      if (!size) {
+        return detail::error_result<void>(std::move(size).error());
+      }
+      return write_typed(size.value(), options.value(), encoder_ref{std::addressof(typed), &encode_thunk<T>});
     }
-    auto buffer = typed_write_buffer(size.value());
-    if (!buffer) {
-      return detail::error_result<void>(std::move(buffer).error());
-    }
-    auto encoded = typed.encode_to(buffer.value(), options.value());
-    if (!encoded) {
-      return detail::error_result<void>(std::move(encoded).error());
-    }
-    return write_encoded(buffer.value());
   }
 
   // The header values; they take effect at close(), also after objects were
-  // written. A negative level is errc::invalid_argument. A new level takes
+  // written. errc::invalid_state for a closed, closing or moved-from writer,
+  // and while the writer is busy writing an object (see the top of this
+  // file). A
+  // negative level is errc::invalid_argument. A new level takes
   // effect from the next container: a container already holding bytes is
   // written at the level in force when its first byte was placed.
   result<void> set_application(std::uint8_t id, std::uint8_t major, std::uint8_t minor, std::uint8_t build);
@@ -162,7 +264,9 @@ public:
   // Comment attributes are not written in this release: errc::not_supported.
   result<void> set_comment_attribute(std::u16string_view name, std::u16string_view value);
 
-  // flush_mode bits; other bits are ignored.
+  // flush_mode bits; other bits are ignored. errc::invalid_state for a
+  // closed, closing or moved-from writer, and while the writer is busy
+  // writing an object (see the top of this file); a failed writer's error.
   result<void> flush(flush_mode mode);
 
   // The header as close() would write it now: the object count, the
@@ -172,7 +276,11 @@ public:
   // compressed sizes are known only once written), actual_file_size the
   // sink's size, closed whether close() has run. After close(), and while
   // the writer is closing (see above), it is the header written. All zero
-  // on a moved-from writer.
+  // on a moved-from writer. A call made from the sink's size() while
+  // statistics() asks it is refused (see the top of this file).
+  // statistics() calls may run at the same time as each other, on other
+  // threads too (the sink's size() must allow that); like any const call,
+  // not at the same time as a call that changes the writer.
   file_info statistics() const;
 
   // Writes the current container, rewrites the header, flushes the sink and
@@ -180,17 +288,51 @@ public:
   // met, else the first error of the header rewrite, the flush or the file's
   // closing, with every later failure of these steps (and a failed truncate)
   // named in its message; else success. A second call does nothing and
-  // returns the first call's result.
+  // returns the first call's result. errc::invalid_state, closing nothing,
+  // for a moved-from writer and while the writer is busy writing an object
+  // (see the top of this file).
   result<void> close();
 
 private:
   friend struct detail::writer_access;
   struct impl;
   explicit writer(std::unique_ptr<impl> state) noexcept;
-  // The typed write's steps: the state checks and the options to encode
-  // with; a buffer of exactly `size` bytes (the size checks first); writing
-  // the encoded object.
+  // A typed struct as write_typed() calls it: the struct and a function that
+  // encodes it into `out`.
+  struct encoder_ref {
+    const void* object;
+    result<void> (*encode)(const void* object, std::span<std::byte> out, const encode_options& options);
+  };
+  template <class T>
+  static result<void> encode_thunk(const void* object, std::span<std::byte> out, const encode_options& options) {
+    return static_cast<const T*>(object)->encode_to(out, options);
+  }
+  // A typed struct as write_typed_with() calls it: the struct and a function
+  // that encodes it through `output`.
+  struct encoder_with_ref {
+    const void* object;
+    result<void> (*encode)(const void* object, const encode_options& options, const output_provider& output);
+  };
+  template <class T>
+  static result<void> encode_with_thunk(const void* object, const encode_options& options,
+                                        const output_provider& output) {
+    return static_cast<const T*>(object)->encode_with(options, output);
+  }
+  // The state checks and the options to encode with (write(const T&)'s
+  // first step).
   result<encode_options> typed_write_options() const;
+  // The rest of write(const T&): the state and size checks, then the encode
+  // into the current container or the writer's buffer, then the write.
+  result<void> write_typed(std::uint64_t size, const encode_options& options, encoder_ref encoder);
+  // write(const T&)'s rest for a type with encode_with: the state checks,
+  // then encode_with through the writer's provider (its one request checked
+  // for size and given the current container's room when the object fits
+  // there, else the writer's buffer), then the write.
+  result<void> write_typed_with(const encode_options& options, encoder_with_ref encoder);
+  // The typed write's later steps in blfx 0.1 (a buffer of exactly `size`
+  // bytes, the size checks first; writing the encoded object), kept for
+  // code compiled against those headers; write_encoded is also
+  // write(object_view)'s body.
   result<std::span<std::byte>> typed_write_buffer(std::uint64_t size);
   result<void> write_encoded(std::span<const std::byte> object);
   // `file` is the sink itself when it is a file the writer opened (closed by

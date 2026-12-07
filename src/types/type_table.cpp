@@ -14,7 +14,9 @@
 
 #include <blfx/object_type.hpp>
 
-#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
 
 namespace blfx::detail {
 
@@ -22,14 +24,50 @@ namespace {
 
 using type_rows_data::rows;
 
+// A dense index built at compile time from the rows: the entry for a type
+// number holds its row's position + 1, or 0 when the number has no row.
+// Numbers are unique (type_rows.inc's sorted_and_unique), so each entry is
+// written at most once.
+constexpr std::size_t index_size = 256;
+
+constexpr std::array<std::uint8_t, index_size> make_index() {
+  std::array<std::uint8_t, index_size> index{};
+  for (std::size_t i = 0; i < rows.size(); ++i) {
+    if (rows[i].number < index_size) {
+      index[rows[i].number] = static_cast<std::uint8_t>(i + 1);
+    }
+  }
+  return index;
+}
+
+constexpr std::array<std::uint8_t, index_size> row_index = make_index();
+
+constexpr bool every_row_indexed() {
+  for (std::size_t i = 0; i < rows.size(); ++i) {
+    if (rows[i].number >= index_size || row_index[rows[i].number] != i + 1) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static_assert(rows.size() < 255, "a row's position + 1 must fit in the index's byte");
+static_assert(rows[rows.size() - 1].number < index_size,
+              "a type number at or above the index size needs a wider index");
+static_assert(every_row_indexed(), "every row must be reachable through the index");
+
 }  // namespace
 
 std::span<const type_row> type_rows() noexcept { return rows; }
 
 const type_row* find_type(std::uint32_t number) noexcept {
-  const auto it = std::lower_bound(rows.begin(), rows.end(), number,
-                                   [](const type_row& r, std::uint32_t n) { return r.number < n; });
-  return it != rows.end() && it->number == number ? &*it : nullptr;
+  // A type number read from a file: compared with the index size before it
+  // indexes anything.
+  if (number >= index_size) {
+    return nullptr;
+  }
+  const std::uint8_t position = row_index[number];
+  return position == 0 ? nullptr : &rows[position - 1];
 }
 
 object_flags header_version_flags(std::uint32_t number, std::uint16_t header_version) noexcept {

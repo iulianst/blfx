@@ -37,13 +37,78 @@ struct object_tally {
 // writes (format-notes §8).
 inline constexpr std::size_t max_written_object = reader_options{}.max_object_size;
 
-// Whether blfx writes `object`: refused, with nothing written, as
-// errc::invalid_argument when it is larger than max_written_object, and as
-// errc::invalid_object when it is shorter than 16 bytes, its signature is
-// not "LOBJ", its size field is below 16 or differs from the bytes given,
-// or its type is 10 (a log container) and container objects are not
-// allowed. Every other object is written as it is, header size and version
-// included (format-notes §8).
+// Whether blfx writes an object, the first rule it breaks, in this order:
+// larger than max_written_object (errc::invalid_argument); shorter than 16
+// bytes; a signature other than "LOBJ"; a size field below 16; a size field
+// other than the bytes given; type 10 (a log container) while container
+// objects are not allowed (each errc::invalid_object). Every other object
+// is written as it is, header size and version included (format-notes §8).
+enum class object_class : unsigned char { ok, too_large, too_small, no_lobj, size_below_16, size_mismatch, container };
+
+// An object's class and the size field it was classified with (0 when the
+// object is too large or too small to be read).
+struct object_verdict {
+  object_class kind;
+  std::uint32_t size_field;
+};
+
+// Inlined into every write that checks an object (GCC and Clang otherwise
+// keep it out of line there, a call on every write).
+#if defined(__GNUC__) || defined(__clang__)
+#define BLFX_OBJECT_CHECK_INLINE [[gnu::always_inline]] inline
+#elif defined(_MSC_VER)
+#define BLFX_OBJECT_CHECK_INLINE __forceinline
+#else
+#define BLFX_OBJECT_CHECK_INLINE inline
+#endif
+
+// The one reading of the object's rules: each header field it needs is read
+// once, so the error built from the verdict (object_error) describes the
+// bytes that were classified, never a second read of them. Inline, so a
+// write that succeeds makes no result for the check.
+[[nodiscard]] BLFX_OBJECT_CHECK_INLINE object_verdict classify_object(std::span<const std::byte> object,
+                                                                      bool allow_container_objects) noexcept {
+  if (object.size() > max_written_object) {
+    return {object_class::too_large, 0};
+  }
+  if (object.size() < 16) {
+    return {object_class::too_small, 0};
+  }
+  const auto le32 = [&](std::size_t at) {
+    return std::to_integer<std::uint32_t>(object[at]) | (std::to_integer<std::uint32_t>(object[at + 1]) << 8) |
+           (std::to_integer<std::uint32_t>(object[at + 2]) << 16) |
+           (std::to_integer<std::uint32_t>(object[at + 3]) << 24);
+  };
+  const std::uint32_t signature = le32(0);
+  const std::uint32_t size = le32(8);
+  const std::uint32_t type = le32(12);
+  if (signature != 0x4A424F4Cu) {  // "LOBJ" read little-endian
+    return {object_class::no_lobj, size};
+  }
+  if (size < 16) {
+    return {object_class::size_below_16, size};
+  }
+  if (std::uint64_t{size} != std::uint64_t{object.size()}) {
+    return {object_class::size_mismatch, size};
+  }
+  if (type == 10 && !allow_container_objects) {
+    return {object_class::container, size};
+  }
+  return {object_class::ok, size};
+}
+
+#undef BLFX_OBJECT_CHECK_INLINE
+
+[[nodiscard]] inline bool object_is_writable(std::span<const std::byte> object,
+                                             bool allow_container_objects) noexcept {
+  return classify_object(object, allow_container_objects).kind == object_class::ok;
+}
+
+// The result for a verdict on an object of `object_size` bytes: success for
+// object_class::ok, else the rule's error.
+[[nodiscard]] result<void> object_error(std::size_t object_size, object_verdict verdict);
+
+// classify_object(), then object_error().
 [[nodiscard]] result<void> check_object(std::span<const std::byte> object, bool allow_container_objects);
 
 class object_writer {
@@ -60,6 +125,18 @@ public:
   result<void> write(byte_sink& sink, std::span<const std::byte> object, int level);
   // Writes the current container (at its own level) when it holds any byte.
   result<void> end_container(byte_sink& sink);
+
+  // Room for an object of `n` bytes built in place in the current container
+  // (container_writer::slot): empty when it does not fit there.
+  [[nodiscard]] payload_slot slot(std::size_t n) const noexcept { return containers_.slot(n); }
+  // Places the checked object built in `slot` (nothing placed since it was
+  // taken; container_writer::commit aborts otherwise), then does what
+  // write() does after copying an object: counts it, places its inner pad
+  // (written as zeros, never assumed zero: the payload past the object may
+  // hold an earlier container's or a refused build's bytes) and writes a
+  // container the object or
+  // its pad fills. Errors and throws as for write().
+  result<void> commit_slot(byte_sink& sink, const payload_slot& slot, int level);
 
   // The objects whose last byte lies before good_end().
   [[nodiscard]] const object_tally& committed() const noexcept { return committed_; }

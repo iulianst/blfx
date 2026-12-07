@@ -6,15 +6,70 @@
 #include "blf_builder.hpp"
 #include "object_read.hpp"
 
+#include "format/container_reader.hpp"
 #include "format/inner_padding.hpp"
+#include "format/object_stream.hpp"
+
+#include <blfx/io.hpp>
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <vector>
+
+namespace blfx::detail {
+
+// The stream's position as its members hold it: what a call may change.
+struct object_stream_probe {
+  struct position {
+    int state = 0;
+    std::uint64_t front = 0;    // stream offset of the front
+    std::size_t held = 0;       // bytes held: the carry, then the payload's rest
+    std::size_t carried = 0;    // of them, in the carry
+    bool crossed = false;
+    bool refuted = false;
+    bool claim_loaded = false;  // the payload at a claimed tail's 0x48 was loaded
+    bool stream_end = false;
+    bool barrier = false;
+    std::uint64_t framed_offset = 0;
+    std::uint32_t framed_size = 0;
+    std::uint64_t framed_index = 0;
+    blfx::object_flags flags = blfx::object_flags::none;
+    bool operator==(const position&) const = default;
+  };
+  static position of(const object_stream& s) {
+    return {static_cast<int>(s.state_),
+            s.stream_pos_,
+            s.buffered(),
+            s.carry_end_ - s.carry_begin_,
+            s.crossed_,
+            s.refuted_,
+            s.claim_stream_offset_.has_value(),
+            s.stream_end_,
+            s.barrier_.has_value(),
+            s.framed_.stream_offset,
+            s.framed_.object_size,
+            s.framed_.index,
+            s.framed_.flags};
+  }
+  // header_bytes() gave a view of the stream's own bytes, not its copy.
+  static bool in_place(const object_stream& s, std::span<const std::byte> h) { return h.data() != s.head_.data(); }
+  // The view lies in the recovery replay.
+  static bool in_replay(const object_stream& s, std::span<const std::byte> h) {
+    if (!s.replay_) {
+      return false;
+    }
+    const auto at = reinterpret_cast<std::uintptr_t>(h.data());
+    const auto begin = reinterpret_cast<std::uintptr_t>(s.replay_.get());
+    return at >= begin && at - begin < s.cur_.size();
+  }
+};
+
+}  // namespace blfx::detail
 
 namespace {
 
@@ -360,15 +415,16 @@ TEST(ObjectStream, ObjectEndingItsPayloadIsCopiedOut) {
   }
 }
 
-// peek() copies an object's base header (16 bytes, at the frame position,
-// after its predecessor's pad) and its common header (up to 40 bytes) out
-// of the bytes held, which may lie in the carry, in the current payload or
-// across both. A stream of objects of 16 to 69 bytes, padded and unpadded,
-// header versions 1 and 2 (CAN_and_General §3.1.3 to §3.1.5; padding
-// docs/format-notes.md §7), is split into containers of every size from 1
-// to 100 bytes, each followed by an empty container on alternate runs: each
-// object peeked gives the header the test wrote, and the same header and
-// bytes as next() then gives for it, or is passed over by skip().
+// peek() reads an object's base header (16 bytes, at the frame position,
+// after its predecessor's pad) and its common header (up to 40 bytes) from
+// the bytes held, which may lie in the carry, in the current payload or
+// across both (served where they lie, or copied out). A stream of objects
+// of 16 to 69 bytes, padded and unpadded, header versions 1 and 2
+// (CAN_and_General §3.1.3 to §3.1.5; padding docs/format-notes.md §7), is
+// split into containers of every size from 1 to 100 bytes, each followed by
+// an empty container on alternate runs: each object peeked gives the header
+// the test wrote, and the same header and bytes as next() then gives for
+// it, or is passed over by skip().
 TEST(ObjectStream, PeekedHeadersAtEveryContainerSplit) {
   struct built {
     std::vector<std::byte> bytes;
@@ -470,4 +526,301 @@ TEST(ObjectStream, PeekedHeadersAtEveryContainerSplit) {
       EXPECT_FALSE(end.value().has_value());
     }
   }
+}
+
+// Empty containers in the stream: a zero-length stored container and a
+// zero-length compressed one (a valid zlib stream of no bytes, method 2;
+// docs/format-notes.md §4) hold no stream bytes, so an object around them
+// is framed and read as without them. They lie between two objects, and
+// inside an object's signature (the carry spans them) at the frame
+// position, at a padding position after an unpadded object followed by
+// two zero bytes (§7), and at a recovery search position after a damaged
+// object (§5).
+TEST(ObjectStream, EmptyContainersInsideAndBetweenObjects) {
+  blfx::test::object_options bad;
+  bad.signature = "LOBX";
+  struct layout {
+    const char* name;
+    std::vector<std::byte> stream;
+    std::size_t cut;  // where the empty containers go
+    bool recover;
+  };
+  std::vector<layout> layouts;
+  {
+    std::vector<std::byte> s;
+    append(s, can(1));
+    append(s, can(2));
+    append(s, can(3));
+    layouts.push_back({"between", s, 56, false});
+    layouts.push_back({"frame position", s, 58, false});
+  }
+  {
+    std::vector<std::byte> s;
+    append(s, make_object(300, 49, 1), 2);
+    append(s, can(2));
+    append(s, can(3));
+    layouts.push_back({"padding position", s, 53, false});
+  }
+  {
+    std::vector<std::byte> s;
+    append(s, can(1));
+    append(s, make_object(86, 56, 2, bad));
+    append(s, can(3));
+    append(s, can(4));
+    layouts.push_back({"recovery search position", s, 114, true});
+  }
+  for (const layout& l : layouts) {
+    blfx::reader_options o;
+    if (l.recover) {
+      o.recovery = blfx::recovery_mode::recover;
+    }
+    const auto whole = read_all(one_container(l.stream), o);
+    ASSERT_TRUE(whole.ended);
+    ASSERT_GE(whole.objects(), 3u);
+    if (l.recover) {
+      // The damaged object at 56 (after the first, 56 bytes) is reported
+      // once, then the search finds the next object.
+      ASSERT_EQ(whole.events.size(), 4u);
+      ASSERT_TRUE(whole.events[1].is_error);
+      EXPECT_EQ(whole.events[1].error.code, errc::corrupt_object);
+      EXPECT_EQ(whole.events[1].error.stream_offset, 56u);
+    }
+    for (const std::vector<int>& empties : std::vector<std::vector<int>>{{0}, {6}, {0, 6, 0}}) {
+      SCOPED_TRACE(::testing::Message() << l.name << ", " << empties.size() << " empty containers, first level "
+                                        << empties.front());
+      blf_builder b;
+      const std::span<const std::byte> s{l.stream};
+      b.container(s.first(l.cut));
+      for (const int level : empties) {
+        container_options e;
+        e.level = level;
+        b.container({}, e);
+      }
+      b.container(s.subspan(l.cut));
+      const auto out = read_all(b.bytes(), o);
+      ASSERT_TRUE(out.ended);
+      ASSERT_EQ(out.events.size(), whole.events.size());
+      for (std::size_t i = 0; i < out.events.size(); ++i) {
+        SCOPED_TRACE(i);
+        EXPECT_EQ(out.events[i].is_error, whole.events[i].is_error);
+        EXPECT_EQ(out.events[i].error.code, whole.events[i].error.code);
+        EXPECT_EQ(out.events[i].error.stream_offset, whole.events[i].error.stream_offset);
+        EXPECT_EQ(out.events[i].type, whole.events[i].type);
+        EXPECT_EQ(out.events[i].flags, whole.events[i].flags);
+        EXPECT_TRUE(out.events[i].bytes == whole.events[i].bytes);
+      }
+    }
+  }
+}
+
+namespace {
+
+using blfx::detail::object_stream;
+using blfx::detail::object_stream_probe;
+
+// The object under test in HeaderBytesInPlaceOrCopied and where its
+// containers are cut.
+struct header_layout {
+  const char* name;
+  std::vector<std::size_t> cuts;        // stream offsets where a container ends
+  std::vector<int> empties;             // empty containers (their levels) at every cut
+  std::optional<bool> served_in_place;  // where the layout decides it by itself
+};
+
+std::vector<std::byte> layout_file(std::span<const std::byte> stream, const header_layout& l, int level) {
+  blf_builder b;
+  container_options o;
+  o.level = level;
+  std::size_t at = 0;
+  for (const std::size_t cut : l.cuts) {
+    b.container(stream.subspan(at, cut - at), o);
+    for (const int e : l.empties) {
+      container_options empty;
+      empty.level = e;
+      b.container({}, empty);
+    }
+    at = cut;
+  }
+  b.container(stream.subspan(at), o);
+  return b.bytes();
+}
+
+}  // namespace
+
+// header_bytes() gives a framed object's first min(osz, 40) bytes
+// (CAN_and_General §3.1.3 to §3.1.5: the base header and the common header
+// of version 1 or 2). Before take(), with the carry empty and the current
+// payload holding them all, they are served where they lie; else they are
+// copied from the carry and the payloads after it. Objects of 16 to 69
+// bytes (fewer than 40: want = osz; those of 16 to 33, and 36 with a
+// version-2 header, are shorter than their header size on purpose: the
+// stream frames any size from 16) after a CAN message, in one container,
+// with their header ending exactly at a payload's end, one byte short of
+// it, cut at every point inside it, starting a payload, and with zero-length
+// stored and compressed containers (docs/format-notes.md §4) at the cut:
+// each gives the bytes the test wrote; served in place, the call leaves the
+// stream's position as it was (front, bytes held, carry, state, flags), and
+// copied, the front, state, framed object and flags as they were; the
+// object and the one after it then read as written. The header ending a
+// payload sits in the file's first and largest payload, so nothing of the
+// payload buffer lies after it.
+TEST(ObjectStream, HeaderBytesInPlaceOrCopied) {
+  struct sample {
+    std::uint32_t type;
+    std::uint32_t size;
+    std::size_t pad;
+    std::uint16_t version;
+  };
+  const std::vector<sample> samples = {{300, 16, 0, 1}, {300, 20, 0, 1}, {300, 33, 0, 1}, {77, 36, 0, 2},
+                                       {300, 39, 0, 1}, {77, 40, 0, 2},  {86, 56, 0, 1},  {77, 48, 0, 2},
+                                       {71, 69, 1, 1}};
+  std::size_t in_place_seen = 0;
+  std::size_t copied_seen = 0;
+  for (const sample& smp : samples) {
+    blfx::test::object_options oo;
+    oo.header_version = smp.version;
+    oo.header_size = smp.version == 2 ? 40 : 32;
+    oo.flags = 5;
+    oo.object_version = 3;
+    oo.timestamp = 0x0102030405060708u;
+    oo.original_timestamp = 0x1112131415161718u;
+    const auto object = make_object(smp.type, smp.size, 7, oo);
+    std::vector<std::byte> stream;
+    append(stream, can(1));
+    const std::size_t at = stream.size();
+    append(stream, object, smp.pad);
+    append(stream, can(2));
+    const std::size_t want = std::min<std::size_t>(smp.size, 40);
+
+    std::vector<header_layout> layouts;
+    layouts.push_back({"one container", {}, {}, true});
+    layouts.push_back({"header ends the payload", {at + want}, {}, true});
+    layouts.push_back({"one byte short", {at + want - 1}, {}, false});
+    layouts.push_back({"starts a payload", {at}, {}, true});
+    for (const std::vector<int>& e : std::vector<std::vector<int>>{{0}, {6}, {0, 6, 0}}) {
+      layouts.push_back({"one byte short, empty containers", {at + want - 1}, e, false});
+      layouts.push_back({"cut at 4, empty containers", {at + 4}, e, false});
+      layouts.push_back({"starts a payload, empty containers", {at}, e, true});
+    }
+    for (std::size_t k = 1; k < want; ++k) {
+      layouts.push_back({"cut inside", {at + k}, {}, false});
+    }
+    for (const header_layout& l : layouts) {
+      for (const int level : {0, 6}) {
+        SCOPED_TRACE(::testing::Message() << "osz " << smp.size << ", " << l.name << " "
+                                          << (l.cuts.empty() ? 0 : l.cuts.front() - at) << ", level " << level);
+        const auto file = layout_file(stream, l, level);
+        auto source = blfx::make_memory_source(file);
+        const blfx::reader_options o;
+        auto cr = blfx::detail::container_reader::open(*source, 144, source->size(), o);
+        ASSERT_TRUE(cr);
+        object_stream s(std::move(cr).value(), o);
+        auto f = s.frame();
+        ASSERT_TRUE(f && f.value());
+        ASSERT_TRUE(s.take());
+        s.release();
+        f = s.frame();
+        ASSERT_TRUE(f && f.value());
+        const auto before = object_stream_probe::of(s);
+        auto h = s.header_bytes();
+        ASSERT_TRUE(h);
+        const auto after = object_stream_probe::of(s);
+        EXPECT_TRUE(std::equal(h.value().begin(), h.value().end(), object.begin(),
+                               object.begin() + static_cast<std::ptrdiff_t>(want)));
+        EXPECT_EQ(h.value().size(), want);
+        const bool in_place = object_stream_probe::in_place(s, h.value());
+        EXPECT_EQ(in_place, before.carried == 0 && before.held >= want);
+        if (l.served_in_place) {
+          EXPECT_EQ(in_place, *l.served_in_place);
+        }
+        if (in_place) {
+          ++in_place_seen;
+          EXPECT_TRUE(after == before);
+        } else {
+          ++copied_seen;
+          EXPECT_EQ(after.state, before.state);
+          EXPECT_EQ(after.front, before.front);
+          EXPECT_EQ(after.framed_offset, before.framed_offset);
+          EXPECT_EQ(after.framed_size, before.framed_size);
+          EXPECT_EQ(after.framed_index, before.framed_index);
+          EXPECT_EQ(after.flags, before.flags);
+          EXPECT_EQ(after.crossed, before.crossed);
+          EXPECT_EQ(after.refuted, before.refuted);
+          EXPECT_GE(after.held, want);
+        }
+        auto t = s.take();
+        ASSERT_TRUE(t);
+        EXPECT_TRUE(std::equal(t.value().begin(), t.value().end(), object.begin(), object.end()));
+        s.release();
+        f = s.frame();
+        ASSERT_TRUE(f && f.value());
+        t = s.take();
+        ASSERT_TRUE(t);
+        const auto next = can(2);
+        EXPECT_TRUE(std::equal(t.value().begin(), t.value().end(), next.begin(), next.end()));
+        s.release();
+        f = s.frame();
+        ASSERT_TRUE(f);
+        EXPECT_FALSE(f.value());
+      }
+    }
+  }
+  EXPECT_GT(in_place_seen, 0u);
+  EXPECT_GT(copied_seen, 0u);
+}
+
+// Recovery mode: an object whose size field (1000) runs past the end of the
+// stream is taken across two containers, then searched (docs/format-notes.md
+// §5); the objects found in its bytes are framed in that replay, and their
+// headers are served from it: each gives the bytes the test wrote, and
+// take() then gives the whole object.
+TEST(ObjectStream, HeaderBytesInARecoveryReplay) {
+  blfx::test::object_options bad;
+  bad.object_size = 1000;
+  std::vector<std::byte> first;
+  append(first, can(1));
+  append(first, make_object(86, 56, 2, bad));
+  append(first, can(3));
+  std::vector<std::byte> second;
+  append(second, can(4));
+  append(second, can(5));
+  blf_builder b;
+  b.container(first);
+  b.container(second);
+  auto source = blfx::make_memory_source(b.bytes());
+  blfx::reader_options o;
+  o.recovery = blfx::recovery_mode::recover;
+  auto cr = blfx::detail::container_reader::open(*source, 144, source->size(), o);
+  ASSERT_TRUE(cr);
+  object_stream s(std::move(cr).value(), o);
+  auto f = s.frame();
+  ASSERT_TRUE(f && f.value());
+  ASSERT_TRUE(s.take());
+  s.release();
+  f = s.frame();
+  ASSERT_TRUE(f && f.value());
+  auto cut = s.take();
+  ASSERT_FALSE(cut);
+  EXPECT_EQ(cut.error().code, errc::corrupt_object);
+  std::size_t from_replay = 0;
+  for (const std::uint32_t seed : {3u, 4u, 5u}) {
+    SCOPED_TRACE(seed);
+    const auto expected = can(seed);
+    f = s.frame();
+    ASSERT_TRUE(f && f.value());
+    auto h = s.header_bytes();
+    ASSERT_TRUE(h);
+    EXPECT_TRUE(std::equal(h.value().begin(), h.value().end(), expected.begin(), expected.begin() + 40));
+    if (object_stream_probe::in_replay(s, h.value())) {
+      ++from_replay;
+    }
+    auto t = s.take();
+    ASSERT_TRUE(t);
+    EXPECT_TRUE(std::equal(t.value().begin(), t.value().end(), expected.begin(), expected.end()));
+    s.release();
+  }
+  EXPECT_EQ(from_replay, 3u);
+  f = s.frame();
+  ASSERT_TRUE(f);
+  EXPECT_FALSE(f.value());
 }

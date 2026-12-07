@@ -2,8 +2,9 @@
 // tests): byte images built by hand from a case's member table, the encode
 // and decode of those images, truncation at every member boundary, byte
 // identity of a decode then encode at every object size (docs/format-notes.md
-// §11's trailing rule), visit() dispatch and a round trip through the writer
-// and the reader.
+// §11's trailing rule), the re-encode into a span of exactly the object's
+// size (and the refusal of one byte less), visit() dispatch and a round trip
+// through the writer and the reader.
 //
 // A case C names its struct (`type`), its type `number`, its structure
 // `size`, its header version (`header_version`: 1 unless the case says 2,
@@ -485,6 +486,53 @@ void check_roundtrip() {
   }
 }
 
+// The decode of an image built by hand (never by the encoder) re-encodes to
+// it byte for byte into a span of exactly encoded_size() bytes, that size
+// being the image's; into a span one byte shorter the encode is refused with
+// invalid_argument and writes nothing. The size an encode checks its output
+// against and the layout it then writes (members' extent, each part's width
+// and units) must be the same computation, or the bytes differ.
+template <class T>
+void expect_exact_reencode(const std::vector<std::byte>& bytes, const blfx::encode_options& options = {}) {
+  const auto s = decode_ok<T>(bytes);
+  auto size = s.encoded_size(options);
+  ASSERT_TRUE(size.has_value()) << size.error().message;
+  ASSERT_EQ(size.value(), bytes.size());
+  std::vector<std::byte> out(bytes.size(), std::byte{0xFF});
+  auto e = s.encode_to(out, options);
+  ASSERT_TRUE(e.has_value()) << e.error().message;
+  EXPECT_EQ(out, bytes);
+  std::vector<std::byte> short_out(bytes.size() - 1, std::byte{0xEE});
+  const auto before = short_out;
+  auto refused = s.encode_to(short_out, options);
+  ASSERT_FALSE(refused.has_value());
+  EXPECT_EQ(refused.error().code, blfx::errc::invalid_argument);
+  EXPECT_EQ(short_out, before);
+}
+
+// (f) expect_exact_reencode on the hand image (every member present, widened
+// to the structure), on the hand image followed by 8 non-zero bytes (they
+// are trailing bytes and must come back where they were, after the last
+// member), and on the image cut one byte short of each member's end (a
+// short object whose trailing bytes are that member's first pattern bytes;
+// a 1-byte member: cut at its start).
+template <class C>
+void check_exact_span() {
+  const auto full = case_image<C>();
+  expect_exact_reencode<typename C::type>(full);
+  auto longer = full;
+  for (std::size_t i = 0; i < 8; ++i) {
+    longer.push_back(static_cast<std::byte>(0xC1 + i));
+  }
+  put(longer, 8, longer.size(), 4);
+  expect_exact_reencode<typename C::type>(longer);
+  for (const member_spec& m : C::members()) {
+    const std::size_t n = m.offset + m.width - 1;
+    SCOPED_TRACE(n);
+    expect_exact_reencode<typename C::type>(cut(full, n));
+  }
+}
+
 // visit() hands the object to the visitor as this case's struct.
 template <class C>
 void check_visit() {
@@ -500,6 +548,7 @@ void check_visit() {
   TEST(Suite, DecodeHandImage) { check_decode<Case>(); }                   \
   TEST(Suite, TruncatedAtEachMemberBoundary) { check_truncation<Case>(); } \
   TEST(Suite, ByteIdentityAtEverySize) { check_every_size<Case>(); }       \
+  TEST(Suite, ExactSpanReEncode) { check_exact_span<Case>(); }             \
   TEST(Suite, VisitTyped) { check_visit<Case>(); }                         \
   TEST(RoundTrip, Suite) { check_roundtrip<Case>(); }
 

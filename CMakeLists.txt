@@ -199,6 +199,7 @@ add_library(blfx::blfx ALIAS blfx)
 target_sources(blfx PRIVATE
   src/api/object_view.cpp
   src/api/reader.cpp
+  src/api/reader_peek.cpp
   src/api/writer.cpp
   src/config_check.cpp
   src/error.cpp

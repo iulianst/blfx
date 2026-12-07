@@ -88,7 +88,9 @@ Options that matter:
 - `BLFX_SANITIZE` (empty): the sanitizers to build with, `address;undefined`
   with GCC and Clang or `address` with MSVC.
 - `BLFX_DEBUG_VIEWS` (ON with a sanitizer, else OFF): check object views
-  for use after the reader has moved on.
+  for use after the reader has moved on, and that a typed decode finds a
+  view's header unchanged (a view's header is decoded once, when the view
+  is made; changing its bytes under a live view is not supported).
 - `BLFX_WARNINGS_AS_ERRORS` (OFF): treat compiler warnings as errors.
 - `BLFX_BUILD_TESTS` and `BLFX_INSTALL` (ON when blfx is the top-level
   project, OFF when a parent project adds it with `add_subdirectory`):
@@ -97,6 +99,70 @@ Options that matter:
 An installed blfx is used with `find_package(blfx CONFIG REQUIRED)` and the
 target `blfx::blfx`. The C++ API is in `blfx/blfx.hpp`, the C interface in
 `blfx/binlog_compat.h`.
+
+---
+
+## C++ interface notes
+
+- **Typed writes encode in place.** `writer::write` of a typed struct
+  encodes it straight into the current log container when it fits there,
+  else into a buffer the writer keeps; a typed write allocates only for an
+  object larger than every one before it.
+- **A caller's own encodable type** (any type with `encoded_size` and
+  `encode_to`, as `blfx/writer.hpp` names them) is held to this contract:
+  - the span given to `encode_to` is exactly the encoded size, zeroed
+    before the call, and valid during the call only: a span kept past the
+    call is undefined behaviour (writing through it can corrupt objects
+    already accepted or the file, and is a use after free once the
+    writer's buffer regrows; `BLFX_DEBUG_VIEWS` builds catch it);
+  - bytes `encode_to` leaves unwritten are written as zeros;
+  - an error or exception from it writes nothing and leaves the writer as
+    it was;
+  - it must not call the writer, nor may a sink callback during the write:
+    every call but `statistics()` returns `errc::invalid_state`, and
+    destroying, assigning to or moving from the writer there aborts the
+    program.
+
+  Builds with `BLFX_DEBUG_VIEWS` encode each typed write into an
+  allocation of its own, freed when the write returns, so a span kept past
+  the call is reported by AddressSanitizer.
+- **A sink must not call its writer.** While `write`, `flush` or `close`
+  (the destructor's and an assignment's included) runs, a call on the same
+  writer from any callback of its `byte_sink` returns
+  `errc::invalid_state`, except `statistics()`, and destroying, assigning
+  to or moving from the writer there aborts the program: such a write
+  would land in the container the sink is being given and be lost. The
+  same holds for the sink's `size()` while `statistics()` asks it.
+  `statistics()` calls may still run at the same time as each other, on
+  other threads too, so the sink's `size()` must allow concurrent calls
+  then; like any const call, `statistics()` must not run beside a call
+  that changes the writer.
+- **One size-and-encode call.** A type may also have `encode_with(options,
+  output)`, taking a `blfx::output_provider` (`blfx/options.hpp`) by const
+  reference and returning `result<void>`, declared in the same class as
+  its `encoded_size` and `encode_to` (none of the three overloaded);
+  `writer::write` then calls it instead of `encoded_size` and
+  `encode_to`. (A type deriving from a blfx struct that overrides
+  `encoded_size` or `encode_to`, or brings the struct's `encode_with` in
+  with a using-declaration, keeps the two calls: the `encode_with` it
+  inherits would encode the base struct.) Every blfx typed struct has
+  one: it computes its size once, asks the provider once for exactly that
+  many bytes and encodes into them, giving the same bytes as `encode_to`;
+  a span of any other size, or without data, is `errc::invalid_argument`
+  and nothing is written. The struct and the bytes it views must not
+  change during the call, the provider included. A caller can build a
+  provider (a context pointer and a function) to encode a struct into its
+  own buffer in one call. For a
+  caller's own type, `writer::write` holds `encode_with` to this contract:
+  - it calls `output.request(size)` once, `size` being the whole object
+    (16 bytes to 64 MiB; otherwise the request returns the error and no
+    span); the span is exactly `size` bytes, zeroed, and the object
+    written there says `size` in its size field;
+  - the provider and the span are valid during the call only, as above
+    (`BLFX_DEBUG_VIEWS` builds give both an allocation of their own);
+  - a second request, a refused request, or a return without a request
+    writes nothing, as do an error or exception from it; calls on the
+    writer from it are refused as from `encode_to`.
 
 ---
 

@@ -7,9 +7,11 @@
 // its osz mod 4 pad bytes, in a single write to the sink, so a file is
 // always made of whole containers with their pads (format-notes §8).
 //
-// Both buffers (the uncompressed payload and the container image) and the
-// zlib stream are allocated once, when the container writer is made; writing
-// allocates nothing.
+// Both buffers (the payload buffer and the container image) and the zlib
+// stream are allocated once, when the container writer is made; writing
+// allocates nothing. The payload buffer keeps 32 bytes before the payload and
+// 3 after it, so a stored container is written from it without a copy; a
+// compressed container is built in the image.
 #ifndef BLFX_SRC_FORMAT_CONTAINER_WRITER_HPP
 #define BLFX_SRC_FORMAT_CONTAINER_WRITER_HPP
 
@@ -28,6 +30,25 @@ namespace blfx::detail {
 
 inline constexpr std::size_t container_payload_size = 131072;  // format-notes §4
 inline constexpr std::uint32_t container_header_size = 32;
+// A container's header, a full payload and up to 3 pad bytes.
+inline constexpr std::size_t payload_buffer_size = container_header_size + container_payload_size + 3;
+
+// Room in the current container's payload for an object built in place:
+// bytes() is the payload buffer's span [32 + held, 32 + held + n), payload
+// offsets [held, held + n); `held_at` is the payload length it was taken at.
+// Empty bytes() when there is no such room. Both lengths are at most a
+// container's payload, so the slot is 16 bytes and a call returns it in
+// registers.
+struct payload_slot {
+  std::byte* data = nullptr;
+  std::uint32_t size = 0;
+  std::uint32_t held_at = 0;
+
+  [[nodiscard]] std::span<std::byte> bytes() const noexcept { return {data, size}; }
+  [[nodiscard]] bool empty() const noexcept { return size == 0; }
+};
+static_assert(container_payload_size <= UINT32_MAX, "a slot's size and held_at are at most a container's payload");
+static_assert(sizeof(void*) != 8 || sizeof(payload_slot) == 16, "a slot is returned in two registers");
 
 class container_writer {
 public:
@@ -50,6 +71,24 @@ public:
   // and the container that failed stays held, whole; nothing past
   // good_end() counts.
   result<void> put(byte_sink& sink, std::span<const std::byte> bytes, int level);
+
+  // The room for an object of `n` bytes built in place, right after the
+  // bytes already held: the payload buffer's span
+  // [32 + held(), 32 + held() + n) when the container is not full and n is
+  // at most its remaining room (and not 0), else an empty span. It changes
+  // nothing and allocates nothing. The slot stays valid until commit() or
+  // until any other call that places or writes bytes; leaving it unused
+  // needs nothing (held() has not moved). The payload buffer is never
+  // reallocated, but bytes past held() may be an earlier container's or a
+  // refused build's, so whoever builds into the slot writes every byte of
+  // it.
+  [[nodiscard]] payload_slot slot(std::size_t n) const noexcept;
+  // Takes the object built in `slot` (from slot(), nothing placed since) as
+  // placed: the container takes `level` when the object is its first byte,
+  // and held() moves past it. A slot that is not this container's current
+  // one (held() moved, or past the room) is a bug in blfx: the process
+  // aborts, nothing taken.
+  void commit(const payload_slot& slot, int level) noexcept;
 
   // Writes the current container, with its pad, when it holds any byte;
   // nothing when it is empty. It is written at its own level (see put):
@@ -77,8 +116,8 @@ private:
   // good_end_ + object_size + pad, or empty past 2^64 - 1.
   [[nodiscard]] std::optional<std::uint64_t> good_end_after(std::uint32_t object_size, std::size_t pad) const noexcept;
 
-  std::unique_ptr<std::byte[]> payload_;  // container_payload_size bytes
-  std::unique_ptr<std::byte[]> image_;    // header + largest stored or compressed payload + 3 pad bytes
+  std::unique_ptr<std::byte[]> payload_;  // payload_buffer_size bytes, the payload at offset 32
+  std::unique_ptr<std::byte[]> image_;    // header + largest compressed stream + 3 pad bytes (stored containers are written from payload_)
   std::size_t image_size_ = 0;
   deflater zlib_;
   std::size_t held_ = 0;

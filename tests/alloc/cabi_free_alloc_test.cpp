@@ -148,3 +148,39 @@ TEST(CabiFree, CloseFreesOutstanding) {
   }
   EXPECT_EQ(live[0], live[1] - 2);
 }
+
+// A free keeps the handle's record of the block it released (its block
+// released with it) for the next read's block: a read after a free
+// allocates its block and nothing else. The type-118 reference twice after
+// A, both read into one buffer (its read record made by the first read):
+// with the first object freed before the second is read, the second read's
+// only allocation is its block; with the first still held, it allocates a
+// record for its block besides.
+TEST(CabiFree, ReadAfterFreeReusesTheRecord) {
+  scratch_dir dir;
+  const auto file = blfx::test::one_container_file({blfx::test::can_at(1000000, id_a),
+                                                    blfx::test::test_structure_reference(2),
+                                                    blfx::test::test_structure_reference(2)});
+  for (const bool free_first : {true, false}) {
+    SCOPED_TRACE(free_first ? "first freed" : "first held");
+    read_handle h(dir, free_first ? "reuse_freed.blf" : "reuse_held.blf", file);
+    guarded_buffer b(ts_size);
+    read_into(h.get(), b);
+    if (free_first) {
+      ASSERT_EQ(BLFreeObject(h.get(), b.object()), 1);
+    }
+    VBLObjectHeaderBase base;
+    ASSERT_TRUE(blfx::test::peek(h.get(), base));
+    b.put_base(base);
+    int returned = -1;
+    const cn::stats s = counted([&] { returned = BLReadObjectSecure(h.get(), b.object(), b.size()); });
+    ASSERT_EQ(returned, 1);
+    EXPECT_EQ(s.array_count, 1u);  // the block
+    if (free_first) {
+      EXPECT_EQ(s.count, s.array_count) << "a read after a free allocated more than its block";
+    } else {
+      EXPECT_GT(s.count, s.array_count) << "the contrast: a read with no freed record allocates one";
+    }
+    EXPECT_EQ(BLFreeObject(h.get(), b.object()), 1);
+  }
+}

@@ -40,21 +40,32 @@ struct read_state {
   // The header of the object the last successful peek announced and no
   // read or skip has consumed yet; empty when none is announced.
   std::optional<object_header> pending;
-  // The announced object's bytes once a read of a pointer type has taken
-  // it from the reader (the reader is then past it and its padding) and did
-  // not finish: its object check refused it, or an allocation failed after
-  // the reader gave it. Set only while `pending` is. The view is valid
-  // until the reader's next next(), skip(), peek(), seek_time() or
-  // rewind(), and until the reader is destroyed: every call that calls one
-  // of those clears it first (forget()), nothing calls the reader while it
-  // is set, and the close clears it before it destroys the reader.
+  // The announced object's bytes once a read of a pointer type has taken it
+  // from the reader (the reader is then past it and its padding) and did not
+  // finish: its object check refused it, or an allocation failed after the
+  // reader gave it. Set only while `pending` is. Its bytes only are used, not
+  // its header (reader_access::next_for_read gives an object of the stream
+  // with no header decoded; the object's header is `pending`). The view is
+  // valid until the reader's next read, skip or peek (its own next(), skip()
+  // and peek(), or the C interface's reader_access::peek_for_read() and
+  // next_for_read()), seek_time() or rewind(), and until the reader is
+  // destroyed: every call that calls one of those clears it first (forget()),
+  // nothing calls the reader while it is set, and the close clears it before
+  // it destroys the reader.
   std::optional<object_view> taken;
   // The blocks the reads handed out, keyed by their address (each block
   // holds the parts of one read); freed by a free whose structure names the
   // block's address in a slot it may read (free_object), or by the close
   // (before the reader goes, even while another call still holds the
   // entry).
-  std::unordered_map<std::uintptr_t, std::unique_ptr<std::byte[]>> blocks;
+  using block_map = std::unordered_map<std::uintptr_t, std::unique_ptr<std::byte[]>>;
+  block_map blocks;
+  // The entry of `blocks` the latest free took out, its block already freed
+  // (it holds none: nothing a caller freed is ever handed out again); the
+  // next read of a pointer type puts its own block in it and inserts it,
+  // instead of allocating an entry. Empty when none is kept. Dropped by the
+  // close with the blocks.
+  block_map::node_type spare_block;
   // The read records: for each buffer address a sized read was given (of
   // any type and any size), the buffer size of the latest such read,
   // whether it succeeded, was refused or failed. A free of that address
@@ -69,6 +80,12 @@ struct read_state {
   void forget() noexcept {
     pending.reset();
     taken.reset();
+  }
+
+  // Every block freed, the kept entry with them (the close).
+  void release_blocks() noexcept {
+    blocks.clear();
+    spare_block = block_map::node_type();
   }
 };
 
@@ -143,8 +160,9 @@ bool read_object_secure(reader& r, read_state& s, unsigned char* object, std::si
 // size; otherwise (a buffer only a peek wrote, or the caller's own) every
 // slot (the caller's structure is the type's). Each
 // slot value is only looked up, never dereferenced: a registered block is
-// freed and unregistered, the empty-part sentinel counts as released, any
-// other value is ignored. The read record of `object`'s address is kept, so
+// freed and unregistered (its entry, emptied, kept as
+// read_state::spare_block, replacing any kept before), the empty-part
+// sentinel counts as released, any other value is ignored. The read record of `object`'s address is kept, so
 // a repeated free reads within the same size (a later read into that
 // address replaces it; the close drops it). True for a type without pointers, or when at least one slot named a
 // registered block or the sentinel. Never writes `object`, never calls the

@@ -37,7 +37,8 @@ void decode_with(const d::variable_part_row& part, std::uint32_t osz) {
     o[i] = std::byte{0};
   }
   auto view = blfx::object_view::from_bytes(o);
-  auto t = d::begin_decode(view.value(), row);
+  blfx::object_header header;
+  auto t = d::begin_decode(view.value(), row, header);
   const std::array<d::variable_part_row, 1> rows{part};
   (void)d::take_parts(t.value(), 56, std::span<const d::variable_part_row>{rows});
 }
@@ -50,7 +51,8 @@ void decode_wide_with(const d::variable_part_row& part, std::uint32_t osz) {
     o[i] = std::byte{0};
   }
   auto view = blfx::object_view::from_bytes(o);
-  auto t = d::begin_decode(view.value(), row);
+  blfx::object_header header;
+  auto t = d::begin_decode(view.value(), row, header);
   const std::array<d::variable_part_row, 1> rows{part};
   (void)d::take_wide_parts(t.value(), 56, std::span<const d::variable_part_row>{rows});
 }

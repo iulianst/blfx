@@ -1,0 +1,143 @@
+// The C interface's peek and the read after it (reader_access.hpp;
+// docs/format-notes.md §18): the steps of reader::peek() and reader::next()
+// (src/api/reader.cpp), kept in step with them, except that the peek's
+// header is decoded where the C interface keeps it, that the read's view
+// holds the object's bytes only (no header decode), and that both make
+// settle()'s first test (is a seek index crossing pending) themselves and
+// call settle() only then, where the reader's calls make that call on every
+// object. In a file of its own, so that reader.cpp compiles as before.
+#include "reader_impl.hpp"
+
+namespace blfx {
+
+namespace detail {
+
+namespace {
+
+error moved_from() { return error{errc::invalid_state, 0, 0, 0, false, "the reader was moved from"}; }
+
+}  // namespace
+
+result<bool> reader_access::peek_for_read(reader& r, std::optional<object_header>& header) {
+  if (!r.impl_) {
+    return fail(moved_from());
+  }
+  reader::impl& state = *r.impl_;
+  state.invalidate();
+  const reader::impl::claim_sync sync{state};
+  object_stream& s = state.stream;
+  if (state.skip_pending) {
+    // A skip() that threw part-way: its object is passed over first.
+    auto skipped = state.finish_skip();
+    if (!skipped) {
+      return fail(std::move(skipped).error());
+    }
+  }
+  auto framed = s.frame();
+  if (!framed) {
+    return fail(std::move(framed).error());
+  }
+  if (s.crossing_pending()) {  // settle()'s own first test, made here: its call is rare
+    if (auto settled = state.settle(); !settled) {
+      return fail(std::move(settled).error());
+    }
+  }
+  if (!framed.value()) {
+    state.sync();
+    if (const object* o = state.to_serve()) {
+      header = o->view().header();
+      return true;
+    }
+    return false;
+  }
+  auto first = s.header_bytes();
+  if (!first) {
+    return fail(std::move(first).error());
+  }
+  if (s.crossing_pending()) {  // settle()'s own first test, made here: its call is rare
+    if (auto settled = state.settle(); !settled) {
+      return fail(std::move(settled).error());
+    }
+  }
+  // Decoded where the C interface keeps it.
+  (void)decode_common_header_into(header.emplace(), first.value(), s.framed().object_size);
+  return true;
+}
+
+result<std::optional<object_view>> reader_access::next_for_read(reader& r) {
+  if (!r.impl_) {
+    return fail(moved_from());
+  }
+  reader::impl& state = *r.impl_;
+  state.invalidate();
+  const reader::impl::claim_sync sync{state};
+  object_stream& s = state.stream;
+  if (state.skip_pending) {
+    auto skipped = state.finish_skip();
+    if (!skipped) {
+      return fail(std::move(skipped).error());
+    }
+  }
+  auto framed = s.frame();
+  if (!framed) {
+    return fail(std::move(framed).error());
+  }
+  if (s.crossing_pending()) {  // settle()'s own first test, made here: its call is rare
+    if (auto settled = state.settle(); !settled) {
+      return fail(std::move(settled).error());
+    }
+  }
+  if (!framed.value()) {
+    state.sync();
+    const object* o = state.to_serve();
+    if (o == nullptr) {
+      return std::optional<object_view>{};
+    }
+    // A tail object, as tail() holds it; not counted in objects_read.
+    object_view served = o->view();
+#if BLFX_DEBUG_VIEWS
+    // Its own allocation, freed at the next invalidating call, as for any
+    // object handed out (made before the count moves on).
+    const std::span<const std::byte> held = served.bytes();
+    auto copy = std::make_unique_for_overwrite<std::byte[]>(held.size());
+    std::copy(held.begin(), held.end(), copy.get());
+    state.handed = std::move(copy);
+    served = view_access::make(served.header(), std::span<const std::byte>{state.handed.get(), held.size()},
+                               static_cast<std::size_t>(served.body().data() - held.data()), served.anomalies(),
+                               &state.generation, state.generation);
+#endif
+    ++state.served;
+    return std::optional<object_view>{served};
+  }
+  auto taken = s.take();
+  if (!taken) {
+    return fail(std::move(taken).error());
+  }
+  if (s.crossing_pending()) {  // settle()'s own first test, made here: its call is rare
+    if (auto settled = state.settle(); !settled) {
+      return fail(std::move(settled).error());
+    }
+  }
+  // As reader::impl::hand_out(), but the view holds the bytes only: no
+  // header decode (the C interface uses the bytes alone).
+  std::span<const std::byte> bytes = taken.value();
+  const std::uint64_t* stamp_of = nullptr;
+#if BLFX_DEBUG_VIEWS
+  // As hand_out(): its own allocation, freed at the next invalidating call.
+  auto copy = std::make_unique_for_overwrite<std::byte[]>(bytes.size());
+  std::copy(bytes.begin(), bytes.end(), copy.get());
+  state.handed = std::move(copy);
+  bytes = std::span<const std::byte>{state.handed.get(), bytes.size()};
+  stamp_of = &state.generation;
+#endif
+  result<std::optional<object_view>> out{std::optional<object_view>{
+      view_access::make_bytes_only(bytes, stamp_of, stamp_of != nullptr ? state.generation : 0)}};
+  state.sync();
+  s.release();
+  ++state.info.objects_read;
+  return out;
+}
+
+}  // namespace detail
+
+}  // namespace blfx

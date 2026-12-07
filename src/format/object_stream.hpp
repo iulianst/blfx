@@ -71,6 +71,14 @@ struct decoded_header {
 // header.header_version still reports the object's own field.
 [[nodiscard]] decoded_header decode_header_as(std::span<const std::byte> first, std::uint32_t object_size,
                                               std::uint16_t version) noexcept;
+// The same two decodes written straight into `header`, where the header is
+// kept (an object view's own header, a typed struct's): every field is
+// assigned, so nothing `header` held before survives. They return the body
+// offset.
+[[nodiscard]] std::size_t decode_common_header_into(object_header& header, std::span<const std::byte> first,
+                                                    std::uint32_t object_size) noexcept;
+[[nodiscard]] std::size_t decode_header_into(object_header& header, std::span<const std::byte> first,
+                                             std::uint32_t object_size, std::uint16_t version) noexcept;
 
 // A closing tail that open() found valid (docs/format-notes.md §15), as the
 // object stream needs it: where it lies, and what a read of the whole file
@@ -116,7 +124,13 @@ public:
   [[nodiscard]] result<bool> frame();
   // The framed object.
   [[nodiscard]] const framed_object& framed() const noexcept { return framed_; }
-  // The framed object's first min(osz, 40) bytes; valid until the next call.
+  // The framed object's first min(osz, 40) bytes; valid until the next call
+  // of any non-const member other than adopt_crossing() and finish(), or the
+  // stream's move or destruction. Before take() or discard(), when the
+  // current payload holds them all and the carry is empty, they are a view
+  // into that payload, which the next container's load replaces, or into a
+  // replay, which drop_replay() frees (from ensure() or take_barrier());
+  // else a copy in the stream.
   [[nodiscard]] result<std::span<const std::byte>> header_bytes();
   // The framed object's osz bytes; valid until the next call of any member
   // but framed() and release(). Its padding_anomaly flag is known once this
@@ -198,6 +212,10 @@ public:
   [[nodiscard]] error end_at_claim();
 
 private:
+  // Tests read the stream's position (front, bytes held, state, flags)
+  // through it; defined only in the tests.
+  friend struct object_stream_probe;
+
   static constexpr std::size_t carry_capacity = 64;
   // The bytes after an object looked at to decide where the next one
   // starts: a "LOBJ" at any of the four positions after it.

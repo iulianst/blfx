@@ -5,12 +5,15 @@
 // expected byte image is written out by hand below.
 #include "blf_builder.hpp"
 #include "failing_sink.hpp"
+#include "tail_file.hpp"
 #include "writer_helpers.hpp"
 
+#include "format/object_stream.hpp"
 #include "types/codec_common.hpp"
 #include "types/type_table.hpp"
 
 #include <blfx/endian.hpp>
+#include <blfx/file_info.hpp>
 #include <blfx/io.hpp>
 #include <blfx/object.hpp>
 #include <blfx/options.hpp>
@@ -66,13 +69,12 @@ struct synthetic {
   object_flags anomalies = object_flags::none;
 
   static blfx::result<synthetic> decode(blfx::object_view view) {
-    auto begun = d::begin_decode(view, synthetic_row);
+    synthetic s;
+    auto begun = d::begin_decode(view, synthetic_row, s.header);
     if (!begun) {
       return d::error_result<synthetic>(std::move(begun).error());
     }
     const d::typed_object& t = begun.value();
-    synthetic s;
-    s.header = t.header;
     s.m_u8 = d::member<std::uint8_t>(t, 32);
     s.m_u16 = d::member<std::uint16_t>(t, 34);
     s.m_u32 = d::member<std::uint32_t>(t, 36);
@@ -142,11 +144,12 @@ struct most_like {
   blfx::object_header header;
   object_flags anomalies = object_flags::none;
   static blfx::result<most_like> decode(blfx::object_view view) {
-    auto begun = d::begin_decode(view, *d::find_type(33));
+    blfx::object_header header;
+    auto begun = d::begin_decode(view, *d::find_type(33), header);
     if (!begun) {
       return d::error_result<most_like>(std::move(begun).error());
     }
-    return most_like{begun.value().header, begun.value().anomalies};
+    return most_like{header, begun.value().anomalies};
   }
 };
 
@@ -315,7 +318,8 @@ TEST(CodecFramework, FixedPartShortNoLengthUsed) {
 TEST(CodecFramework, FixedPartShortByteLengths) {
   const auto image = hand_image(3, 5, 3, 5, 0, 52);
   const auto view = view_of(image);
-  auto t = d::begin_decode(view, synthetic_row);
+  blfx::object_header header;
+  auto t = d::begin_decode(view, synthetic_row, header);
   ASSERT_TRUE(t.has_value()) << t.error().message;
   const std::array<std::uint64_t, 2> lengths{3, 5};
   auto p = d::take_parts(t.value(), 56, std::span<const std::uint64_t>{lengths});
@@ -579,13 +583,14 @@ TEST(Header, MismatchV1TypeVersion2Field) {
   const auto bytes = blfx::test::make_object(86, 36, 1, o);
   const auto view = view_of(bytes);
   EXPECT_EQ(view.header().timestamp_ns(), std::optional<std::uint64_t>{77});
-  auto t = d::begin_decode(view, *d::find_type(86));
+  blfx::object_header header;
+  auto t = d::begin_decode(view, *d::find_type(86), header);
   ASSERT_TRUE(t.has_value()) << t.error().message;
   EXPECT_TRUE(blfx::has(t.value().anomalies, object_flags::header_mismatch));
-  EXPECT_EQ(t.value().header.header_version, 2u);
-  EXPECT_EQ(t.value().header.flags, 2u);
-  EXPECT_EQ(t.value().header.timestamp, 77u);
-  EXPECT_EQ(t.value().header.timestamp_ns(), std::optional<std::uint64_t>{77});
+  EXPECT_EQ(header.header_version, 2u);
+  EXPECT_EQ(header.flags, 2u);
+  EXPECT_EQ(header.timestamp, 77u);
+  EXPECT_EQ(header.timestamp_ns(), std::optional<std::uint64_t>{77});
 }
 
 // A typed decode of an object whose header version field is unknown (7):
@@ -748,4 +753,385 @@ TEST(Decode, WrongTypeError) {
   auto s = blfx::decode<synthetic>(view_of(can));
   ASSERT_FALSE(s.has_value());
   EXPECT_EQ(s.error().code, errc::invalid_argument);
+}
+
+// A typed decode's header, whichever way its view was made. Each view's own
+// header comes from its object's version field; the typed layer must still
+// give the header decoded as the type's version says (format-notes §9). Every
+// producer of views is checked: the reader's next() on a stored container,
+// a compressed one and objects split across containers (copied out of the
+// stream), the closing tail's objects (tail() and next() with
+// return_tail_objects), object_view::from_bytes and an owned object's view.
+// The C interface reads through the reader's next().
+namespace {
+
+// Types 86 (header version 1) and 33 (header version 2), with their own
+// version, the other one, and an unknown 7, from the type's header size up;
+// type 128 (header version 3) with its own version and with version 1. A
+// version-3 field decodes the same fields as version 1, so it adds no
+// field-difference case (it is still flagged header_mismatch on a
+// version-1 type).
+struct header_case {
+  std::uint32_t type;
+  std::uint32_t size;  // a multiple of 4: no pad after it in a container
+  std::uint16_t version;
+};
+constexpr std::array<header_case, 11> header_cases{{
+    {86, 32, 1},
+    {86, 56, 1},
+    {86, 40, 2},
+    {86, 48, 2},
+    {86, 56, 7},
+    {33, 40, 2},
+    {33, 48, 2},
+    {33, 48, 1},
+    {33, 48, 7},
+    {128, 48, 3},
+    {128, 48, 1},
+}};
+
+// Every header field non-zero and distinct, so that no field matches by
+// default: +16 flags, +20 client index (version 2: timestamp status 0x05),
+// +22 object version, +24 timestamp, +32 original timestamp (version 2).
+std::vector<std::byte> header_case_object(std::uint32_t type, std::uint32_t size, std::uint16_t version,
+                                          std::uint32_t seed) {
+  blfx::test::object_options o;
+  o.header_version = version;
+  o.header_size = version == 2 ? 40 : 32;
+  o.flags = 0x0A0B0C0Du;
+  o.client_index = 0x0305;
+  o.object_version = 0x0607;
+  o.timestamp = 0x1112131415161718u;
+  o.original_timestamp = 0x2122232425262728u;
+  return blfx::test::make_object(type, size, seed, o);
+}
+
+std::vector<std::vector<std::byte>> header_case_objects() {
+  std::vector<std::vector<std::byte>> out;
+  std::uint32_t seed = 1;
+  for (const header_case& c : header_cases) {
+    out.push_back(header_case_object(c.type, c.size, c.version, seed++));
+  }
+  return out;
+}
+
+void expect_same_header(const blfx::object_header& got, const blfx::object_header& want) {
+  EXPECT_EQ(got.signature, want.signature);
+  EXPECT_EQ(got.header_size, want.header_size);
+  EXPECT_EQ(got.header_version, want.header_version);
+  EXPECT_EQ(got.object_size, want.object_size);
+  EXPECT_EQ(got.object_type_raw, want.object_type_raw);
+  EXPECT_EQ(got.flags, want.flags);
+  EXPECT_EQ(got.client_index_or_static_size, want.client_index_or_static_size);
+  EXPECT_EQ(got.timestamp_status, want.timestamp_status);
+  EXPECT_EQ(got.object_version, want.object_version);
+  EXPECT_EQ(got.timestamp, want.timestamp);
+  EXPECT_EQ(got.original_timestamp, want.original_timestamp);
+}
+
+// A header with every field set to a value no decode in these tests gives,
+// so that a field a decode leaves unwritten shows.
+blfx::object_header dirty_header() {
+  blfx::object_header h;
+  h.signature = 0xEEEEEEEEu;
+  h.header_size = 0xEEEE;
+  h.header_version = 0xEEEE;
+  h.object_size = 0xEEEEEEEEu;
+  h.object_type_raw = 0xEEEEEEEEu;
+  h.flags = 0xEEEEEEEEu;
+  h.client_index_or_static_size = 0xEEEE;
+  h.timestamp_status = 0xEE;
+  h.object_version = 0xEEEE;
+  h.timestamp = 0xEEEEEEEEEEEEEEEEu;
+  h.original_timestamp = 0xEEEEEEEEEEEEEEEEu;
+  return h;
+}
+
+// The view's own header, body and anomalies are those decoded from its
+// bytes as the object's own version field says (osz = the view's size), as
+// every producer of views makes them; the files and objects these tests use
+// carry no stream anomaly, so the anomalies are the header version's only.
+void expect_view_header(const blfx::object_view& view) {
+  const std::span<const std::byte> bytes = view.bytes();
+  SCOPED_TRACE("view of type " + std::to_string(view.type()) + ", " + std::to_string(bytes.size()) + " bytes");
+  const d::decoded_header want = d::decode_common_header(bytes, static_cast<std::uint32_t>(bytes.size()));
+  expect_same_header(view.header(), want.header);
+  EXPECT_EQ(bytes.size() - view.body().size(), std::min(want.body_offset, bytes.size()));
+  EXPECT_EQ(view.anomalies(), d::header_version_flags(want.header.object_type_raw, want.header.header_version));
+}
+
+// begin_decode's header for `view` equals, field by field, the header
+// decoded from the view's bytes as its type's header version says, written
+// over whatever the struct's header held. The view's own header is checked
+// too (expect_view_header).
+void expect_type_header(const blfx::object_view& view) {
+  expect_view_header(view);
+  const d::type_row* row = d::find_type(view.type());
+  ASSERT_NE(row, nullptr);
+  const std::span<const std::byte> bytes = view.bytes();
+  SCOPED_TRACE("type " + std::to_string(view.type()) + ", " + std::to_string(bytes.size()) + " bytes, version " +
+               std::to_string(view.header().header_version));
+  blfx::object_header got = dirty_header();
+  auto t = d::begin_decode(view, *row, got);
+  ASSERT_TRUE(t.has_value()) << t.error().message;
+  const blfx::object_header want =
+      d::decode_header_as(bytes, static_cast<std::uint32_t>(bytes.size()), row->header_version).header;
+  expect_same_header(got, want);
+  // The view itself still reports the object's own version's header.
+  EXPECT_EQ(view.header().header_version, want.header_version);
+}
+
+// Every view next() returns, each checked as it is returned and again
+// through an owned copy; returns how many there were.
+std::size_t expect_type_headers_read(blfx::reader& r) {
+  std::size_t n = 0;
+  for (;;) {
+    auto v = r.next();
+    EXPECT_TRUE(v.has_value());
+    if (!v.has_value() || !v.value().has_value()) {
+      return n;
+    }
+    ++n;
+    expect_type_header(*v.value());
+    const blfx::object owned{*v.value()};
+    expect_type_header(owned.view());
+  }
+}
+
+blfx::reader open_or_fail(const std::vector<std::byte>& file, blfx::reader_options o = {}) {
+  auto r = blfx::reader::open(blfx::make_memory_source(file), o);
+  if (!r) {
+    throw std::runtime_error(r.error().message);
+  }
+  return std::move(r).value();
+}
+
+}  // namespace
+
+// object_view::from_bytes and an owned object's view.
+TEST(TypedHeader, FromBytesAndOwnedObject) {
+  for (const auto& bytes : header_case_objects()) {
+    const auto view = view_of(bytes);
+    expect_type_header(view);
+    const blfx::object owned{view};
+    expect_type_header(owned.view());
+  }
+}
+
+// The reader's next(): one stored container, one compressed container, and
+// the same stream split into containers of 50, 70 and 33 bytes (and the
+// rest), so that objects straddle containers and are copied out.
+TEST(TypedHeader, ReaderStoredCompressedAndSplit) {
+  std::vector<std::byte> stream;
+  for (const auto& bytes : header_case_objects()) {
+    blfx::test::append(stream, bytes);
+  }
+  blfx::test::container_options compressed;
+  compressed.level = 6;
+  blfx::test::blf_builder stored_file;
+  stored_file.container(stream);
+  blfx::test::blf_builder compressed_file;
+  compressed_file.container(stream, compressed);
+  blfx::test::blf_builder split_file;
+  split_file.split(stream, {50, 70, 33});
+  for (const auto* file : {&stored_file, &compressed_file, &split_file}) {
+    blfx::reader r = open_or_fail(file->bytes());
+    EXPECT_EQ(expect_type_headers_read(r), header_cases.size());
+  }
+}
+
+// The closing tail's objects: type-115 objects of header versions 1, 2 and
+// 7 in the tail container, checked in tail() and as next() returns them
+// with return_tail_objects (after the data objects and before the final
+// container's comment attributes).
+TEST(TypedHeader, TailObjects) {
+  blfx::test::tail_file_options o;
+  std::vector<std::byte> payload;
+  std::uint32_t seed = 20;
+  for (const std::uint16_t version : {std::uint16_t{1}, std::uint16_t{2}, std::uint16_t{7}}) {
+    blfx::test::append(payload, header_case_object(115, 56, version, seed++));
+  }
+  o.tail_payload = payload;
+  const blfx::test::tail_file f{o};
+  blfx::reader plain = open_or_fail(f.bytes());
+  ASSERT_EQ(plain.info().tail, blfx::tail_status::valid);
+  ASSERT_EQ(plain.tail().objects().size(), 3u);
+  for (const blfx::object& t : plain.tail().objects()) {
+    expect_type_header(t.view());
+  }
+  blfx::reader_options ro;
+  ro.return_tail_objects = true;
+  blfx::reader returning = open_or_fail(f.bytes(), ro);
+  ASSERT_EQ(returning.info().tail, blfx::tail_status::valid);
+  // Five data objects, three tail objects, two comment attributes.
+  EXPECT_EQ(expect_type_headers_read(returning), 10u);
+}
+
+// Objects too short for a typed form still get their own header decoded
+// into the view: the base header alone (16 to 28 bytes, or an unknown
+// version), and a version-2 header without its original timestamp (32 to
+// 39 bytes, body from +16). Checked through object_view::from_bytes, an
+// owned object, and next() on a stored, a compressed and a split container.
+TEST(ViewHeader, ShortObjectsEveryProducer) {
+  struct view_case {
+    std::uint32_t type;
+    std::uint32_t size;  // a multiple of 4: no pad after it in a container
+    std::uint16_t version;
+  };
+  constexpr std::array<view_case, 7> cases{{
+      {86, 16, 1},
+      {86, 20, 1},
+      {86, 28, 1},
+      {33, 36, 2},
+      {86, 36, 2},
+      {33, 32, 2},
+      {86, 32, 7},
+  }};
+  std::vector<std::byte> stream;
+  std::uint32_t seed = 40;
+  for (const view_case& c : cases) {
+    const auto bytes = header_case_object(c.type, c.size, c.version, seed++);
+    const auto view = view_of(bytes);
+    expect_view_header(view);
+    const blfx::object owned{view};
+    expect_view_header(owned.view());
+    blfx::test::append(stream, bytes);
+  }
+  blfx::test::container_options compressed;
+  compressed.level = 6;
+  blfx::test::blf_builder stored_file;
+  stored_file.container(stream);
+  blfx::test::blf_builder compressed_file;
+  compressed_file.container(stream, compressed);
+  blfx::test::blf_builder split_file;
+  split_file.split(stream, {10, 30, 7});
+  for (const auto* file : {&stored_file, &compressed_file, &split_file}) {
+    blfx::reader r = open_or_fail(file->bytes());
+    std::size_t n = 0;
+    for (;;) {
+      auto v = r.next();
+      ASSERT_TRUE(v.has_value()) << v.error().message;
+      if (!v.value().has_value()) {
+        break;
+      }
+      ++n;
+      expect_view_header(*v.value());
+      const blfx::object owned{*v.value()};
+      expect_view_header(owned.view());
+    }
+    EXPECT_EQ(n, cases.size());
+  }
+}
+
+// The in-place decode assigns every field of the header it writes into:
+// decoded into a header holding other values, it gives the same header and
+// body offset as a decode into a fresh one, for a base header only, an
+// unknown version, a version-2 header with and without its original
+// timestamp, and versions 1 and 3, each as the object's own version and as
+// another type's version.
+TEST(HeaderInto, OverwritesEveryField) {
+  struct into_case {
+    std::uint32_t size;
+    std::uint16_t version;
+  };
+  constexpr std::array<into_case, 11> cases{{
+      {16, 1},
+      {28, 1},
+      {56, 7},
+      {36, 2},
+      {48, 2},
+      {32, 1},
+      {48, 3},
+      {31, 1},
+      {39, 2},
+      {40, 2},
+      {33, 3},
+  }};
+  std::uint32_t seed = 60;
+  for (const into_case& c : cases) {
+    const auto bytes = header_case_object(86, c.size, c.version, seed++);
+    const std::span<const std::byte> span{bytes.data(), bytes.size()};
+    SCOPED_TRACE(std::to_string(c.size) + " bytes, version " + std::to_string(c.version));
+    blfx::object_header h = dirty_header();
+    const std::size_t body = d::decode_common_header_into(h, span, c.size);
+    const d::decoded_header want = d::decode_common_header(span, c.size);
+    expect_same_header(h, want.header);
+    EXPECT_EQ(body, want.body_offset);
+    for (const std::uint16_t as : {std::uint16_t{1}, std::uint16_t{2}, std::uint16_t{3}, std::uint16_t{7}}) {
+      blfx::object_header g = dirty_header();
+      const std::size_t as_body = d::decode_header_into(g, span, c.size, as);
+      const d::decoded_header as_want = d::decode_header_as(span, c.size, as);
+      expect_same_header(g, as_want.header);
+      EXPECT_EQ(as_body, as_want.body_offset);
+    }
+  }
+}
+
+// The boundaries of the in-place decode, worked from format-notes §9: a
+// version-1 header needs 32 bytes (31: base header only, body from +16), a
+// version-2 one 32 bytes for its first part and 40 for its original
+// timestamp; a span shorter than the object's size decodes only what it
+// holds (here, the base header). Each decoded over a header holding other
+// values.
+TEST(HeaderInto, Boundaries) {
+  const auto v1_31 = header_case_object(86, 31, 1, 70);
+  const auto v1_32 = header_case_object(86, 32, 1, 71);
+  const auto v2_39 = header_case_object(33, 39, 2, 72);
+  const auto v2_40 = header_case_object(33, 40, 2, 73);
+  blfx::object_header h = dirty_header();
+  EXPECT_EQ(d::decode_common_header_into(h, v1_31, 31), 16u);
+  EXPECT_EQ(h.object_size, 31u);
+  EXPECT_EQ(h.flags, 0u);
+  EXPECT_EQ(h.timestamp, 0u);
+  EXPECT_EQ(h.original_timestamp, std::nullopt);
+  h = dirty_header();
+  EXPECT_EQ(d::decode_common_header_into(h, v1_32, 32), 32u);
+  EXPECT_EQ(h.flags, 0x0A0B0C0Du);
+  EXPECT_EQ(h.client_index_or_static_size, 0x0305u);
+  EXPECT_EQ(h.timestamp_status, 0u);
+  EXPECT_EQ(h.object_version, 0x0607u);
+  EXPECT_EQ(h.timestamp, 0x1112131415161718u);
+  EXPECT_EQ(h.original_timestamp, std::nullopt);
+  h = dirty_header();
+  EXPECT_EQ(d::decode_common_header_into(h, v2_39, 39), 16u);
+  EXPECT_EQ(h.flags, 0x0A0B0C0Du);
+  EXPECT_EQ(h.client_index_or_static_size, 0u);
+  EXPECT_EQ(h.timestamp_status, 0x05u);
+  EXPECT_EQ(h.timestamp, 0x1112131415161718u);
+  EXPECT_EQ(h.original_timestamp, std::nullopt);
+  h = dirty_header();
+  EXPECT_EQ(d::decode_common_header_into(h, v2_40, 40), 40u);
+  EXPECT_EQ(h.original_timestamp, std::optional<std::uint64_t>{0x2122232425262728u});
+  // A 56-byte version-1 object of which only 20 bytes are given: the base
+  // header only, every other field cleared.
+  const auto whole = header_case_object(86, 56, 1, 74);
+  h = dirty_header();
+  EXPECT_EQ(d::decode_common_header_into(h, std::span<const std::byte>{whole.data(), 20}, 56), 16u);
+  EXPECT_EQ(h.signature, 0x4A424F4Cu);
+  EXPECT_EQ(h.object_size, 56u);
+  EXPECT_EQ(h.object_type_raw, 86u);
+  EXPECT_EQ(h.flags, 0u);
+  EXPECT_EQ(h.client_index_or_static_size, 0u);
+  EXPECT_EQ(h.timestamp_status, 0u);
+  EXPECT_EQ(h.object_version, 0u);
+  EXPECT_EQ(h.timestamp, 0u);
+  EXPECT_EQ(h.original_timestamp, std::nullopt);
+}
+
+// begin_decode writes the struct's header only on success: a view of
+// another type and one shorter than its type's header leave it as it was.
+TEST(TypedHeader, ErrorLeavesHeaderUntouched) {
+  const auto bytes = header_case_object(86, 56, 1, 80);
+  const auto view = view_of(bytes);
+  blfx::object_header h = dirty_header();
+  auto wrong = d::begin_decode(view, *d::find_type(33), h);
+  ASSERT_FALSE(wrong.has_value());
+  EXPECT_EQ(wrong.error().code, errc::invalid_argument);
+  expect_same_header(h, dirty_header());
+  const auto short_bytes = header_case_object(33, 36, 2, 81);
+  const auto short_view = view_of(short_bytes);
+  auto too_short = d::begin_decode(short_view, *d::find_type(33), h);
+  ASSERT_FALSE(too_short.has_value());
+  EXPECT_EQ(too_short.error().code, errc::corrupt_object);
+  expect_same_header(h, dirty_header());
 }

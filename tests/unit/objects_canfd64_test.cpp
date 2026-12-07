@@ -568,11 +568,22 @@ void check_roundtrip(fd64_form form) {
   }
 }
 
+// expect_exact_reencode (fixed_object_checks.hpp) on the full-form hand
+// image and on that image cut one byte short of the fixed part (the short
+// form).
+template <class C>
+void check_exact_span() {
+  const auto full = fd_image<C>(C::full, 8, C::fixed + 64);
+  expect_exact_reencode<typename C::type>(full);
+  expect_exact_reencode<typename C::type>(cut(full, C::fixed - 1));
+}
+
 #define BLFX_FD64_TESTS(Suite, Case)                                                              \
   TEST(Suite, EncodeMatchesHandImage) { check_encode<Case>(); }                                   \
   TEST(Suite, DecodeHandImage) { check_decode<Case>(); }                                          \
   TEST(Suite, TruncatedAtEachMemberBoundary) { check_truncation<Case>(); }                        \
   TEST(Suite, ByteIdentityAtEverySize) { check_every_size<Case>(); }                              \
+  TEST(Suite, ExactSpanReEncode) { check_exact_span<Case>(); }                                    \
   TEST(Suite, LengthMembersWrittenFromData) { check_members_from_data<Case>(); }                  \
   TEST(Suite, AbsentDataWrittenEmpty) { check_absent_data<Case>(); }                              \
   TEST(Suite, ShortStructReachingFixedPartRefused) { check_short_reaching_fixed_part<Case>(); }   \

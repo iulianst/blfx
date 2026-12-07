@@ -434,6 +434,26 @@ TEST(CabiWrite, HugeLengthMemberRefusedBeforeReading) {
   EXPECT_EQ(objects[0], sentinel_bytes());
 }
 
+// A fixed-size or unknown type whose size field is above the largest object
+// blfx's reader takes (64 MiB) is refused before a byte past its base
+// header is read: the buffer holds 56 bytes (ASan legs).
+TEST(CabiWrite, SizeFieldAboveCapRefusedBeforeReading) {
+  scratch_dir dir;
+  write_file f(dir);
+  for (const std::uint32_t type : {std::uint32_t{BL_OBJ_TYPE_CAN_MESSAGE2}, 200u}) {
+    for (const std::uint32_t size : {(64u << 20) + 1u, 0xFFFFFFFFu}) {
+      auto buffer = std::make_unique<unsigned char[]>(56);
+      const std::uint32_t base[4] = {BL_OBJ_SIGNATURE, 32u | (1u << 16), size, type};
+      std::memcpy(buffer.get(), base, sizeof base);
+      EXPECT_EQ(f.write_raw(buffer.get()), 0) << type << " " << size;
+    }
+  }
+  f.write_sentinel();
+  const auto objects = f.close();
+  ASSERT_EQ(objects.size(), 1u);
+  EXPECT_EQ(objects[0], sentinel_bytes());
+}
+
 // ---------------------------------------------------------------------------
 // What a converted type reads of the caller's memory (format-notes §18):
 // its members that are not pointers, and a part's pointer slot only when
@@ -1038,4 +1058,62 @@ TEST(CabiWrite, NullObjectAndWrongHandles) {
   EXPECT_EQ(BLCloseHandle(r), 1);
   BLHANDLE closed = r;
   EXPECT_EQ(BLWriteObject(closed, &m.mHeader.mBase), 0);
+}
+
+// One handle, a type-65 object with 40 bytes of text, then a smaller
+// type-96 object: the second is written at its own size (the disk form is
+// built straight into the writer's span of its own size, the current
+// container or the fallback buffer that kept the first object's longer
+// bytes) and exactly as a fresh handle writes it (docs/format-notes.md §18).
+TEST(CabiWrite, SmallerObjectAfterALargerOneWrittenAsAlone) {
+  char text[40];
+  std::memset(text, 'T', sizeof text);
+  VBLAppText first;
+  std::memset(&first, 0, sizeof first);
+  first.mHeader.mBase.mSignature = BL_OBJ_SIGNATURE;
+  first.mHeader.mBase.mHeaderSize = 32;
+  first.mHeader.mBase.mHeaderVersion = 1;
+  first.mHeader.mBase.mObjectSize = sizeof first;
+  first.mHeader.mBase.mObjectType = BL_OBJ_TYPE_APP_TEXT;
+  first.mHeader.mObjectFlags = BL_OBJ_FLAG_TIME_ONE_NANS;
+  first.mText = text;
+  first.mTextLength = sizeof text;
+
+  char group[1] = {'g'};
+  char marker[2] = {'m', 'k'};
+  char description[1] = {'d'};
+  VBLGlobalMarker second;
+  std::memset(&second, 0, sizeof second);
+  second.mHeader.mBase.mSignature = BL_OBJ_SIGNATURE;
+  second.mHeader.mBase.mHeaderSize = 32;
+  second.mHeader.mBase.mHeaderVersion = 1;
+  second.mHeader.mBase.mObjectSize = sizeof second;
+  second.mHeader.mBase.mObjectType = BL_OBJ_TYPE_GLOBAL_MARKER;
+  second.mHeader.mObjectFlags = BL_OBJ_FLAG_TIME_ONE_NANS;
+  second.mHeader.mObjectTimeStamp = 5;
+  second.mForegroundColor = 0x01020304u;
+  second.mGroupName = group;
+  second.mGroupNameLength = 1;
+  second.mMarkerName = marker;
+  second.mMarkerNameLength = 2;
+  second.mDescription = description;
+  second.mDescriptionLength = 1;
+
+  scratch_dir dir;
+  std::vector<std::vector<std::byte>> alone;
+  {
+    write_file f(dir, "alone.blf");
+    EXPECT_EQ(f.write(second), 1);
+    alone = f.close();
+  }
+  ASSERT_EQ(alone.size(), 1u);
+  EXPECT_EQ(alone[0].size(), 72u + 4u);  // type 96's fixed part and its parts
+
+  write_file f(dir, "after.blf");
+  EXPECT_EQ(f.write(first), 1);
+  EXPECT_EQ(f.write(second), 1);
+  const auto objects = f.close();
+  ASSERT_EQ(objects.size(), 2u);
+  EXPECT_EQ(objects[0].size(), 48u + sizeof text);
+  EXPECT_EQ(objects[1], alone[0]);
 }

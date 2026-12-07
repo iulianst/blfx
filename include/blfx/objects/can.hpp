@@ -54,6 +54,17 @@
 // exactly as long as those are (blfx/object.hpp). Every other member is a
 // copy held by the struct, and valid_data() points into the struct's own
 // `data` array: it is valid only as long as the struct is.
+//
+// encode_with(options, output) encodes in one call: it computes the encoded
+// size (and what encode_to() would write) once, refusing what
+// encoded_size() refuses without a request, then calls output.request(size)
+// exactly once, writing nothing before that (blfx/options.hpp,
+// output_provider). An error from request() is returned
+// unchanged. The span it returns must hold exactly `size` bytes: any other
+// size, an empty span included, or a span without data, is
+// errc::invalid_argument and nothing is written. On success every one of the
+// `size` bytes is written, with the bytes encoded_size() and encode_to()
+// give. writer::write() uses it.
 #ifndef BLFX_OBJECTS_CAN_HPP
 #define BLFX_OBJECTS_CAN_HPP
 
@@ -136,6 +147,7 @@ struct can_message {
   BLFX_API static result<can_message> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 2 (CAN_and_General §3.5); layout: format-notes §12.1.
@@ -152,6 +164,7 @@ struct can_error_frame {
   BLFX_API static result<can_error_frame> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 3 (CAN_and_General §3.8); layout: format-notes §12.1.
@@ -168,6 +181,7 @@ struct can_overload_frame {
   BLFX_API static result<can_overload_frame> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 4 (CAN_and_General §3.9); layout: format-notes §12.1.
@@ -190,6 +204,7 @@ struct can_driver_statistic {
   BLFX_API static result<can_driver_statistic> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 5 (CAN_and_General §3.20); layout: format-notes §12.1 (the trigger
@@ -210,6 +225,7 @@ struct app_trigger {
   BLFX_API static result<app_trigger> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 31 (CAN_and_General §3.10); layout: format-notes §12.1.
@@ -228,6 +244,7 @@ struct can_driver_error {
   BLFX_API static result<can_driver_error> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 44 (CAN_and_General §3.12); layout: format-notes §12.1.
@@ -245,6 +262,7 @@ struct can_driver_hw_sync {
   BLFX_API static result<can_driver_hw_sync> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 73 (CAN_and_General §3.6); layout: format-notes §12.1.
@@ -271,6 +289,7 @@ struct can_error_frame_ext {
   BLFX_API static result<can_error_frame_ext> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 74 (CAN_and_General §3.11); layout: format-notes §12.1.
@@ -294,6 +313,7 @@ struct can_driver_error_ext {
   BLFX_API static result<can_driver_error_ext> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 86 (CAN_and_General §3.3); layout: format-notes §12.1.
@@ -324,6 +344,7 @@ struct can_message2 {
   BLFX_API static result<can_message2> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 129 (CAN_and_General §3.13); layout: format-notes §12.1.
@@ -343,6 +364,7 @@ struct can_settings_changed {
   BLFX_API static result<can_settings_changed> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // The CAN FD 64 objects (types 101 and 104; docs/format-notes.md §13). Their
@@ -437,6 +459,7 @@ struct can_fd_message64 {
   BLFX_API static result<can_fd_message64> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 104 (CAN_and_General §3.7); layout: format-notes §13. `flags` is 2
@@ -474,6 +497,7 @@ struct can_fd_error_frame64 {
   BLFX_API static result<can_fd_error_frame64> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 }  // namespace blfx

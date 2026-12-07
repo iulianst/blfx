@@ -6,6 +6,7 @@
 // failure hit returns its failure value, and a create that failed leaves
 // no file finished behind it.
 #include <blfx/binlog_compat.h>
+#include <blfx/reader.hpp>
 #include <blfx/writer.hpp>
 
 #include "../cabi/cabi_files.hpp"
@@ -24,6 +25,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -195,6 +197,179 @@ TEST(CabiAlloc, InterruptedCloseReleasesTheWriter) {
   cn::never_fail_size(0);
   EXPECT_TRUE(completed) << "the close never ran without a failure";
   EXPECT_GE(interrupted, 1) << "no failure interrupted the writer's close";
+}
+
+// A type-65 object of `length` text bytes ('t'), as a BLWriteObject caller
+// passes it.
+VBLAppText app_text(char* text, std::uint32_t length) {
+  VBLAppText s;
+  std::memset(&s, 0, sizeof s);
+  s.mHeader.mBase.mSignature = BL_OBJ_SIGNATURE;
+  s.mHeader.mBase.mHeaderSize = 32;
+  s.mHeader.mBase.mHeaderVersion = 1;
+  s.mHeader.mBase.mObjectSize = sizeof s;
+  s.mHeader.mBase.mObjectType = BL_OBJ_TYPE_APP_TEXT;
+  s.mHeader.mObjectFlags = BL_OBJ_FLAG_TIME_ONE_NANS;
+  s.mText = text;
+  s.mTextLength = length;
+  return s;
+}
+
+// A converted object (type 65, 4048 bytes) larger than the room left in the
+// container and than every object before it, so the writer's fallback
+// buffer grows for it: each allocation of that BLWriteObject is made to
+// fail in turn, on a fresh handle each time (a grown buffer keeps its size,
+// so a reused writer would have nothing left to fail). A call the failure
+// hit returns 0 and leaves the writer as it was: the next write succeeds,
+// and the file closes and reads cleanly. The call's only allocation is the
+// fallback buffer's growth (compression allocates nothing per call; the
+// file sink makes system calls); an allocation added later inside the write
+// itself would fail the writer, as it should, and this test would need
+// changing.
+TEST(CabiAlloc, FailedFallbackGrowthLeavesTheWriterUsable) {
+  blfx::test::scratch_dir dir;
+  const std::string name = blfx::test::narrow(dir / "f.blf");
+  std::vector<char> small_text(8, 's');
+  std::vector<char> big_text(4000, 't');
+  VBLAppText small = app_text(small_text.data(), 8);  // 56 bytes
+  VBLAppText big = app_text(big_text.data(), 4000);   // 4048 bytes
+  cn::never_fail_size(debug_proxy_size());
+  bool completed = false;
+  int hits = 0;
+  for (int k = 0; k < 100; ++k) {
+    SCOPED_TRACE(k);
+    BLHANDLE w = BLCreateFile(name.c_str(), 0x40000000u);
+    ASSERT_NE(w, BLINVALID_HANDLE_VALUE);
+    for (int i = 0; i < 2300; ++i) {  // 128,800 of 131,072 bytes: 2,272 left
+      ASSERT_EQ(BLWriteObject(w, &small.mHeader.mBase), 1);
+    }
+    const int before = cn::injected_failures();
+    cn::fail_after(k);
+    const int written = BLWriteObject(w, &big.mHeader.mBase);
+    cn::fail_after(-1);
+    const bool hit = cn::injected_failures() != before;
+    if (hit) {
+      ++hits;
+      EXPECT_EQ(written, 0);
+    } else {
+      EXPECT_EQ(written, 1);
+    }
+    // Usable either way: the next write and the close succeed.
+    EXPECT_EQ(BLWriteObject(w, &big.mHeader.mBase), 1);
+    ASSERT_EQ(BLCloseHandle(w), 1);
+    auto r = blfx::reader::open(dir / "f.blf");
+    ASSERT_TRUE(r.has_value()) << r.error().message;
+    std::uint64_t objects = 0;
+    for (;;) {
+      auto next = r.value().next();
+      ASSERT_TRUE(next.has_value()) << next.error().message;
+      if (!next.value()) {
+        break;
+      }
+      ++objects;
+    }
+    EXPECT_EQ(objects, hit ? 2301u : 2302u);
+    if (!hit) {
+      completed = true;
+      break;
+    }
+  }
+  cn::never_fail_size(0);
+  EXPECT_TRUE(completed) << "the write never ran without a failure";
+  EXPECT_GE(hits, 1) << "no failure hit the write";
+}
+
+// A fixed-size object's bytes as a BLWriteObject caller passes them: "LOBJ",
+// header size 32, version 1, `size`, type 86 (not converted), the rest 'f'.
+std::vector<unsigned char> fixed_object(std::uint32_t size) {
+  std::vector<unsigned char> o(size, 'f');
+  const auto put = [&](std::size_t at, std::uint32_t v, std::size_t n) {
+    for (std::size_t i = 0; i < n; ++i) {
+      o[at + i] = static_cast<unsigned char>((v >> (8 * i)) & 0xFF);
+    }
+  };
+  put(0, BL_OBJ_SIGNATURE, 4);
+  put(4, 32, 2);
+  put(6, 1, 2);
+  put(8, size, 4);
+  put(12, 86, 4);
+  return o;
+}
+
+VBLObjectHeaderBase* header_of(std::vector<unsigned char>& o) {
+  return reinterpret_cast<VBLObjectHeaderBase*>(o.data());
+}
+
+// The fixed-size path copies the caller's bytes once into the writer's
+// span, the fallback buffer when the object does not fit the container
+// (docs/format-notes.md §18), so a fixed object (type 86, 4048 bytes)
+// larger than the room left and than every object before it grows that
+// buffer, as test 10 above does for a converted one: each allocation of
+// that BLWriteObject is made to fail in turn, on a fresh handle each time.
+// A call the failure hit returns 0 and leaves the writer as it was: the
+// next write succeeds, and the file closes and reads cleanly. Then, on the
+// grown writer, fixed writes up to that size allocate nothing.
+TEST(CabiAlloc, FailedFallbackGrowthForAFixedObjectLeavesTheWriterUsable) {
+  blfx::test::scratch_dir dir;
+  const std::string name = blfx::test::narrow(dir / "f.blf");
+  std::vector<unsigned char> small = fixed_object(56);
+  std::vector<unsigned char> big = fixed_object(4048);
+  cn::never_fail_size(debug_proxy_size());
+  bool completed = false;
+  int hits = 0;
+  for (int k = 0; k < 100; ++k) {
+    SCOPED_TRACE(k);
+    BLHANDLE w = BLCreateFile(name.c_str(), 0x40000000u);
+    ASSERT_NE(w, BLINVALID_HANDLE_VALUE);
+    for (int i = 0; i < 2300; ++i) {  // 128,800 of 131,072 bytes: 2,272 left
+      ASSERT_EQ(BLWriteObject(w, header_of(small)), 1);
+    }
+    const int before = cn::injected_failures();
+    cn::fail_after(k);
+    const int written = BLWriteObject(w, header_of(big));
+    cn::fail_after(-1);
+    const bool hit = cn::injected_failures() != before;
+    if (hit) {
+      ++hits;
+      EXPECT_EQ(written, 0);
+    } else {
+      EXPECT_EQ(written, 1);
+    }
+    // Usable either way: the next write and the close succeed.
+    EXPECT_EQ(BLWriteObject(w, header_of(big)), 1);
+    if (!hit) {
+      // Grown: fixed writes of every size up to it allocate nothing.
+      cn::reset();
+      cn::fail_after(0);
+      int ok = 0;
+      for (int i = 0; i < 200; ++i) {
+        ok += BLWriteObject(w, header_of(i % 2 == 0 ? big : small));
+      }
+      cn::fail_after(-1);
+      EXPECT_EQ(ok, 200);
+      EXPECT_EQ(cn::snapshot().count, 0u);
+    }
+    ASSERT_EQ(BLCloseHandle(w), 1);
+    auto r = blfx::reader::open(dir / "f.blf");
+    ASSERT_TRUE(r.has_value()) << r.error().message;
+    std::uint64_t objects = 0;
+    for (;;) {
+      auto next = r.value().next();
+      ASSERT_TRUE(next.has_value()) << next.error().message;
+      if (!next.value()) {
+        break;
+      }
+      ++objects;
+    }
+    EXPECT_EQ(objects, hit ? 2301u : 2502u);
+    if (!hit) {
+      completed = true;
+      break;
+    }
+  }
+  cn::never_fail_size(0);
+  EXPECT_TRUE(completed) << "the write never ran without a failure";
+  EXPECT_GE(hits, 1) << "no failure hit the write";
 }
 
 // Registering a handle allocates only when its value is reserved, before

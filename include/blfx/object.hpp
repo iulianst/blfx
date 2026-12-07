@@ -134,7 +134,10 @@ public:
   // The decoded header: the base header, and from 32 bytes on the common
   // header of header versions 1 and 3 (32 bytes) or 2 (40 bytes; its
   // original timestamp only when the object holds all 40)
-  // (docs/format-notes.md §6, §9).
+  // (docs/format-notes.md §6, §9). Every view a reader, a tail or
+  // from_bytes() hands out has it decoded (the library's C interface reads
+  // some objects' bytes alone internally; such views are never handed out
+  // here).
   const object_header& header() const noexcept;
   // The whole object, osz bytes; its padding is not included.
   std::span<const std::byte> bytes() const noexcept;

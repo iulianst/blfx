@@ -1,5 +1,5 @@
 // The typed-decode framework (internal): what every typed struct's decode(),
-// encoded_size() and encode_to() are built from (docs/format-notes.md §9,
+// encoded_size(), encode_to() and encode_with() are built from (docs/format-notes.md §9,
 // §11).
 //
 // Decoding never reads a byte at or past the object's size (osz). A member
@@ -22,6 +22,7 @@
 #include <blfx/object.hpp>
 #include <blfx/object_header.hpp>
 #include <blfx/object_type.hpp>
+#include <blfx/options.hpp>
 
 #include <array>
 #include <cstddef>
@@ -34,11 +35,11 @@ namespace blfx::detail {
 inline constexpr std::uint64_t max_encoded_object = 0xFFFFFFFFu;  // osz is 32 bits
 inline constexpr std::size_t max_variable_parts = 4;
 
-// An object as the typed layer sees it: its osz bytes and its header decoded
-// with the header its type's objects carry.
+// An object as the typed layer sees it: its osz bytes. Its header, decoded
+// with the header its type's objects carry, is written by begin_decode()
+// straight into the typed struct's own header.
 struct typed_object {
   std::span<const std::byte> bytes;
-  object_header header;
   std::uint32_t header_size = 0;  // the type's header: 32 or 40
   object_flags anomalies = object_flags::none;  // header_mismatch
 };
@@ -46,11 +47,13 @@ struct typed_object {
 // The first step of a typed decode by `row`: errc::invalid_argument when the
 // view's type is not row.number, errc::corrupt_object when the object is
 // shorter than the type's header (it has no typed form: blfx::visit() passes
-// it on opaque, flagged typed_unavailable). Otherwise the header decoded as
-// row.header_version names, and header_mismatch when the object's own
+// it on opaque, flagged typed_unavailable). Otherwise `header` is assigned
+// the header decoded as row.header_version names (on an error it is left
+// as it was), and the result flags header_mismatch when the object's own
 // header version differs or, for a version-2 header, its reserved byte
 // (+21) is not zero (a typed encode writes it as zero).
-[[nodiscard]] result<typed_object> begin_decode(const object_view& view, const type_row& row);
+[[nodiscard]] result<typed_object> begin_decode(const object_view& view, const type_row& row,
+                                                object_header& header);
 
 // The member of type T at `offset`, or empty unless all sizeof(T) bytes lie
 // inside the object.
@@ -141,6 +144,28 @@ struct part_plan {
 
 // errc::invalid_argument when `out` is smaller than `size`.
 [[nodiscard]] result<void> check_output(std::span<const std::byte> out, std::uint64_t size);
+
+// errc::invalid_argument: a provider gave a span of `given` bytes at
+// `data` for an object of `size`.
+[[nodiscard]] result<void> output_span_error(const std::byte* data, std::size_t given, std::uint64_t size);
+
+// encode_with()'s one request: output.request(size) into `out`, its error
+// returned unchanged; errc::invalid_argument, `out` left empty, for a span
+// of any size but exactly `size` bytes or one without data. An exception
+// from the provider propagates.
+[[nodiscard]] inline result<void> request_output(const output_provider& output, std::uint64_t size,
+                                                 std::span<std::byte>& out) {
+  auto granted = output.request(size);
+  if (!granted) {
+    return error_result<void>(std::move(granted).error());
+  }
+  const std::span<std::byte> given = std::move(granted).value_or(std::span<std::byte>{});
+  if (std::uint64_t{given.size()} != size || given.data() == nullptr) {
+    return output_span_error(given.data(), given.size(), size);
+  }
+  out = given;
+  return {};
+}
 
 // Writes the header of an object of `size` bytes and type `type` at the
 // front of `out` (which holds at least row.header_size bytes): the base

@@ -847,7 +847,11 @@ names (not for type 90, nor for a number without a row). An object shorter
 than its type's header has no typed form: blfx::visit() passes it on as an
 object_view flagged typed_unavailable and typed_decode_failed, and
 decode<T>() fails with corrupt_object. An object_view itself always
-decodes the header by its own version field (§6).
+decodes the header by its own version field (§6), once, when the view is
+made; a typed decode takes that header when the field is its type's
+version and decodes the bytes again only for another version. Changing an
+object's bytes under a live view is not supported (a build with
+BLFX_DEBUG_VIEWS aborts when a typed decode finds them changed).
 
 ## 10. Object type numbers and their evidence class
 
@@ -3453,10 +3457,18 @@ signature is not "LOBJ", whose size field is below 16, or whose type is 10
   at the C interface's disk width, 2 bytes. Where the widths differ (Linux)
   the text is converted as blfx's C++ writer converts it (§14): a unit that
   is not a valid character (a surrogate value, or a value above 0x10FFFF)
-  fails the write, which returns 0 and writes nothing; it is never
-  replaced with U+FFFD, a replacement made only when text is read. Each
+  fails the write, which returns 0 and writes nothing; for a text that
+  does not change during the call it is never replaced with U+FFFD, a
+  replacement made only when text is read. Each
   length member then counts the units written, so a character above
-  U+FFFF, one wchar_t on Linux, counts 2 on disk. Where the widths are
+  U+FFFF, one wchar_t on Linux, counts 2 on disk. The text is read twice,
+  once to count and check its units and once to convert them. If the
+  caller changes it in between (which a well-behaved caller never does),
+  the write fails, returns 0 and writes nothing when the second read gives
+  fewer units than the first; otherwise the object is written with the
+  text as the second read finds it, cut to the counted units: a text made
+  longer loses what passes them, and a unit made invalid in between is
+  written as U+FFFD. Where the widths are
   equal (Windows) the units are copied as they are, invalid ones included,
   as the C++ writer does at equal widths. So the C interface writes type
   118's text in 2-byte units on every platform, where the reference
@@ -3471,7 +3483,20 @@ signature is not "LOBJ", whose size field is below 16, or whose type is 10
   bytes, as given, and no byte past them is read. So a last object shorter
   than 32 bytes adds nothing to the header's last object time (§3), where
   the reference library read flags and a timestamp from the caller's
-  memory past the object. Such an object above 64 MiB is refused.
+  memory past the object. Such an object above 64 MiB is refused. The
+  object is read twice: its 16-byte base header, for the checks above,
+  then exactly the size that read found, copied once into blfx's own
+  buffer (the current container when it fits, else a buffer the writer
+  keeps and grows to the largest object built, up to 64 MiB); the checks
+  of blfx's C++ writer, the inner pad and the last object time then read
+  only that copy. If the caller changes the object in between (which a
+  well-behaved caller never does), a copy whose signature, size field or
+  type differs from what the first read found is refused: the write
+  returns 0 and writes nothing (a type changed to a converted one would
+  otherwise put the caller's pointer values on disk). A change to any
+  other byte is written as the copy found it, and a change after the copy
+  reaches nothing. A buffer growth that fails (out of memory) returns 0,
+  writes nothing and leaves the handle usable.
 
 Established by: the reference library's size handling, by writing each
 variable-length type through the documented API once with the disk size in

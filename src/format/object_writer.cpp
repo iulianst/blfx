@@ -2,6 +2,7 @@
 #include "object_writer.hpp"
 
 #include "inner_padding.hpp"
+#include "../internal_error.hpp"
 #include "../result_util.hpp"
 
 #include <blfx/endian.hpp>
@@ -15,8 +16,10 @@ namespace blfx::detail {
 
 namespace {
 
-constexpr std::uint32_t lobj = 0x4A424F4Cu;  // "LOBJ" read little-endian
-constexpr std::uint32_t container_type = 10;
+// An object's inner pad, written as zeros (never assumed zero: the payload
+// past an object built in place may hold an earlier container's or a
+// refused build's bytes).
+constexpr std::array<std::byte, 3> pad_zeros{};
 
 }  // namespace
 
@@ -25,35 +28,34 @@ std::uint32_t header_object_count(std::uint64_t count) noexcept {
   return static_cast<std::uint32_t>(count < most ? count : most);
 }
 
+result<void> object_error(std::size_t object_size, object_verdict verdict) {
+  const std::uint32_t size = verdict.size_field;
+  switch (verdict.kind) {
+    case object_class::ok:
+      return {};
+    case object_class::too_large:
+      return fail(errc::invalid_argument, "an object of " + std::to_string(object_size) +
+                                              " bytes is larger than the reader's default object cap of " +
+                                              std::to_string(max_written_object) + " bytes");
+    case object_class::too_small:
+      return fail(errc::invalid_object, "an object needs at least 16 bytes, got " + std::to_string(object_size));
+    case object_class::no_lobj:
+      return fail(errc::invalid_object, "the object does not start with \"LOBJ\"");
+    case object_class::size_below_16:
+      return fail(errc::invalid_object, "object size " + std::to_string(size) + " is below 16");
+    case object_class::size_mismatch:
+      return fail(errc::invalid_object, "object size " + std::to_string(size) + " differs from the " +
+                                            std::to_string(object_size) + " bytes given");
+    case object_class::container:
+      return fail(errc::invalid_object,
+                  "a type-10 object (a log container) would end the reference reader's read; "
+                  "writer_options::allow_container_objects writes it");
+  }
+  internal_error("an object class without an error");
+}
+
 result<void> check_object(std::span<const std::byte> object, bool allow_container_objects) {
-  if (object.size() > max_written_object) {
-    return fail(errc::invalid_argument, "an object of " + std::to_string(object.size()) +
-                                            " bytes is larger than the reader's default object cap of " +
-                                            std::to_string(max_written_object) + " bytes");
-  }
-  if (object.size() < 16) {
-    return fail(errc::invalid_object, "an object needs at least 16 bytes, got " + std::to_string(object.size()));
-  }
-  // The four loads lie inside the 16 bytes checked above.
-  const std::uint32_t signature = load_le<std::uint32_t>(object, 0).value_or(0);
-  const std::uint32_t size = load_le<std::uint32_t>(object, 8).value_or(0);
-  const std::uint32_t type = load_le<std::uint32_t>(object, 12).value_or(0);
-  if (signature != lobj) {
-    return fail(errc::invalid_object, "the object does not start with \"LOBJ\"");
-  }
-  if (size < 16) {
-    return fail(errc::invalid_object, "object size " + std::to_string(size) + " is below 16");
-  }
-  if (std::uint64_t{size} != std::uint64_t{object.size()}) {
-    return fail(errc::invalid_object, "object size " + std::to_string(size) + " differs from the " +
-                                          std::to_string(object.size()) + " bytes given");
-  }
-  if (type == container_type && !allow_container_objects) {
-    return fail(errc::invalid_object,
-                "a type-10 object (a log container) would end the reference reader's read; "
-                "writer_options::allow_container_objects writes it");
-  }
-  return {};
+  return object_error(object.size(), classify_object(object, allow_container_objects));
 }
 
 object_writer::object_writer(container_writer containers) noexcept : containers_(std::move(containers)) {}
@@ -110,9 +112,8 @@ result<void> object_writer::write(byte_sink& sink, std::span<const std::byte> ob
   pending_.last = last_object_from_bytes(object);
   pending_end_ = containers_.stream_placed();
 
-  static constexpr std::array<std::byte, 3> zeros{};
   const std::uint32_t pad = inner_pad(type, size);  // 0 to 3
-  r = put_settled(sink, std::span<const std::byte>{zeros}.first(pad), level);
+  r = put_settled(sink, std::span<const std::byte>{pad_zeros}.first(pad), level);
   if (!r) {
     return r;
   }
@@ -120,6 +121,34 @@ result<void> object_writer::write(byte_sink& sink, std::span<const std::byte> ob
     r = end_container(sink);
   }
   return r;
+}
+
+result<void> object_writer::commit_slot(byte_sink& sink, const payload_slot& slot, int level) {
+  // The object is already in the container's payload: taking it writes
+  // nothing (and never a container: the slot lay inside the room left).
+  // Then the rest is write()'s after its put (kept apart from write(), on
+  // the hot path of both): the count, the pad, a container it fills.
+  containers_.commit(slot, level);
+  const std::span<const std::byte> object = slot.bytes();
+  const auto size = static_cast<std::uint32_t>(object.size());  // check_object(): the size field
+  const std::uint32_t type = load_le<std::uint32_t>(object, 12).value_or(0);
+  pending_.count += 1;
+  pending_.last = last_object_from_bytes(object);
+  pending_end_ = containers_.stream_placed();
+
+  // A pad of 0 puts nothing (and writes no container: the slot lay inside
+  // the room left), so it is skipped.
+  const std::uint32_t pad = inner_pad(type, size);  // 0 to 3
+  if (pad != 0) {
+    auto r = put_settled(sink, std::span<const std::byte>{pad_zeros}.first(pad), level);
+    if (!r) {
+      return r;
+    }
+  }
+  if (containers_.full()) {
+    return end_container(sink);
+  }
+  return {};
 }
 
 result<void> object_writer::end_container(byte_sink& sink) {

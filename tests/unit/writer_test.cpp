@@ -10,6 +10,7 @@
 #include "writer_helpers.hpp"
 
 #include <blfx/object.hpp>
+#include <blfx/objects/ethernet.hpp>
 #include <blfx/reader.hpp>
 #include <blfx/writer.hpp>
 
@@ -175,6 +176,137 @@ TEST(Writer, ContainerSplit131072) {
     ASSERT_EQ(out.objects(), 1u);
     EXPECT_EQ(out.events[0].bytes, big);
   }
+}
+
+// The bytes of one stored container, assembled by hand: the 32-byte header
+// (format-notes §4: "LOBJ", header size 16, header version 1, object size
+// 32 + payload, type 10, method 0, the reserved +18, +20 and +28 zero, +24
+// the payload length), the payload, then osz mod 4 zero pad bytes.
+namespace {
+std::vector<std::byte> stored_container_image(const std::vector<std::byte>& payload) {
+  std::vector<std::byte> out;
+  const auto put = [&](std::uint64_t v, int width) {
+    for (int i = 0; i < width; ++i) {
+      out.push_back(static_cast<std::byte>((v >> (8 * i)) & 0xFF));
+    }
+  };
+  const std::uint64_t object_size = 32 + payload.size();
+  put(0x4A424F4C, 4);  // "LOBJ"
+  put(16, 2);
+  put(1, 2);
+  put(object_size, 4);
+  put(10, 4);
+  put(0, 2);  // method 0: stored
+  put(0, 2);
+  put(0, 4);
+  put(payload.size(), 4);
+  put(0, 4);
+  out.insert(out.end(), payload.begin(), payload.end());
+  out.insert(out.end(), static_cast<std::size_t>(object_size % 4), std::byte{0});
+  return out;
+}
+}  // namespace
+
+// Level 0: every byte after the 144-byte header is the hand-assembled image
+// of its stored containers, after a flush (one container of 97 payload
+// bytes, osz 129, one pad byte) and again after close (a second container
+// of 59 bytes, osz 91, three pad bytes) (format-notes §4, §8).
+TEST(Writer, StoredContainersMatchHandImage) {
+  writer_options o;
+  o.compression_level = 0;
+  auto s = make_sink_writer(o);
+  const auto a = make_object(86, 57, 1);
+  const auto b = make_object(86, 40, 2);
+  const auto c = make_object(86, 59, 3);
+  ASSERT_TRUE(write_bytes(*s, a).has_value());
+  ASSERT_TRUE(write_bytes(*s, b).has_value());
+  ASSERT_TRUE(s->flush(flush_mode::container).has_value());
+  auto want = stored_container_image(concat({a, b}));
+  ASSERT_EQ(want.size(), 129u + 1u);
+  ASSERT_GE(s.bytes().size(), 144u);
+  EXPECT_EQ(std::vector<std::byte>(s.bytes().begin() + 144, s.bytes().end()), want);
+  ASSERT_TRUE(write_bytes(*s, c).has_value());
+  ASSERT_TRUE(s->close().has_value());
+  const auto second = stored_container_image(c);
+  ASSERT_EQ(second.size(), 91u + 3u);
+  want.insert(want.end(), second.begin(), second.end());
+  ASSERT_GE(s.bytes().size(), 144u);
+  EXPECT_EQ(std::vector<std::byte>(s.bytes().begin() + 144, s.bytes().end()), want);
+}
+
+// Level 0 at the container boundary: a payload of exactly 131072 bytes is
+// one container with no pad and no empty container after it; two objects
+// straddling the boundary give 131072 + 128 (format-notes §4).
+TEST(Writer, StoredContainerExactlyFullAndStraddling) {
+  writer_options o;
+  o.compression_level = 0;
+  {
+    auto s = make_sink_writer(o);
+    const auto full = make_object(86, 131072, 4);
+    ASSERT_TRUE(write_bytes(*s, full).has_value());
+    ASSERT_TRUE(s->close().has_value());
+    ASSERT_EQ(s.bytes().size(), 144u + 32u + 131072u);
+    EXPECT_EQ(std::vector<std::byte>(s.bytes().begin() + 144, s.bytes().end()), stored_container_image(full));
+    const auto out = blfx::test::read_all(s.bytes());
+    ASSERT_TRUE(out.ended);
+    ASSERT_EQ(out.objects(), 1u);
+    EXPECT_EQ(out.events[0].bytes, full);
+  }
+  {
+    auto s = make_sink_writer(o);
+    const auto first = make_object(86, 131000, 5);
+    const auto second = make_object(86, 200, 6);
+    ASSERT_TRUE(write_bytes(*s, first).has_value());
+    ASSERT_TRUE(write_bytes(*s, second).has_value());
+    ASSERT_TRUE(s->close().has_value());
+    const auto stream = concat({first, second});
+    auto want = stored_container_image(std::vector<std::byte>(stream.begin(), stream.begin() + 131072));
+    const auto tail = stored_container_image(std::vector<std::byte>(stream.begin() + 131072, stream.end()));
+    want.insert(want.end(), tail.begin(), tail.end());
+    ASSERT_GE(s.bytes().size(), 144u);
+    EXPECT_EQ(std::vector<std::byte>(s.bytes().begin() + 144, s.bytes().end()), want);
+    const auto out = blfx::test::read_all(s.bytes());
+    ASSERT_TRUE(out.ended);
+    ASSERT_EQ(out.objects(), 2u);
+    EXPECT_EQ(out.events[0].bytes, first);
+    EXPECT_EQ(out.events[1].bytes, second);
+  }
+}
+
+// Level 0: a full container of non-zero payload, then a short one of 59
+// bytes. The short container's object size (+8) and payload length (+24)
+// are its own (91 and 59, not 131104 and 131072), and its three pad bytes
+// are zero, not the earlier container's payload bytes at the same place
+// (format-notes §4, §8).
+TEST(Writer, ShortStoredContainerAfterFullOne) {
+  writer_options o;
+  o.compression_level = 0;
+  auto s = make_sink_writer(o);
+  const auto full = make_object(86, 131072, 7);
+  const auto short_one = make_object(86, 59, 8);
+  // The full container's payload bytes 59 to 61 lie where the short
+  // container's pad goes; they must be non-zero for the pad check to mean
+  // anything.
+  for (std::size_t i = 59; i < 62; ++i) {
+    ASSERT_NE(full[i], std::byte{0}) << i;
+  }
+  ASSERT_TRUE(write_bytes(*s, full).has_value());
+  ASSERT_TRUE(write_bytes(*s, short_one).has_value());
+  ASSERT_TRUE(s->close().has_value());
+  const std::size_t first = 144;
+  const std::size_t second = first + 32 + 131072;
+  ASSERT_EQ(s.bytes().size(), second + 91u + 3u);
+  EXPECT_EQ(read_le(s.bytes(), first + 8, 4), 32u + 131072u);
+  EXPECT_EQ(read_le(s.bytes(), first + 24, 4), 131072u);
+  EXPECT_EQ(read_le(s.bytes(), second + 8, 4), 91u);
+  EXPECT_EQ(read_le(s.bytes(), second + 24, 4), 59u);
+  for (std::size_t i = second + 91; i < second + 94; ++i) {
+    EXPECT_EQ(s.bytes()[i], std::byte{0}) << i;
+  }
+  auto want = stored_container_image(full);
+  const auto tail = stored_container_image(short_one);
+  want.insert(want.end(), tail.begin(), tail.end());
+  EXPECT_EQ(std::vector<std::byte>(s.bytes().begin() + 144, s.bytes().end()), want);
 }
 
 // Level 0 stores (method 0, declared length = stored bytes); levels 1 to 9
@@ -597,6 +729,68 @@ TEST(Writer, Type10AllowedWithOption) {
   EXPECT_EQ(out.events[1].bytes, after);
 }
 
+// A struct whose encoding is exactly `image`, whatever it holds.
+struct raw_encoding {
+  const std::vector<std::byte>* image = nullptr;
+  blfx::result<std::uint64_t> encoded_size(const blfx::encode_options&) const {
+    return std::uint64_t{image->size()};
+  }
+  blfx::result<void> encode_to(std::span<std::byte> out, const blfx::encode_options&) const {
+    std::copy(image->begin(), image->end(), out.begin());
+    return {};
+  }
+};
+
+// A typed write checks the encoded bytes as write(object_view) checks an
+// object: fewer than 16 bytes, no "LOBJ", a size field below 16 or other
+// than the encoded size, and a type-10 object without
+// allow_container_objects are each refused with errc::invalid_object,
+// nothing written, the writer still usable.
+TEST(Writer, TypedWriteChecksTheEncodedBytes) {
+  const auto good = make_object(86, 56, 3);
+  const auto whole16 = make_object(200, 16, 4);
+  std::vector<std::vector<std::byte>> bad;
+  bad.emplace_back(whole16.begin(), whole16.begin() + 15);
+  blfx::test::object_options no_lobj;
+  no_lobj.signature = "LOBK";
+  bad.push_back(make_object(86, 56, 5, no_lobj));
+  for (const std::uint32_t size : {0u, 15u, 16u, 40u, 55u, 57u, 0xFFFFFFFFu}) {
+    blfx::test::object_options field;
+    field.object_size = size;
+    bad.push_back(make_object(86, 56, 6, field));
+  }
+  bad.push_back(make_object(10, 48, 7));
+
+  auto s = make_sink_writer();
+  for (std::size_t i = 0; i < bad.size(); ++i) {
+    raw_encoding e{&bad[i]};
+    auto r = s->write(e);
+    ASSERT_FALSE(r.has_value()) << i;
+    EXPECT_EQ(r.error().code, errc::invalid_object) << i;
+    EXPECT_EQ(s->statistics().object_count, 0u) << i;
+    EXPECT_EQ(s->statistics().uncompressed_size, 144u) << i;
+  }
+  raw_encoding g{&good};
+  ASSERT_TRUE(s->write(g).has_value());
+  ASSERT_TRUE(s->close().has_value());
+  const auto out = blfx::test::read_all(s.bytes());
+  ASSERT_TRUE(out.ended);
+  ASSERT_EQ(out.objects(), 1u);
+  EXPECT_EQ(out.events[0].bytes, good);
+
+  // Allowed, the type-10 object is written as it is.
+  writer_options o;
+  o.allow_container_objects = true;
+  auto t = make_sink_writer(o);
+  raw_encoding ten{&bad.back()};
+  ASSERT_TRUE(t->write(ten).has_value());
+  ASSERT_TRUE(t->close().has_value());
+  const auto out10 = blfx::test::read_all(t.bytes());
+  ASSERT_TRUE(out10.ended);
+  ASSERT_EQ(out10.objects(), 1u);
+  EXPECT_EQ(out10.events[0].bytes, bad.back());
+}
+
 // The checked factory: at least 16 bytes, "LOBJ", a size field of at least
 // 16 equal to the span's size; the header decoded as for an object read.
 TEST(ObjectView, FromBytesChecks) {
@@ -853,4 +1047,87 @@ TEST(Writer, CommentAttributesNotSupported) {
   auto r = s->set_comment_attribute(u"N", u"V");
   ASSERT_FALSE(r.has_value());
   EXPECT_EQ(r.error().code, errc::not_supported);
+}
+
+// A type-71 Ethernet frame of `size` bytes (64 + its payload; type 71 has
+// an inner pad of size mod 4), payload bytes from `seed`.
+struct sized_frame {
+  std::vector<std::byte> payload;
+  blfx::ethernet_frame frame;
+  sized_frame(std::uint32_t size, std::uint32_t seed) : payload(blfx::test::pattern(size - 64, seed)) {
+    frame.header.signature = 0x4A424F4Cu;
+    frame.header.header_size = 32;
+    frame.header.header_version = 1;
+    frame.header.flags = 2;
+    frame.header.timestamp = seed;
+    frame.source_address = std::array<std::byte, 6>{};
+    frame.channel = 1;
+    frame.destination_address = std::array<std::byte, 6>{};
+    frame.dir = 0;
+    frame.ether_type = 0x0800;
+    frame.tpid = 0;
+    frame.tci = 0;
+    frame.payload = std::span<const std::byte>(payload);
+  }
+};
+
+// Typed writes of blfx's own structs at the container's edges: an object
+// of exactly the room left (in place, filling the container; once with an
+// inner pad, which then starts the next container), one byte more
+// than the room (built in the fallback buffer, across two containers), and
+// the first object of a container after a level change (in place: the
+// container takes the level in force when its first byte is placed, kept
+// after a later change). The file is byte for byte the one written with
+// write(object_view) of the same encoded objects (docs/format-notes.md §4,
+// §7, §8).
+TEST(Writer, TypedWritesAtContainerEdgesMatchUntyped) {
+  std::vector<std::byte> files[2];
+  for (const bool typed : {true, false}) {
+    SCOPED_TRACE(typed);
+    writer_options o;
+    o.compression_level = 0;
+    auto s = make_sink_writer(o);
+    const auto put = [&](std::uint32_t size, std::uint32_t seed) {
+      const sized_frame f(size, seed);
+      ASSERT_EQ(f.frame.encoded_size(blfx::encode_options{}).value(), size);
+      if (typed) {
+        ASSERT_TRUE(s->write(f.frame).has_value());
+        return;
+      }
+      std::vector<std::byte> bytes(size);
+      ASSERT_TRUE(f.frame.encode_to(bytes, blfx::encode_options{}).has_value());
+      ASSERT_TRUE(write_bytes(*s, bytes).has_value());
+    };
+    const auto filler = [&](std::uint32_t size, std::uint32_t seed) {
+      ASSERT_TRUE(write_bytes(*s, make_object(86, size, seed)).has_value());
+    };
+    filler(131072 - 1064, 1);  // 1064 bytes of room
+    put(1064, 2);              // exactly the room: the container is full and written
+    ASSERT_TRUE(s->set_compression_level(6).has_value());
+    put(1065, 3);  // the second container's first byte: level 6; pad 1
+    ASSERT_TRUE(s->set_compression_level(0).has_value());
+    filler(131072 - 1066 - 1000, 4);  // 1000 bytes of room
+    put(1001, 5);                     // the room + 1: across into the third container (level 0); pad 1
+    filler(131072 - 2 - 2000, 6);     // 2000 bytes of room
+    put(2000, 7);                     // fills the third container exactly
+    ASSERT_TRUE(s->set_compression_level(6).has_value());
+    put(100, 8);  // the fourth container's first byte: level 6
+    filler(131072 - 100 - 1065, 9);  // 1065 bytes of room
+    put(1065, 10);                   // exactly the room, in place; its 1-byte pad goes to the fifth container
+    ASSERT_TRUE(s->close().has_value());
+    const auto walked = walk_file(s.bytes());
+    ASSERT_TRUE(walked.clean) << walked.problem;
+    ASSERT_EQ(walked.containers.size(), 5u);
+    EXPECT_EQ(walked.containers[0].method, 0u);
+    EXPECT_EQ(walked.containers[1].method, 2u);
+    EXPECT_EQ(walked.containers[2].method, 0u);
+    EXPECT_EQ(walked.containers[3].method, 2u);
+    EXPECT_EQ(walked.containers[4].method, 2u);
+    for (std::size_t i = 0; i < 4; ++i) {
+      EXPECT_EQ(walked.containers[i].declared_length, 131072u) << i;
+    }
+    EXPECT_EQ(walked.containers[4].payload, std::vector<std::byte>(1));
+    files[typed ? 0 : 1] = s.bytes();
+  }
+  EXPECT_EQ(files[0], files[1]);
 }

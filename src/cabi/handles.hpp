@@ -47,7 +47,6 @@
 #include <optional>
 #include <thread>
 #include <unordered_map>
-#include <vector>
 
 // The Ex2 create functions' callback interface (blfx/binlog_compat.h).
 struct IBLCallback;
@@ -67,13 +66,6 @@ struct handle_entry {
   // without the mutex, by a call on this handle before it locks: a call
   // from that thread is the seek's callback calling back in, and fails.
   std::atomic<std::thread::id> seeking{};
-  // A write handle's buffer for the disk form of a converted object, kept
-  // for the next write so that writing allocates only when an object is
-  // larger than every one before it. It keeps its largest size until the
-  // handle is closed: at most the largest object the reader takes (64 MiB,
-  // the default reader_options), since a larger one is refused before
-  // anything is allocated.
-  std::vector<std::byte> write_buffer;
   // A read handle's announced object (read_state.hpp).
   read_state reading;
   // The callback an Ex2 create was given (null for every other create):
