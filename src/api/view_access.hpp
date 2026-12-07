@@ -24,8 +24,8 @@ struct view_access {
   // the result holds, so it is written once, where the caller receives it;
   // the body offset that decode gives; and the anomalies `stream_flags`
   // plus its header version's for type `type` (framed_anomalies,
-  // docs/format-notes.md §9). Defined inline beside its one caller,
-  // the reader's next() (src/api/reader.cpp), and used nowhere else.
+  // docs/format-notes.md §9). Defined inline with reader::impl, whose
+  // hand_out() is its one caller (src/api/reader_impl.hpp).
   static inline result<std::optional<object_view>> make_decoded(std::span<const std::byte> bytes,
                                                                 std::uint32_t object_size, std::uint32_t type,
                                                                 object_flags stream_flags,

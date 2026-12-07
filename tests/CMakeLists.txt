@@ -107,6 +107,7 @@ if(NOT BLFX_BUILD_SHARED)
     unit/general_layout_rows_test.cpp unit/ethernet_layout_rows_test.cpp unit/flexray_layout_rows_test.cpp
     unit/lin_layout_rows_test.cpp unit/most_layout_rows_test.cpp unit/tpdiag_layout_rows_test.cpp
     unit/wide_internal_test.cpp unit/seek_internal_test.cpp unit/short_decode_test.cpp
+    unit/reader_peek_test.cpp
     unit/zlib_cross_test.cpp)
   # Which compression library the build asked for, checked against the one
   # the codec reports it was compiled and linked against.
@@ -310,6 +311,11 @@ endif()
 if(NOT WIN32 AND "address" IN_LIST BLFX_SANITIZE AND BLFX_DEBUG_VIEWS)
   blfx_add_test_executable(blfx_view_death_tests death/view_lifetime_test.cpp death/typed_span_lifetime_test.cpp)
   target_link_libraries(blfx_view_death_tests PRIVATE blfx_test_support)
+  # The C interface's read, an internal entry: a static blfx only.
+  if(NOT BLFX_BUILD_SHARED)
+    target_sources(blfx_view_death_tests PRIVATE death/c_read_lifetime_test.cpp)
+    target_include_directories(blfx_view_death_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+  endif()
 else()
   blfx_add_skipped_test(blfx_view_death_tests
     "the view lifetime tests need AddressSanitizer and BLFX_DEBUG_VIEWS (not on Windows)")

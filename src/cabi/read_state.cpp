@@ -2,6 +2,7 @@
 // §18).
 #include "read_state.hpp"
 
+#include "../api/reader_access.hpp"
 #include "../internal_error.hpp"
 #include "../types/seek_key.hpp"
 #include "memory_form.hpp"
@@ -42,7 +43,7 @@ bool names(const object_header& pending, const unsigned char* base) noexcept {
 
 // The types read as stored, verbatim: everything but the pointer types.
 bool read_as_stored(reader& r, read_state& s, unsigned char* object, std::size_t size) {
-  auto next = r.next();
+  auto next = reader_access::next_for_read(r);
   if (!next || !next.value()) {
     // The object announced could not be read (its bytes run into a damaged
     // container or past the end): the reader is at its end, so nothing is
@@ -69,7 +70,7 @@ bool read_pointer_type(reader& r, read_state& s, const memory_layout& layout, un
     if (!holds_fixed_part(layout, s.pending->object_size)) {
       return false;
     }
-    auto next = r.next();
+    auto next = reader_access::next_for_read(r);
     if (!next || !next.value()) {
       s.forget();  // as for the types read as stored
       return false;
@@ -146,17 +147,18 @@ bool peek_object(reader& r, read_state& s, unsigned char* base) {
   if (s.pending) {
     return false;  // an object is announced already: a second peek fails
   }
-  auto peeked = r.peek();
+  // The header is decoded into `pending` itself, only when an object is
+  // found (the call fails otherwise, nothing announced).
+  auto peeked = reader_access::peek_for_read(r, s.pending);
   if (!peeked || !peeked.value()) {
     return false;
   }
-  const object_header& h = *peeked.value();
+  const object_header& h = *s.pending;
   std::memcpy(base + signature_at, &h.signature, sizeof h.signature);
   std::memcpy(base + header_size_at, &h.header_size, sizeof h.header_size);
   std::memcpy(base + header_version_at, &h.header_version, sizeof h.header_version);
   std::memcpy(base + object_size_at, &h.object_size, sizeof h.object_size);
   std::memcpy(base + type_at, &h.object_type_raw, sizeof h.object_type_raw);
-  s.pending = h;
   return true;
 }
 

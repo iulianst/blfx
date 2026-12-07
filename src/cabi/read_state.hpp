@@ -44,10 +44,12 @@ struct read_state {
   // it from the reader (the reader is then past it and its padding) and did
   // not finish: its object check refused it, or an allocation failed after
   // the reader gave it. Set only while `pending` is. The view is valid
-  // until the reader's next next(), skip(), peek(), seek_time() or
-  // rewind(), and until the reader is destroyed: every call that calls one
-  // of those clears it first (forget()), nothing calls the reader while it
-  // is set, and the close clears it before it destroys the reader.
+  // until the reader's next read, skip or peek (its own next(), skip() and
+  // peek(), or the C interface's reader_access::peek_for_read() and
+  // next_for_read()), seek_time() or rewind(), and until the reader is
+  // destroyed: every call that calls one of those clears it first
+  // (forget()), nothing calls the reader while it is set, and the close
+  // clears it before it destroys the reader.
   std::optional<object_view> taken;
   // The blocks the reads handed out, keyed by their address (each block
   // holds the parts of one read); freed by a free whose structure names the

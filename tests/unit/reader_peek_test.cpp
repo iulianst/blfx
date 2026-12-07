@@ -1,0 +1,415 @@
+// The C interface's peek and the read after it, from inside
+// (reader_access::peek_for_read and next_for_read; docs/format-notes.md
+// §18). Files come from the test-side hand assembler.
+#include "blf_builder.hpp"
+#include "seek_file.hpp"
+#include "tail_file.hpp"
+
+#include "api/reader_access.hpp"
+
+#include <blfx/error.hpp>
+#include <blfx/file_info.hpp>
+#include <blfx/io.hpp>
+#include <blfx/object.hpp>
+#include <blfx/options.hpp>
+#include <blfx/reader.hpp>
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string_view>
+#include <span>
+#include <utility>
+#include <vector>
+
+namespace {
+
+using blfx::errc;
+using blfx::reader;
+using blfx::detail::reader_access;
+using blfx::object_flags;
+using blfx::test::append;
+using blfx::test::blf_builder;
+using blfx::test::make_object;
+using blfx::test::object_options;
+
+reader open(const std::vector<std::byte>& file, blfx::reader_options o = {}) {
+  auto r = reader::open(blfx::make_memory_source(file), o);
+  EXPECT_TRUE(r.has_value());
+  return std::move(r).value();
+}
+
+}  // namespace
+
+namespace {
+
+using bytes = std::vector<std::byte>;
+constexpr std::uint64_t ms = 1000000;
+
+// As the seek tests' fake crossing (tests/unit/seek_test.cpp): A (1 ms),
+// then R (type 86, 2 ms), the last data object, ending at 0x48; R's body
+// holds G1 (1.5 ms) and G2 (1.6 ms) whole, then the first `cut` bytes of
+// G3 (1.7 ms, 96 bytes), which runs past 0x48. The index's entries name G1,
+// so a seek that starts there frames objects out of step with the file's.
+bytes fake_crossing_file(const bytes& g1, const bytes& g2, const bytes& g3, std::size_t cut) {
+  const std::size_t body = g1.size() + g2.size() + cut;
+  object_options ro;
+  ro.timestamp = 2 * ms;
+  bytes r = make_object(86, static_cast<std::uint32_t>(32 + body), 502, ro);
+  std::size_t at = 32;
+  for (const bytes* g : {&g1, &g2}) {
+    std::copy(g->begin(), g->end(), r.begin() + static_cast<std::ptrdiff_t>(at));
+    at += g->size();
+  }
+  std::copy(g3.begin(), g3.begin() + static_cast<std::ptrdiff_t>(cut), r.begin() + static_cast<std::ptrdiff_t>(at));
+  blfx::test::indexed_file f({blfx::test::ns_object(1 * ms, 501), r}, 4000, 0);
+  blfx::test::index_point p = f.point(1, blfx::test::read_le(g1, 24, 8));
+  p.object_offset += 32;
+  f.close({blfx::test::index_object({p, p}), blfx::test::tail_v1_object()});
+  return f.bytes();
+}
+
+}  // namespace
+
+// The C interface's peek and read decide a seek index crossing as the
+// reader's peek() and next() do (docs/format-notes.md §16): after a seek
+// that started at the index entry for G1 and a read of G2, G3's crossing
+// ends the read that started at the entry (errc::truncated,
+// index_relative), with the claim and the tail kept: at the peek when G3's
+// header runs past 0x48 (cut 12 and 24), at the read after it otherwise
+// (cut 56); in strict and recovery mode.
+TEST(ReaderPeek, PeekAndReadDecideTheIndexCrossing) {
+  const bytes g1 = blfx::test::timed_object(2, 1500000, 504);
+  const bytes g2 = blfx::test::timed_object(2, 1600000, 505);
+  const bytes g3 = blfx::test::timed_object(2, 1700000, 506, 96);
+  for (const std::size_t cut : {std::size_t{12}, std::size_t{24}, std::size_t{56}}) {
+    const bytes file = fake_crossing_file(g1, g2, g3, cut);
+    for (const auto mode : {blfx::recovery_mode::strict, blfx::recovery_mode::recover}) {
+      SCOPED_TRACE(testing::Message() << "cut " << cut << " mode " << static_cast<int>(mode));
+      blfx::reader_options o;
+      o.recovery = mode;
+      reader r = open(file, o);
+      ASSERT_EQ(r.info().tail, blfx::tail_status::valid);
+      ASSERT_TRUE(r.seek_time(1550000).value());
+      std::optional<blfx::object_header> h;
+      auto p2 = reader_access::peek_for_read(r, h);
+      ASSERT_TRUE(p2.has_value() && p2.value() && h.has_value());
+      ASSERT_EQ(h->timestamp, 1600000u);
+      auto v2 = reader_access::next_for_read(r);
+      ASSERT_TRUE(v2.has_value() && v2.value().has_value());
+      EXPECT_TRUE(std::ranges::equal(v2.value()->bytes(), g2));
+      h.reset();
+      auto p3 = reader_access::peek_for_read(r, h);
+      std::optional<blfx::error> cut_error;
+      if (cut >= 40) {
+        ASSERT_TRUE(p3.has_value()) << p3.error().message;
+        ASSERT_TRUE(p3.value() && h.has_value());
+        EXPECT_EQ(h->object_size, 96u);
+        auto v3 = reader_access::next_for_read(r);
+        ASSERT_FALSE(v3.has_value());
+        cut_error = v3.error();
+      } else {
+        ASSERT_FALSE(p3.has_value());
+        cut_error = p3.error();
+      }
+      EXPECT_EQ(cut_error->code, errc::truncated);
+      EXPECT_TRUE(cut_error->index_relative);
+      EXPECT_EQ(r.info().tail, blfx::tail_status::valid);
+      EXPECT_TRUE(r.tail().index_decoded());
+      EXPECT_EQ(r.info().objects_read, 1u);  // G2 only
+      EXPECT_FALSE(reader_access::peek_for_read(r, h).value());
+    }
+  }
+}
+
+namespace {
+
+void expect_same_header(const blfx::object_header& got, const blfx::object_header& want) {
+  EXPECT_EQ(got.signature, want.signature);
+  EXPECT_EQ(got.header_size, want.header_size);
+  EXPECT_EQ(got.header_version, want.header_version);
+  EXPECT_EQ(got.object_size, want.object_size);
+  EXPECT_EQ(got.object_type_raw, want.object_type_raw);
+  EXPECT_EQ(got.flags, want.flags);
+  EXPECT_EQ(got.client_index_or_static_size, want.client_index_or_static_size);
+  EXPECT_EQ(got.timestamp_status, want.timestamp_status);
+  EXPECT_EQ(got.object_version, want.object_version);
+  EXPECT_EQ(got.timestamp, want.timestamp);
+  EXPECT_EQ(got.original_timestamp, want.original_timestamp);
+}
+
+// One peek and the read after it: an error (its code and where) at the peek
+// or at the read, or the peeked header and everything the object's view
+// reports.
+struct read_step {
+  bool is_error = false;
+  errc code = errc::invalid_state;
+  std::uint64_t stream_offset = 0;
+  bool index_relative = false;
+  blfx::object_header peeked;
+  bytes object;
+  blfx::object_header header;
+  std::size_t body_offset = 0;
+  object_flags anomalies = object_flags::none;
+};
+
+// Reads `file` to its end, a peek before every read: with the reader's
+// peek() and next(), or with the C interface's entries (peek_for_read(),
+// then next_for_read()). A seek to `seek_ns` comes first when given. The
+// counts the reader reports at the end are appended as a last step's
+// stream_offset (objects_read) and body_offset (tail status).
+std::vector<read_step> read_steps(const bytes& file, const blfx::reader_options& options, bool c_style,
+                                  std::optional<std::uint64_t> seek_ns = std::nullopt) {
+  reader r = open(file, options);
+  if (seek_ns) {
+    EXPECT_TRUE(r.seek_time(*seek_ns).value());
+  }
+  std::vector<read_step> steps;
+  const auto error_step = [&](const blfx::error& e) {
+    read_step st;
+    st.is_error = true;
+    st.code = e.code;
+    st.stream_offset = e.stream_offset;
+    st.index_relative = e.index_relative;
+    steps.push_back(st);
+  };
+  for (int guard = 0; guard < 1000; ++guard) {
+    read_step st;
+    if (c_style) {
+      std::optional<blfx::object_header> h;
+      auto p = reader_access::peek_for_read(r, h);
+      if (!p) {
+        EXPECT_FALSE(h.has_value()) << "a failed peek kept a header";
+        error_step(p.error());
+        continue;
+      }
+      if (!p.value()) {
+        EXPECT_FALSE(h.has_value()) << "a peek at the end kept a header";
+        break;
+      }
+      st.peeked = *h;
+    } else {
+      auto p = r.peek();
+      if (!p) {
+        error_step(p.error());
+        continue;
+      }
+      if (!p.value()) {
+        break;
+      }
+      st.peeked = *p.value();
+    }
+    auto v = c_style ? reader_access::next_for_read(r) : r.next();
+    if (!v) {
+      error_step(v.error());
+      continue;
+    }
+    if (!v.value().has_value()) {
+      ADD_FAILURE() << "a peek named an object the read did not give";
+      break;
+    }
+    const blfx::object_view& view = *v.value();
+    st.object.assign(view.bytes().begin(), view.bytes().end());
+    st.header = view.header();
+    st.body_offset = view.bytes().size() - view.body().size();
+    st.anomalies = view.anomalies();
+    steps.push_back(std::move(st));
+  }
+  read_step counts;
+  counts.stream_offset = r.info().objects_read;
+  counts.body_offset = static_cast<std::size_t>(r.info().tail);
+  steps.push_back(counts);
+  return steps;
+}
+
+void expect_same_steps(const std::vector<read_step>& c_read, const std::vector<read_step>& plain) {
+  ASSERT_EQ(c_read.size(), plain.size());
+  for (std::size_t i = 0; i < plain.size(); ++i) {
+    SCOPED_TRACE(testing::Message() << "step " << i);
+    ASSERT_EQ(c_read[i].is_error, plain[i].is_error);
+    EXPECT_EQ(c_read[i].stream_offset, plain[i].stream_offset);
+    if (plain[i].is_error) {
+      EXPECT_EQ(c_read[i].code, plain[i].code);
+      EXPECT_EQ(c_read[i].index_relative, plain[i].index_relative);
+      continue;
+    }
+    expect_same_header(c_read[i].peeked, plain[i].peeked);
+    EXPECT_EQ(c_read[i].object, plain[i].object);
+    expect_same_header(c_read[i].header, plain[i].header);
+    EXPECT_EQ(c_read[i].body_offset, plain[i].body_offset);
+    EXPECT_EQ(c_read[i].anomalies, plain[i].anomalies);
+  }
+}
+
+}  // namespace
+
+// The C interface's peek and read give exactly what peek() and next() give:
+// every peeked header, every object (bytes, header, body offset,
+// anomalies), every error at the same place, and the same objects_read and
+// tail status at the end. The objects: headers of versions 1, 2 and 3 with
+// every field set, objects shorter than their header (16 to 36 bytes;
+// CAN_and_General §3.1.3 to §3.1.6), an unknown header version, a version
+// on a type whose objects carry another one (header_mismatch,
+// docs/format-notes.md §9), and a padded type written without its pad byte
+// (padding_anomaly, §7); in one stored container, one compressed container
+// and split into pieces of 10, 30, 7 and 50 bytes. Also an object whose
+// size runs past the stream's end, in recovery mode (searched, §5) and in
+// strict mode, and a file with a seek index and a closing tail read with
+// return_tail_objects (the tail's objects served after the data, §15).
+TEST(ReaderPeek, PeekAndReadAreTheReaders) {
+  struct header_case {
+    std::uint32_t type;
+    std::uint32_t size;
+    std::uint16_t version;
+  };
+  const header_case cases[] = {{86, 56, 1}, {86, 48, 2}, {33, 48, 2}, {33, 48, 1}, {86, 56, 7}, {86, 16, 1},
+                               {86, 20, 1}, {86, 28, 1}, {33, 36, 2}, {33, 32, 2}, {86, 32, 7}, {33, 40, 2},
+                               {86, 32, 3}, {86, 24, 3}};
+  bytes stream;
+  std::uint32_t seed = 50;
+  for (const header_case& c : cases) {
+    object_options o;
+    o.header_version = c.version;
+    o.header_size = c.version == 2 ? 40 : 32;
+    o.flags = 0x0A0B0C0Du;
+    o.client_index = 0x0305;
+    o.object_version = 0x0607;
+    o.timestamp = 0x1112131415161718u + seed;
+    o.original_timestamp = 0x2122232425262728u + seed;
+    append(stream, make_object(c.type, c.size, seed++, o));
+  }
+  append(stream, make_object(71, 69, seed++));  // padded by 1 byte, written without it
+  append(stream, make_object(86, 56, seed++));
+  blfx::test::container_options compressed;
+  compressed.level = 6;
+  blf_builder stored_file;
+  stored_file.container(stream);
+  blf_builder compressed_file;
+  compressed_file.container(stream, compressed);
+  blf_builder split_file;
+  split_file.split(stream, {10, 30, 7, 50});
+
+  object_options bad;
+  bad.object_size = 1000;
+  bytes first;
+  append(first, make_object(86, 56, 1));
+  append(first, make_object(86, 56, 2, bad));
+  append(first, make_object(86, 56, 3));
+  bytes second;
+  append(second, make_object(86, 56, 4));
+  append(second, make_object(86, 56, 5));
+  blf_builder cut_file;
+  cut_file.container(first);
+  cut_file.container(second);
+
+  const bytes tailed = fake_crossing_file(blfx::test::timed_object(2, 1500000, 504),
+                                          blfx::test::timed_object(2, 1600000, 505),
+                                          blfx::test::timed_object(2, 1700000, 506, 96), 56);
+
+  blfx::reader_options strict;
+  blfx::reader_options recover;
+  recover.recovery = blfx::recovery_mode::recover;
+  blfx::reader_options with_tail;
+  with_tail.return_tail_objects = true;
+  struct file_case {
+    const char* name;
+    const bytes* file;
+    blfx::reader_options options;
+    std::size_t objects;
+  };
+  const file_case files[] = {{"stored", &stored_file.bytes(), strict, 16},
+                             {"compressed", &compressed_file.bytes(), strict, 16},
+                             {"split", &split_file.bytes(), strict, 16},
+                             {"cut, recovery", &cut_file.bytes(), recover, 4},
+                             {"cut, strict", &cut_file.bytes(), strict, 1},
+                             {"tail objects", &tailed, with_tail, 4}};
+  bool padding_seen = false;
+  bool mismatch_seen = false;
+  for (const file_case& f : files) {
+    SCOPED_TRACE(f.name);
+    const auto plain = read_steps(*f.file, f.options, false);
+    std::size_t objects = 0;
+    for (std::size_t i = 0; i + 1 < plain.size(); ++i) {
+      objects += plain[i].is_error ? 0u : 1u;
+      padding_seen = padding_seen || blfx::has(plain[i].anomalies, object_flags::padding_anomaly);
+      mismatch_seen = mismatch_seen || blfx::has(plain[i].anomalies, object_flags::header_mismatch);
+    }
+    EXPECT_EQ(objects, f.objects);
+    expect_same_steps(read_steps(*f.file, f.options, true), plain);
+  }
+  EXPECT_TRUE(padding_seen);
+  EXPECT_TRUE(mismatch_seen);
+}
+
+namespace {
+
+// As the seek tests' falling claim with an index (tests/unit/seek_test.cpp,
+// ClaimFallingDuringIndexSeekRescans): data objects at 10 s, 2 ms and 3 ms
+// (container A: the first two; container B: the third, then the first 32
+// bytes of D), D (type 200, 88 bytes, 4 ms) whose last 56 bytes are the
+// tail container's seek index, its one entry naming the 2-ms object, then
+// two attributes. Every check passes at open, but D comes back whole read
+// on past 0x48.
+bytes falling_index_file(bytes& d) {
+  const std::vector<bytes> data{blfx::test::ns_object(10000 * ms, 83), blfx::test::ns_object(2 * ms, 84),
+                                blfx::test::ns_object(3 * ms, 85)};
+  const bytes t = blfx::test::index_object({blfx::test::index_point{2 * ms, 144, 56, 0}});
+  object_options od;
+  od.timestamp = 4 * ms;
+  d = make_object(200, static_cast<std::uint32_t>(32 + t.size()), 4, od);
+  std::copy(t.begin(), t.end(), d.begin() + 32);
+  blf_builder b;
+  bytes a;
+  append(a, data[0]);
+  append(a, data[1]);
+  bytes last;
+  append(last, data[2]);
+  last.insert(last.end(), d.begin(), d.begin() + 32);
+  b.container(a);
+  b.container(last);
+  b.add_tail_container(t);
+  const auto a1 = blfx::test::attribute_object(blfx::test::utf16_bytes(std::u16string_view(u"N1\0X1\0", 6)));
+  const auto a2 = blfx::test::attribute_object(blfx::test::utf16_bytes(std::u16string_view(u"AB\0C\0", 5)));
+  bytes fp;
+  append(fp, a1);
+  append(fp, a2, 2);
+  b.add_final_container(fp);
+  b.set_tail_pointers();
+  return b.bytes();
+}
+
+}  // namespace
+
+// The crossing a read that started at a seek index entry meets, decided by
+// a read from the first object that makes the claim fall too (format-notes
+// §15, §16): the stream adopts the crossing and reads on as a read of the
+// whole file. A 2.5-ms seek starts at the entry and lands on the 3-ms
+// object; the C interface's peek and read then meet D and hand it out
+// whole, as peek() and next() do, and the claim has fallen; in strict and
+// recovery mode, with and without return_tail_objects.
+TEST(ReaderPeek, PeekAndReadAdoptTheCrossing) {
+  bytes d;
+  const bytes file = falling_index_file(d);
+  for (const auto mode : {blfx::recovery_mode::strict, blfx::recovery_mode::recover}) {
+    for (const bool tail_objects : {false, true}) {
+      SCOPED_TRACE(testing::Message() << "mode " << static_cast<int>(mode) << " return_tail_objects "
+                                      << tail_objects);
+      blfx::reader_options o;
+      o.recovery = mode;
+      o.return_tail_objects = tail_objects;
+      {
+        reader r = open(file, o);
+        ASSERT_EQ(r.info().tail, blfx::tail_status::valid);
+        ASSERT_TRUE(r.tail().index_decoded());
+      }
+      const auto plain = read_steps(file, o, false, 2500000);
+      ASSERT_GE(plain.size(), 3u);
+      EXPECT_EQ(plain[1].object, d);
+      EXPECT_EQ(plain.back().body_offset, static_cast<std::size_t>(blfx::tail_status::not_a_boundary));
+      expect_same_steps(read_steps(file, o, true, 2500000), plain);
+    }
+  }
+}
