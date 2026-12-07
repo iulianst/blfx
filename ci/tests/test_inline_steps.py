@@ -410,10 +410,10 @@ class PrBodyTest(_Base):
                 self.assertIn("labels could not be read", r.stdout)
 
     def test_body_is_never_echoed(self):
-        secret = "PLANTED-7d1e0f"
-        r = self.run_body(WHY + secret + "\n")
+        marker = "PLANTED-7d1e0f"
+        r = self.run_body(WHY + marker + "\n")
         self.assertNotEqual(r.rc, 0)
-        self.assertNotIn(secret, r.stdout + r.stderr)
+        self.assertNotIn(marker, r.stdout + r.stderr)
 
 
 def _git(repo, *args):
@@ -555,10 +555,10 @@ class CommitsTest(_Base):
         self.bad("adds no commit")
 
     def test_c09_commit_text_is_never_echoed(self):
-        secret = "PLANTED-3f9c21"
-        self.commit(f"Update {secret}\n\n{BEGIN}\nRelease-As: 1.0.0 {secret}\n")
+        marker = "PLANTED-3f9c21"
+        self.commit(f"Update {marker}\n\n{BEGIN}\nRelease-As: 1.0.0 {marker}\n")
         r = self.bad("not a Conventional Commit")
-        self.assertNotIn(secret, r.stdout + r.stderr)
+        self.assertNotIn(marker, r.stdout + r.stderr)
 
 
 # ----------------------------------------------------------------------
