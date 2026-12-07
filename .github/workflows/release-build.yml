@@ -1,15 +1,19 @@
 name: Release build
 
 # Builds the release archives of one commit (`ref`) exactly as a release
-# does: the fixed configuration in ci/archive_configure.py (Release, static,
-# vendored zlib, no vcpkg, no presets), staged by ci/stage_archive.py, then
-# refused by ci/check_artifacts.py if anything but the allowlisted members
-# is in it, and built against by ci/archive_smoke.py as a consumer would.
-# source-check runs the guard's source-archive rules on `git archive` of
-# the commit. ci.yml's package job calls this with mode ci on every PR and
-# push to main; release.yml calls it with mode release, rebuild or dry_run
-# on the release runners, where checksums also requires exactly the two
-# archives and writes their SHA256SUMS for release.yml's attach job.
+# does: per OS, one archive per zlib variant (matrix zlib: the vendored zlib,
+# or the vendored zlib-ng, whose archive name ends in -zlib-ng), from the
+# fixed configuration in ci/archive_configure.py (Release, static, no vcpkg,
+# no presets), staged by ci/stage_archive.py, then refused by
+# ci/check_artifacts.py if anything but the variant's allowlisted members is
+# in it or its name does not say its variant, and built against by
+# ci/archive_smoke.py as a consumer would. Every script step gets the
+# variant as ZLIB_VARIANT and passes it as --zlib. source-check runs the
+# guard's source-archive rules on `git archive` of the commit. ci.yml's
+# package job calls this with mode ci on every PR and push to main;
+# release.yml calls it with mode release, rebuild or dry_run on the release
+# runners, where checksums also requires exactly the four archives and
+# writes their SHA256SUMS for release.yml's attach job.
 #
 # Every job checks out `ref` (the version is read from that commit's
 # CMakeLists.txt, so the build must be of that commit) and runs the
@@ -54,6 +58,10 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        zlib: [zlib, zlib-ng]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -82,35 +90,39 @@ jobs:
         shell: bash
         env:
           VERSION: ${{ steps.version.outputs.version }}
+          ZLIB_VARIANT: ${{ matrix.zlib }}
         run: |
           set -euo pipefail
           rm -rf "$RUNNER_TEMP/archive"
-          python3 -I ci/archive_configure.py linux "$GITHUB_WORKSPACE" "$RUNNER_TEMP/archive/build" "$RUNNER_TEMP/archive/stage/blfx-$VERSION"
+          python3 -I ci/archive_configure.py linux --zlib "$ZLIB_VARIANT" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/archive/build" "$RUNNER_TEMP/archive/stage/blfx-$VERSION"
       - name: Stage and pack
         id: stage
         if: runner.os == 'Linux'
         shell: bash
         env:
           VERSION: ${{ steps.version.outputs.version }}
-        run: python3 -I ci/stage_archive.py --os linux --out "$RUNNER_TEMP/archive/dist" "$RUNNER_TEMP/archive/stage" "$VERSION" "$RUNNER_TEMP/archive/build"
+          ZLIB_VARIANT: ${{ matrix.zlib }}
+        run: python3 -I ci/stage_archive.py --os linux --zlib "$ZLIB_VARIANT" --out "$RUNNER_TEMP/archive/dist" "$RUNNER_TEMP/archive/stage" "$VERSION" "$RUNNER_TEMP/archive/build"
       - name: Artifact guard
         if: runner.os == 'Linux'
         shell: bash
         env:
           VERSION: ${{ steps.version.outputs.version }}
           ARCHIVE: ${{ steps.stage.outputs.archive }}
-        run: python3 -I ci/check_artifacts.py --version "$VERSION" --os linux "$ARCHIVE"
+          ZLIB_VARIANT: ${{ matrix.zlib }}
+        run: python3 -I ci/check_artifacts.py --version "$VERSION" --os linux --zlib "$ZLIB_VARIANT" "$ARCHIVE"
       - name: Consumer smoke test
         if: runner.os == 'Linux'
         shell: bash
         env:
           VERSION: ${{ steps.version.outputs.version }}
           ARCHIVE: ${{ steps.stage.outputs.archive }}
-        run: python3 -I ci/archive_smoke.py --os linux "$ARCHIVE" "$VERSION"
+          ZLIB_VARIANT: ${{ matrix.zlib }}
+        run: python3 -I ci/archive_smoke.py --os linux --zlib "$ZLIB_VARIANT" "$ARCHIVE" "$VERSION"
       - name: Upload the archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: dist-archive-linux
+          name: dist-archive-linux-${{ matrix.zlib }}
           path: ${{ steps.stage.outputs.archive }}
           retention-days: 7
           overwrite: true
@@ -129,6 +141,10 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        zlib: [zlib, zlib-ng]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -163,10 +179,11 @@ jobs:
         shell: pwsh
         env:
           VERSION: ${{ steps.version.outputs.version }}
+          ZLIB_VARIANT: ${{ matrix.zlib }}
         run: |
           $a = "$env:RUNNER_TEMP\archive"
           if (Test-Path -LiteralPath $a) { Remove-Item -LiteralPath $a -Recurse -Force }
-          py -3 -I ci/archive_configure.py windows "$env:GITHUB_WORKSPACE" "$env:RUNNER_TEMP\archive\build" "$env:RUNNER_TEMP\archive\stage\blfx-$env:VERSION"
+          py -3 -I ci/archive_configure.py windows --zlib "$env:ZLIB_VARIANT" "$env:GITHUB_WORKSPACE" "$env:RUNNER_TEMP\archive\build" "$env:RUNNER_TEMP\archive\stage\blfx-$env:VERSION"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Stage and pack
         id: stage
@@ -174,25 +191,28 @@ jobs:
         shell: pwsh
         env:
           VERSION: ${{ steps.version.outputs.version }}
-        run: py -3 -I ci/stage_archive.py --os windows --out "$env:RUNNER_TEMP\archive\dist" "$env:RUNNER_TEMP\archive\stage" "$env:VERSION" "$env:RUNNER_TEMP\archive\build"
+          ZLIB_VARIANT: ${{ matrix.zlib }}
+        run: py -3 -I ci/stage_archive.py --os windows --zlib "$env:ZLIB_VARIANT" --out "$env:RUNNER_TEMP\archive\dist" "$env:RUNNER_TEMP\archive\stage" "$env:VERSION" "$env:RUNNER_TEMP\archive\build"
       - name: Artifact guard
         if: runner.os == 'Windows'
         shell: pwsh
         env:
           VERSION: ${{ steps.version.outputs.version }}
           ARCHIVE: ${{ steps.stage.outputs.archive }}
-        run: py -3 -I ci/check_artifacts.py --version "$env:VERSION" --os windows "$env:ARCHIVE"
+          ZLIB_VARIANT: ${{ matrix.zlib }}
+        run: py -3 -I ci/check_artifacts.py --version "$env:VERSION" --os windows --zlib "$env:ZLIB_VARIANT" "$env:ARCHIVE"
       - name: Consumer smoke test
         if: runner.os == 'Windows'
         shell: pwsh
         env:
           VERSION: ${{ steps.version.outputs.version }}
           ARCHIVE: ${{ steps.stage.outputs.archive }}
-        run: py -3 -I ci/archive_smoke.py --os windows "$env:ARCHIVE" "$env:VERSION"
+          ZLIB_VARIANT: ${{ matrix.zlib }}
+        run: py -3 -I ci/archive_smoke.py --os windows --zlib "$env:ZLIB_VARIANT" "$env:ARCHIVE" "$env:VERSION"
       - name: Upload the archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: dist-archive-windows
+          name: dist-archive-windows-${{ matrix.zlib }}
           path: ${{ steps.stage.outputs.archive }}
           retention-days: 7
           overwrite: true
@@ -249,8 +269,8 @@ jobs:
         run: exit 1
 
   checksums:
-    # Not in mode ci: a CI run publishes nothing. The archives of both jobs,
-    # exactly the two the release ships (ci/dist_slots.py), and their
+    # Not in mode ci: a CI run publishes nothing. The archives of both jobs'
+    # legs, exactly the four the release ships (ci/dist_slots.py), and their
     # SHA256SUMS with bare file names, as sha256sum writes it inside dist/.
     name: checksums
     needs: [archive-linux, archive-windows]
@@ -285,7 +305,7 @@ jobs:
           pattern: dist-*
           merge-multiple: true
           path: ${{ runner.temp }}/checksums/dist
-      - name: Exactly the two archives, and their checksums
+      - name: Exactly the four archives, and their checksums
         id: sums
         if: runner.os == 'Linux'
         shell: bash

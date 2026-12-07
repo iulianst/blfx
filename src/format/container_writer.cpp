@@ -42,9 +42,18 @@ container_writer::container_writer(std::uint64_t first_offset, std::unique_ptr<s
 
 result<container_writer> container_writer::make(std::uint64_t first_offset) {
   // The image holds the header, the larger of a stored payload and the
-  // largest zlib stream of a full payload, and up to 3 pad bytes.
-  const std::uint64_t compressed = deflater::bound(container_payload_size).value_or(0);
-  const std::uint64_t payload_room = std::max<std::uint64_t>(container_payload_size, compressed);
+  // largest zlib stream of a full payload, and up to 3 pad bytes. It stays
+  // below 2^18 bytes (so a container's object size fits in 32 bits, and the
+  // reader's compressed-size cap is far above it): a compression library
+  // whose bound for a full payload would break that is refused. zlib's bound
+  // for 131072 bytes is about 128.1 KiB, zlib-ng's about 144 KiB.
+  constexpr std::uint64_t image_limit = std::uint64_t{1} << 18;
+  const std::optional<std::uint64_t> compressed = deflater::bound(container_payload_size);
+  // header + stream + 3 < 2^18, i.e. stream < 2^18 - 35.
+  if (!compressed || *compressed >= image_limit - container_header_size - 3) {
+    return fail(errc::not_supported, "the compression library's bound for one container is too large");
+  }
+  const std::uint64_t payload_room = std::max<std::uint64_t>(container_payload_size, *compressed);
   const std::size_t image_size = static_cast<std::size_t>(container_header_size + payload_room + 3);  // < 2^18
   auto payload = std::make_unique_for_overwrite<std::byte[]>(container_payload_size);
   auto image = std::make_unique<std::byte[]>(image_size);
@@ -95,7 +104,7 @@ result<void> container_writer::end_container(byte_sink& sink) {
     stored = *made;
     method = method_zlib;
   }
-  // stored <= room.size() < 2^18, so the object size fits in 32 bits.
+  // stored <= room.size() < 2^18 - 35, so the object size fits in 32 bits.
   const auto object_size = static_cast<std::uint32_t>(container_header_size + stored);
   const std::size_t pad = object_size % 4;  // format-notes §4: osz mod 4, not "round up"
   const auto end = good_end_after(object_size, pad);

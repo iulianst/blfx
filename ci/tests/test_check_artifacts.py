@@ -1049,6 +1049,158 @@ class Robustness(Tmp):
         self.assertEqual(run("--source", src).returncode, 1)
 
 
+# --------------------------------------------------------------------------
+# Rule 1: zlib variants
+
+
+NG = "zlib-ng"
+NG_NAMES = {"linux": f"{TOP}-linux-x86_64-gcc13-zlib-ng.tar.gz", "windows": f"{TOP}-windows-x64-msvc-md-zlib-ng.zip"}
+ZLIB_NAMES = {"linux": f"{TOP}-linux-x86_64-gcc13.tar.gz", "windows": f"{TOP}-windows-x64-msvc-md.zip"}
+
+
+class Variants(Tmp):
+    """Each archive holds exactly its own variant's library and licence, and
+    an archive file's name says which variant it is."""
+
+    def named(self, name, files, os_, zlib, fmt=None):
+        fmt = fmt or ("zip" if name.endswith(".zip") else "tar")
+        p = self.tmp / name
+        if p.exists():
+            p.unlink()
+        (bf.write_zip if fmt == "zip" else bf.write_tar)(p, files, TOP)
+        return ca.check_archive(p, VER, os_, zlib)
+
+    def test_libraries_and_licences(self):
+        self.assertEqual(ca.library_paths("linux", NG), ("lib/libblfx.a", "lib/libblfx_zlibng.a"))
+        self.assertEqual(ca.library_paths("windows", NG), ("lib/blfx.lib", "lib/blfx_zlibng.lib"))
+        self.assertEqual(sorted(ca.archive_required("linux", NG)), sorted([
+            "LICENSE", "README.md", "share/licenses/blfx/LICENSE", "share/licenses/blfx/zlib-ng-LICENSE",
+            "lib/libblfx.a", "lib/libblfx_zlibng.a", "lib/cmake/blfx/blfxConfig.cmake", "include/blfx/blfx.hpp",
+            "include/blfx/binlog_compat.h"]))
+        # The default is the zlib variant: today's calls check what they
+        # checked before.
+        self.assertEqual(ca.archive_required("windows"), ca.archive_required("windows", "zlib"))
+
+    def test_good_zlib_ng_archives_pass(self):
+        for os_ in ("linux", "windows"):
+            for fmt in ("zip", "tar"):
+                with self.subTest(os=os_, fmt=fmt):
+                    name = NG_NAMES[os_].replace(".zip", ".tar.gz") if fmt == "tar" else \
+                        NG_NAMES[os_].replace(".tar.gz", ".zip")
+                    self.assertEqual([str(x) for x in self.named(name, bf.good_tree(os_, NG), os_, NG, fmt)], [])
+
+    def test_zlib_ng_archive_holding_zlib_parts_refused(self):
+        for os_ in ("linux", "windows"):
+            zlib_lib = ca.library_paths(os_, "zlib")[1]
+            for extra in (zlib_lib, "share/licenses/blfx/zlib-LICENSE"):
+                with self.subTest(os=os_, extra=extra):
+                    files = bf.good_tree(os_, NG)
+                    files[extra] = bf.library(os_) if extra.startswith("lib/") else b"zlib licence\n"
+                    f = self.named(NG_NAMES[os_], files, os_, NG)
+                    self.assertTrue(any(x.rule == "1-allow" and x.member.endswith(extra) for x in f), f)
+
+    def test_zlib_archive_holding_zlib_ng_parts_refused(self):
+        for os_ in ("linux", "windows"):
+            ng_lib = ca.library_paths(os_, NG)[1]
+            for extra in (ng_lib, "share/licenses/blfx/zlib-ng-LICENSE"):
+                with self.subTest(os=os_, extra=extra):
+                    files = bf.good_tree(os_)
+                    files[extra] = bf.library(os_) if extra.startswith("lib/") else b"zlib licence\n"
+                    f = self.named(ZLIB_NAMES[os_], files, os_, "zlib")
+                    self.assertTrue(any(x.rule == "1-allow" and x.member.endswith(extra) for x in f), f)
+
+    def test_the_other_variants_tree_refused(self):
+        # A whole zlib tree checked as zlib-ng (and the reverse): its own
+        # parts are unlisted and the required ones missing.
+        for os_ in ("linux", "windows"):
+            with self.subTest(os=os_):
+                f = self.named(NG_NAMES[os_], bf.good_tree(os_), os_, NG)
+                self.assertIn(("share/licenses/blfx/zlib-ng-LICENSE", "1-required"), {(x.member, x.rule) for x in f})
+                self.assertIn((ca.library_paths(os_, NG)[1], "1-required"), {(x.member, x.rule) for x in f})
+                f = self.named(ZLIB_NAMES[os_], bf.good_tree(os_, NG), os_, "zlib")
+                self.assertIn(("share/licenses/blfx/zlib-LICENSE", "1-required"), {(x.member, x.rule) for x in f})
+
+    def test_zlib_ng_required_missing_refused(self):
+        for os_ in ("linux", "windows"):
+            for req in ca.archive_required(os_, NG):
+                with self.subTest(os=os_, missing=req):
+                    files = bf.good_tree(os_, NG)
+                    del files[req]
+                    f = self.named(NG_NAMES[os_], files, os_, NG)
+                    self.assertIn((req, "1-required"), {(x.member, x.rule) for x in f})
+
+    def test_zlib_ng_library_must_be_ar(self):
+        files = bf.good_tree("linux", NG)
+        files["lib/libblfx_zlibng.a"] = bf.elf_dyn()
+        self.assertIn("1-content", codes(self.named(NG_NAMES["linux"], files, "linux", NG)))
+
+    def test_zlib_ng_headers_refused(self):
+        # zlib-ng's installable files: none may ship, whatever the variant.
+        for name in ("include/zlib-ng.h", "include/zconf-ng.h", "include/zlib_name_mangling-ng.h",
+                     "lib/pkgconfig/zlib-ng.pc", "lib/cmake/zlib-ng/zlib-ng-config.cmake"):
+            with self.subTest(name=name):
+                files = bf.good_tree("linux", NG)
+                files[name] = b"# zlib-ng\n"
+                f = self.named(NG_NAMES["linux"], files, "linux", NG)
+                self.assertEqual([(x.member, x.rule) for x in f], [(f"{TOP}/{name}", "1-allow")])
+
+    def test_name_must_say_the_variant(self):
+        # A correctly filled archive whose name does not match --zlib is
+        # refused by the name rule alone.
+        for os_ in ("linux", "windows"):
+            cases = ((ZLIB_NAMES[os_], bf.good_tree(os_, NG), NG),
+                     (NG_NAMES[os_], bf.good_tree(os_), "zlib"),
+                     (NG_NAMES[os_].replace("-zlib-ng", "-zlibng"), bf.good_tree(os_, NG), NG),
+                     (NG_NAMES[os_].replace("-zlib-ng", "-zlib-ng-x"), bf.good_tree(os_, NG), NG),
+                     (NG_NAMES[os_].replace(f"{TOP}-", f"{TOP}-zlib-ng-").replace("-zlib-ng.", "."),
+                      bf.good_tree(os_), "zlib"),
+                     (NG_NAMES[os_].replace("-zlib-ng", "-ZLIB-NG"), bf.good_tree(os_), "zlib"))
+            for name, files, zlib in cases:
+                with self.subTest(os=os_, name=name, zlib=zlib):
+                    f = self.named(name, files, os_, zlib)
+                    self.assertEqual([(x.member, x.rule) for x in f], [("", "1-variant")])
+
+    def test_name_rule_case(self):
+        # The suffix is matched without regard to case, as the deny names are.
+        self.assertIsNone(ca.variant_name_problem("BLFX-0.1.0-LINUX-ZLIB-NG.TAR.GZ", NG))
+        for name in ("a-zlib-ng.tgz", "a-zlib-ng.tar", "a-zlib-ng.zip", "a-zlib-ng.tar.gz"):
+            self.assertIsNone(ca.variant_name_problem(name, NG))
+            self.assertIsNotNone(ca.variant_name_problem(name, "zlib"))
+        self.assertIsNotNone(ca.variant_name_problem("a-zlib-ng.tar.gz.zip", NG))
+
+    def test_directory_checked_by_content_alone(self):
+        # A directory has no archive name: its name is never tested, its
+        # content is.
+        for os_ in ("linux", "windows"):
+            with self.subTest(os=os_):
+                d = bf.write_dir(self.tmp / f"prefix-{os_}", bf.good_tree(os_, NG))
+                self.assertEqual([str(x) for x in ca.check_archive(d, VER, os_, NG)], [])
+                self.assertNotIn("1-variant", codes(ca.check_archive(d, VER, os_, "zlib")))
+                self.assertIn("1-allow", codes(ca.check_archive(d, VER, os_, "zlib")))
+                e = bf.write_dir(self.tmp / f"x-zlib-ng-{os_}", bf.good_tree(os_))
+                self.assertEqual([str(x) for x in ca.check_archive(e, VER, os_, "zlib")], [])
+
+    def test_unknown_variant(self):
+        d = bf.write_dir(self.tmp / "prefix", bf.good_tree("linux"))
+        with self.assertRaises(ca.UsageError):
+            ca.check_archive(d, VER, "linux", "zng")
+
+    def test_cli(self):
+        def run(*args):
+            return subprocess.run([sys.executable, "-I", str(SCRIPT), *map(str, args)],
+                                  capture_output=True, text=True, stdin=subprocess.DEVNULL)
+
+        good = self.tmp / NG_NAMES["linux"]
+        bf.write_tar(good, bf.good_tree("linux", NG), TOP)
+        self.assertEqual(run("--version", VER, "--os", "linux", "--zlib", NG, good).returncode, 0)
+        p = run("--version", VER, "--os", "linux", good)
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn(": 1-variant: ", p.stdout)
+        for bad in (["--zlib", ""], ["--zlib", "zng"], ["--zli", NG], ["--zlib"]):
+            with self.subTest(args=bad):
+                self.assertEqual(run("--version", VER, "--os", "linux", *bad, good).returncode, 2)
+
+
 class RealFiles(unittest.TestCase):
     """Parser sanity on a system file of the running OS."""
 

@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
-"""Check that a release's dist directory holds exactly its two archives
+"""Check that a release's dist directory holds exactly its four archives
 (stdlib only).
 
-A release ships one archive per platform, named by ci/stage_archive.py:
+A release ships one archive per platform and zlib variant, named by
+ci/stage_archive.py:
 
   blfx-<version>-windows-x64-msvc-md.zip
   blfx-<version>-linux-x86_64-gcc<major>.tar.gz
+  blfx-<version>-windows-x64-msvc-md-zlib-ng.zip
+  blfx-<version>-linux-x86_64-gcc<major>-zlib-ng.tar.gz
 
-The directory must hold exactly these two slots, each filled by one
+The directory must hold exactly these four slots, each filled by one
 regular file, and nothing else: no second Linux archive built with another
-GCC, no archive of another version, no subdirectory, no link. The
+GCC, no archive of another version, no subdirectory, no link. Each name
+matches one slot's pattern in full, so a zlib-ng name never fills a zlib
+slot. The
 checksums and the release assets are made from this directory, so anything
 extra would be published.
 
@@ -34,6 +39,8 @@ def slots(version: str) -> List[Tuple[str, "re.Pattern[str]"]]:
     return [
         ("windows", re.compile(rf"blfx-{v}-windows-x64-msvc-md\.zip")),
         ("linux", re.compile(rf"blfx-{v}-linux-x86_64-gcc[0-9]+\.tar\.gz")),
+        ("windows zlib-ng", re.compile(rf"blfx-{v}-windows-x64-msvc-md-zlib-ng\.zip")),
+        ("linux zlib-ng", re.compile(rf"blfx-{v}-linux-x86_64-gcc[0-9]+-zlib-ng\.tar\.gz")),
     ]
 
 
@@ -48,7 +55,7 @@ def check(dist: Path, version: str) -> Tuple[List[str], List[str]]:
     for p in entries:
         slot = next((name for name, rx in slots(version) if rx.fullmatch(p.name)), None)
         if slot is None:
-            findings.append(f"{p.name!r} is not one of the release's two archives")
+            findings.append(f"{p.name!r} is not one of the release's four archives")
             continue
         if p.is_symlink() or not p.is_file():
             findings.append(f"{p.name!r} is not a regular file")

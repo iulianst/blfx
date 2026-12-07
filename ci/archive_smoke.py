@@ -15,7 +15,11 @@ archive's version header says <version>, and, built with its C interface
 part on, includes blfx/binlog_compat.h and calls one of its functions, so
 the archive's library must link the C interface.
 
-Usage: archive_smoke.py --os linux|windows <archive> <version>
+Both zlib variants are smoke-tested the same way (the zlib-ng archive
+unpacks to the same top directory, blfx-<version>); --zlib only names the
+variant in the log, so every archive job calls the script alike.
+
+Usage: archive_smoke.py --os linux|windows [--zlib zlib|zlib-ng] <archive> <version>
 Exit 0 when the consumer builds and runs, 1 otherwise, 2 on a usage error.
 """
 
@@ -135,14 +139,16 @@ def smoke(os_: str, archive: Path, version: str, extra: Optional[List[str]] = No
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0], allow_abbrev=False)
     ap.add_argument("--os", required=True, choices=sorted(COMPILERS), dest="os_")
+    ap.add_argument("--zlib", choices=("zlib", "zlib-ng"), default="zlib")
     ap.add_argument("archive", type=Path)
     ap.add_argument("version")
     try:
         a = ap.parse_args(argv)
     except SystemExit as e:
         return 2 if e.code else 0
+    print(f"archive_smoke: zlib variant {a.zlib}", flush=True)
     try:
         smoke(a.os_, a.archive.resolve(), a.version)
     except (SmokeError, OSError, tarfile.TarError, zipfile.BadZipFile) as e:
