@@ -374,9 +374,12 @@ libraries and 32-bit builds are not released.
 
 Choosing a variant: on Linux (gcc 13), compressed writes were about 40%
 and reads about 15% faster with zlib-ng in blfx's benchmarks (that much
-less time for the same objects at compression level 6). The compressed bytes they write may differ from those of the zlib
-build, but the files are the same format: each build reads what the other
-writes. Both variants unpack to the same directory, `blfx-X.Y.Z/`: unpack
+less time for the same objects at compression level 6). zlib-ng's level 1
+trades size for speed: its files were 23-44% larger than zlib's level 1
+on the same objects, while at level 6 they were 2-6% smaller, so level 6
+is the balanced choice with zlib-ng. The compressed bytes they write may
+differ from those of the zlib build, but the files are the same format:
+each build reads what the other writes. Both variants unpack to the same directory, `blfx-X.Y.Z/`: unpack
 them into separate directories, or one overwrites the other.
 
 To use an archive, check it against `SHA256SUMS`, unpack it and point CMake
