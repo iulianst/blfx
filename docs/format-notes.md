@@ -21,6 +21,25 @@ values. blfx implements those descriptions and cites the document and section
 for each layout. The documents are Vector's and are not part of this
 repository.
 
+The notes cite the February 2026 editions: CAN and General version 1.58
+(the version its title gives, §22), Ethernet 1.12, FlexRay 1.8, LIN 1.14
+and TPDiag 1.1. The 2026 set holds no MOST document, so MOST citations are
+to its version 1.9 of 2020. Every section the earlier editions held (CAN
+and General 1.51 of 2021, Ethernet 1.5 of 2021, and the 2020 copies of
+FlexRay, LIN and TPDiag) keeps its number in 2026; the new editions add
+sections after them (CAN and General §3.38 to §3.42, Ethernet §3.10 to
+§3.13 and §4). Where text that blfx relies on
+changed between the editions, the note says so; text that only an earlier
+edition printed is cited as that edition's ("the 2021 edition").
+
+Vector also publishes a manual for its BLF access library (the "BINLOG
+Manual", version 1.16), describing each library function, its parameters
+and return values, and the file statistics structures. It is used as a
+source like the format documents and cited as "manual §n". Where the
+manual and observation of the library differ, blfx follows the
+observation, and these notes record both (§22). Like the format
+documents, the manual is Vector's and is not part of this repository.
+
 **Black-box observation.** For what the documents leave out (the header at
 the start of a file, the containers objects are packed into and their
 compression, padding, the numeric code of each object type, and the in-memory
@@ -278,7 +297,9 @@ The object size is 32 plus the number of payload bytes the container holds
 9 the payload is one zlib stream (RFC 1950), method 2, which decompresses to
 exactly the length field. The stream's first two bytes are 78 01 at level 1,
 78 5E at levels 2 to 5, 78 9C at level 6 and 78 DA at levels 7 to 9. A level
-above 9 acts as 9.
+above 9 acts as 9. The library manual gives the valid levels as 0 to 10,
+10 the maximum compression (manual §2.18); the library wrote a level of 10
+or more as 9, and blfx does the same.
 
 **Split size.** Each container holds exactly 131072 uncompressed bytes,
 except the last one written before the file is closed or flushed. Objects
@@ -571,9 +592,10 @@ bytes; for version 3 the size of the object's static part), object version
 (2 bytes) and the timestamp. Header version 2 holds a 24-byte block (header
 size 40): flags (4 bytes), timestamp status (1 byte), a reserved byte,
 object version (2 bytes), the timestamp, and the original timestamp. The
-timestamps are **8 bytes** on disk, where the published documents list 4:
-a timestamp of 0x1122334455 was written as 55 44 33 22 11 00 00 00, and the
-version-2 original timestamp follows at +32. Only type 128 was seen with
+timestamps are **8 bytes** on disk: a timestamp of 0x1122334455 was written
+as 55 44 33 22 11 00 00 00, and the version-2 original timestamp follows at
++32. The 2026 edition of CAN_and_General prints them as 8-byte members
+(§3.1.4 to §3.1.6); the 2021 edition printed 4. Only type 128 was seen with
 version 3, and it held 12 in the static-size field.
 
 **What blfx decodes.** blfx decodes the common header by the header
@@ -774,9 +796,10 @@ carries one of three blocks, chosen by its type (CAN_and_General §3.1.4 to
 - Version 3, 32 bytes: as version 1, but +20 holds the size of the object's
   static part. Only type 128 carries it, with static size 12.
 
-Both timestamps are 8 bytes on disk, where CAN_and_General §3.1.4 and §3.1.5
-print 4-byte members (§6 gives the evidence; the LIN and MOST documents
-print 8 bytes).
+Both timestamps are 8 bytes on disk (§6 gives the evidence), as the 2026
+edition of CAN_and_General prints them (§3.1.4 to §3.1.6, 8-byte members
+since its revision 1.52). The 2021 edition printed them as 4-byte members;
+the LIN and MOST documents print 8 bytes.
 
 **Flags, client index, object version, timestamp status.** The flags word
 is written exactly as the caller gives it; the documents define 1
@@ -1235,19 +1258,31 @@ order, with offset and width in bytes after the 32-byte version-1 header:
 | 86 | CAN message 2 (§3.3) | as type 1 to 47, then frame length 48/4, bit count 52/1, reserved 53/1, 54/2 | 56 | none |
 | 129 | CAN settings changed (§3.13) | channel 32/2, change type 34/1, bit timings 36/8 (arbitration 36/4, data 40/4) | 48 | 35 alignment gap, 44..47 tail padding |
 
-Every offset is the natural alignment of the documented member types except
-in type 5: the document prints the two trigger times as 4-byte members (a
-48-byte object), but they are 8 bytes wide, at 32 and 40, and the object is
-56 bytes. The documents list every member of these structures; none is
-unnamed.
+Every offset is the natural alignment of the documented member types as
+the 2026 edition prints them. In type 5 the 2021 edition printed the two
+trigger times as 4-byte members (a 48-byte object); they are 8 bytes wide,
+at 32 and 40, and the object is 56 bytes, as measured and as the 2026
+edition prints them (§3.20). The documents list every member of these
+structures; none is unnamed.
 
 Further facts blfx relies on:
 
 - The flags byte of types 1 and 86 follows the document's bit table (bit 7
   remote frame, bit 6 wake-up, bit 5 single-wire, bits 0 to 3 direction).
   The document's extraction lines for the wake-up and single-wire bits mask
-  bit 7, which contradicts that table and the document's own composing
-  line; the reference library's helpers take bit 6 and bit 5.
+  bit 7 (in the 2026 edition as in the 2021 one, §3.1.1), which contradicts
+  that table and the document's own composing line; the reference
+  library's helpers take bit 6 and bit 5. The 2026 edition no longer
+  defines the composing macro with two arguments (direction and remote
+  frame), though its example still calls it; the reference interface
+  still has it (§17).
+- The identifier of types 1, 73 and 86 is stored as found, all 32 bits.
+  The library manual (§4.1) states for the CAN message (type 1,
+  VBLCANMessage) that an extended identifier is marked by setting the
+  highest bit of the identifier member (its example writes the extended
+  identifier 0x100 as 0x80000100); blfx reads types 73 and 86 the same
+  way. In all three it neither sets nor clears that bit and gives it no
+  meaning of its own.
 - The DLC of types 1 and 86 is stored as found; the data member is always 8
   bytes, and blfx's valid_data() gives the first min(DLC, 8) of them (a DLC
   above 8 says nothing about further bytes: the object holds none). The
@@ -1258,6 +1293,10 @@ Further facts blfx relies on:
   written. A short object that holds the DLC is judged by it; one cut before
   it is not flagged. The table of DLC codes 9 to 15 belongs to the CAN FD 64
   message (§3.4), not to these two types.
+- The error code of types 31 and 74 holds the driver error codes of
+  §3.1.2. The 2026 edition's tables for them (§3.10, §3.11) say "See 3.12",
+  which is the hardware sync event; the 2021 edition referred them to
+  §3.1.2.
 - Type 73's DLC is described as the DLC of the damaged message (§3.6),
   with no stated maximum and a note that the DLC of a disturbed message may
   not be valid; it is kept as found and not flagged. No other of these
@@ -1318,15 +1357,16 @@ Every offset is the natural alignment of the documented member types except
 where the measured structures differ from the documents' tables:
 
 - Type 113: the document lists no member between the direction (38) and the
-  bitrate, prints the error reason as unsigned and the frame gap as a 4-byte
-  member (a natural reading gives an 80-byte object with the frame gap at
-  52). Measured, the structure holds an unlisted byte at 39 (a real member,
+  bitrate and prints the error reason as unsigned; the 2021 edition also
+  printed the frame gap as a 4-byte member (a natural reading of it gives an
+  80-byte object with the frame gap at 52), the 2026 edition as an 8-byte
+  one. Measured, the structure holds an unlisted byte at 39 (a real member,
   not padding; blfx names it reserved_39 and keeps it), the error reason is
   a signed 4-byte value, the frame gap an 8-byte value at 56, and the
   object is 88 bytes.
-- Type 126: the document prints the first lost object's time stamp as a
-  4-byte member (a 48-byte object); it is 8 bytes wide, at 40, and the
-  object is 56 bytes, which real logs confirm.
+- Type 126: the 2021 edition printed the first lost object's time stamp as
+  a 4-byte member (a 48-byte object); it is 8 bytes wide, at 40, and the
+  object is 56 bytes, which real logs confirm and the 2026 edition prints.
 
 Further facts blfx relies on:
 
@@ -1334,6 +1374,9 @@ Further facts blfx relies on:
   from the usual convention (latitude -180 to 180, longitude -90 to 90).
   blfx stores both values as found and checks no range; a double's bit
   pattern (a NaN's included) is kept through a decode then encode.
+- The direction byte of types 111 and 112 is 0 for Rx and 1 for Tx (§3.32,
+  §3.33); the 2021 edition printed the Tx value as the letter "l". blfx
+  keeps the byte as found.
 - The char[512] text members of types 109 and 110 are kept as their 512 raw
   bytes. Their text is the bytes up to the first NUL, never past the
   member's 512 bytes; files store no terminator beyond the member, so a
@@ -1408,10 +1451,13 @@ Further facts blfx relies on:
   (0, or above 7) is not judged.
 - Type 65's reserved member, for source 1 (the database's channel
   information), holds the version of the data in bits 0 to 7, the channel number in
-  8 to 15, the bus type in 16 to 23 and a CAN FD flag in bit 24. The
-  document gives the bus type's bits as 15 to 23, which overlaps the channel
-  number; bits 16 to 23 is the reading that does not. The raw value is kept
-  as well.
+  8 to 15, the bus type in 16 to 23 and a CAN FD flag in bit 24, as the
+  2026 edition prints them (§3.21, corrected in its revision 1.53). The
+  2021 edition gave the bus type's bits as 15 to 23, which overlaps the
+  channel number; bits 16 to 23 is the reading that does not, and the one
+  blfx takes. The raw value is kept as well. The 2026 table prints the
+  text length member as "TextLength"; it is the mTextLength the interface
+  names (§17).
 - Text parts (types 65, 92, 96, 128, and the names of 6 to 9 and 72) are 8-bit
   characters of an encoding the documents do not name; blfx keeps them as
   bytes. No terminator is stored: a length does not count one.
@@ -1462,12 +1508,25 @@ and 68). blfx names the type member `element_type` and the result member
 result type inside the struct).
 
 - The lengths count characters (code units of the writing library's wide
-  characters), not bytes; the document's size note multiplies each by the
-  size of the wide character. The object size is the fixed part plus the
-  characters times their width, with nothing after the last text: 90 bytes
-  for 15 characters from the Windows library, 120 from the Linux one (§14).
+  characters), not bytes; the 2021 edition's size note multiplied each by
+  the size of the wide character (the 2026 edition has no size note for
+  this type). The object size is the fixed part plus the characters times
+  their width, with nothing after the last text: 90 bytes for 15
+  characters in 2-byte units, as the Windows libraries of both versions
+  write them, and 120 in the 4-byte units of the Linux library writing
+  5050600. The Linux figures for 15 characters (90 from the library writing
+  5090200, 120 from the one writing 5050600) are computed from the
+  23-character observation (106 = 60 + 23 x 2, 152 = 60 + 23 x 4), not
+  observed directly (§14).
 - The alignment gap 38..39 is written as zero (§11).
 - The type number is class W and R (§10).
+- The element type values are those of §3.34. The 2026 edition adds 16, a
+  concurrent test case, to the list; neither version of the reference
+  interface defines a constant for it (§17), and blfx's C interface defines
+  none. The C++ structure's `element_type` holds the value as found, 16
+  included. The 2026 table prints the action value 3 as "Start" with the
+  abort constant beside it; the action values are 1 begin, 2 end and
+  3 abort, the values of the reference interface's action constants.
 - The verdict values are 0 undefined, 1 none, 2 passed, 3 inconclusive,
   4 failed and 5 error in the test system, as the 2021 edition of
   CAN_and_General §3.34 printed them. The 2026 edition (cover version 1.58)
@@ -1487,13 +1546,17 @@ Windows x64, Linux x86-64 and 32-bit Windows; an object with texts of 3, 5
 and 7 characters of distinct patterns was written through the documented
 interface on Windows and on Linux: the texts followed the 60-byte fixed part
 directly, in the document's order, and the object was 90 bytes on Windows
-(60 + 15 x 2) and 120 bytes on Linux (60 + 15 x 4); the library replaced a
+(60 + 15 x 2) and 120 bytes on Linux (60 + 15 x 4) from the libraries
+writing 5050600 (the Linux library writing 5090200 uses 2-byte units,
+§14); the library replaced a
 larger size given by the caller with that size, and reading the object
 back returned the texts through the library's own memory. The verdict
 values are the values the reference interface's six verdict constants
 carry (§17) in both of its versions observed (those of the libraries
 writing 5050600 and 5090200 at 0x08, §2): UNDEFINED 0 to
-ERRORINTESTSYSTEM 5 in each, the same on Linux x86-64 and Windows x64.
+ERRORINTESTSYSTEM 5 in each, the same on Linux x86-64 and Windows x64. In
+both versions the element type constants stop at 15 (TESTCASELIST) and the
+action constants are BEGIN 1, END 2 and ABORT 3.
 
 ### 12.2 Ethernet
 
@@ -1511,7 +1574,9 @@ offset and width in bytes after the 32-byte version-1 header:
 Every offset is the natural alignment of the documented member types. The
 document spells the statistic's Tx byte counter "mtXmitBytes_HW"; blfx keeps
 that spelling as the member's name in its layout table and calls the struct
-member xmit_bytes_hw.
+member xmit_bytes_hw. The statistic's SQI is kept as found; the 2026
+edition adds the values 7 (outstanding) and 8 (optimal) to its list (§3.4,
+revision 1.11).
 
 The link-up duration of type 103 came with revision 1.5 of the Ethernet
 document; an object written before it holds every member up to the bit
@@ -1575,10 +1640,16 @@ Further facts blfx relies on:
   struct's value, 18 unless set.
 - Object sizes: with a 5-byte payload a type-71 object is 69 bytes (then one
   pad byte, §7), and with a 5-byte frame a type-120 object is 69 bytes (no
-  pad). The documents' size notes add the data to the size of the C
-  structure, which for type 120 would give 77 (72 + 5); files hold the fixed
-  part above plus the data. The library rewrote a larger size given by the
-  caller for type 71 and checked it for 102 and 120 to 123 (§11).
+  pad). The 2021 edition's size notes added the data to the size of the C
+  structure, which for type 120 would give 77 (72 + 5). The 2026 edition
+  (revision 1.6) adds it to the offset of the data pointer instead and says
+  the pointer is not written to the file (§3.6 to §3.9): 64 + 5 = 69, what
+  files hold, the fixed part above plus the data. The library rewrote a
+  larger size given by the caller for type 71 and checked it for 102 and
+  120 to 123 (§11).
+- The frame duration of types 120 to 123 (+40, 8 bytes) is in nanoseconds
+  and, as the 2026 edition describes it, includes the preamble before the
+  frame and the checksum after it (§3.6 to §3.9). blfx keeps it as found.
 - Stated maxima: the Ethernet frame's payload holds at most 1582 bytes
   (§3.1), the frame of 120 to 123 at most 1612 (§3.6 to §3.9). A longer one
   is decoded as it is and flagged exceeds_documented_max; such a struct is
@@ -1657,7 +1728,10 @@ Further facts blfx relies on:
 - The controller-specific words (`data` of types 47 to 50 and 66), the frame
   state and flag words and the header bit mask are held raw. Their meaning
   depends on the controller type in `tag` (§3.3.3, §3.3.4, §3.3.5, §3.9.1,
-  §3.10.1, §3.11.1); blfx decodes none of their bit fields.
+  §3.10.1, §3.11.1); blfx decodes none of their bit fields. The 2026 copy
+  of the document (the same version, 1.8) no longer prints §3.10.1's list
+  of POC states in the wake-up phase (0x10 to 0x13) that the 2020 copy
+  printed; blfx names none of the POC state values in either copy.
 - Alignment gaps between two present members (byte 39 of types 47, 48 and
   50, byte 59 of type 50, bytes 62..63 of type 49) are written as zero
   (§11). Tail padding is part of the trailing bytes and written back as
@@ -1797,9 +1871,13 @@ the document's version table):
 | 105 | short or slow response 2 (§3.20) | as 88, then exact header baud rate 160/8, early stop bit offset 168/4 | 176 | one | 172..175 tail padding |
 
 The timestamp event is the databyte timestamp event structure (§3.1.7;
-the document prints its type as "VLBLINDatabyteTimestampEvent" for 88 and
-105), the message descriptor that of §3.1.6, the synch field event that of
-§3.1.5; each is one member, present only when the object holds all of it.
+the 2020 copy of the document printed its type as
+"VLBLINDatabyteTimestampEvent" for 88 and 105, the 2026 copy of the same
+version prints VBLLINDatabyteTimestampEvent), the message descriptor that
+of §3.1.6, the synch field event that of §3.1.5; each is one member,
+present only when the object holds all of it. The 2026 copy also mends
+§3.1.5's cross-reference (now "See 3.1.4") and rewords §3.15's channel
+description; neither changes a layout.
 The document's tables wrap some names over two lines; read whole they are
 mEarlyStopbitOffsetResponse, mTimeoutDuringDlcDetection and
 mExactHeaderBaudrate. They print mReserved twice in types 58 and 60; blfx's
@@ -2331,11 +2409,18 @@ Wide text appears in two places: the three texts of type 118 (§12.1) and
 the text of the comment attributes the reference library stores in the
 closing tail (§15). Neither carries a width field.
 
-**Width.** The reference library writes its platform's wide characters: 2
-bytes (UTF-16, little-endian) from the Windows library, 4 bytes (UTF-32,
-little-endian) from the Linux one. The same object written on the two
-platforms therefore differs: a type-118 object with 15 characters is 90
-bytes (60 + 15 x 2) from Windows and 120 bytes (60 + 15 x 4) from Linux.
+**Width.** The width depends on the library's platform and version (the
+version field at 0x08, §2). The Windows libraries of both versions observed
+write 2-byte units (UTF-16, little-endian). The Linux library writing
+5050600 writes its platform's wchar_t, 4-byte units (UTF-32,
+little-endian); the Linux library writing 5090200 writes 2-byte units, as
+on Windows, in files and in the memory its reads return. So a type-118
+object with 15 characters is 90 bytes (60 + 15 x 2) from either Windows
+library and from the newer Linux one, and 120 bytes (60 + 15 x 4) from the
+older Linux one. The comment attributes follow the same widths. Reading
+the other version's file, each Linux version returned only the objects up
+to and including the type-118 object. blfx reads either width from any
+file, deciding it from the content as below.
 
 **Type 118 on read.** The width is read from the size: the object must be
 exactly 60 bytes plus 2 or 4 times the sum of its three lengths. blfx
@@ -2367,7 +2452,8 @@ replace each invalid unit with one U+FFFD, and so does the C interface's
 read of type 118 (§18).
 
 **Type 118 on write.** blfx writes 2-byte units by default and 4-byte units
-when the writer is set to (for files meant for the Linux library). A text
+when the writer is set to (for files meant for the Linux library writing
+5050600). A text
 already at the width written is copied unit for unit, invalid units
 included, so a text read from a file is written back byte for byte. A text
 of the other width is converted, and one holding an invalid unit is
@@ -2396,13 +2482,16 @@ give a value above 0x10FFFF, and two zero 4-byte units would take four zero
 
 Established by: type-118 objects and comment attributes were written
 through the documented interface on Windows x64 and Linux x86-64 with the
-same texts, and the files compared: the units were 2 bytes on Windows and 4
-on Linux (a type-118 object with 15 characters 90 and 120 bytes), and an
-attribute's length counted the bytes of name, NUL, value and NUL (24 bytes
-for a 2-character name and a 2-character value on Linux). That a type-118
-length counts characters is the document's (CAN_and_General §3.34). The conversion rule
-and the writer's refusal are blfx's own; the reference library's handling
-of invalid units was not used.
+same texts, and the files compared: with the libraries writing 5050600 the
+units were 2 bytes on Windows and 4 on Linux (a type-118 object with 15
+characters 90 and 120 bytes), and an attribute's length counted the bytes
+of name, NUL, value and NUL (24 bytes for a 2-character name and a
+2-character value on Linux). With the Linux library writing 5090200 the
+same attribute held 12 bytes, in 2-byte units, and a type-118 object 2-byte
+units (below). That a type-118 length counts characters is the document's
+(CAN_and_General §3.34). The conversion rule and the writer's refusal are
+blfx's own; the reference library's handling of invalid units was not
+used.
 
 **The differential test, per library version.** blfx's optional
 differential test learns which reference library it runs against from the
@@ -2415,9 +2504,9 @@ Linux) with either version. So against that library on Linux the test
 hands the library 2-byte text and reads blfx's side at 4 bytes, checks each
 read's size field against its own width (the 88-byte structure plus the
 texts' units at that width, §18), and compares the texts unit by unit,
-never byte by byte. The newer library's read size on Linux (the structure
-plus 2 bytes per unit) is inferred from the size its write takes, not
-observed; the differential run against it confirms it. With the same
+never byte by byte. The newer library's read size on Linux is the
+structure plus 2 bytes per unit: for the test's object of 15 units its read
+returned 118, the older Linux library's 148 (88 + 15 x 4). With the same
 library, a read that follows a timestamp peek on an object shorter than
 its structure leaves the bytes past the object undefined (§16): observed on
 16- and 24-byte objects, not on objects of 32 to 55 bytes, though the test
@@ -2434,12 +2523,17 @@ Linux x86-64: 152 bytes (60 + 23 x 4) from the library writing 5050600, 106
 bytes (60 + 23 x 2) from the one writing 5090200, the fixed part identical;
 read back through the newer one, its pointers held 2-byte units; reading
 the other version's file, each Linux version returned only the objects up
-to and including the type-118 object. The short-object read was observed
-on 16- and 24-byte objects read with a 56-byte buffer after a timestamp
-peek: the newer library returned non-zero bytes past the object that came
-neither from the object nor from the caller, the older one zeros. The
-header time cases were observed with the same calls on both versions'
-Windows x64 libraries.
+to and including the type-118 object. The Windows x64 libraries of both
+versions wrote that object as 106 bytes, in 2-byte units. The read sizes
+were taken from the differential run against each library, with the
+expected size made one larger so that each read's size field was reported:
+148 from the older Linux library, 118 from the newer one and from both
+Windows x64 libraries. The short-object read was observed on 16- and
+24-byte objects read with a 56-byte buffer after a timestamp peek: the
+newer library returned non-zero bytes past the object that came neither
+from the object nor from the caller, the older one zeros. The header time
+cases were observed with the same calls on both versions' Windows x64
+libraries.
 
 ## 15. Tail container, seek index and comment attributes
 
@@ -2534,8 +2628,9 @@ application text of CAN_and_General §3.21) with flags 0, time stamp 0,
 source 0 (+32), reserved 0 (+36), the text length (+40), four bytes that
 are not specified (+44: not zero in the one sample of the library's own
 attribute objects examined for them), then the text from +48. The text is `name NUL value NUL` in the
-library's wide characters (2-byte units from the Windows library, 4-byte
-units from the Linux one; §14), and the text length is its byte count. Both
+library's wide characters (2-byte units from the Windows libraries and the
+Linux library writing 5090200, 4-byte units from the Linux library writing
+5050600; §14), and the text length is its byte count. Both
 libraries store the attributes in the reverse of the order in which they
 were set, and their read interface lists them by index in that same, file,
 order. The library listed the attributes only when the tail was used (below):
@@ -2668,7 +2763,9 @@ the final container's length matched 0x48, 0x50 and 0x54, the sum matched
 the file length, and the type-115 objects carried the last object's flags
 and time stamp. Attributes set as two short name-value pairs appeared as two
 type-65 objects in the final container, the later one first, with a text
-length of 24 for a 2-character name and value in 4-byte characters on Linux.
+length of 24 for a 2-character name and value in 4-byte characters on Linux
+(the library writing 5050600; the one writing 5090200 gave 12, in 2-byte
+characters).
 The reader cases come from copies of such a file patched by hand (0x48 set to
 0, to the first data container, into a container, past the end of the file
 and to the second data container; the tail and final containers cut off with
@@ -2729,7 +2826,9 @@ targets 2.5 ms and 3 ms landed on the 20-s object). A target after every
 key finds nothing: the seek reports failure and the next peek finds no
 object. A seek drops a pending peek: after a peek of the first object and a
 seek to 15 s, the next peek succeeded and named the object at 15 s. The
-seek worked without an index, on the Linux library too.
+seek worked without an index, on the Linux library too, although the
+library manual says the seek is not supported under Linux (manual §2.16);
+blfx seeks on every platform.
 
 **Objects shorter than 32 bytes.** The library's seek compares a short
 object by flags and a timestamp left over on the read handle (§9's model),
@@ -3002,7 +3101,10 @@ identifiers. Every object-type constant equals the type number of §10 for
 the types the documents describe; type 124 has two names with the same
 value, and both are defined. The documents print a few names with another
 case or spelling (an ENV double constant, a system variable type and a few
-members); the header uses the interface's spelling only.
+members; the 2026 edition's §3.15 table prints the system variable type
+names corrected, BL_SYSVAR_TYPE_DOUBLE, ...DOUBLEARRAY and ...BYTEARRAY,
+and only its example code keeps the 2021 spellings); the header uses the
+interface's spelling only.
 
 **Types.** A second set of local probes compiled small programs against
 the reference interface's header and printed type identities (C++
@@ -3208,7 +3310,7 @@ documents give them unless noted, member types as above):
 | VBLA429BusStatistic (§3.33) | 584 / 8 | as §12.1 (type 112); mLabelCount 72/512 is 256 u16 |
 | VBLTestStructure (§3.34) | 88 / 8 | mHeader 0/32, mExecutingObjectIdentity 32/4, mType 36/2, mUniqueNo 40/4, mAction 44/2, mResult 46/2, the three lengths 48, 52, 56 (u32), mExecutingObjectName 64/8, mName 72/8, mText 80/8 (wchar_t* each) |
 | VBLDataLostBegin (§3.35) | 40 / 8 | mHeader 0/32, mQueueIdentifier 32/4 |
-| VBLDataLostEnd (§3.36) | 56 / 8 | mHeader 0/32, mQueueIdentifier 32/4, mFirstObjectLostTimeStamp 40/8 (uint64_t; the document prints a 4-byte member, as §12.1 type 126), mNumberOfLostEvents 48/4 |
+| VBLDataLostEnd (§3.36) | 56 / 8 | mHeader 0/32, mQueueIdentifier 32/4, mFirstObjectLostTimeStamp 40/8 (uint64_t; the 2021 edition printed a 4-byte member, as §12.1 type 126), mNumberOfLostEvents 48/4 |
 | VBLWaterMarkEvent (§3.37) | 40 / 8 | mHeader 0/32, mQueueState 32/4 |
 
 Ethernet structures (64-bit: offset/width; member types as above):
@@ -3407,7 +3509,12 @@ external logging provider and a host; with both null the reference
 library behaved as the plain create function. blfx has no external
 providers: a non-null, non-empty provider string fails the create before
 any file is touched; an empty or null one, and the host string, are
-ignored.
+ignored. The library manual says that under Linux both strings are ignored
+(manual §2.4 to §2.8). Observed, both versions of the reference library,
+on Linux x86-64 and on 64-bit Windows alike, failed the create for every
+non-null, non-empty provider string tried (with and without a host, for
+reading and for writing; no file was created), and the host string changed
+nothing: blfx does what was observed.
 
 **Closing.** Closing a write handle finishes the file as blfx's writer
 does (§8) and returns 1 when that succeeded, else 0. When an allocation
@@ -3460,13 +3567,17 @@ signature is not "LOBJ", whose size field is below 16, or whose type is 10
   (6 to 9, 32, 33, 65, 69, 72, 76, 77, 79 to 81, 84, 85, 93, 96, 97, 118
   and 119) it is the structure's size plus the parts' bytes in memory,
   the value its sized read returns in the field (below; type 118: the
-  characters times the size of wchar_t), and the disk size is refused:
-  a type 6 with a 3-byte name and 5 data bytes was taken only with 64
-  (56 + 3 + 5), not with its disk size 56 nor with 64 minus or plus 1
-  or 8, or plus 64; with both parts empty it was taken with 56. This
-  split was observed on Windows x64, each object written alone into a
-  fresh file; on Linux it was not probed, so the size there for type
-  118's 4-byte text is the same rule applied, not an observation. blfx
+  characters times the size of the library's text unit), and the disk
+  size is refused: a type 6 with a 3-byte name and 5 data bytes was taken
+  only with 64 (56 + 3 + 5), not with its disk size 56 nor with 64 minus
+  or plus 1 or 8, or plus 64; with both parts empty it was taken with 56.
+  This split was observed on Windows x64, each object written alone into
+  a fresh file. On Linux the libraries of both versions took every type
+  with the value above (the differential test's writes); type 118, with
+  texts of 23 characters in all, was taken with 180 (88 + 23 x 4, 4-byte
+  wchar_t units) by the library writing 5050600 and with 134 (88 + 23 x
+  2, 2-byte units) by the one writing 5090200. Whether other values are
+  refused there was not probed. blfx
   takes the object whatever the field holds, from 16 up, writes the
   well-formed object and returns 1 (a deliberate difference). A caller
   that also targets the reference library puts the value above in the
@@ -3527,11 +3638,12 @@ signature is not "LOBJ", whose size field is below 16, or whose type is 10
   written as U+FFFD. Where the widths are
   equal (Windows) the units are copied as they are, invalid ones included,
   as the C++ writer does at equal widths. So the C interface writes type
-  118's text in 2-byte units on every platform, where the reference
-  library's Linux build writes 4-byte units (§14): a deliberate
+  118's text in 2-byte units on every platform. The reference library's
+  Linux build writing 5090200 does the same; the one writing 5050600
+  writes 4-byte units (§14), where blfx's choice is a deliberate
   difference (the C interface has no width setting). blfx's reader takes
-  either width, read from the size (§14); a file meant to hold the Linux
-  library's 4-byte units needs blfx's C++ writer set to them.
+  either width, read from the size (§14); a file meant to hold the older
+  Linux library's 4-byte units needs blfx's C++ writer set to them.
 - **Every other type** (fixed-size, the types without a documented layout
   such as 29, 30, 45 and 100, type 115, unknown numbers, and the CAN FD 64
   objects 101 and 104 in whatever form the caller's bytes hold, the full
@@ -3597,7 +3709,10 @@ needed, the terminator included (6 for a two-character name on 64-bit
 Windows); an index past the last attribute returned 0 with the size set
 to 0; a value came back with its byte size, the terminator included; an
 unknown name returned 0 and changed the size to a small value (16 on
-64-bit Windows, 32 on Linux).
+64-bit Windows, 32 on Linux). The library manual says that for an unknown
+index or name the call returns false and the name or value buffer is "set
+to 0" (manual §2.26, §2.27); what the library writes into the caller's
+buffer there was not observed.
 
 blfx gives the names in file order and the values by exact name, both in
 the platform's wchar_t (2 bytes on Windows, 4 on Linux), converted from
@@ -3816,11 +3931,14 @@ width is copied unit for unit, invalid units included.
 *The size field* of the structure returned is, as observed on the reference
 library: for types 6 to 9, 32, 33, 65, 69, 72, 76, 77, 79 to 81, 84, 85,
 93, 96, 97, 118 and 119, the target's structure size plus the parts' bytes
-in memory (type 118: the returned characters times the size of wchar_t);
+in memory (type 118: the returned characters times the size of their
+unit, which is wchar_t in blfx and in the libraries writing 5050600; the
+Linux library writing 5090200 returns 2-byte units, §14);
 for 71, 78, 83, 92, 102, 120 to 123 and 128 the object's size on disk.
-Observed: a type-8 object of 55 bytes (3- and 4-byte parts) read back as
-63, a type-96 of 87 as 103, a type-118 of 90 (15 characters at width 2) as
-118 on Windows x64 and as 148 from a 120-byte file on Linux, a type-119 of
+Observed (the Linux figures from the library writing 5050600): a type-8
+object of 55 bytes (3- and 4-byte parts) read back as 63, a type-96 of 87
+as 103, a type-118 of 90 (15 characters at width 2) as 118 on Windows x64
+and as 148 from a 120-byte file on Linux, a type-119 of
 71 as 95, a type-120 of 69 as 69; with the reference objects of the check
 above, a type-118 with 2, 2 and 3 characters gave 116 on Linux, 102 on
 Windows x64 and 86 on 32-bit Windows, a type-65 with 8 bytes of text 64 (56
@@ -3907,8 +4025,10 @@ application id, major, minor and build (+4 to +7), the file size (+8), the
 uncompressed size (+16), the object count (+24) and the objects read so
 far (+28); the extended call fills the same 32 bytes, then the measurement
 start time (+32), the last object time (+48) and 72 zero bytes (+64 to
-+135). Both work on a write handle too. Objects read counts objects
-returned to the caller, the library's own tail objects not included. With
++135). Both work on a write handle too, although the library manual asks
+for a handle opened for reading (manual §2.21, §2.22); blfx follows the
+observation. Objects read counts objects returned to the caller, the
+library's own tail objects not included. With
 a size field other than the expected one the reference library still
 returned 1, but the counts read back as 0.
 
@@ -4129,3 +4249,101 @@ library's declaration. blfx declares the interfaces the same way, for
 source compatibility. It only stores the pointer it is given while the
 handle is open, and never calls, deletes or releases it; the caller owns
 the object and keeps it alive while the handle is open.
+
+## 22. The 2026 editions and the library manual against observation
+
+Where the 2026 editions or the library manual (§1) contradict themselves,
+or differ from what the reference library was observed to do, the record
+sits with the object or function it concerns (§1, §4, §6, §9, §12, §14,
+§15, §16, §17, §18). This section holds the rest: the object types the
+2026 editions add, for which blfx has no typed form, and the parts of the
+manual that describe functions blfx's C interface does not have, and the
+errata that change no layout and no behaviour. The library versions are
+named by the version field they write at 0x08 (§2): 5050600 and 5090200.
+
+**Object types added in the 2026 editions.** CAN and General adds the sync
+status event (§3.38), the CAN XL channel frame (§3.39), the CAN XL channel
+error frame (§3.40), the tunnel protocol decoder event (§3.41) and the
+video sync event (§3.42); Ethernet adds the MACsec status (§3.10) and the
+10BASE-T1S status, statistic and cycle statistic (§3.11 to §3.13). blfx
+has no typed form for any of them: their objects are read and written as
+opaque objects, header and bytes as found. Where the documents' tables
+differ from the structures measured in the reference interface of the
+library writing 5090200 (the one writing 5050600 has none of them):
+
+- CAN XL channel frame (§3.39): the table leaves the width of the frame
+  length blank; it is 4 bytes, at +4 of the static part. Its CRC delimiter
+  time offset is printed mTimeOffsetCRCDelNs, as in §3.4 and §3.7; the
+  interface spells it mTimeOffsetCrcDelNs here too, as for types 101 and
+  104 (§17).
+- CAN XL channel error frame (§3.40): the table prints the ADS member as 2
+  bytes and leaves the widths of the error position and the FCP blank;
+  measured, the ADS is 1 byte at +24 of the static part, the error
+  position 2 bytes at +10 and the FCP 1 byte at +44. The table names the
+  frame CRC "mFRC"; the interface names it mFCRC. The four values printed
+  for bits 12 and 13 of its error code ("Extended Direction") all read
+  "ACK-DEL Error": a garbled list, whose parallel is the extended error
+  frame's table (§3.6).
+- 10BASE-T1S statistic (Ethernet §3.12): the table prints the hardware
+  channel as 1 byte; it is 2 bytes, at 44.
+- MACsec status (Ethernet §3.10): its flags name a bit 1 for a "Link Up
+  Duration", but the structure has no such member, in the document or in
+  the interface.
+
+**Further errata of the 2026 editions.** None of these changes a layout.
+
+- Sync status event (CAN and General §3.38.4): both forms of the service
+  identifier are said to apply when its format byte is 2, while the format
+  list gives 2 to the first form and 3 to the second; the second
+  presumably means 3.
+- The common header member is printed "mBase" (CAN and General §3.2.1,
+  §3.41, §3.42) or "Header" (§3.4, §3.39); both versions of the reference
+  interface name it mHeader in every object structure, and so does blfx's.
+- CAN and General's title gives version 1.58 while its revision list ends
+  with a 1.59 entry of 2025-12-02 (the test structure extended for
+  concurrent test events, §12.1); these notes cite it as 1.58.
+- Ethernet §2 says the document specifies transport protocol and
+  diagnostics events; its revision list dates 1.7 "2023-13-12", and dates
+  1.12 2025-04-12, earlier than 1.11's 2025-10-21. Editorial only.
+
+**Manual functions blfx's C interface does not have.** The manual
+describes four functions that blfx does not provide: BLCreateFileEx3W
+(manual §2.8), BLSetMeasurementStartTime2 (§2.20), BLWriteMetadata (§2.29)
+and BLEnumMetadata (§2.30). Observed against the manual:
+
+- BLCreateFileEx3W, which only the library writing 5090200 has: the manual
+  says that under Linux its provider string, host and callback are
+  ignored; that library refused a provider string naming a provider that
+  does not exist on Linux x86-64 and on 64-bit Windows alike, for reading
+  and for writing, as its extended create functions do (§18).
+- BLWriteMetadata, which the libraries of both versions resolve by name:
+  the manual says it can be called only before the first object is written;
+  the library accepted a document after an object and stored it at that
+  point of the stream. Its parameter text asks for a handle opened for
+  reading, while its description, and the library, refuse a read handle.
+
+**Errata of the manual.** §2.27's and §2.28's syntax lines carry the name
+of another function (BLSetCommentAttributeString), and §2.27's shows the
+size as a value where its parameter list has a pointer; §2.6 and §2.7 name
+the invalid handle INVALID_HANDLE_VALUE where the other create functions
+say BLINVALID_HANDLE_VALUE; §2.29's syntax block has a stray closing
+parenthesis; §3.4's listing of the extended statistics structure lacks the
+semicolons after four of its new members, and two of its comments are
+garbled ("1 is measurement start time", "each of Greenwich", meaning
+east).
+
+Established by: the structures' sizes and member offsets were measured in
+the reference interface of the library writing 5090200 on Linux x86-64 and
+64-bit Windows, with the same results; that of the library writing 5050600
+defines none of the new types, and the two define the same header member
+names. BLCreateFileEx was called through each library's API with
+provider strings of the forms a GUID and a file name, an empty provider
+part, an empty GUID part and text without a separator, each with no host
+and with a host; every one failed the create, and a null or empty string
+opened the file. BLCreateFileEx3W was called through the library writing
+5090200 with null optional arguments, which opened a normal file, and with
+a provider string naming a provider that does not exist, which failed.
+BLWriteMetadata was called through the reference library's API on Linux
+x86-64 and 64-bit Windows, on a write handle before and after an object
+and on a read handle; the file was read byte by byte and back through the
+API.

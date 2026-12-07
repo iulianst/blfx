@@ -429,8 +429,9 @@ TEST(CanMessage, FlagBits) {
   EXPECT_EQ(blfx::can_flags(0, false, false, true), 0x20);
 }
 
-// The trigger times are 8 bytes wide, at 32 and 40 (as measured; the
-// document prints 4-byte members): values with their high halves set.
+// The trigger times are 8 bytes wide, at 32 and 40 (as measured and as the
+// 2026 edition prints them; the 2021 edition printed 4-byte members): values
+// with their high halves set.
 TEST(AppTrigger, U64Times) {
   auto bytes = image(5, 56, app_trigger_case::members());
   put(bytes, 32, 0x0123456789ABCDEFu, 8);

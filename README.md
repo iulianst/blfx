@@ -320,8 +320,9 @@ section given.
     last-object time (zeros for an invalid start), every time. binlog's
     value there varied from run to run (§3).
 16. **Type 118's text written through the C interface on Linux** is
-    stored in 2-byte units, as on Windows; binlog's Linux build stores
-    4-byte units. The caller's 4-byte `wchar_t` text is converted, and a
+    stored in 2-byte units, as on Windows. binlog 5.5.6's Linux build
+    stores 4-byte units; binlog 5.9.2's Linux build stores 2-byte units,
+    as blfx does. The caller's 4-byte `wchar_t` text is converted, and a
     unit that is not a valid character fails the write. blfx reads either
     width; a file meant to hold 4-byte units is written with blfx's C++
     writer set to them (§14, §18).
@@ -532,6 +533,14 @@ object's header and fields: names, types, units, flag bits and enum values.
 blfx implements those descriptions. Every object layout in the code cites
 the document and section it comes from. The documents themselves are
 Vector's and are **not** included in this repository.
+
+Vector also publishes a manual for its BLF access library, describing
+each library function, its parameters and return values, and the file
+statistics structures. It is used as a source like the format documents.
+Where the manual and observation of the library differ, blfx follows
+the observation, and the format notes record both. Like the format
+documents, the manual is Vector's and is not included in this
+repository.
 
 ### 2. Black-box observation, for what the documents leave out
 

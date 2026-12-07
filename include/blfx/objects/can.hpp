@@ -132,7 +132,10 @@ struct can_message {
   std::optional<std::uint16_t> channel;          // +32
   std::optional<std::uint8_t> flags;             // +34, see can_flag_rtr()
   std::optional<std::uint8_t> dlc;               // +35, as stored; above 8 flagged
-  std::optional<std::uint32_t> id;               // +36
+  // +36, all 32 bits as stored. The library manual (§4.1) marks an extended
+  // identifier by setting the highest bit (0x80000100 for 0x100); blfx
+  // neither sets nor clears it (format-notes §12.1).
+  std::optional<std::uint32_t> id;
   std::optional<std::array<std::byte, 8>> data;  // +40, always 8 bytes
   std::span<const std::byte> trailing;
   object_flags anomalies = object_flags::none;
@@ -208,7 +211,8 @@ struct can_driver_statistic {
 };
 
 // Type 5 (CAN_and_General §3.20); layout: format-notes §12.1 (the trigger
-// times are 8 bytes wide, not the 4 the document prints).
+// times are 8 bytes wide, as the 2026 edition prints them; the 2021 edition
+// printed 4).
 struct app_trigger {
   static constexpr object_type type = object_type::app_trigger;
   static constexpr std::uint32_t disk_fixed_size = 56;
@@ -328,7 +332,7 @@ struct can_message2 {
   std::optional<std::uint16_t> channel;          // +32
   std::optional<std::uint8_t> flags;             // +34, see can_flag_rtr()
   std::optional<std::uint8_t> dlc;               // +35, as stored; above 8 flagged
-  std::optional<std::uint32_t> id;               // +36
+  std::optional<std::uint32_t> id;               // +36, as type 1's id
   std::optional<std::array<std::byte, 8>> data;  // +40, always 8 bytes
   std::optional<std::uint32_t> frame_length;     // +48, ns
   std::optional<std::uint8_t> bit_count;         // +52
