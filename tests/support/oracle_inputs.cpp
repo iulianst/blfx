@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -283,7 +284,100 @@ std::uint64_t le(const std::vector<std::byte>& b, std::size_t at, std::size_t wi
   return read_le(b, at, static_cast<int>(width));
 }
 
+// Whether `width` is one the test's wide text can have (bytes per unit).
+bool wide_width_known(int width) { return width == 2 || width == 4; }
+
+// The size field a read of the test's type-118 object returns with its
+// texts at `width` bytes per unit (format-notes §18): the 64-bit structure
+// plus the texts' units at that width.
+std::size_t type118_read_size(int width) {
+  const auto bytes = img::test_structure_bytes();
+  const std::uint64_t units = le(bytes, 48, 4) + le(bytes, 52, 4) + le(bytes, 56, 4);
+  return layout_of(118).memory_size + static_cast<std::size_t>(units) * static_cast<std::size_t>(width);
+}
+
+// The exact time offset in nanoseconds of a last object (format-notes §3):
+// raw x 10000 under flags bit 0, else raw under bit 1, else none; none for
+// an object shorter than 32 bytes, which carries no timestamp. Whether it
+// reaches 2^63, without forming a product past 64 bits.
+bool offset_reaches_2_63(const header_time_case& c) {
+  constexpr std::uint64_t two_63 = std::uint64_t{1} << 63;
+  if (!c.has_object || c.last_size < 32) {
+    return false;
+  }
+  if ((c.flags & 1u) != 0) {
+    return c.raw >= two_63 / 10000 + 1;  // 922337203685478 x 10000 is the first product past 2^63
+  }
+  if ((c.flags & 2u) != 0) {
+    return c.raw >= two_63;
+  }
+  return false;
+}
+
 }  // namespace
+
+std::optional<library_expectations> expectations_for(std::uint32_t version_field, bool linux_library) {
+  // The library's text width: 2 bytes on Windows; on Linux 4 bytes for the
+  // version writing 5050600 and 2 for the one writing 5090200 (observed in
+  // the files each wrote and in the units each read call returned). blfx's
+  // C interface keeps the platform's wchar_t with both. The version writing
+  // 5090200 also leaves the bytes past a short object undefined when it is
+  // read after a timestamp peek (observed on 16- and 24-byte objects; taken
+  // here for any object shorter than its structure), and knows the 2026
+  // types.
+  int library_width = 0;
+  bool after_peek = false;
+  bool new_types = false;
+  const int blfx_width = linux_library ? 4 : 2;
+  if (version_field == 5050600) {
+    library_width = linux_library ? 4 : 2;
+    after_peek = true;
+  } else if (version_field == 5090200) {
+    library_width = 2;
+    new_types = true;
+  } else {
+    return std::nullopt;
+  }
+  library_expectations x;
+  x.library_width = library_width;
+  x.blfx_width = blfx_width;
+  x.library_type118_size = type118_read_size(library_width);
+  x.blfx_type118_size = type118_read_size(blfx_width);
+  x.compare_bytes_after_peek = after_peek;
+  x.knows_new_types = new_types;
+  return x;
+}
+
+bool added_in_2026(std::uint32_t type) { return type == 108 || type == 134 || (type >= 136 && type <= 141); }
+
+bool same_units(const unsigned char* a, int a_width, const unsigned char* b, int b_width, std::size_t units) {
+  const auto known = [](int w) { return w == 1 || wide_width_known(w); };
+  if (!known(a_width) || !known(b_width)) {
+    throw std::logic_error("oracle_inputs: a code unit of an unknown width");
+  }
+  const auto wa = static_cast<std::size_t>(a_width);
+  const auto wb = static_cast<std::size_t>(b_width);
+  const auto unit_at = [](const unsigned char* p, std::size_t width) {
+    std::uint32_t v = 0;
+    for (std::size_t k = 0; k < width; ++k) {
+      v |= std::uint32_t{p[k]} << (8 * k);
+    }
+    return v;
+  };
+  for (std::size_t i = 0; i < units; ++i) {
+    if (unit_at(a + i * wa, wa) != unit_at(b + i * wb, wb)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+std::size_t bytes_compared_after_peek(const library_expectations& x, const object_entry& e) {
+  if (x.compare_bytes_after_peek || e.bytes.size() >= e.memory_size) {
+    return e.memory_size;
+  }
+  return e.bytes.size();
+}
 
 std::uint32_t memory_form::size_field() const {
   std::uint32_t v = 0;
@@ -291,7 +385,10 @@ std::uint32_t memory_form::size_field() const {
   return v;
 }
 
-memory_form to_memory(const object_entry& e) {
+memory_form to_memory(const object_entry& e, int wide_width) {
+  if (!wide_width_known(wide_width)) {
+    throw std::logic_error("oracle_inputs: a wide width other than 2 or 4");
+  }
   memory_form m;
   if (e.pointers.empty()) {
     const std::size_t size = e.bytes.size() < 32 ? 32 : e.bytes.size();
@@ -318,10 +415,12 @@ memory_form to_memory(const object_entry& e) {
   std::uint64_t in_memory = e.memory_size;
   for (const auto& p : e.pointers) {
     const auto n = static_cast<std::size_t>(le(e.bytes, p.length_at, p.length_width));
+    // A text's units at the width of the library the form is handed to.
+    const std::size_t unit_bytes = p.unit == 1 ? 1 : static_cast<std::size_t>(wide_width);
     std::vector<unsigned char> part;
     for (std::size_t i = 0; i < n; ++i) {
       const std::uint64_t unit = le(e.bytes, at + i * disk_unit, disk_unit);
-      for (std::size_t k = 0; k < p.unit; ++k) {
+      for (std::size_t k = 0; k < unit_bytes; ++k) {
         part.push_back(static_cast<unsigned char>((unit >> (8 * k)) & 0xFF));
       }
     }
@@ -391,7 +490,7 @@ std::vector<file_entry> oracle_files() {
   return files;
 }
 
-std::vector<object_entry> written_objects(const std::vector<file_entry>& files) {
+std::vector<object_entry> written_objects(const std::vector<file_entry>& files, const library_expectations& x) {
   const auto named = [&files](const std::string& name) -> const file_entry& {
     for (const auto& f : files) {
       if (f.name == name) {
@@ -400,8 +499,16 @@ std::vector<object_entry> written_objects(const std::vector<file_entry>& files) 
     }
     throw std::logic_error("oracle_inputs: no input file " + name);
   };
-  std::vector<object_entry> v = named("every_type").objects;
-  for (const auto& o : named("wide_text_" + std::to_string(sizeof(wchar_t))).objects) {
+  if (!wide_width_known(x.library_width)) {
+    throw std::logic_error("oracle_inputs: a library width other than 2 or 4");
+  }
+  std::vector<object_entry> v;
+  for (const auto& o : named("every_type").objects) {
+    if (x.knows_new_types || o.bytes.size() < 16 || !added_in_2026(type_of(o.bytes))) {
+      v.push_back(o);
+    }
+  }
+  for (const auto& o : named("wide_text_" + std::to_string(x.library_width)).objects) {
     v.push_back(o);
   }
   return v;
@@ -471,6 +578,10 @@ std::vector<header_time_case> header_time_cases() {
   add("ns_max_less_36500d", s2021, 2, max64 - 36500 * day + 1, false);
   add("ns_max_less_106751d", s2021, 2, max64 - 106751 * day + 1, false);
   add("ns_2_63_less_1", s2021, 2, (std::uint64_t{1} << 63) - 1, false);
+  // The last raw value under bit 0 whose x 10000 product stays below 2^63,
+  // and the first that reaches it.
+  add("ten_us_2_63_edge_below", s2021, 1, 922337203685477, false);
+  add("ten_us_2_63_edge", s2021, 1, 922337203685478, false);
   add("ns_2_63", s2021, 2, std::uint64_t{1} << 63, false);
   add("ns_1e19", s2021, 2, 10000000000000000000u, false);
   for (const std::uint64_t days : {24u, 25u, 50u, 365u, 49710u, 36500u, 73000u}) {
@@ -547,6 +658,15 @@ std::vector<header_time_case> header_time_cases() {
         c.compare_linux = true;
         v.push_back(c);
       }
+    }
+  }
+  // An exact time offset (format-notes §3) of 2^63 ns or more: compared
+  // with neither library, since its versions' Windows libraries can
+  // disagree there (§14).
+  for (auto& c : v) {
+    if (offset_reaches_2_63(c)) {
+      c.compare_windows = false;
+      c.compare_linux = false;
     }
   }
   // No object written: never compared (the other library's value is not

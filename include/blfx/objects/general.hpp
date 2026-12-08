@@ -373,7 +373,8 @@ struct data_lost_begin {
 };
 
 // Type 126 (CAN_and_General §3.36); layout: format-notes §12.1 (the time
-// stamp is 8 bytes wide at 40, not the 4 the document prints).
+// stamp is 8 bytes wide at 40, as the 2026 edition prints it; the 2021
+// edition printed 4).
 struct data_lost_end {
   static constexpr object_type type = object_type::data_lost_end;
   static constexpr std::uint32_t disk_fixed_size = 56;
@@ -488,10 +489,11 @@ struct app_text {
   object_flags anomalies = object_flags::none;
 
   // The channel information of a db_channel_info text: bits 0..7 the version
-  // of the data, 8..15 the channel number, 16..23 the bus type (the document
-  // starts that range at bit 15, inside the channel number), bit 24 set for a CAN
-  // FD channel (format-notes §12.1). Empty unless `source` is
-  // db_channel_info and `reserved` is present.
+  // of the data, 8..15 the channel number, 16..23 the bus type (as the 2026
+  // edition prints it; the 2021 edition started that range at bit 15, inside
+  // the channel number), bit 24 set for a CAN FD channel (format-notes
+  // §12.1). Empty unless `source` is db_channel_info and `reserved` is
+  // present.
   constexpr std::optional<std::uint8_t> db_channel_version() const noexcept { return db_byte(0); }
   constexpr std::optional<std::uint8_t> db_channel_number() const noexcept { return db_byte(8); }
   constexpr std::optional<std::uint8_t> db_bus_type() const noexcept { return db_byte(16); }

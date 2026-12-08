@@ -17,8 +17,8 @@
 //    structure binlog_compat.h declares for its type: offsets, length
 //    widths and units taken from the structures here with offsetof.
 // 4. Every type-118 object that test hands to the libraries holds its text
-//    at this platform's wchar_t width, the only width the platform's library
-//    reads (docs/format-notes.md §14).
+//    at the width of the library it is handed to, the only width that
+//    library reads (docs/format-notes.md §14).
 // 5. Every memory form that test hands to the other library's write carries
 //    the size field that writer takes (docs/format-notes.md §18): the
 //    object's size on disk for types 71, 78, 83, 92, 102, 120 to 123 and
@@ -28,6 +28,11 @@
 // 6. The alignment gaps that test skips when it compares two reads are
 //    exactly the bytes of the structure that belong to no member: every
 //    member (pointers included) taken here with offsetof and sizeof.
+// 7. What that test expects of each version of the other library (the
+//    version it writes at header 0x08, on each platform), the filter of the
+//    object types added in 2026, the unit-wise text compare, the bytes
+//    compared after a timestamp peek, and that no compared header time case
+//    reaches an exact offset of 2^63 ns.
 #include "oracle_inputs.hpp"
 
 #include "../cabi/cabi_files.hpp"
@@ -42,7 +47,9 @@
 #include <cstring>
 #include <limits>
 #include <map>
+#include <memory>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -340,6 +347,40 @@ std::int64_t days_since_1970(unsigned y, unsigned m, unsigned d) {
   return days + static_cast<std::int64_t>(d) - 1;
 }
 
+// Every known version's expectations, on both platforms.
+std::vector<oracle::library_expectations> every_expectation() {
+  std::vector<oracle::library_expectations> v;
+  for (const std::uint32_t version : {5050600u, 5090200u}) {
+    for (const bool linux_library : {true, false}) {
+      const auto x = oracle::expectations_for(version, linux_library);
+      if (!x) {
+        throw std::logic_error("no expectations for a known version");
+      }
+      v.push_back(*x);
+    }
+  }
+  return v;
+}
+
+// Whether a case's exact time offset reaches 2^63 ns: the offset is raw x
+// 10000 under flags bit 0, else raw under bit 1, else none, and none for a
+// last object under 32 bytes (no timestamp); the product checked before it
+// is formed.
+bool reaches_two_63(const oracle::header_time_case& c) {
+  constexpr std::uint64_t max64 = std::numeric_limits<std::uint64_t>::max();
+  constexpr std::uint64_t two_63 = std::uint64_t{1} << 63;
+  if (!c.has_object || c.last_size < 32) {
+    return false;
+  }
+  if ((c.flags & 1u) != 0) {
+    return c.raw > max64 / 10000 || c.raw * 10000 >= two_63;
+  }
+  if ((c.flags & 2u) != 0) {
+    return c.raw >= two_63;
+  }
+  return false;
+}
+
 bool linux_agrees(const oracle::header_time_case& c) {
   if (!c.has_object || !start_passes(c.start)) {
     return false;
@@ -474,26 +515,42 @@ TEST(OracleInputs, PointerLayoutsAreTheStructures) {
   }
 }
 
-TEST(OracleInputs, WideTextAtThePlatformWidth) {
+TEST(OracleInputs, WideTextAtTheLibraryWidth) {
   const auto files = oracle::oracle_files();
-  std::size_t checked = 0;
-  for (const auto& o : oracle::written_objects(files)) {
-    if (le(o.bytes, 12, 4) != 118) {
-      continue;
+  for (const auto& x : every_expectation()) {
+    SCOPED_TRACE(x.library_width);
+    std::size_t checked = 0;
+    for (const auto& o : oracle::written_objects(files, x)) {
+      if (le(o.bytes, 12, 4) != 118) {
+        continue;
+      }
+      SCOPED_TRACE(o.name);
+      // The text follows the 60-byte fixed part; the three length members
+      // (+48, +52, +56) count its units.
+      const std::uint64_t units = le(o.bytes, 48, 4) + le(o.bytes, 52, 4) + le(o.bytes, 56, 4);
+      ASSERT_GT(units, 0u);
+      ASSERT_GE(o.bytes.size(), 60u);
+      EXPECT_EQ(o.bytes.size() - 60, units * static_cast<std::uint64_t>(x.library_width))
+          << "the text is not at the library's width";
+      // blfx's side of the compare: its C interface's wchar_t.
+      for (const auto& p : o.pointers) {
+        EXPECT_EQ(p.unit, sizeof(wchar_t));
+      }
+      // The memory form handed to the library's write: its texts at the
+      // library's width, so its size field is the one that library's read
+      // returns.
+      const oracle::memory_form m = oracle::to_memory(o, x.library_width);
+      ASSERT_EQ(m.parts.size(), 3u);
+      std::uint64_t part_bytes = 0;
+      for (const auto& part : m.parts) {
+        part_bytes += part.size();
+      }
+      EXPECT_EQ(part_bytes, units * static_cast<std::uint64_t>(x.library_width));
+      EXPECT_EQ(m.size_field(), x.library_type118_size);
+      ++checked;
     }
-    SCOPED_TRACE(o.name);
-    // The text follows the 60-byte fixed part; the three length members
-    // (+48, +52, +56) count its units.
-    const std::uint64_t units = le(o.bytes, 48, 4) + le(o.bytes, 52, 4) + le(o.bytes, 56, 4);
-    ASSERT_GT(units, 0u);
-    ASSERT_GE(o.bytes.size(), 60u);
-    EXPECT_EQ(o.bytes.size() - 60, units * sizeof(wchar_t)) << "the text is not at wchar_t's width";
-    for (const auto& p : o.pointers) {
-      EXPECT_EQ(p.unit, sizeof(wchar_t));
-    }
-    ++checked;
+    EXPECT_EQ(checked, 1u);
   }
-  EXPECT_GT(checked, 0u);
 }
 
 // 5. The size field of every memory form handed to the other library's
@@ -509,48 +566,54 @@ TEST(OracleInputs, MemoryFormsCarryTheReferenceWritersSize) {
   const std::set<std::uint32_t> disk_size = {71, 78, 83, 92, 102, 120, 121, 122, 123, 128};
   const std::set<std::uint32_t> sizes_coincide = {71, 78, 83, 92};
   const auto layouts = expected_layouts();
-  std::size_t stored = 0;
-  std::size_t on_disk = 0;
-  std::size_t in_memory = 0;
-  bool saw_type_6 = false;
-  for (const auto& o : oracle::written_objects(oracle::oracle_files())) {
-    SCOPED_TRACE(o.name);
-    ASSERT_GE(o.bytes.size(), 16u);
-    const auto type = static_cast<std::uint32_t>(le(o.bytes, 12, 4));
-    const oracle::memory_form m = oracle::to_memory(o);
-    ASSERT_GE(m.storage.size() * 8, 16u);
-    std::uint32_t field = 0;
-    std::memcpy(&field, reinterpret_cast<const unsigned char*>(m.storage.data()) + 8, sizeof field);
-    EXPECT_EQ(m.size_field(), field);
-    const auto it = layouts.find(type);
-    if (it == layouts.end()) {
-      EXPECT_EQ(field, o.bytes.size()) << "type " << type << " is handed over as it is stored";
-      ++stored;
-      continue;
-    }
-    std::uint64_t structure_and_parts = it->second.memory_size;
-    for (const auto& p : it->second.pointers) {
-      structure_and_parts += le(o.bytes, p.length_at, p.length_width) * p.unit;
-    }
-    if (disk_size.count(type) != 0) {
-      EXPECT_EQ(field, o.bytes.size()) << "type " << type << ": the size on disk";
-      if (sizes_coincide.count(type) != 0) {
-        EXPECT_EQ(structure_and_parts, o.bytes.size()) << "type " << type << ": the two sizes coincide";
+  const auto files = oracle::oracle_files();
+  for (const auto& x : every_expectation()) {
+    SCOPED_TRACE(x.library_width);
+    std::size_t stored = 0;
+    std::size_t on_disk = 0;
+    std::size_t in_memory = 0;
+    bool saw_type_6 = false;
+    for (const auto& o : oracle::written_objects(files, x)) {
+      SCOPED_TRACE(o.name);
+      ASSERT_GE(o.bytes.size(), 16u);
+      const auto type = static_cast<std::uint32_t>(le(o.bytes, 12, 4));
+      const oracle::memory_form m = oracle::to_memory(o, x.library_width);
+      ASSERT_GE(m.storage.size() * 8, 16u);
+      std::uint32_t field = 0;
+      std::memcpy(&field, reinterpret_cast<const unsigned char*>(m.storage.data()) + 8, sizeof field);
+      EXPECT_EQ(m.size_field(), field);
+      const auto it = layouts.find(type);
+      if (it == layouts.end()) {
+        EXPECT_EQ(field, o.bytes.size()) << "type " << type << " is handed over as it is stored";
+        ++stored;
+        continue;
       }
-      ++on_disk;
-    } else {
-      EXPECT_EQ(field, structure_and_parts) << "type " << type << ": the structure plus the parts in memory";
-      ++in_memory;
+      std::uint64_t structure_and_parts = it->second.memory_size;
+      for (const auto& p : it->second.pointers) {
+        // A text's units at the library's width; bytes otherwise.
+        const std::uint64_t unit = p.unit == 1 ? 1 : static_cast<std::uint64_t>(x.library_width);
+        structure_and_parts += le(o.bytes, p.length_at, p.length_width) * unit;
+      }
+      if (disk_size.count(type) != 0) {
+        EXPECT_EQ(field, o.bytes.size()) << "type " << type << ": the size on disk";
+        if (sizes_coincide.count(type) != 0) {
+          EXPECT_EQ(structure_and_parts, o.bytes.size()) << "type " << type << ": the two sizes coincide";
+        }
+        ++on_disk;
+      } else {
+        EXPECT_EQ(field, structure_and_parts) << "type " << type << ": the structure plus the parts in memory";
+        ++in_memory;
+      }
+      if (o.name == "type_6") {
+        EXPECT_EQ(field, 64u) << "56 + a 3-byte name + 5 data bytes";  // the observed case
+        saw_type_6 = true;
+      }
     }
-    if (o.name == "type_6") {
-      EXPECT_EQ(field, 64u) << "56 + a 3-byte name + 5 data bytes";  // the observed case
-      saw_type_6 = true;
-    }
+    EXPECT_GT(stored, 0u);
+    EXPECT_GT(on_disk, 0u);
+    EXPECT_GT(in_memory, 0u);
+    EXPECT_TRUE(saw_type_6);
   }
-  EXPECT_GT(stored, 0u);
-  EXPECT_GT(on_disk, 0u);
-  EXPECT_GT(in_memory, 0u);
-  EXPECT_TRUE(saw_type_6);
 }
 
 // 6. The alignment gaps of every listed object whose structure holds
@@ -614,7 +677,7 @@ TEST(OracleInputs, EthernetRxErrorGap) {
     GTEST_SKIP() << "the differential test's inputs hold the 64-bit structures";
   }
   bool seen = false;
-  for (const auto& o : oracle::written_objects(oracle::oracle_files())) {
+  for (const auto& o : oracle::written_objects(oracle::oracle_files(), every_expectation().front())) {
     if (le(o.bytes, 12, 4) != 102) {
       continue;
     }
@@ -632,4 +695,190 @@ TEST(OracleInputs, EthernetRxErrorGap) {
     }
   }
   EXPECT_TRUE(seen);
+}
+
+// 7. The expectations by the version the other library writes at header
+// 0x08 (5050600, 5090200) and platform. 148 = 88 + 15 x 4 and 118 = 88 +
+// 15 x 2: the 64-bit structure plus the test's 3 + 5 + 7 text units.
+TEST(OracleInputs, ExpectationsByLibraryVersion) {
+  struct row {
+    std::uint32_t version;
+    bool linux_library;
+    oracle::library_expectations want;
+  };
+  const row rows[] = {
+      {5050600, true, {4, 4, 148, 148, true, false}},
+      {5050600, false, {2, 2, 118, 118, true, false}},
+      {5090200, true, {2, 4, 118, 148, false, true}},
+      {5090200, false, {2, 2, 118, 118, false, true}},
+  };
+  for (const auto& r : rows) {
+    SCOPED_TRACE(std::to_string(r.version) + (r.linux_library ? " Linux" : " Windows"));
+    const auto got = oracle::expectations_for(r.version, r.linux_library);
+    ASSERT_TRUE(got.has_value());
+    EXPECT_EQ(got->library_width, r.want.library_width);
+    EXPECT_EQ(got->blfx_width, r.want.blfx_width);
+    EXPECT_EQ(got->library_type118_size, r.want.library_type118_size);
+    EXPECT_EQ(got->blfx_type118_size, r.want.blfx_type118_size);
+    EXPECT_EQ(got->compare_bytes_after_peek, r.want.compare_bytes_after_peek);
+    EXPECT_EQ(got->knows_new_types, r.want.knows_new_types);
+  }
+  for (const std::uint32_t version : {0u, 5090201u, 4010600u, 5050601u, 5090199u}) {
+    for (const bool linux_library : {true, false}) {
+      EXPECT_FALSE(oracle::expectations_for(version, linux_library).has_value()) << version;
+    }
+  }
+}
+
+// An object of a type added in 2026 in the every-type file is written only
+// for a library that knows those types; nothing else is dropped.
+TEST(OracleInputs, NewTypesOnlyForALibraryThatKnowsThem) {
+  for (const std::uint32_t t : {108u, 134u, 136u, 137u, 138u, 139u, 140u, 141u}) {
+    EXPECT_TRUE(oracle::added_in_2026(t)) << t;
+  }
+  for (const std::uint32_t t : {0u, 107u, 109u, 115u, 128u, 133u, 135u, 142u}) {
+    EXPECT_FALSE(oracle::added_in_2026(t)) << t;
+  }
+  auto files = oracle::oracle_files();
+  oracle::object_entry added;
+  added.name = "added_139";
+  added.bytes = blfx::test::make_object(139, 64);
+  added.memory_size = 64;
+  std::size_t every_type = 0;
+  for (auto& f : files) {
+    if (f.name == "every_type") {
+      every_type = f.objects.size();
+      f.objects.push_back(added);
+    }
+  }
+  ASSERT_GT(every_type, 0u);
+  for (const auto& x : every_expectation()) {
+    SCOPED_TRACE(x.knows_new_types);
+    const auto written = oracle::written_objects(files, x);
+    std::size_t seen = 0;
+    for (const auto& o : written) {
+      seen += o.name == "added_139" ? 1u : 0u;
+    }
+    EXPECT_EQ(seen, x.knows_new_types ? 1u : 0u);
+    // The every-type objects (with the added one where kept), then the
+    // three objects of the type-118 file.
+    EXPECT_EQ(written.size(), every_type + seen + 3);
+  }
+}
+
+// The text compare: a 2-byte and a 4-byte text of the same units are equal
+// both ways round, a differing unit is not, and the 2-byte side is read for
+// exactly 2 bytes per unit (the buffers here are exactly their texts' size,
+// on the heap, so a longer read is a heap overflow).
+TEST(OracleInputs, TextComparedUnitByUnit) {
+  const std::uint32_t text[] = {0x61, 0x42, 0xE9, 0x20AC, 0xFFFF};
+  constexpr std::size_t n = sizeof text / sizeof text[0];
+  const std::unique_ptr<unsigned char[]> two(new unsigned char[2 * n]);
+  const std::unique_ptr<unsigned char[]> four(new unsigned char[4 * n]);
+  for (std::size_t i = 0; i < n; ++i) {
+    for (std::size_t k = 0; k < 2; ++k) {
+      two[2 * i + k] = static_cast<unsigned char>((text[i] >> (8 * k)) & 0xFF);
+    }
+    for (std::size_t k = 0; k < 4; ++k) {
+      four[4 * i + k] = static_cast<unsigned char>((text[i] >> (8 * k)) & 0xFF);
+    }
+  }
+  EXPECT_TRUE(oracle::same_units(two.get(), 2, four.get(), 4, n));
+  EXPECT_TRUE(oracle::same_units(four.get(), 4, two.get(), 2, n));
+  EXPECT_TRUE(oracle::same_units(two.get(), 2, two.get(), 2, n));
+  EXPECT_TRUE(oracle::same_units(two.get(), 1, two.get(), 1, 2 * n));
+  EXPECT_TRUE(oracle::same_units(two.get(), 2, four.get(), 4, 0));
+  four[4 * 2] ^= 1;  // the third unit's low byte
+  EXPECT_FALSE(oracle::same_units(two.get(), 2, four.get(), 4, n));
+  four[4 * 2] ^= 1;
+  four[4 * (n - 1) + 2] = 1;  // the last unit, above 0xFFFF at 4 bytes
+  EXPECT_FALSE(oracle::same_units(two.get(), 2, four.get(), 4, n));
+  EXPECT_FALSE(oracle::same_units(four.get(), 4, two.get(), 2, n));
+  EXPECT_TRUE(oracle::same_units(two.get(), 2, four.get(), 4, n - 1));
+}
+
+// After a timestamp peek a short object's read is compared over its own
+// bytes only where the library leaves the rest undefined; otherwise, and
+// for an object as long as its structure, over the whole structure.
+TEST(OracleInputs, BytesComparedAfterAPeek) {
+  const auto files = oracle::oracle_files();
+  std::size_t checked = 0;
+  for (const auto& f : files) {
+    if (f.kind != oracle::file_kind::timestamp_case) {
+      continue;
+    }
+    SCOPED_TRACE(f.name);
+    const auto& c = f.objects.at(f.case_index);
+    // Every case object's structure is 56 bytes; two are shorter.
+    const std::size_t own = f.name == "timestamp_short_16" ? 16 : f.name == "timestamp_short_24" ? 24 : 56;
+    for (const auto& x : every_expectation()) {
+      EXPECT_EQ(oracle::bytes_compared_after_peek(x, c), x.compare_bytes_after_peek ? 56u : own);
+    }
+    if (c.bytes.size() < c.memory_size) {
+      ++checked;
+    }
+  }
+  EXPECT_EQ(checked, 2u) << "the 16- and 24-byte case objects";
+  oracle::object_entry s;
+  s.bytes.resize(16);
+  s.memory_size = 56;
+  EXPECT_EQ(oracle::bytes_compared_after_peek(*oracle::expectations_for(5050600, true), s), 56u);
+  EXPECT_EQ(oracle::bytes_compared_after_peek(*oracle::expectations_for(5090200, false), s), 16u);
+}
+
+// No header time case whose exact offset reaches 2^63 ns is compared with
+// either library: the two versions of the Windows library can disagree
+// there. Every case below it is still compared with the Windows library,
+// the two raw values either side of 2^63 / 10000 under flags bit 0
+// included. The cases seen to disagree are all in the list and none is
+// compared; raw 10^17 under flags bit 0 (10^21 ns, which wraps below 2^63
+// in 64 bits) among them.
+TEST(OracleInputs, NoComparedHeaderTimeCaseReachesTwoTo63) {
+  const auto cases = oracle::header_time_cases();
+  std::size_t compared = 0;
+  std::size_t excluded = 0;
+  for (const auto& c : cases) {
+    SCOPED_TRACE(c.name);
+    if (c.compare_windows || c.compare_linux) {
+      EXPECT_FALSE(reaches_two_63(c)) << "compared at an offset of 2^63 ns or more";
+      ++compared;
+    } else if (reaches_two_63(c)) {
+      ++excluded;
+    }
+    if (c.has_object && !reaches_two_63(c)) {
+      EXPECT_TRUE(c.compare_windows) << "an offset below 2^63 ns not compared with the Windows library";
+    }
+  }
+  const auto windows_compared = [&cases](const char* name) {
+    for (const auto& c : cases) {
+      if (c.name == name) {
+        return c.compare_windows ? 1 : 0;
+      }
+    }
+    return -1;  // not listed
+  };
+  EXPECT_EQ(windows_compared("ns_2_63_less_1"), 1);
+  EXPECT_EQ(windows_compared("ten_us_9e14"), 1);
+  EXPECT_EQ(windows_compared("ten_us_2_63_edge_below"), 1);  // raw 922337203685477
+  EXPECT_EQ(windows_compared("ten_us_2_63_edge"), 0);        // raw 922337203685478
+  EXPECT_GT(compared, 0u);
+  EXPECT_GT(excluded, 0u);
+  const char* const disagreeing[] = {
+      "ten_us_no_overflow_edge", "ten_us_overflow", "ten_us_overflow_plus_1s", "ten_us_overflow_plus_1h",
+      "ten_us_1e15", "ns_1e19", "ns_max", "ns_max_less_1ms", "ns_max_less_1_5ms", "ns_max_less_1h",
+      "ns_max_less_1d", "ns_max_less_25d", "ns_max_less_365d", "ns_max_less_36500d", "ns_max_less_106751d",
+      "ns_2_63", "ten_us_1e17", "ten_us_2_63_less_8_units", "ten_us_9e16", "ten_us_8e16", "ten_us_8_7e16"};
+  for (const char* name : disagreeing) {
+    SCOPED_TRACE(name);
+    bool found = false;
+    for (const auto& c : cases) {
+      if (c.name == name) {
+        found = true;
+        EXPECT_TRUE(reaches_two_63(c));
+        EXPECT_FALSE(c.compare_windows);
+        EXPECT_FALSE(c.compare_linux);
+      }
+    }
+    EXPECT_TRUE(found);
+  }
 }

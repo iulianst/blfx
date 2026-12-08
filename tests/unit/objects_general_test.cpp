@@ -490,9 +490,9 @@ TEST(A429Message, MeasuredLayout) {
   EXPECT_EQ(encode(s), bytes);
 }
 
-// Type 126's first lost object's time stamp is 8 bytes wide at 40 (the
-// document prints 4 bytes): a value with its high half set; the event count
-// follows at 48.
+// Type 126's first lost object's time stamp is 8 bytes wide at 40 (as the
+// 2026 edition prints it; the 2021 edition printed 4 bytes): a value with its
+// high half set; the event count follows at 48.
 TEST(DataLostEnd, U64At40) {
   auto bytes = case_image<data_lost_end_case>();
   put(bytes, 40, 0xFEDCBA9876543210u, 8);

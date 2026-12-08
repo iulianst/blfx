@@ -24,6 +24,17 @@
 // size; the header time of a file closed with no object is not compared,
 // and a short last object is handed to the other writer inside a zeroed
 // 32-byte buffer, since it reads 32 bytes there whatever the size.
+//
+// What differs between the other library's versions is chosen by the
+// version it writes at file header 0x08, learned once from a file of one
+// object written through it; a version the test has no expectations for
+// fails every test that depends on them (oracle_inputs.hpp,
+// library_expectations): the width of type 118's text in its files and in
+// memory, set apart from blfx's, so the two reads' size fields are each
+// checked against their own value and the texts compared unit by unit; the
+// bytes past a short object read after a timestamp peek; and the object
+// types it knows. No header time case whose exact offset reaches 2^63 ns is
+// compared (the versions' Windows libraries can disagree there).
 #include "oracle_inputs.hpp"
 #include "oracle_library.hpp"
 
@@ -70,13 +81,11 @@ constexpr std::size_t guard = 64;
 constexpr unsigned char fill = 0xCC;
 
 #if defined(_WIN32)
-constexpr int platform_width = 2;  // the Windows library's wchar_t
 constexpr bool compare_on_windows = true;
 #else
-constexpr int platform_width = 4;  // the Linux library's wchar_t
 constexpr bool compare_on_windows = false;
 #endif
-static_assert(sizeof(wchar_t) == static_cast<std::size_t>(platform_width), "wide width of the platform");
+constexpr bool linux_library = !compare_on_windows;
 static_assert(sizeof(void*) == 8, "the differential test runs on 64-bit targets");
 
 // ---------------------------------------------------------------------------
@@ -260,14 +269,92 @@ std::uint64_t le_at(const unsigned char* p, std::size_t width) {
   return v;
 }
 
+// ---------------------------------------------------------------------------
+// The other library's version.
+
+struct learned_expectations {
+  std::optional<oracle::library_expectations> expectations;
+  std::string problem;
+};
+
+learned_expectations learn_expectations(const api& ref) {
+  learned_expectations out;
+  const std::string path = path_of("version_probe.blf");
+  {
+    handle h(ref, path, write_mode);
+    if (!h.open()) {
+      out.problem = "the other library cannot create the version probe file";
+      return out;
+    }
+    object_entry one;
+    one.bytes = blfx::test::timed_object(2, 1000000, 1, 56);
+    oracle::memory_form m = oracle::to_memory(one, 2);  // no pointer member: the width is not used
+    if (ref.write_object(h.get(), object_of(m)) != 1) {
+      out.problem = "the other library cannot write the version probe's object";
+      return out;
+    }
+    if (h.close() != 1) {
+      out.problem = "the other library cannot close the version probe file";
+      return out;
+    }
+  }
+  const auto bytes = read_bytes(path);
+  if (bytes.size() < 0x0C) {
+    out.problem = "the version probe file is shorter than its header's version field";
+    return out;
+  }
+  const auto version = static_cast<std::uint32_t>(le_at(bytes.data() + 0x08, 4));
+  out.expectations = oracle::expectations_for(version, linux_library);
+  if (!out.expectations) {
+    out.problem = "the other library writes version " + std::to_string(version) +
+                  " at header 0x08, for which the test has no expectations";
+  } else if (out.expectations->blfx_width != static_cast<int>(sizeof(wchar_t))) {
+    out.expectations.reset();
+    out.problem = "the expectations' width for blfx is not this platform's wchar_t";
+  }
+  return out;
+}
+
+// The expectations for the other library, learned once; null after a
+// failure naming why, recorded in every test that asks.
+const oracle::library_expectations* expectations(const api& ref) {
+  static const learned_expectations learned = learn_expectations(ref);
+  if (!learned.expectations) {
+    ADD_FAILURE() << learned.problem;
+    return nullptr;
+  }
+  return &*learned.expectations;
+}
+
+#define BLFX_REQUIRE_EXPECTATIONS(name, ref)                            \
+  const oracle::library_expectations* name##_ptr = expectations(ref); \
+  if (name##_ptr == nullptr) {                                        \
+    return;                                                           \
+  }                                                                   \
+  const oracle::library_expectations& name = *name##_ptr
+
+// Whether the entry's structure holds wide text (type 118): its pointer
+// members' units are blfx's wchar_t, not bytes.
+bool holds_wide_text(const object_entry& e) {
+  for (const auto& p : e.pointers) {
+    if (p.unit != 1) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // The first difference between two reads of `e` with `size` bytes: the
 // bytes outside the pointer members and the structure's alignment gaps
 // (the other library can leave any value in a gap at a cut size,
 // format-notes §18), then each pointer member the size holds whole by the
-// bytes it points to (its length member's units); a pointer member the
-// size cuts is excluded. Empty when they agree.
-std::string difference(const object_entry& e, std::size_t size, const read_result& mine,
-                       const read_result& theirs) {
+// units it points to (its length member's count, compared unit by unit at
+// each side's width); a pointer member the size cuts is excluded. For wide
+// text the size fields are not compared with each other but each with its
+// side's expected value, since the two widths can differ. Empty when they
+// agree.
+std::string difference(const object_entry& e, std::size_t size, const oracle::library_expectations& x,
+                       const read_result& mine, const read_result& theirs) {
   if (mine.peeked != theirs.peeked) {
     return "peek returned " + std::to_string(mine.peeked) + " in blfx, " + std::to_string(theirs.peeked);
   }
@@ -291,8 +378,20 @@ std::string difference(const object_entry& e, std::size_t size, const read_resul
   if (mine.returned != 1) {
     return {};
   }
+  const bool wide = holds_wide_text(e);
+  if (wide && size >= 12) {
+    const std::uint64_t fa = le_at(a + 8, 4);
+    const std::uint64_t fb = le_at(b + 8, 4);
+    if (fa != x.blfx_type118_size) {
+      return "blfx's size field is " + std::to_string(fa) + ", not " + std::to_string(x.blfx_type118_size);
+    }
+    if (fb != x.library_type118_size) {
+      return "the other library's size field is " + std::to_string(fb) + ", not " +
+             std::to_string(x.library_type118_size);
+    }
+  }
   for (std::size_t i = 0; i < size; ++i) {
-    bool skipped = false;
+    bool skipped = wide && i >= 8 && i < 12;
     for (const auto& p : e.pointers) {
       skipped = skipped || (i >= p.slot && i < p.slot + 8);
     }
@@ -311,14 +410,16 @@ std::string difference(const object_entry& e, std::size_t size, const read_resul
     const unsigned char* pb = nullptr;
     std::memcpy(&pa, a + p.slot, sizeof pa);
     std::memcpy(&pb, b + p.slot, sizeof pb);
-    const std::uint64_t n = le_at(a + p.length_at, p.length_width) * p.unit;
-    if (n == 0) {
+    const std::uint64_t units = le_at(a + p.length_at, p.length_width);
+    if (units == 0) {
       continue;  // an empty part: what its pointer holds is not looked at
     }
     if (pa == nullptr || pb == nullptr) {
       return "the pointer at " + std::to_string(p.slot) + " is null in one read";
     }
-    if (std::memcmp(pa, pb, static_cast<std::size_t>(n)) != 0) {
+    const int width_a = p.unit == 1 ? 1 : x.blfx_width;
+    const int width_b = p.unit == 1 ? 1 : x.library_width;
+    if (!oracle::same_units(pa, width_a, pb, width_b, static_cast<std::size_t>(units))) {
       return "the part behind the pointer at " + std::to_string(p.slot) + " differs";
     }
   }
@@ -332,7 +433,8 @@ std::string difference(const object_entry& e, std::size_t size, const read_resul
 // read it, as the entry, at that size (every size here is at least 16
 // bytes, at which blfx reads every listed object: format-notes §18).
 template <class Size>
-void compare_reads(const api& ref, const std::string& path, const std::vector<object_entry>& objects, Size size) {
+void compare_reads(const api& ref, const oracle::library_expectations& x, const std::string& path,
+                   const std::vector<object_entry>& objects, Size size) {
   // Each library opens its own copy, so neither's sharing mode can keep the
   // other out.
   const std::string copy = path + ".copy";
@@ -366,7 +468,7 @@ void compare_reads(const api& ref, const std::string& path, const std::vector<ob
     ASSERT_EQ(a.returned, 1) << "blfx did not read the object (buffer of " << n
                              << " bytes): the other library is not given it";
     read_result b = read_entry(ref, theirs.get(), e, n);
-    const std::string diff = difference(e, n, a, b);
+    const std::string diff = difference(e, n, x, a, b);
     release(own(), mine.get(), e, n, a);
     release(ref, theirs.get(), e, n, b);
     ASSERT_EQ(b.peeked, 1) << "the other library found no object";
@@ -425,14 +527,16 @@ void blfx_writes(const std::string& path, const std::vector<object_entry>& objec
   ASSERT_TRUE(w.close().has_value());
 }
 
-// A library writes the objects through its C interface, each in memory form.
-void c_writes(const api& a, const std::string& path, const std::vector<object_entry>& objects, const write_pattern& p) {
+// A library writes the objects through its C interface, each in memory form,
+// wide text at `wide_width` bytes per unit.
+void c_writes(const api& a, int wide_width, const std::string& path, const std::vector<object_entry>& objects,
+              const write_pattern& p) {
   handle h(a, path, write_mode);
   ASSERT_TRUE(h.open());
   ASSERT_EQ(a.set_write_options(h.get(), static_cast<uint32_t>(p.level), 0), 1);
   unsigned count = 0;
   for (const auto& o : objects) {
-    oracle::memory_form m = oracle::to_memory(o);
+    oracle::memory_form m = oracle::to_memory(o, wide_width);
     ASSERT_EQ(a.write_object(h.get(), object_of(m)), 1) << o.name;
     if (p.flush_every != 0 && ++count % p.flush_every == 0) {
       ASSERT_EQ(a.flush_file_buffers(h.get(), p.flush_flags), 1);
@@ -630,50 +734,57 @@ TEST(Oracle, ResolvesOutsideBlfx) {
 // smaller and larger sizes for the stored file.
 TEST(Oracle, ReferenceReadsBlfxFiles) {
   BLFX_REQUIRE_REFERENCE(ref);
+  BLFX_REQUIRE_EXPECTATIONS(x, ref);
   const auto files = oracle::oracle_files();
-  const auto objects = oracle::written_objects(files);
+  const auto objects = oracle::written_objects(files, x);
   for (const auto& p : patterns) {
     SCOPED_TRACE(pattern_name(p));
     const std::string path = path_of("blfx_" + pattern_name(p) + ".blf");
     ASSERT_NO_FATAL_FAILURE(blfx_writes(path, objects, p));
-    compare_reads(ref, path, objects, at_memory_size);
+    compare_reads(ref, x, path, objects, at_memory_size);
   }
   const std::string path = path_of("blfx_sizes.blf");
   ASSERT_NO_FATAL_FAILURE(blfx_writes(path, objects, patterns[0]));
   for (const std::size_t delta : {std::size_t{0}, std::size_t{64}}) {
-    compare_reads(ref, path, objects, [delta](const object_entry& e) { return e.memory_size + delta; });
+    compare_reads(ref, x, path, objects, [delta](const object_entry& e) { return e.memory_size + delta; });
   }
   // Smaller: up to the last pointer member (excluded whole), into it (cut),
   // the header alone, 32 bytes, and one byte less than the structure.
-  compare_reads(ref, path, objects, [](const object_entry& e) {
+  compare_reads(ref, x, path, objects, [](const object_entry& e) {
     return e.pointers.empty() ? e.memory_size - 1 : e.pointers.back().slot;
   });
-  compare_reads(ref, path, objects, [](const object_entry& e) {
+  compare_reads(ref, x, path, objects, [](const object_entry& e) {
     return e.pointers.empty() ? e.memory_size - 1 : e.pointers.back().slot + 4;
   });
-  compare_reads(ref, path, objects, [](const object_entry&) { return std::size_t{16}; });
-  compare_reads(ref, path, objects, [](const object_entry&) { return std::size_t{32}; });
+  compare_reads(ref, x, path, objects, [](const object_entry&) { return std::size_t{16}; });
+  compare_reads(ref, x, path, objects, [](const object_entry&) { return std::size_t{32}; });
 }
 
 // blfx reads every file the other library writes as that library does.
 TEST(Oracle, BlfxReadsReferenceFiles) {
   BLFX_REQUIRE_REFERENCE(ref);
+  BLFX_REQUIRE_EXPECTATIONS(x, ref);
   const auto files = oracle::oracle_files();
-  const auto objects = oracle::written_objects(files);
+  const auto objects = oracle::written_objects(files, x);
   for (const auto& p : patterns) {
     SCOPED_TRACE(pattern_name(p));
     const std::string path = path_of("ref_" + pattern_name(p) + ".blf");
-    ASSERT_NO_FATAL_FAILURE(c_writes(ref, path, objects, p));
-    compare_reads(ref, path, objects, at_memory_size);
+    ASSERT_NO_FATAL_FAILURE(c_writes(ref, x.library_width, path, objects, p));
+    compare_reads(ref, x, path, objects, at_memory_size);
   }
 }
 
 // Header 0x38 (docs/format-notes.md §3): the same calls on both writers,
 // compared on the platform's library where the case says so; a file closed
-// with no object is checked on blfx's side alone.
+// with no object is checked on blfx's side alone, and a case with an
+// object compared with neither library is not run.
 TEST(Oracle, HeaderLastObjectTime) {
   BLFX_REQUIRE_REFERENCE(ref);
+  BLFX_REQUIRE_EXPECTATIONS(x, ref);
   for (const auto& c : oracle::header_time_cases()) {
+    if (c.has_object && !c.compare_windows && !c.compare_linux) {
+      continue;
+    }
     SCOPED_TRACE(c.name);
     std::vector<std::vector<unsigned char>> header;
     for (const api* a : {&own(), &ref}) {
@@ -688,7 +799,7 @@ TEST(Oracle, HeaderLastObjectTime) {
         if (c.has_object) {
           object_entry first;
           first.bytes = blfx::test::timed_object(2, 1000000, 1, 56);
-          oracle::memory_form f = oracle::to_memory(first);
+          oracle::memory_form f = oracle::to_memory(first, x.library_width);
           ASSERT_EQ(a->write_object(h.get(), object_of(f)), 1);
           blfx::test::object_options o;
           o.header_version = c.header_version;
@@ -696,7 +807,8 @@ TEST(Oracle, HeaderLastObjectTime) {
           o.timestamp = c.raw;
           object_entry last;
           last.bytes = blfx::test::make_object(86, c.last_size, 2, o);
-          oracle::memory_form l = oracle::to_memory(last);  // zeros past a short object, up to 32 bytes
+          // Zeros past a short object, up to 32 bytes.
+          oracle::memory_form l = oracle::to_memory(last, x.library_width);
           ASSERT_EQ(a->write_object(h.get(), object_of(l)), 1);
         }
         ASSERT_EQ(h.close(), 1);
@@ -721,9 +833,13 @@ TEST(Oracle, HeaderLastObjectTime) {
 // §16): the same results for objects of 32 bytes or more, the flags-1
 // overflow included; for a 16- or 24-byte object blfx fails the peek with
 // the output unchanged while the other library returns 1 (its value is not
-// looked at).
+// looked at). Where the other library leaves the bytes past such an object
+// undefined in the read that follows the peek (observed on 16- and 24-byte
+// objects), only the object's own bytes are compared, and blfx's are zeros
+// there.
 TEST(Oracle, TimestampPeekAndSeek) {
   BLFX_REQUIRE_REFERENCE(ref);
+  BLFX_REQUIRE_EXPECTATIONS(x, ref);
   for (const auto& f : oracle::oracle_files()) {
     if (f.kind != file_kind::timestamp_case && f.kind != file_kind::wrapping_seek) {
       continue;
@@ -769,8 +885,18 @@ TEST(Oracle, TimestampPeekAndSeek) {
         ASSERT_EQ(reads[side].size(), f.objects.size()) << "objects read";
         ++side;
       }
-      EXPECT_EQ(reads[0], reads[1]) << "the objects read";
       const object_entry& c = f.objects[f.case_index];
+      const std::size_t compared = oracle::bytes_compared_after_peek(x, c);
+      if (compared < c.memory_size) {
+        const auto& own_read = reads[0][f.case_index];
+        for (std::size_t i = compared; i < own_read.size(); ++i) {
+          EXPECT_EQ(own_read[i], 0u) << "blfx's byte " << i << " past the object";
+        }
+        for (auto& r : reads) {
+          r[f.case_index].resize(compared);
+        }
+      }
+      EXPECT_EQ(reads[0], reads[1]) << "the objects read";
       if (c.bytes.size() >= 32) {
         EXPECT_EQ(peeks[0].first, peeks[1].first);
         EXPECT_EQ(peeks[0].second, peeks[1].second);
@@ -807,12 +933,13 @@ TEST(Oracle, TimestampPeekAndSeek) {
 // each library: the same result and the same next object.
 TEST(Oracle, SeekPendingPeekAndCancel) {
   BLFX_REQUIRE_REFERENCE(ref);
+  BLFX_REQUIRE_EXPECTATIONS(x, ref);
   const auto files = oracle::oracle_files();
   const file_entry& series = file_named(files, "series");
   const std::string by_blfx = path_of("series_blfx.blf");
   const std::string by_ref = path_of("series_ref.blf");
   ASSERT_NO_FATAL_FAILURE(blfx_writes(by_blfx, series.objects, {6, 0, 0}));
-  ASSERT_NO_FATAL_FAILURE(c_writes(ref, by_ref, series.objects, {6, 0, 0}));
+  ASSERT_NO_FATAL_FAILURE(c_writes(ref, x.library_width, by_ref, series.objects, {6, 0, 0}));
   const auto targets = oracle::seek_targets(series);
   for (const std::string& path : {by_blfx, by_ref}) {
     SCOPED_TRACE(path);

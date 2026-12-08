@@ -73,8 +73,8 @@ inline constexpr member_row can_driver_statistic[] = {
 };
 
 // Type 5, VBLAppTrigger (CAN_and_General §3.20): 56 bytes. The two trigger
-// times are 8 bytes wide as measured, not the 4 bytes the document prints
-// (format-notes §12.1).
+// times are 8 bytes wide as measured and as the 2026 edition prints them;
+// the 2021 edition printed 4 bytes (format-notes §12.1).
 inline constexpr member_row app_trigger[] = {
     {"mHeader", 0, 32, mk::bytes, 0, 0},
     {"mPreTriggerTime", 32, 8, mk::u64, 32, 32},
@@ -404,8 +404,9 @@ inline constexpr member_row data_lost_begin[] = {
 };
 
 // Type 126, VBLDataLostEnd (CAN_and_General §3.36): 56 bytes; the first lost
-// object's time stamp is 8 bytes wide at 40, not the 4 bytes the document
-// prints (format-notes §12.1); 36..39 an alignment gap, 52..55 tail padding.
+// object's time stamp is 8 bytes wide at 40, as the 2026 edition prints it;
+// the 2021 edition printed 4 bytes (format-notes §12.1); 36..39 an alignment
+// gap, 52..55 tail padding.
 inline constexpr member_row data_lost_end[] = {
     {"mHeader", 0, 32, mk::bytes, 0, 0},
     {"mQueueIdentifier", 32, 4, mk::u32, 32, 32},
