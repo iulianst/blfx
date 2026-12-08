@@ -114,7 +114,8 @@ std::vector<file_entry> oracle_files();
 // the size field each one's read of the test's type-118 object returns (the
 // 64-bit structure, 88 bytes, plus the texts' units at that side's width);
 // whether a short object read after a timestamp peek is compared past its
-// own bytes; and whether the library knows the object types added in 2026.
+// own bytes; whether the library knows the object types added in 2026; and
+// whether it has BLSetMeasurementStartTime2.
 struct library_expectations {
   int library_width = 0;
   int blfx_width = 0;
@@ -122,6 +123,7 @@ struct library_expectations {
   std::size_t blfx_type118_size = 0;
   bool compare_bytes_after_peek = false;
   bool knows_new_types = false;
+  bool has_start_time_2 = false;
 };
 
 // The expectations for the library that writes `version_field` at file
@@ -192,6 +194,30 @@ struct header_time_case {
 };
 
 std::vector<header_time_case> header_time_cases();
+
+// One start-time-2 case (docs/format-notes.md §2, §3): a file with
+// BLSetMeasurementStartTime2(start, ns, valid, offset, dst), then
+// BLSetMeasurementStartTime(start) when `old_setter_after`, then one type-86
+// object of 56 bytes with `flags` and `raw`. The header's 0x24..0x37 and
+// 0x58 are compared on both platforms; 0x38..0x47 and 0x5C with the Windows
+// library, and with the Linux library when `compare_linux` (not for a start
+// the Linux library normalises, format-notes §3). No case is closed with no
+// object (the other library's value there is not determined by the file),
+// and no case's start nanoseconds plus exact time offset reach 2^63 ns.
+struct start_time_2_case {
+  std::string name;
+  start_time start;
+  std::uint32_t ns = 0;
+  std::uint8_t valid = 1;
+  std::int16_t offset = 120;
+  std::uint8_t dst = 0;
+  bool old_setter_after = false;
+  std::uint32_t flags = 2;
+  std::uint64_t raw = 1000000;
+  bool compare_linux = true;
+};
+
+std::vector<start_time_2_case> start_time_2_cases();
 
 }  // namespace blfx::test::oracle
 

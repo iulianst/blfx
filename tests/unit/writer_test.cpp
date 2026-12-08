@@ -24,6 +24,7 @@
 #include <fstream>
 #include <iterator>
 #include <memory>
+#include <optional>
 #include <random>
 #include <span>
 #include <string>
@@ -984,6 +985,8 @@ TEST(Writer, CreateFileAndReadBack) {
 
 // create(path) with options it refuses returns errc::invalid_argument
 // without touching an existing file there: its 5000 bytes stay as they were.
+// Refused: a negative level, a wide width of 3, and start-time nanoseconds
+// (even 1) or a time zone (even UTC+0, no daylight saving) without a start.
 TEST(Writer, CreateRefusedLeavesExistingFile) {
   const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
   std::random_device rd;
@@ -1002,7 +1005,12 @@ TEST(Writer, CreateRefusedLeavesExistingFile) {
   negative_level.compression_level = -1;
   writer_options width_3;
   width_3.wide_char_width = 3;
-  for (const writer_options& o : {negative_level, width_3}) {
+  // The start's nanoseconds or time zone without the start itself.
+  writer_options ns_without_start;
+  ns_without_start.measurement_start_ns = 1;
+  writer_options zone_without_start;
+  zone_without_start.time_zone = blfx::time_zone_info{};
+  for (const writer_options& o : {negative_level, width_3, ns_without_start, zone_without_start}) {
     auto made = writer::create(path, o);
     ASSERT_FALSE(made.has_value());
     EXPECT_EQ(made.error().code, errc::invalid_argument);
@@ -1170,4 +1178,216 @@ TEST(Writer, TypedWritesAtContainerEdgesMatchUntyped) {
     files[typed ? 0 : 1] = s.bytes();
   }
   EXPECT_EQ(files[0], files[1]);
+}
+
+// ---------------------------------------------------------------------------
+// Start time 2 (docs/format-notes.md §2, §3; the reference library 5.9.2's
+// BLSetMeasurementStartTime2 as observed). Expected bytes worked by hand from
+// format-notes §3: 0x38 = the start plus (start ns + offset ns) / 100 in
+// 100-ns units, truncated to milliseconds; 0x5C = (start ns + offset ns)
+// mod 10^6.
+
+namespace {
+
+// The header bytes 0x24..0x27 (application build, time zone flags, UTC
+// offset), 0x58 and 0x5C of a closed file.
+struct start_time_2_bytes {
+  std::uint64_t b24_27, ns58, ns5c;
+};
+
+start_time_2_bytes start_time_2_of(const std::vector<std::byte>& file) {
+  return {read_le(file, 0x24, 4), read_le(file, 0x58, 4), read_le(file, 0x5C, 4)};
+}
+
+}  // namespace
+
+// The observed case (format-notes §2): a start of 13:14:15.678 with 123456789
+// ns, a valid time zone of UTC+120 with daylight saving, and an object at 1
+// ms: 0x24..0x27 00 03 78 00, 0x58 123456789, 0x38 .802 (.678 + 123.456789
+// ms + 1 ms), 0x5C 456789. Through the options and through the setter, and
+// reported the same by statistics() before close.
+TEST(Writer, StartTime2ObservedCase) {
+  writer_options o;
+  o.measurement_start = start_tuesday;
+  o.measurement_start_ns = 123456789;
+  o.time_zone = blfx::time_zone_info{120, true};
+  auto by_options = make_sink_writer(o);
+  writer_options plain;
+  auto by_setter = make_sink_writer(plain);
+  ASSERT_TRUE(by_setter->set_measurement_start(start_tuesday, 123456789, blfx::time_zone_info{120, true}).has_value());
+  for (auto* s : {&by_options, &by_setter}) {
+    ASSERT_TRUE(write_bytes(**s, timed_object(86, 56, 2, 1000000)).has_value());
+    const blfx::file_info before = (*s)->statistics();
+    EXPECT_EQ(before.measurement_start_ns, 123456789u);
+    EXPECT_EQ(before.last_object_time_ns, 456789u);
+    EXPECT_EQ(before.time_zone_flags, 0x03u);
+    EXPECT_EQ(before.utc_offset_minutes, 120);
+    ASSERT_TRUE(before.time_zone.has_value());
+    EXPECT_EQ(before.time_zone->utc_offset_minutes, 120);
+    EXPECT_TRUE(before.time_zone->daylight_saving);
+    ASSERT_TRUE((*s)->close().has_value());
+    const auto b = start_time_2_of(s->bytes());
+    EXPECT_EQ(b.b24_27, 0x00780300u);  // 00 03 78 00
+    EXPECT_EQ(b.ns58, 123456789u);
+    EXPECT_EQ(b.ns5c, 456789u);
+    EXPECT_EQ(time_text(read_time(s->bytes(), 0x28)), time_text(start_tuesday));
+    EXPECT_EQ(time_text(read_time(s->bytes(), 0x38)), time_text(system_time{2021, 3, 2, 9, 13, 14, 15, 802}));
+  }
+}
+
+// The start's nanoseconds join the offset before the division to 100-ns
+// units (format-notes §3): 999950 ns plus an object at 50 ns reach the next
+// millisecond (.679, 0x5C 0); at 49 ns they do not (.678, 0x5C 999999).
+TEST(Writer, StartTime2NanosecondsJoinBeforeDivision) {
+  struct row {
+    std::uint64_t offset_ns;
+    std::uint16_t ms;
+    std::uint32_t ns5c;
+  };
+  for (const row r : {row{50, 679, 0}, row{49, 678, 999999}, row{1000050, 680, 0}, row{149, 679, 99}}) {
+    SCOPED_TRACE(r.offset_ns);
+    auto s = make_sink_writer();
+    ASSERT_TRUE(s->set_measurement_start(start_tuesday, 999950).has_value());
+    ASSERT_TRUE(write_bytes(*s, timed_object(86, 56, 2, r.offset_ns)).has_value());
+    ASSERT_TRUE(s->close().has_value());
+    EXPECT_EQ(time_text(read_time(s.bytes(), 0x38)), time_text(system_time{2021, 3, 2, 9, 13, 14, 15, r.ms}));
+    EXPECT_EQ(read_le(s.bytes(), 0x5C, 4), r.ns5c);
+    EXPECT_EQ(read_le(s.bytes(), 0x24, 4), 0u);  // no time zone
+  }
+}
+
+// 0x5C is written also without start time 2 (format-notes §3): the start set
+// alone and an object at 1 ms + 123 ns give 123; 123 x 10 us gives 230000.
+TEST(Writer, LastObjectNanosecondsWithoutStartTime2) {
+  struct row {
+    std::uint32_t flags;
+    std::uint64_t raw;
+    std::uint32_t ns5c;
+  };
+  for (const row r : {row{2, 1000123, 123}, row{1, 123, 230000}, row{1, 100, 0}, row{2, 1000000, 0}}) {
+    SCOPED_TRACE(r.raw);
+    writer_options o;
+    o.measurement_start = start_tuesday;
+    auto s = make_sink_writer(o);
+    ASSERT_TRUE(write_bytes(*s, timed_object(86, 56, r.flags, r.raw)).has_value());
+    ASSERT_TRUE(s->close().has_value());
+    EXPECT_EQ(read_le(s.bytes(), 0x5C, 4), r.ns5c);
+    EXPECT_EQ(read_le(s.bytes(), 0x58, 4), 0u);
+  }
+  // No start at all: 0x38 and 0x5C zero.
+  auto s = make_sink_writer();
+  ASSERT_TRUE(write_bytes(*s, timed_object(86, 56, 2, 1000123)).has_value());
+  ASSERT_TRUE(s->close().has_value());
+  EXPECT_EQ(time_text(read_time(s.bytes(), 0x38)), time_text(blfx::test::zero_time));
+  EXPECT_EQ(read_le(s.bytes(), 0x5C, 4), 0u);
+}
+
+// No object written: 0x38 is the start alone (the nanoseconds not added),
+// 0x5C is 0, and 0x58 still holds the nanoseconds (format-notes §3).
+TEST(Writer, StartTime2NoObject) {
+  auto s = make_sink_writer();
+  ASSERT_TRUE(s->set_measurement_start(start_tuesday, 123456789, blfx::time_zone_info{120, true}).has_value());
+  ASSERT_TRUE(s->close().has_value());
+  EXPECT_EQ(time_text(read_time(s.bytes(), 0x38)), time_text(start_tuesday));
+  const auto b = start_time_2_of(s.bytes());
+  EXPECT_EQ(b.ns58, 123456789u);
+  EXPECT_EQ(b.ns5c, 0u);
+  EXPECT_EQ(b.b24_27, 0x00780300u);
+}
+
+// The UTC offset is written as given, unclamped, as a signed 16-bit value
+// at 0x26..0x27 (format-notes §2): -32768 00 80, 32767 ff 7f, -1441
+// 5f fa, 1441 a1 05, -60 c4 ff.
+TEST(Writer, StartTime2OffsetAsGiven) {
+  struct row {
+    std::int16_t offset;
+    std::uint64_t bytes26;
+  };
+  for (const row r : {row{-32768, 0x8000}, row{32767, 0x7FFF}, row{-1441, 0xFA5F}, row{1441, 0x05A1},
+                      row{-60, 0xFFC4}, row{0, 0}}) {
+    SCOPED_TRACE(r.offset);
+    auto s = make_sink_writer();
+    ASSERT_TRUE(s->set_measurement_start(start_tuesday, 0, blfx::time_zone_info{r.offset, false}).has_value());
+    EXPECT_EQ(s->statistics().utc_offset_minutes, r.offset);
+    ASSERT_TRUE(s->close().has_value());
+    EXPECT_EQ(read_le(s.bytes(), 0x25, 1), 1u);
+    EXPECT_EQ(read_le(s.bytes(), 0x26, 2), r.bytes26);
+  }
+}
+
+// The later call wins whole (format-notes §2): set_measurement_start(start)
+// after the full call clears the nanoseconds and the time zone; the full
+// call after it sets them; a second full call replaces the first; a call
+// after objects reaches the header at close.
+TEST(Writer, StartTime2LaterCallWins) {
+  const system_time other{2021, 3, 2, 9, 9, 8, 15, 7};
+  {
+    auto s = make_sink_writer();
+    ASSERT_TRUE(s->set_measurement_start(start_tuesday, 123456789, blfx::time_zone_info{120, true}).has_value());
+    ASSERT_TRUE(s->set_measurement_start(other).has_value());
+    ASSERT_TRUE(write_bytes(*s, timed_object(86, 56, 2, 1000123)).has_value());
+    ASSERT_TRUE(s->close().has_value());
+    const auto b = start_time_2_of(s.bytes());
+    EXPECT_EQ(b.b24_27, 0u);
+    EXPECT_EQ(b.ns58, 0u);
+    EXPECT_EQ(b.ns5c, 123u);
+    EXPECT_EQ(time_text(read_time(s.bytes(), 0x38)), time_text(system_time{2021, 3, 2, 9, 9, 8, 15, 8}));
+  }
+  {
+    auto s = make_sink_writer();
+    ASSERT_TRUE(s->set_measurement_start(other).has_value());
+    ASSERT_TRUE(s->set_measurement_start(start_tuesday, 111, blfx::time_zone_info{60, false}).has_value());
+    ASSERT_TRUE(s->set_measurement_start(start_tuesday, 222, blfx::time_zone_info{-60, true}).has_value());
+    ASSERT_TRUE(s->close().has_value());
+    const auto b = start_time_2_of(s.bytes());
+    EXPECT_EQ(b.b24_27, 0xFFC40300u);  // 00 03 c4 ff
+    EXPECT_EQ(b.ns58, 222u);
+    EXPECT_EQ(time_text(read_time(s.bytes(), 0x28)), time_text(start_tuesday));
+  }
+  {
+    auto s = make_sink_writer();
+    ASSERT_TRUE(write_bytes(*s, timed_object(86, 56, 2, 1000000)).has_value());
+    ASSERT_TRUE(s->set_measurement_start(start_tuesday, 123456789, blfx::time_zone_info{120, true}).has_value());
+    ASSERT_TRUE(write_bytes(*s, timed_object(86, 56, 2, 2000000)).has_value());
+    ASSERT_TRUE(s->close().has_value());
+    const auto b = start_time_2_of(s.bytes());
+    EXPECT_EQ(b.b24_27, 0x00780300u);
+    EXPECT_EQ(b.ns5c, 456789u);
+    EXPECT_EQ(time_text(read_time(s.bytes(), 0x38)), time_text(system_time{2021, 3, 2, 9, 13, 14, 15, 803}));
+  }
+}
+
+// No value is range checked: an invalid start (month 13, year 1600) is
+// written as given with its nanoseconds and time zone, and 0x38 and 0x5C are
+// zero, as the reference library's 64-bit Windows build writes them
+// (format-notes §3's start check).
+TEST(Writer, StartTime2InvalidStart) {
+  for (const system_time& bad :
+       {system_time{2021, 13, 2, 9, 13, 14, 15, 678}, system_time{1600, 3, 2, 9, 13, 14, 15, 678}}) {
+    SCOPED_TRACE(time_text(bad));
+    auto s = make_sink_writer();
+    ASSERT_TRUE(s->set_measurement_start(bad, 123456789, blfx::time_zone_info{120, true}).has_value());
+    ASSERT_TRUE(write_bytes(*s, timed_object(86, 56, 2, 1000000)).has_value());
+    ASSERT_TRUE(s->close().has_value());
+    EXPECT_EQ(time_text(read_time(s.bytes(), 0x28)), time_text(bad));
+    EXPECT_EQ(time_text(read_time(s.bytes(), 0x38)), time_text(blfx::test::zero_time));
+    const auto b = start_time_2_of(s.bytes());
+    EXPECT_EQ(b.b24_27, 0x00780300u);
+    EXPECT_EQ(b.ns58, 123456789u);
+    EXPECT_EQ(b.ns5c, 0u);
+  }
+}
+
+// The full setter's state errors are set_measurement_start(start)'s: a
+// closed or moved-from writer refuses it with errc::invalid_state.
+TEST(Writer, StartTime2StateErrors) {
+  auto s = make_sink_writer();
+  writer moved = std::move(*s);
+  auto r = s->set_measurement_start(start_tuesday, 1, std::nullopt);
+  ASSERT_FALSE(r.has_value());
+  EXPECT_EQ(r.error().code, errc::invalid_state);
+  ASSERT_TRUE(moved.close().has_value());
+  r = moved.set_measurement_start(start_tuesday, 1, blfx::time_zone_info{});
+  ASSERT_FALSE(r.has_value());
+  EXPECT_EQ(r.error().code, errc::invalid_state);
 }

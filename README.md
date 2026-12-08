@@ -259,8 +259,15 @@ own C functions).
   positional initializer written for 5.5.6 that reaches the array draws
   `-Wmissing-braces`. Writing one spelling and reading the other is
   outside ISO C++ (C allows it), though GCC, Clang and MSVC support it.
-  blfx fills the five members from the file header as binlog 5.9.2 does;
-  files blfx writes hold zeros there (§17, §18).
+  blfx fills the five members from the file header as binlog 5.9.2 does,
+  for files blfx writes too (§17, §18).
+- **`BLSetMeasurementStartTime2`** sets the start with its nanoseconds
+  and time zone, as binlog 5.9.2 does (the C++ writer's
+  `set_measurement_start(start, ns, zone)` and its `measurement_start_ns`
+  and `time_zone` options do the same). The nanoseconds are written as
+  given, any 32-bit value: Vector's library manual calls them the part
+  below the millisecond, but binlog 5.9.2 stores larger values and adds
+  them to the last-object time, and so does blfx (§2, §3).
 - **External logging providers** are not supported: a create function
   given a non-empty provider string fails, and the host string is ignored
   (§18).
@@ -350,7 +357,8 @@ section given.
     leading bytes of a pointer there, which are of no use to the caller
     (§18).
 15. **A file closed with no object** gets the start time as its
-    last-object time (zeros for an invalid start), every time. binlog's
+    last-object time (zeros for an invalid start), every time, without
+    the start's nanoseconds, and 0 as that time's nanoseconds. binlog's
     value there varied from run to run (§3).
 16. **Type 118's text written through the C interface on Linux** is
     stored in 2-byte units, as on Windows. binlog 5.5.6's Linux build

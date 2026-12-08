@@ -1375,3 +1375,239 @@ TEST(CabiWrite, SmallerObjectAfterALargerOneWrittenAsAlone) {
   EXPECT_EQ(objects[0].size(), 48u + sizeof text);
   EXPECT_EQ(objects[1], alone[0]);
 }
+
+// ---------------------------------------------------------------------------
+// BLSetMeasurementStartTime2 (BINLOG manual §2.20; docs/format-notes.md §2,
+// §3, §18). Expected bytes worked by hand from format-notes §2 and §3.
+
+namespace {
+
+SYSTEMTIME start_2021() {
+  SYSTEMTIME t{};
+  t.wYear = 2021;
+  t.wMonth = 3;
+  t.wDayOfWeek = 2;
+  t.wDay = 9;
+  t.wHour = 13;
+  t.wMinute = 14;
+  t.wSecond = 15;
+  t.wMilliseconds = 678;
+  return t;
+}
+
+// The closed file's header bytes that start time 2 writes.
+struct start_time_2_header {
+  std::uint64_t b24_27 = 0, ns58 = 0, ns5c = 0;
+  std::array<std::uint16_t, 8> start{}, last{};
+};
+
+start_time_2_header header_of(const std::filesystem::path& p) {
+  const auto bytes = blfx::test::file_bytes(p);
+  start_time_2_header h;
+  h.b24_27 = blfx::test::le(bytes, 0x24, 4);
+  h.ns58 = blfx::test::le(bytes, 0x58, 4);
+  h.ns5c = blfx::test::le(bytes, 0x5C, 4);
+  for (std::size_t i = 0; i < 8; ++i) {
+    h.start[i] = static_cast<std::uint16_t>(blfx::test::le(bytes, 0x28 + 2 * i, 2));
+    h.last[i] = static_cast<std::uint16_t>(blfx::test::le(bytes, 0x38 + 2 * i, 2));
+  }
+  return h;
+}
+
+// A file with BLSetMeasurementStartTime2(start, ns, valid, offset, dst) and
+// a CAN message at 1 ms.
+start_time_2_header write_start_time_2(SYSTEMTIME start, std::uint32_t ns, std::uint8_t valid, std::int16_t offset,
+                                       std::uint8_t dst, bool with_object = true) {
+  scratch_dir dir;
+  write_file f(dir);
+  EXPECT_EQ(BLSetMeasurementStartTime2(f.handle(), &start, ns, valid, offset, dst), 1);
+  if (with_object) {
+    auto m = can_message(1000000);
+    EXPECT_EQ(f.write(m), 1);
+  }
+  f.close();
+  return header_of(f.path());
+}
+
+}  // namespace
+
+// The observed case: 0x24..0x27 00 03 78 00, 0x58 123456789, 0x38 .802 (the
+// nanoseconds added: .678 + 123.456789 ms + 1 ms), 0x5C 456789.
+TEST(CabiWrite, StartTime2ObservedCase) {
+  const auto h = write_start_time_2(start_2021(), 123456789, 1, 120, 1);
+  EXPECT_EQ(h.b24_27, 0x00780300u);
+  EXPECT_EQ(h.ns58, 123456789u);
+  EXPECT_EQ(h.ns5c, 456789u);
+  EXPECT_EQ(h.start, (std::array<std::uint16_t, 8>{2021, 3, 2, 9, 13, 14, 15, 678}));
+  EXPECT_EQ(h.last, (std::array<std::uint16_t, 8>{2021, 3, 2, 9, 13, 14, 15, 802}));
+}
+
+// Any non-zero flag byte counts as 1, for both flags; with the time zone
+// not valid, neither daylight saving nor the offset is written.
+TEST(CabiWrite, StartTime2FlagBytes) {
+  for (const std::uint8_t valid : {std::uint8_t{1}, std::uint8_t{2}, std::uint8_t{0x80}, std::uint8_t{0xFF}}) {
+    SCOPED_TRACE(static_cast<unsigned>(valid));
+    EXPECT_EQ(write_start_time_2(start_2021(), 0, valid, 120, 0).b24_27, 0x00780100u);
+    EXPECT_EQ(write_start_time_2(start_2021(), 0, valid, 120, 1).b24_27, 0x00780300u);
+  }
+  for (const std::uint8_t dst : {std::uint8_t{2}, std::uint8_t{0xFF}}) {
+    SCOPED_TRACE(static_cast<unsigned>(dst));
+    EXPECT_EQ(write_start_time_2(start_2021(), 0, 1, 120, dst).b24_27, 0x00780300u);
+  }
+  EXPECT_EQ(write_start_time_2(start_2021(), 0, 0, 120, 1).b24_27, 0u);
+  EXPECT_EQ(write_start_time_2(start_2021(), 0, 0, -60, 0xFF).b24_27, 0u);
+}
+
+// The offset is stored as given, unclamped, and read back at statistics +70.
+TEST(CabiWrite, StartTime2OffsetExtremes) {
+  for (const std::int16_t offset : {std::int16_t{-32768}, std::int16_t{-1441}, std::int16_t{-1440}, std::int16_t{1440},
+                                    std::int16_t{1441}, std::int16_t{32767}}) {
+    SCOPED_TRACE(offset);
+    scratch_dir dir;
+    write_file f(dir);
+    SYSTEMTIME t = start_2021();
+    ASSERT_EQ(BLSetMeasurementStartTime2(f.handle(), &t, 0, 1, offset, 0), 1);
+    f.close();
+    EXPECT_EQ(header_of(f.path()).b24_27,
+              (static_cast<std::uint64_t>(static_cast<std::uint16_t>(offset)) << 16) | 0x0100u);
+    BLHANDLE r = BLCreateFile(narrow(f.path()).c_str(), read_mode);
+    ASSERT_NE(r, BLINVALID_HANDLE_VALUE);
+    VBLFileStatisticsEx x;
+    std::memset(&x, 0xCC, sizeof x);
+    x.mStatisticsSize = sizeof x;
+    EXPECT_EQ(BLGetFileStatisticsEx(r, &x), 1);
+    EXPECT_EQ(x.mTimezoneInfoValid, 1);
+    EXPECT_EQ(x.mIsDST, 0);
+    EXPECT_EQ(x.mUTCOffset, offset);
+    EXPECT_EQ(BLCloseHandle(r), 1);
+  }
+}
+
+// The nanoseconds are written as given beyond 999999 and move 0x38.
+TEST(CabiWrite, StartTime2NanosecondExtremes) {
+  const auto a = write_start_time_2(start_2021(), 0x7FFFFFFFu, 1, 120, 0);
+  EXPECT_EQ(a.ns58, 0x7FFFFFFFu);
+  EXPECT_EQ(a.ns5c, 483647u);
+  EXPECT_EQ(a.last, (std::array<std::uint16_t, 8>{2021, 3, 2, 9, 13, 14, 17, 826}));
+  const auto b = write_start_time_2(start_2021(), 0xFFFFFFFFu, 1, 120, 0);
+  EXPECT_EQ(b.ns58, 0xFFFFFFFFu);
+  EXPECT_EQ(b.ns5c, 967295u);
+  EXPECT_EQ(b.last, (std::array<std::uint16_t, 8>{2021, 3, 2, 9, 13, 14, 19, 973}));
+}
+
+// A null start returns 0 and stores nothing; a read handle returns 0 and
+// leaves its file as it was; an invalid start (month 13, year 1600) is
+// accepted and stored as given, with 0x38 and 0x5C zero.
+TEST(CabiWrite, StartTime2RefusedAndInvalid) {
+  scratch_dir dir;
+  {
+    write_file f(dir, "null.blf");
+    EXPECT_EQ(BLSetMeasurementStartTime2(f.handle(), nullptr, 123456789, 1, 120, 1), 0);
+    auto m = can_message(1000000);
+    EXPECT_EQ(f.write(m), 1);
+    f.close();
+    const auto h = header_of(f.path());
+    EXPECT_EQ(h.b24_27, 0u);
+    EXPECT_EQ(h.ns58, 0u);
+    EXPECT_EQ(h.ns5c, 0u);
+    EXPECT_EQ(h.start, (std::array<std::uint16_t, 8>{}));
+    EXPECT_EQ(h.last, (std::array<std::uint16_t, 8>{}));
+    const auto before = blfx::test::file_bytes(f.path());
+    BLHANDLE r = BLCreateFile(narrow(f.path()).c_str(), read_mode);
+    ASSERT_NE(r, BLINVALID_HANDLE_VALUE);
+    SYSTEMTIME t = start_2021();
+    EXPECT_EQ(BLSetMeasurementStartTime2(r, &t, 123456789, 1, 120, 1), 0);
+    EXPECT_EQ(BLCloseHandle(r), 1);
+    EXPECT_EQ(blfx::test::file_bytes(f.path()), before);
+  }
+  SYSTEMTIME month_13 = start_2021();
+  month_13.wMonth = 13;
+  SYSTEMTIME year_1600 = start_2021();
+  year_1600.wYear = 1600;
+  for (const SYSTEMTIME& bad : {month_13, year_1600}) {
+    SCOPED_TRACE(bad.wYear);
+    const auto h = write_start_time_2(bad, 123456789, 1, 120, 1);
+    EXPECT_EQ(h.start, (std::array<std::uint16_t, 8>{bad.wYear, bad.wMonth, 2, 9, 13, 14, 15, 678}));
+    EXPECT_EQ(h.b24_27, 0x00780300u);
+    EXPECT_EQ(h.ns58, 123456789u);
+    EXPECT_EQ(h.last, (std::array<std::uint16_t, 8>{}));
+    EXPECT_EQ(h.ns5c, 0u);
+  }
+}
+
+// The later call wins whole: BLSetMeasurementStartTime after it clears the
+// nanoseconds and the time zone, it after BLSetMeasurementStartTime sets
+// them, a call after objects applies at close, and a second call replaces
+// the first.
+TEST(CabiWrite, StartTime2LaterCallWins) {
+  scratch_dir dir;
+  SYSTEMTIME t2 = start_2021();
+  SYSTEMTIME old{};
+  old.wYear = 2021;
+  old.wMonth = 3;
+  old.wDayOfWeek = 2;
+  old.wDay = 9;
+  old.wHour = 9;
+  old.wMinute = 8;
+  old.wSecond = 15;
+  old.wMilliseconds = 7;
+  {
+    write_file f(dir, "new_then_old.blf");
+    ASSERT_EQ(BLSetMeasurementStartTime2(f.handle(), &t2, 123456789, 1, 120, 1), 1);
+    ASSERT_EQ(BLSetMeasurementStartTime(f.handle(), &old), 1);
+    auto m = can_message(1000000);
+    EXPECT_EQ(f.write(m), 1);
+    f.close();
+    const auto h = header_of(f.path());
+    EXPECT_EQ(h.b24_27, 0u);
+    EXPECT_EQ(h.ns58, 0u);
+    EXPECT_EQ(h.ns5c, 0u);
+    EXPECT_EQ(h.last, (std::array<std::uint16_t, 8>{2021, 3, 2, 9, 9, 8, 15, 8}));
+  }
+  {
+    write_file f(dir, "old_then_new.blf");
+    ASSERT_EQ(BLSetMeasurementStartTime(f.handle(), &old), 1);
+    ASSERT_EQ(BLSetMeasurementStartTime2(f.handle(), &t2, 123456789, 1, 120, 1), 1);
+    auto m = can_message(1000000);
+    EXPECT_EQ(f.write(m), 1);
+    f.close();
+    const auto h = header_of(f.path());
+    EXPECT_EQ(h.b24_27, 0x00780300u);
+    EXPECT_EQ(h.ns5c, 456789u);
+    EXPECT_EQ(h.last, (std::array<std::uint16_t, 8>{2021, 3, 2, 9, 13, 14, 15, 802}));
+  }
+  {
+    write_file f(dir, "after_objects.blf");
+    auto m1 = can_message(1000000);
+    EXPECT_EQ(f.write(m1), 1);
+    ASSERT_EQ(BLSetMeasurementStartTime2(f.handle(), &t2, 123456789, 1, 120, 1), 1);
+    auto m2 = can_message(2000000);
+    EXPECT_EQ(f.write(m2), 1);
+    f.close();
+    const auto h = header_of(f.path());
+    EXPECT_EQ(h.b24_27, 0x00780300u);
+    EXPECT_EQ(h.ns58, 123456789u);
+    EXPECT_EQ(h.ns5c, 456789u);
+    EXPECT_EQ(h.last, (std::array<std::uint16_t, 8>{2021, 3, 2, 9, 13, 14, 15, 803}));
+  }
+  {
+    write_file f(dir, "twice.blf");
+    SYSTEMTIME second = old;
+    ASSERT_EQ(BLSetMeasurementStartTime2(f.handle(), &t2, 111, 1, 60, 0), 1);
+    ASSERT_EQ(BLSetMeasurementStartTime2(f.handle(), &second, 222, 1, -60, 1), 1);
+    f.close();
+    const auto h = header_of(f.path());
+    EXPECT_EQ(h.b24_27, 0xFFC40300u);
+    EXPECT_EQ(h.ns58, 222u);
+    EXPECT_EQ(h.start, (std::array<std::uint16_t, 8>{2021, 3, 2, 9, 9, 8, 15, 7}));
+  }
+}
+
+// No object written: 0x38 is the start alone (the nanoseconds not added),
+// 0x5C 0, 0x58 as given (format-notes §3).
+TEST(CabiWrite, StartTime2NoObject) {
+  const auto h = write_start_time_2(start_2021(), 123456789, 1, 120, 1, false);
+  EXPECT_EQ(h.last, (std::array<std::uint16_t, 8>{2021, 3, 2, 9, 13, 14, 15, 678}));
+  EXPECT_EQ(h.ns58, 123456789u);
+  EXPECT_EQ(h.ns5c, 0u);
+}

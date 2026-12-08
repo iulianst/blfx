@@ -435,6 +435,10 @@ static_assert(std::is_same<decltype(&BLSetApplication),
 static_assert(std::is_same<decltype(&BLSetWriteOptions), int (BLFX_SC_STDCALL*)(void*, unsigned int, unsigned int)>::value,
               "");
 static_assert(std::is_same<decltype(&BLSetMeasurementStartTime), int (BLFX_SC_STDCALL*)(void*, SYSTEMTIME*)>::value, "");
+static_assert(std::is_same<decltype(&BLSetMeasurementStartTime2),
+                           int (BLFX_SC_STDCALL*)(void*, SYSTEMTIME*, unsigned int, unsigned char, short,
+                                                  unsigned char)>::value,
+              "");
 static_assert(std::is_same<decltype(&BLGetFileStatistics), int (BLFX_SC_STDCALL*)(void*, VBLFileStatistics*)>::value, "");
 static_assert(std::is_same<decltype(&BLGetFileStatisticsEx), int (BLFX_SC_STDCALL*)(void*, VBLFileStatisticsEx*)>::value,
               "");
@@ -467,7 +471,7 @@ static_assert(std::is_same<decltype(&BLCreateFileEx3W),
 // (generated from cmake/cabi_exports.cmake) against the functions the
 // header declares (read from the header's text by tests/CMakeLists.txt):
 // each name of either is a function, neither names one twice, they hold the
-// same names, and those are the 26 above (docs/format-notes.md §20).
+// same names, and those are the 27 above (docs/format-notes.md §20).
 #define BLFX_CABI_FUNCTION(name) static_assert(std::is_function<decltype(name)>::value, #name);
 #include "blfx_cabi_functions.inc"
 #undef BLFX_CABI_FUNCTION
@@ -531,7 +535,7 @@ static_assert(distinct(exported), "the function list names no function twice");
 static_assert(distinct(declared), "the header declares no function twice");
 static_assert(holds_all(exported, declared), "the function list names every function the header declares");
 static_assert(holds_all(declared, exported), "the function list names only functions the header declares");
-static_assert(sizeof(declared) / sizeof(declared[0]) == 26, "the header declares the 26 functions");
+static_assert(sizeof(declared) / sizeof(declared[0]) == 27, "the header declares the 27 functions");
 }  // namespace blfx_sc_function_list
 
 // The type names: macros (so const X qualifies the pointee) naming these
@@ -688,6 +692,7 @@ void blfx_source_compat_cpp() {
   ok += BLSetApplication(wide, BL_APPID_CANOE, 1, 2, 3);
   ok += BLSetWriteOptions(wide, BL_COMPRESSION_DEFAULT, BL_WRITE_OPTION_IMMEDIATE_STREAM_COMMIT);
   ok += BLSetMeasurementStartTime(wide, start_lp);
+  ok += BLSetMeasurementStartTime2(wide, start_lp, 123456789u, 1, -60, 0);
   ok += BLWriteObject(wide, &base);
   ok += BLFlushFileBuffers(wide, BL_FLUSH_STREAM | BL_FLUSH_FILE);
   ok += BLSetCommentAttributeString(wide, L"name", L"value");

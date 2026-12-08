@@ -82,6 +82,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string_view>
 
@@ -267,7 +268,19 @@ public:
   // written at the level in force when its first byte was placed.
   result<void> set_application(std::uint8_t id, std::uint8_t major, std::uint8_t minor, std::uint8_t build);
   result<void> set_compression_level(int level);
+  // The start alone: it also clears the start's nanoseconds and time zone,
+  // as the reference library's BLSetMeasurementStartTime does after its
+  // BLSetMeasurementStartTime2.
   result<void> set_measurement_start(const system_time& start);
+  // The start with its nanoseconds and time zone (the C interface's
+  // BLSetMeasurementStartTime2; header 0x28, 0x58, 0x25 and 0x26..0x27). No
+  // value is range checked: the start is written as given (an invalid one
+  // gives a zero last object time, as above), the UTC offset too, and
+  // nanoseconds of 1000000 or more move the last object time as they do in
+  // the reference library 5.9.2. The later of this call and the one above
+  // wins whole. Errors: as set_measurement_start(start).
+  result<void> set_measurement_start(const system_time& start, std::uint32_t start_ns,
+                                     std::optional<time_zone_info> zone = std::nullopt);
   // Comment attributes are not written in this release: errc::not_supported.
   result<void> set_comment_attribute(std::u16string_view name, std::u16string_view value);
 

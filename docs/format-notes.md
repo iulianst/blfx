@@ -157,6 +157,32 @@ For (123456789, valid, 120, daylight saving) the bytes 0x24..0x27 were
 `00 03 78 00` (application build 0). Bits 2 to 7 of 0x25 were never seen
 set.
 
+A second experiment with that library (Linux x86-64 and 64-bit Windows,
+one CAN object at 1 ms in nanoseconds unless said, the two platforms
+byte-identical except for the month-13 rows) established the rest:
+
+- Any non-zero flag byte counts as set: a valid flag of 2, 0x80 or 0xFF
+  gave bit 0, and a daylight-saving flag of 2 or 0xFF bit 1 (with a valid
+  time zone); the call returned 1.
+- The offset is stored as given, unclamped, as a signed 16-bit value at
+  0x26..0x27, so 0x27 is its high byte: -32768 gave `00 80`, -1441 `5f fa`,
+  1441 `a1 05`, 32767 `ff 7f`, and statistics +70 reported each as given.
+- The nanosecond count is any 32-bit value: 0x7FFFFFFF, 0x80000000 and
+  0xFFFFFFFF were stored at 0x58 and moved 0x38 by whole seconds (§3).
+- A call after objects returned 1 and applied to the whole file at close.
+  Two calls: the later one won entirely (start, nanoseconds and time
+  zone). BLSetMeasurementStartTime after it set the start and cleared the
+  nanoseconds and the time zone (0x25..0x27, 0x58 and 0x5C zero); it after
+  BLSetMeasurementStartTime set all of them.
+- A null start returned 0 and stored nothing (the later file had zeros at
+  0x24..0x27, 0x28, 0x38, 0x58 and 0x5C); a read handle returned 0 and left
+  the file as it was.
+- An invalid start (month 13, year 1600) returned 1 and was stored at 0x28
+  as given, with the time zone and 0x58; for year 1600 both platforms
+  wrote zeros at 0x38 and 0x5C, for month 13 the 64-bit Windows library
+  did too, while the Linux library carried the month into the next year
+  (the split §3 records for the older call).
+
 **What blfx reads.** The signature must be "LOGG" and the file must hold
 144 bytes, else the file is not a BLF file. The header length must be at
 least 144 and must not reach past the file's end, else the header is bad
@@ -170,8 +196,17 @@ time_zone_flags, utc_offset_minutes, measurement_start_ns and
 last_object_time_ns), not validated, and the time zone is derived from
 them once, for the C++ and the C interface alike: it is present when bit 0
 of 0x25 is set, with 0x26's offset and bit 1 of 0x25 as daylight saving;
-bits 2 to 7 of 0x25 are ignored. 0x60..0x8F are not read. blfx writes no
-start time 2: its files hold zeros at 0x25..0x27 and 0x58..0x5F. blfx
+bits 2 to 7 of 0x25 are ignored. 0x60..0x8F are not read.
+
+**What blfx writes.** The start's nanoseconds and time zone come from the
+C++ writer's `measurement_start_ns` and `time_zone` options, or its
+`set_measurement_start(start, ns, zone)`, or BLSetMeasurementStartTime2
+(§18), as observed above: 0x25 = 1 with a time zone, plus 2 with daylight
+saving; 0x26..0x27 the offset as given, with a time zone only; 0x58 the
+nanoseconds as given; 0x5C as §3 computes it, written also when no
+start-time-2 call was made. The later of the two start calls wins whole,
+as above. Without a start the C++ options refuse nanoseconds or a time
+zone (no library call sets them without one). blfx
 always writes header length 144; a longer length read from a file is
 reported but never written back.
 
@@ -209,16 +244,27 @@ Gregorian calendar.
    passes the start check below; a start that fails gives zeros.
 2. The offset comes from the last object's flags, by **bits** (bit 0 =
    10 µs, bit 1 = ns (CAN_and_General §3.1.4)): bit 0 set gives the raw
-   timestamp × 100 (10 µs units), modulo 2^64; otherwise bit 1 set gives
-   the raw timestamp / 100, rounded down (nanoseconds); with neither bit
-   the offset is 0. Flags 3 and 0xFFFFFFFF behave as 1, 0x80000002 as 2,
-   and 4 and 0x80000000 add nothing.
-3. T = (S + offset) modulo 2^64.
+   timestamp × 10000 ns (10 µs units); otherwise bit 1 set gives the raw
+   timestamp in ns; with neither bit the offset is 0. Flags 3 and
+   0xFFFFFFFF behave as 1, 0x80000002 as 2, and 4 and 0x80000000 add
+   nothing.
+3. T = (S + ⌊(N + offset) / 100⌋) modulo 2^64, N being the start's
+   nanoseconds (0x58, 0 when none were set): the start's nanoseconds join
+   the offset in nanoseconds **before** the division. Taken apart so that
+   nothing overflows: ⌊N / 100⌋ + the offset's 100-ns units + 1 when the
+   two remainders below 100 ns reach 100; under bit 0 the offset's units
+   are raw × 100 modulo 2^64 and its remainder 0, under bit 1 raw / 100
+   rounded down and raw mod 100.
 4. If T is 2^63 or more, the field is all zeros. Otherwise it is the
    calendar date of T truncated to whole milliseconds (⌊T / 10000⌋ ms after
    the epoch), with the day of week computed from the date.
+5. 0x5C = (N + offset) mod 10^6, the nanoseconds below 0x38's millisecond
+   (S is whole milliseconds). Under bit 0 it is (N + (raw mod 100) × 10000)
+   mod 10^6, exact. It is 0 wherever 0x38 is zero. Where bit 0's units wrap
+   modulo 2^64, 0x5C (from the exact product) and 0x38 (from the wrapped
+   units) can disagree; that region was not observed.
 
-The offset and the sum wrap on purpose; they feed only this field.
+The offset and the sum wrap on purpose; they feed only these two fields.
 Consequences: sub-millisecond remainders are dropped (0.5 and 0.999999 ms
 add nothing, 1.5 and 1.999999 ms add 1 ms, 2.5 ms adds 2 ms); a 10-µs
 timestamp whose nanosecond value would pass 2^64 is still exact (raw
@@ -226,6 +272,23 @@ timestamp whose nanosecond value would pass 2^64 is still exact (raw
 13:14:15.678); a raw value of 2^64 − 1 in 10-µs units wraps to start
 − 10 µs and shows as start − 1 ms; nanosecond timestamps from 2^63 up are
 unsigned and land centuries ahead. The result's year is at most 30828.
+
+**The start's nanoseconds** (start time 2, §2), from the library writing
+5090200, with a start of 13:14:15.678 (the same on Linux x86-64 and
+64-bit Windows): with 999950 ns and an object at 50 ns in nanoseconds,
+0x38 was .679 and 0x5C 0, so the two reached the next millisecond
+together (⌊999950 / 100⌋ + ⌊50 / 100⌋ units would have stayed at .678);
+at 49 ns, .678 and 999999; at 149 ns, .679 and 99; 99 ns and an object at
+1 ns gave .678 and 100; 999950 ns and five 10-µs units gave .679 and
+49950. 0x5C held (N + offset) mod 10^6 in every case, also in files
+without the start-time-2 call: an object at 1 ms + 123 ns gave 123, 123
+10-µs units 230000, 100 of them 0; with 123456789 ns, an object at 1 ms
+gave .802 and 456789, at 1 ms + 123 ns 456912, at 123 10-µs units 686789,
+at 2^40 + 123 ns 13:32:35.313 and 84688, and with 0xFFFFFFFF ns at 1 ms
+13:14:19.973 and 967295. With no start set, 0x38 and 0x5C were zero; with
+an invalid start (year 1600) both were zero. Offsets of 2^63 ns and more
+were not tried with start nanoseconds; blfx's 0x5C under bit 0 is computed
+from the exact product.
 
 **Start check.** The start passes when its year is 1601 to 30827, its
 month 1 to 12, its day 1 to the length of that month (leap years by the
@@ -255,15 +318,22 @@ of the file.
 **Header version.** The last object's header version field is not looked
 at: versions 0, 4 and 0xFFFF gave the same result as version 1.
 
-**No object written.** blfx computes the field as for a last object with
-offset 0: the start with its day of week recomputed, or zeros when the
-start fails the check. Without a start time 0x28 and 0x38 both stay zero.
+**No object written.** blfx writes the start alone at 0x38, its day of
+week recomputed, or zeros when the start fails the check, and 0 at 0x5C:
+the start's nanoseconds are not added. Without a start time 0x28 and 0x38
+both stay zero. A last object that adds no offset (shorter than 32 bytes,
+or with neither unit bit) still has the start's nanoseconds added: an
+object was written.
 The observed library's result here varied between runs: sometimes the
 start, sometimes the start plus the last offset of a file written earlier
 by the same process, sometimes unrelated dates. The reading that fits is
 an offset left over in memory the library never initialised for this file,
 so its result is not determined by the file; blfx writes the case where
-that offset is zero.
+that offset is zero. The library writing 5090200 behaved the same with
+start nanoseconds: in a fresh process it wrote the start alone and 0 at
+0x5C; after another handle of the same process had written objects, it
+wrote the start plus that handle's last offset plus the nanoseconds, and
+the matching 0x5C, at every try.
 
 Established by: files were written with a start time of 2021-03-09
 13:14:15.678 (a Tuesday) or a start at the edges of the accepted range,
@@ -3507,7 +3577,11 @@ BLReadObjectSecure and BLFreeObject non-const, and of BLPeekTimestamp
 const, with its timestamp output a uint64_t* (unsigned long* on Linux);
 BLReadObjectSecure's buffer size a size_t; BLSeekTime's time a uint64_t and
 its period an unsigned short, its progress callback an int(void*, float);
-the system time of BLSetMeasurementStartTime a non-const SYSTEMTIME*. Each
+the system time of BLSetMeasurementStartTime a non-const SYSTEMTIME*, and
+BLSetMeasurementStartTime2's the same, followed by its nanoseconds as an
+unsigned int, the valid and daylight-saving flags as unsigned char and the
+offset as short (the argument kinds observed on the library writing
+5090200, which declares it for C and C++ alike). Each
 returns an int, 1 on success and 0 on failure, the create functions
 (void*) excepted. On 64-bit Windows and Linux there is one calling
 convention; on 32-bit Windows the functions are standard-call and the
@@ -3854,6 +3928,15 @@ on a read handle they return 0 (observed on the reference library).
 Compression levels above 9 act as 9 (§4), up to the largest 32-bit value.
 The setter's flags argument was accepted with a non-zero value by the
 reference library, its effect not explored; blfx accepts and ignores it.
+BLSetMeasurementStartTime2 (manual §2.20) behaves as §2 records the
+library writing 5090200: any non-zero flag byte counts as set, the offset
+and daylight saving are written only with a valid time zone, the
+nanoseconds are any 32-bit value (the manual calls them the part below
+the millisecond; the library stored and added larger ones, and so does
+blfx), the later of it and BLSetMeasurementStartTime wins whole, a null
+start returns 0 and stores nothing, and a read handle returns 0. No value
+is checked: an invalid start is stored and gives zeros at 0x38 and 0x5C
+(§3).
 
 **Writing objects.** BLWriteObject takes the caller's object in its
 in-memory form, the interface's structure (§17). It reads the 16-byte base
@@ -4383,8 +4466,8 @@ nothing from +70). +64 and +72 are the header's 0x58 and 0x5C as the file
 holds them; +68 is 1 when the derived time zone (§2) is present, else 0;
 +69 is its daylight-saving flag and +70 its offset when it is present, else
 0 (as the library writing 5090200 writes them: daylight saving and offset
-only with a valid time zone); +76 to +135 are zero. A file blfx wrote
-holds zeros at 0x25..0x27 and 0x58..0x5F, so it reports zeros there. What
+only with a valid time zone); +76 to +135 are zero. For a file blfx wrote
+they are the values §2 and §3 say it writes. What
 the library writing 5090200 reports for a file whose 0x25 has bits 2 to 7
 set, or bit 1 without bit 0, was not observed. The size field is never
 written (its value after the call was not observed). So a basic call whose
@@ -4579,9 +4662,10 @@ A static blfx and the other targets are unaffected. blfx's own C functions
 (blfx/blfx_ext.h: blfx_set_sync_on_close, which the reference library does
 not have) use the same calling convention and are exported the same way,
 from a second list in the same module-definition file, so they too
-resolve by their plain names only. BLCreateFileEx3W, which the library
-writing 5050600 does not have (§19), is exported the same way from the
-first list.
+resolve by their plain names only. BLCreateFileEx3W and
+BLSetMeasurementStartTime2, which the library writing 5050600 does not have
+(§19, §18), are exported the same way from the first list (no 32-bit
+library writing 5090200 was available to compare with).
 
 **Doubles.** On this target a function that returns a double by value
 returns it on the x87 register stack, and loading a signalling NaN there
@@ -4695,9 +4779,10 @@ reference interface of the library writing 5090200 (the one writing
   1.12 2025-04-12, earlier than 1.11's 2025-10-21. Editorial only.
 
 **Manual functions the interface of the library writing 5050600 lacks.**
-The manual describes four: BLCreateFileEx3W (manual §2.8), which blfx
-provides (§19), and BLSetMeasurementStartTime2 (§2.20), BLWriteMetadata
-(§2.29) and BLEnumMetadata (§2.30), which blfx does not provide. Observed
+The manual describes four: BLCreateFileEx3W (manual §2.8) and
+BLSetMeasurementStartTime2 (§2.20), which blfx provides (§19, §18), and
+BLWriteMetadata (§2.29) and BLEnumMetadata (§2.30), which blfx does not
+provide. Observed
 against the manual:
 
 - BLCreateFileEx3W, which only the library writing 5090200 has: the manual

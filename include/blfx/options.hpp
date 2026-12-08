@@ -131,6 +131,16 @@ struct writer_options {
   // Writes type-10 objects (log containers) as ordinary objects instead of
   // refusing them. The reference reader stops reading at such an object.
   bool allow_container_objects = false;
+  // The start time's nanoseconds below its millisecond, header 0x58, written
+  // as given. Any value is written, 1000000 and above too, and joins the last
+  // object time (0x38, 0x5C) as the reference library 5.9.2 adds it
+  // (docs/format-notes.md section 3). Needs measurement_start: create()
+  // refuses a non-zero value without one (errc::invalid_argument).
+  std::uint32_t measurement_start_ns = 0;
+  // The start time's time zone, header 0x25 and 0x26..0x27. Empty: both
+  // zero. Needs measurement_start: create() refuses one without it
+  // (errc::invalid_argument).
+  std::optional<time_zone_info> time_zone;
 };
 
 }  // namespace blfx

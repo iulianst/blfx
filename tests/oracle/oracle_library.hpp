@@ -46,9 +46,16 @@ namespace blfx::test::oracle {
   X(get_comment_attribute_name, BLGetCommentAttributeName)      \
   X(get_comment_attribute_string, BLGetCommentAttributeString)
 
+// The functions only the library version writing 5090200 at header 0x08
+// has (the version writing 5050600 resolves none of them by name). Resolved
+// in a second phase, after the version probe has found 5090200; null in
+// the base set's api and on the other version.
+#define BLFX_ORACLE_FUNCTIONS_59(X)   X(set_measurement_start_time_2, BLSetMeasurementStartTime2)
+
 struct api {
 #define BLFX_ORACLE_MEMBER(member, function) decltype(&function) member = nullptr;
   BLFX_ORACLE_FUNCTIONS(BLFX_ORACLE_MEMBER)
+  BLFX_ORACLE_FUNCTIONS_59(BLFX_ORACLE_MEMBER)
 #undef BLFX_ORACLE_MEMBER
 };
 
@@ -67,10 +74,17 @@ public:
 
   const api& functions() const noexcept { return functions_; }
 
+  // The base set plus BLFX_ORACLE_FUNCTIONS_59, resolved once on the first
+  // call (phase 2), each checked by the same guard; null with `problem`
+  // saying why when one is missing or fails it. Call it only after the
+  // version probe found 5090200.
+  const api* functions_59(std::string& problem) const;
+
 private:
   loaded_library() = default;
   static loaded_library* load(std::string& problem);
   std::string guard_problem() const;
+  std::string guard_problem_59(const api& a) const;
 
   void* handle_ = nullptr;
   api functions_;

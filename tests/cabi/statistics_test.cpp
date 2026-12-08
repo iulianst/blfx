@@ -322,4 +322,37 @@ TEST(CabiStats, WriteHandleValues) {
   EXPECT_EQ(BLCloseHandle(w), 1);
 }
 
+// A write handle reports the start-time-2 values close() will write (+64..+75,
+// docs/format-notes.md §2, §3, §18): after BLSetMeasurementStartTime2(start,
+// 123456789, valid, UTC+120, daylight saving) and a CAN message at 1 ms,
+// +64 123456789, +68 1, +69 1, +70 120 and +72 456789; the last object time
+// .802; +76.. zero.
+TEST(CabiStats, WriteHandleStartTime2) {
+  scratch_dir dir;
+  BLHANDLE w = BLCreateFile(narrow(dir / "w.blf").c_str(), write_mode);
+  ASSERT_NE(w, BLINVALID_HANDLE_VALUE);
+  SYSTEMTIME t{2021, 3, 2, 9, 13, 14, 15, 678};
+  ASSERT_EQ(BLSetMeasurementStartTime2(w, &t, 123456789u, 1, 120, 1), 1);
+  VBLCANMessage2 m;
+  std::memset(&m, 0, sizeof m);
+  m.mHeader.mBase.mSignature = BL_OBJ_SIGNATURE;
+  m.mHeader.mBase.mHeaderSize = 32;
+  m.mHeader.mBase.mHeaderVersion = 1;
+  m.mHeader.mBase.mObjectSize = sizeof m;
+  m.mHeader.mBase.mObjectType = BL_OBJ_TYPE_CAN_MESSAGE2;
+  m.mHeader.mObjectFlags = BL_OBJ_FLAG_TIME_ONE_NANS;
+  m.mHeader.mObjectTimeStamp = 1000000;
+  ASSERT_EQ(BLWriteObject(w, &m.mHeader.mBase), 1);
+  auto b = canary_buffer(136, 136);
+  ASSERT_EQ(BLGetFileStatisticsEx(w, reinterpret_cast<VBLFileStatisticsEx*>(b.data())), 1);
+  const unsigned char want[12] = {0x15, 0xcd, 0x5b, 0x07, 1, 1, 0x78, 0x00, 0x55, 0xf8, 0x06, 0x00};
+  EXPECT_EQ(std::vector<unsigned char>(b.begin() + 64, b.begin() + 76),
+            std::vector<unsigned char>(std::begin(want), std::end(want)));
+  EXPECT_EQ(std::vector<unsigned char>(b.begin() + 76, b.begin() + 136), std::vector<unsigned char>(60, 0));
+  std::uint16_t ms = 0;
+  std::memcpy(&ms, b.data() + 48 + 14, 2);
+  EXPECT_EQ(ms, 802u);
+  EXPECT_EQ(BLCloseHandle(w), 1);
+}
+
 }  // namespace

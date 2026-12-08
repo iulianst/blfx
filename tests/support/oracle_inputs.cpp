@@ -332,6 +332,7 @@ std::optional<library_expectations> expectations_for(std::uint32_t version_field
   int library_width = 0;
   bool after_peek = false;
   bool new_types = false;
+  bool start_time_2 = false;
   const int blfx_width = linux_library ? 4 : 2;
   if (version_field == 5050600) {
     library_width = linux_library ? 4 : 2;
@@ -339,6 +340,7 @@ std::optional<library_expectations> expectations_for(std::uint32_t version_field
   } else if (version_field == 5090200) {
     library_width = 2;
     new_types = true;
+    start_time_2 = true;
   } else {
     return std::nullopt;
   }
@@ -349,6 +351,7 @@ std::optional<library_expectations> expectations_for(std::uint32_t version_field
   x.blfx_type118_size = type118_read_size(blfx_width);
   x.compare_bytes_after_peek = after_peek;
   x.knows_new_types = new_types;
+  x.has_start_time_2 = start_time_2;
   return x;
 }
 
@@ -688,6 +691,65 @@ std::vector<header_time_case> header_time_cases() {
     c.blfx_expected = start_time{};
     v.push_back(c);
   }
+  return v;
+}
+
+std::vector<start_time_2_case> start_time_2_cases() {
+  static constexpr start_time s2021{2021, 3, 2, 9, 13, 14, 15, 678};
+  std::vector<start_time_2_case> v;
+  const auto add = [&v](std::string name, std::uint32_t ns, std::uint8_t valid, std::int16_t offset,
+                        std::uint8_t dst, std::uint32_t flags, std::uint64_t raw) {
+    start_time_2_case c;
+    c.name = std::move(name);
+    c.start = s2021;
+    c.ns = ns;
+    c.valid = valid;
+    c.offset = offset;
+    c.dst = dst;
+    c.flags = flags;
+    c.raw = raw;
+    v.push_back(c);
+  };
+  // The observed case and the flag bytes: any non-zero counts as set; the
+  // offset and daylight saving only with a valid time zone.
+  add("observed", 123456789, 1, 120, 1, 2, 1 * ms);
+  add("valid_2", 0, 2, 120, 0, 2, 1 * ms);
+  add("valid_80", 0, 0x80, 120, 1, 2, 1 * ms);
+  add("valid_ff", 0, 0xFF, -60, 0, 2, 1 * ms);
+  add("dst_2", 0, 1, 120, 2, 2, 1 * ms);
+  add("dst_ff", 0, 1, 330, 0xFF, 2, 1 * ms);
+  add("invalid_with_dst", 0, 0, 120, 1, 2, 1 * ms);
+  // Offsets as given.
+  for (const std::int16_t offset : {std::int16_t{-32768}, std::int16_t{-1441}, std::int16_t{1441},
+                                    std::int16_t{32767}}) {
+    add("offset_" + std::to_string(offset), 0, 1, offset, 0, 2, 1 * ms);
+  }
+  // Nanoseconds at the 32-bit extremes and below 100 ns (format-notes §3).
+  add("ns_7fffffff", 0x7FFFFFFFu, 1, 120, 0, 2, 1 * ms);
+  add("ns_80000000", 0x80000000u, 1, 120, 0, 2, 1 * ms);
+  add("ns_ffffffff", 0xFFFFFFFFu, 1, 120, 0, 2, 1 * ms);
+  add("ns_999950_at_50", 999950, 0, 0, 0, 2, 50);
+  add("ns_999950_at_49", 999950, 0, 0, 0, 2, 49);
+  add("ns_999950_at_149", 999950, 0, 0, 0, 2, 149);
+  add("ns_999950_at_1ms_50", 999950, 0, 0, 0, 2, 1 * ms + 50);
+  add("ns_99_at_1", 99, 0, 0, 0, 2, 1);
+  add("ns_999999_at_1", 999999, 0, 0, 0, 2, 1);
+  add("ns_999950_ten_us_5", 999950, 0, 0, 0, 1, 5);
+  add("ns_123456789_ten_us_123", 123456789, 1, 120, 0, 1, 123);
+  add("ns_123456789_at_2_40", 123456789, 1, 120, 0, 2, (std::uint64_t{1} << 40) + 123);
+  add("ns_ffffffff_at_2_40", 0xFFFFFFFFu, 1, 120, 0, 2, (std::uint64_t{1} << 40) + 123);
+  add("ns_123456789_flags_0", 123456789, 1, 120, 0, 0, 1 * ms);
+  // The older call after it clears the nanoseconds and the time zone.
+  add("old_setter_after", 123456789, 1, 120, 1, 2, 1 * ms + 123);
+  v.back().old_setter_after = true;
+  // Invalid starts, stored as given: year 1600 gives zeros at 0x38 and 0x5C
+  // on both platforms; month 13 only on Windows (the Linux library
+  // normalises it).
+  add("year_1600", 123456789, 1, 120, 1, 2, 1 * ms);
+  v.back().start = {1600, 3, 2, 9, 13, 14, 15, 678};
+  add("month_13", 123456789, 1, 120, 1, 2, 1 * ms);
+  v.back().start = {2021, 13, 2, 9, 13, 14, 15, 678};
+  v.back().compare_linux = false;
   return v;
 }
 

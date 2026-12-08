@@ -129,6 +129,7 @@ api blfx_api() {
   api a;
 #define BLFX_ORACLE_OWN(member, function) a.member = &function;
   BLFX_ORACLE_FUNCTIONS(BLFX_ORACLE_OWN)
+  BLFX_ORACLE_FUNCTIONS_59(BLFX_ORACLE_OWN)
 #undef BLFX_ORACLE_OWN
   return a;
 }
@@ -172,6 +173,36 @@ std::string loaded_library::guard_problem() const {
   BLFX_ORACLE_FUNCTIONS(BLFX_ORACLE_GUARD)
 #undef BLFX_ORACLE_GUARD
   return problem;
+}
+
+// The guard of guard_problem() for the second phase's functions in `a`.
+std::string loaded_library::guard_problem_59(const api& a) const {
+  const api own = blfx_api();
+  std::string problem;
+#define BLFX_ORACLE_GUARD(member, function)                                                          if (address_of(a.member) == address_of(own.member)) {                                                problem += std::string(#function) + " resolved to blfx's own function; ";                        } else if (!in_library(handle_, address_of(a.member))) {                                             problem += std::string(#function) + " does not lie in the loaded library; ";                     }
+  BLFX_ORACLE_FUNCTIONS_59(BLFX_ORACLE_GUARD)
+#undef BLFX_ORACLE_GUARD
+  return problem;
+}
+
+const api* loaded_library::functions_59(std::string& problem) const {
+  struct resolved {
+    api functions;
+    std::string problem;
+    bool ok = false;
+  };
+  static const resolved r = [this] {
+    resolved out;
+    out.functions = functions_;
+#define BLFX_ORACLE_RESOLVE_59(member, function)                                                     {                                                                                                    void* p = symbol(handle_, #function);                                                              if (p == nullptr) {                                                                                  out.problem = std::string("the library has no function named ") + #function;                       return out;                                                                                      }                                                                                                  out.functions.member = function_from<decltype(&function)>(p);                                    }
+    BLFX_ORACLE_FUNCTIONS_59(BLFX_ORACLE_RESOLVE_59)
+#undef BLFX_ORACLE_RESOLVE_59
+    out.problem = guard_problem_59(out.functions);
+    out.ok = out.problem.empty();
+    return out;
+  }();
+  problem = r.problem;
+  return r.ok ? &r.functions : nullptr;
 }
 
 const loaded_library* loaded_library::get(std::string& problem) {

@@ -302,6 +302,7 @@ TEST(CabiFile, SettersOnReadHandleFail) {
   EXPECT_EQ(BLSetWriteOptions(r, 0, 0), 0);
   EXPECT_EQ(BLSetWriteOptions(r, 9, 1), 0);
   EXPECT_EQ(BLSetMeasurementStartTime(r, &t), 0);
+  EXPECT_EQ(BLSetMeasurementStartTime2(r, &t, 123456789, 1, 120, 1), 0);
   for (const uint32_t flags : {0u, 1u, 2u, 3u, 0xFFFFFFFFu}) {
     EXPECT_EQ(BLFlushFileBuffers(r, flags), 0);
   }

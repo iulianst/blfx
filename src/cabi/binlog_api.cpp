@@ -578,6 +578,26 @@ int BLFX_CALL BLSetMeasurementStartTime(BLHANDLE handle, SYSTEMTIME* startTime) 
   });
 }
 
+// BLSetMeasurementStartTime2 (BINLOG manual §2.20; format-notes §2, §18):
+// any non-zero flag byte counts as set (format-notes §2); daylight saving and
+// the offset only with a valid time zone, as the writer stores them.
+int BLFX_CALL BLSetMeasurementStartTime2(BLHANDLE handle, SYSTEMTIME* startTime, uint32_t startTimeNs,
+                                         uint8_t timezoneInfoValid, int16_t utcOffset, uint8_t isDST) {
+  if (startTime == nullptr) {
+    return 0;
+  }
+  return with_entry(handle, handle_kind::writer, [&](handle_entry& e) {
+    const blfx::system_time t{startTime->wYear,   startTime->wMonth,  startTime->wDayOfWeek,
+                              startTime->wDay,    startTime->wHour,   startTime->wMinute,
+                              startTime->wSecond, startTime->wMilliseconds};
+    std::optional<blfx::time_zone_info> zone;
+    if (timezoneInfoValid != 0) {
+      zone = blfx::time_zone_info{utcOffset, isDST != 0};
+    }
+    return e.write->set_measurement_start(t, startTimeNs, zone).has_value();
+  });
+}
+
 namespace {
 
 // BLWriteObject's fill of a planned disk form (writer_access::fill_ref).
