@@ -19,6 +19,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <vector>
 
 namespace blfx::detail {
 
@@ -122,7 +123,32 @@ public:
   // error, or a throw from the sink, the containers written before it stay
   // written and the objects that end in them counted; nothing after
   // good_end() counts.
-  result<void> write(byte_sink& sink, std::span<const std::byte> object, int level);
+  //
+  // The object's bytes are read during the put and its header right after
+  // it, before the pad's put, so they must stay as they are across every
+  // sink call the put makes. That holds for bytes this writer's owner keeps
+  // out of any sink's reach (the container's payload, a buffer it built the
+  // object in) and for an object that fits room(), whose put calls no sink.
+  result<void> write_owned(byte_sink& sink, std::span<const std::byte> object, int level);
+  // write_owned() for an object larger than room() whose bytes may lie
+  // anywhere, even in memory the sink changes or frees when it is written
+  // to (a memory_sink's own bytes): every byte and header field of the
+  // object is read before the sink is first called. The part past room() is
+  // copied first into the buffer reserve_copy() has grown (a blfx bug
+  // otherwise: the process aborts), and placed from there.
+  result<void> write_copied(byte_sink& sink, std::span<const std::byte> object, int level);
+  // Before write_copied() of an object of `n` bytes: grows the buffer it
+  // copies into to `n` bytes when it is smaller, so that write_copied()
+  // allocates nothing. The buffer is kept, so this allocates only for an
+  // object larger than every one copied before it. std::bad_alloc
+  // propagates, changing nothing.
+  void reserve_copy(std::size_t n) {
+    if (tail_.size() < n) {
+      grow_tail(n);
+    }
+  }
+  // The payload bytes the current container can still take.
+  [[nodiscard]] std::size_t room() const noexcept { return containers_.room(); }
   // Writes the current container (at its own level) when it holds any byte.
   result<void> end_container(byte_sink& sink);
 
@@ -131,11 +157,11 @@ public:
   [[nodiscard]] payload_slot slot(std::size_t n) const noexcept { return containers_.slot(n); }
   // Places the checked object built in `slot` (nothing placed since it was
   // taken; container_writer::commit aborts otherwise), then does what
-  // write() does after copying an object: counts it, places its inner pad
+  // write_owned() does after copying an object: counts it, places its inner pad
   // (written as zeros, never assumed zero: the payload past the object may
   // hold an earlier container's or a refused build's bytes) and writes a
   // container the object or
-  // its pad fills. Errors and throws as for write().
+  // its pad fills. Errors and throws as for write_owned().
   result<void> commit_slot(byte_sink& sink, const payload_slot& slot, int level);
 
   // The objects whose last byte lies before good_end().
@@ -155,7 +181,9 @@ public:
   void count_more_for_testing(std::uint64_t n) noexcept { committed_.count += n; }
 
 private:
-  explicit object_writer(container_writer containers) noexcept;
+  // Not noexcept: tail_ is made here, and a debug standard library (MSVC's)
+  // allocates for an empty vector.
+  explicit object_writer(container_writer containers);
   // container_writer::put or end_container, settling on every way out: a
   // container written before a later one in the same call failed or threw
   // commits the objects that end in it.
@@ -163,11 +191,20 @@ private:
   // Moves the pending objects to the committed ones once a container
   // holding the last byte of the last of them has been written.
   void settle() noexcept;
+  // The rest of a write once the object's bytes are placed: counts the
+  // object (its size, type and 0x38 input read before), places its pad and
+  // writes a container the object or its pad fills. Defined (forced
+  // inline) in object_writer.cpp, the only file that calls it.
+  inline result<void> place_rest(byte_sink& sink, std::uint32_t size, std::uint32_t type, const last_object& last,
+                          int level);
+  void grow_tail(std::size_t n);
 
   container_writer containers_;
   object_tally committed_;
   object_tally pending_;  // placed, last byte not yet in a container written whole
   std::uint64_t pending_end_ = 0;  // stream offset just past the last pending object's last byte
+  // write_copied()'s copy of the part of an object past room().
+  std::vector<std::byte> tail_;
 };
 
 }  // namespace blfx::detail

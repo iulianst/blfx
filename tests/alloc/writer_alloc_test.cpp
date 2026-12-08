@@ -1,6 +1,9 @@
 // Allocations of the writer (the counting allocator of
 // tests/support/counting_new): writing allocates nothing once the writer is
-// made (its buffers and zlib's state are allocated at create), and an
+// made (its buffers and zlib's state are allocated at create) and its kept
+// buffers have grown to the largest object (the typed writes' buffer, and
+// the copy write(object_view) makes of an object that does not fit the
+// current container), and an
 // allocation that fails anywhere, in blfx or in the sink, leaves a writer
 // that close() turns into a file blfx reads cleanly, holding a prefix of
 // the objects written and counting exactly them (docs/format-notes.md §8).
@@ -48,13 +51,16 @@ std::size_t debug_proxy_size() {
 #endif
 }
 
-// A sink that keeps only a byte count: it allocates nothing.
+// A sink that keeps only a byte count and the number of its writes (after
+// the header, one per container): it allocates nothing.
 class counting_sink final : public blfx::byte_sink {
 public:
   blfx::result<void> write(std::span<const std::byte> d) override {
     size_ += d.size();
+    ++writes_;
     return {};
   }
+  int writes() const noexcept { return writes_; }
   blfx::result<void> write_at(std::uint64_t, std::span<const std::byte>) override { return {}; }
   blfx::result<void> flush() override { return {}; }
   blfx::result<void> truncate(std::uint64_t n) override {
@@ -65,18 +71,36 @@ public:
 
 private:
   std::uint64_t size_ = 0;
+  int writes_ = 0;
 };
+
+// A writer over a counting_sink, and the sink (owned by the writer).
+struct counted_writer {
+  std::optional<blfx::writer> w;
+  const counting_sink* sink = nullptr;
+};
+counted_writer make_counted(const writer_options& o) {
+  auto owned = std::make_unique<counting_sink>();
+  counted_writer c;
+  c.sink = owned.get();
+  auto made = blfx::writer::create(std::move(owned), o);
+  if (made) {
+    c.w.emplace(std::move(made).value());
+  }
+  return c;
+}
 
 }  // namespace
 
-// After create(), thousands of objects over several compressed containers,
-// a flush and close() allocate nothing.
-TEST(WriterAlloc, NoAllocationAfterCreate) {
+// Once the largest object has been written across a container's end (its
+// copy buffer has grown to it), thousands of objects over several
+// compressed containers, a flush and close() allocate nothing.
+TEST(WriterAlloc, ObjectViewWriteNoAllocationOnceGrown) {
   writer_options o;
   o.compression_level = 6;
-  auto made = blfx::writer::create(std::make_unique<counting_sink>(), o);
-  ASSERT_TRUE(made.has_value());
-  blfx::writer& w = made.value();
+  auto c = make_counted(o);
+  ASSERT_TRUE(c.w.has_value());
+  blfx::writer& w = *c.w;
   std::vector<std::vector<std::byte>> objects;
   for (std::uint32_t i = 0; i < 64; ++i) {
     objects.push_back(make_object(i % 2 == 0 ? 86 : 72, 55 + i, i + 1));
@@ -85,6 +109,13 @@ TEST(WriterAlloc, NoAllocationAfterCreate) {
   for (const auto& obj : objects) {
     views.push_back(blfx::object_view::from_bytes(obj).value());
   }
+  // 10 bytes of room left, then the largest object (118 bytes) across the
+  // container's end.
+  const auto filler = make_object(86, 131062, 99);
+  ASSERT_TRUE(w.write(blfx::object_view::from_bytes(filler).value()).has_value());
+  const int before = c.sink->writes();
+  ASSERT_TRUE(w.write(views.back()).has_value());
+  ASSERT_EQ(c.sink->writes(), before + 1) << "the warm-up object did not end a container";
   cn::reset();
   for (int round = 0; round < 100; ++round) {
     for (const auto& v : views) {
@@ -96,6 +127,149 @@ TEST(WriterAlloc, NoAllocationAfterCreate) {
   const cn::stats s = cn::snapshot();
   EXPECT_EQ(s.count, 0u);
   EXPECT_GT(w.statistics().uncompressed_size, 3u * 131072u);  // several containers were written
+}
+
+// write(object_view) of an object that does not fit the current container
+// copies the part past the room left into a buffer the writer keeps
+// (blfx/writer.hpp): the first such object allocates it once, at the
+// object's size; smaller ones, and objects that fit, allocate nothing; a
+// larger one grows it once more.
+TEST(WriterAlloc, ObjectViewCrossingGrowsItsCopyOnce) {
+  auto c = make_counted(writer_options{});
+  ASSERT_TRUE(c.w.has_value());
+  blfx::writer& w = *c.w;
+  const auto filler = make_object(86, 131062, 1);  // 10 bytes of room left
+  const auto first = make_object(86, 1000, 2);
+  const auto smaller = make_object(86, 400, 3);
+  const auto larger = make_object(86, 2000, 4);
+  const auto view = [](const std::vector<std::byte>& b) { return blfx::object_view::from_bytes(b).value(); };
+  const int start = c.sink->writes();  // the header
+  cn::reset();
+  ASSERT_TRUE(w.write(view(filler)).has_value());  // fits: no copy
+  ASSERT_TRUE(w.write(view(first)).has_value());   // crosses
+  cn::stats s = cn::snapshot();
+  ASSERT_EQ(c.sink->writes(), start + 1) << "`first` did not end a container";
+  EXPECT_EQ(s.count, 1u);
+  EXPECT_EQ(s.largest, 1000u);
+  cn::reset();
+  // 131072 - 990 bytes of room left after `first`: 130 fillers of 1000
+  // bytes leave 82, then `smaller` crosses.
+  for (int i = 0; i < 130; ++i) {
+    ASSERT_TRUE(w.write(view(first)).has_value());
+  }
+  ASSERT_EQ(c.sink->writes(), start + 1);
+  ASSERT_TRUE(w.write(view(smaller)).has_value());
+  s = cn::snapshot();
+  EXPECT_EQ(s.count, 0u);
+  ASSERT_EQ(c.sink->writes(), start + 2) << "`smaller` did not end a container";
+  // Then `larger` until one crosses: one allocation, of its size.
+  cn::reset();
+  for (int i = 0; i < 70; ++i) {
+    ASSERT_TRUE(w.write(view(larger)).has_value());
+  }
+  s = cn::snapshot();
+  EXPECT_EQ(s.count, 1u);
+  EXPECT_EQ(s.largest, 2000u);
+  ASSERT_EQ(c.sink->writes(), start + 3) << "no `larger` ended a container";
+  ASSERT_TRUE(w.close().has_value());
+}
+
+// A bad_alloc growing that copy buffer propagates before anything of the
+// object is placed: the writer is not failed, the same write then
+// succeeds, and the file holds every object once.
+TEST(WriterAlloc, FailedCrossingCopyGrowthLeavesTheWriterUsable) {
+  auto state = std::make_shared<blfx::test::sink_state>();
+  auto made = blfx::writer::create(std::make_unique<blfx::test::failing_sink>(state), writer_options{});
+  ASSERT_TRUE(made.has_value());
+  blfx::writer& w = made.value();
+  const auto filler = make_object(86, 131062, 1);
+  const auto crossing = make_object(72, 1001, 2);
+  ASSERT_TRUE(w.write(blfx::object_view::from_bytes(filler).value()).has_value());
+  const int writes = state->writes;  // the header's, none for the filler (it fits)
+  const auto view = blfx::object_view::from_bytes(crossing).value();
+  const int before = cn::injected_failures();
+  cn::fail_after(0);
+  bool threw = false;
+  try {
+    (void)w.write(view);
+  } catch (const std::bad_alloc&) {
+    threw = true;
+  }
+  cn::fail_after(-1);
+  ASSERT_TRUE(threw);
+  EXPECT_EQ(cn::injected_failures(), before + 1);
+  EXPECT_EQ(state->writes, writes) << "the failed write reached the sink";
+  const auto r = w.write(view);
+  ASSERT_TRUE(r.has_value()) << r.error().message;
+  EXPECT_EQ(state->writes, writes + 1) << "the object did not end a container";
+  ASSERT_TRUE(w.close().has_value());
+  const auto out = blfx::test::read_all(state->bytes);
+  ASSERT_TRUE(out.ended);
+  ASSERT_EQ(out.objects(), 2u);
+  EXPECT_EQ(out.events[0].bytes, filler);
+  EXPECT_EQ(out.events[1].bytes, crossing);
+  EXPECT_EQ(read_le(state->bytes, 0x20, 4), 2u);
+}
+
+namespace {
+// A sink that keeps every byte in a vector reserved up front, so that its
+// writes allocate nothing while they fit.
+class reserved_sink final : public blfx::byte_sink {
+public:
+  explicit reserved_sink(std::vector<std::byte>* out) : out_(out) { out_->reserve(std::size_t{1} << 20); }
+  blfx::result<void> write(std::span<const std::byte> d) override {
+    out_->insert(out_->end(), d.begin(), d.end());
+    ++writes_;
+    return {};
+  }
+  blfx::result<void> write_at(std::uint64_t offset, std::span<const std::byte> d) override {
+    std::copy(d.begin(), d.end(), out_->begin() + static_cast<std::ptrdiff_t>(offset));
+    return {};
+  }
+  blfx::result<void> flush() override { return {}; }
+  std::uint64_t size() const noexcept override { return out_->size(); }
+  int writes() const noexcept { return writes_; }
+
+private:
+  std::vector<std::byte>* out_;
+  int writes_ = 0;
+};
+}  // namespace
+
+// blfx 0.1's typed write (typed_write_buffer, then write_encoded over that
+// buffer) of an object that ends a container: the object lies in the
+// writer's own buffer, out of the sink's reach, so it is written from there
+// without a copy and allocates nothing; it reads back whole, and 0x20
+// counts it.
+TEST(WriterAlloc, LegacyTypedWriteAcrossAContainerIsNotCopied) {
+  std::vector<std::byte> file;
+  auto owned = std::make_unique<reserved_sink>(&file);
+  const reserved_sink* const sink = owned.get();
+  auto made = blfx::writer::create(std::move(owned), writer_options{});
+  ASSERT_TRUE(made.has_value());
+  blfx::writer& w = made.value();
+  using blfx::detail::writer_access;
+  const auto filler = make_object(86, 131062, 1);  // 10 bytes of room left
+  const auto object = make_object(72, 1001, 2);
+  ASSERT_TRUE(w.write(blfx::object_view::from_bytes(filler).value()).has_value());
+  ASSERT_TRUE(writer_access::typed_write_options(w).has_value());
+  auto buffer = writer_access::typed_write_buffer(w, object.size());  // grows the writer's buffer
+  ASSERT_TRUE(buffer.has_value());
+  std::copy(object.begin(), object.end(), buffer.value().begin());
+  const int writes = sink->writes();
+  cn::reset();
+  const auto r = writer_access::write_bytes(w, buffer.value());
+  const cn::stats s = cn::snapshot();
+  ASSERT_TRUE(r.has_value()) << r.error().message;
+  EXPECT_EQ(s.count, 0u);
+  ASSERT_EQ(sink->writes(), writes + 1) << "the object did not end a container";
+  ASSERT_TRUE(w.close().has_value());
+  const auto out = blfx::test::read_all(file);
+  ASSERT_TRUE(out.ended);
+  ASSERT_EQ(out.objects(), 2u);
+  EXPECT_EQ(out.events[0].bytes, filler);
+  EXPECT_EQ(out.events[1].bytes, object);
+  EXPECT_EQ(read_le(file, 0x20, 4), 2u);
 }
 
 namespace {

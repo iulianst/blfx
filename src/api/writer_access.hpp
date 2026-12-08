@@ -14,10 +14,21 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <span>
 
 namespace blfx::detail {
+
+// Whether `bytes` lie wholly inside `buffer` (std::less: a total order even
+// over pointers into different objects). The writer's test for an object
+// that lies in its fallback buffer; here so that the tests can check its
+// bounds on spans of their own.
+[[nodiscard]] inline bool lies_within(std::span<const std::byte> bytes, std::span<const std::byte> buffer) noexcept {
+  const std::less<const std::byte*> before;
+  return !before(bytes.data(), buffer.data()) &&
+         !before(buffer.data() + buffer.size(), bytes.data() + bytes.size());
+}
 
 struct writer_access {
   // A writer that treats `sink` as a file it opened: close() closes it and

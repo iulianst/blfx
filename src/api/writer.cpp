@@ -101,7 +101,10 @@ result<void> check_options(const writer_options& options) {
 }  // namespace
 
 struct writer::impl {
-  impl(std::unique_ptr<byte_sink> s, const writer_options& o, detail::closing_sink* f, detail::object_writer w) noexcept
+  // Not noexcept: moving the object writer's vector, and making the empty
+  // vectors below, allocates with a debug standard library (MSVC's). A
+  // throw here destroys the sink, as one from make()'s allocations does.
+  impl(std::unique_ptr<byte_sink> s, const writer_options& o, detail::closing_sink* f, detail::object_writer w)
       : sink(std::move(s)), options(o), file(f), level(o.compression_level), objects(std::move(w)) {}
 
   std::unique_ptr<byte_sink> sink;  // null after close() for a file the writer opened
@@ -238,6 +241,11 @@ struct writer::impl {
     return size > detail::max_written_object || size < 16;
   }
   static error size_error(std::uint64_t size);
+
+  // Whether `bytes` lie wholly inside the fallback buffer.
+  [[nodiscard]] bool in_fallback(std::span<const std::byte> bytes) const noexcept {
+    return detail::lies_within(bytes, fallback);
+  }
 
   // Where a built write's object of `n` bytes (16 to 64 MiB) is built: the
   // current container's slot when it fits there, else the fallback buffer,
@@ -456,7 +464,9 @@ BLFX_WRITE_STEP_INLINE result<void> writer::impl::commit_built(detail::payload_s
     if (in_place && target.data() != slot.data) {
       std::memcpy(slot.data, target.data(), target.size());
     }
-    auto r = in_place ? objects.commit_slot(*sink, slot, level) : objects.write(*sink, target, level);
+    // The target is the writer's own (the slot, the fallback buffer or the
+    // build's own block), which no sink call can reach while it is busy.
+    auto r = in_place ? objects.commit_slot(*sink, slot, level) : objects.write_owned(*sink, target, level);
     if (!r) {
       r = detail::fail(on_io_error(std::move(r).error()));
     }
@@ -745,10 +755,23 @@ result<void> writer::write_encoded(std::span<const std::byte> bytes) {
   // container's end then drops, or regrow the fallback buffer `bytes` may
   // lie in (blfx 0.1's typed write).
   const impl::busy_scope scope(s);
+  // `bytes` are the caller's and may lie in memory the sink changes or
+  // frees when it is written to (a memory_sink's own bytes()), so an object
+  // that does not fit the room left, and so ends a container while it is
+  // placed, is copied first (object_writer::write_copied). Not when it lies
+  // in the fallback buffer (blfx 0.1's typed write, typed_write_buffer()):
+  // nothing regrows or frees that buffer while the writer is busy. The room
+  // for the copy is made here, before anything is placed: a bad_alloc
+  // leaves the writer as it was.
+  const bool copied = bytes.size() > s.objects.room() && !s.in_fallback(bytes);
+  if (copied) {
+    s.objects.reserve_copy(bytes.size());
+  }
   // One result, returned (named return value): no other is made and
   // destroyed on a write that succeeds.
   return s.guarded([&]() -> result<void> {
-    auto r = s.objects.write(*s.sink, bytes, s.level);
+    auto r = copied ? s.objects.write_copied(*s.sink, bytes, s.level)
+                    : s.objects.write_owned(*s.sink, bytes, s.level);
     if (!r) {
       r = detail::fail(s.on_io_error(std::move(r).error()));
     }
