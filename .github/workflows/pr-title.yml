@@ -1,15 +1,12 @@
 name: PR title
 
-# PRs are squash-merged by default, so the PR title becomes the commit
-# subject on main: it must be a Conventional Commit. release-please reads the
-# PR body's commit-override block instead of the squash message, so the body
-# is checked too (step pr-body).
+# Every PR is squash-merged, so the PR title becomes the commit subject on
+# main: it must be a Conventional Commit. release-please reads the PR body's
+# commit-override block instead of the squash message, so the body is
+# checked too (step pr-body).
 #
-# A PR labelled rebase-merge is rebase-merged instead: its own commits land
-# on main one by one. release-please would apply a body block to every one
-# of them, so such a PR carries no override marker in its body, and each of
-# its commits must have a Conventional subject and no marker or footer that
-# changes what release-please reads (step commits).
+# Rebase merging is retired: a PR labelled rebase-merge fails the pr-body
+# step and must be squash-merged with an override block instead.
 #
 # `edited` re-checks a title or body changed after the last run, `labeled`
 # and `unlabeled` a label added or removed.
@@ -30,10 +27,6 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, Linux]
     timeout-minutes: 10
-    # Read access for the checkout the commits step lists the PR's commits
-    # from; nothing here writes.
-    permissions:
-      contents: read
     steps:
       - name: Conventional Commit title
         id: check
@@ -59,11 +52,10 @@ jobs:
         # line). Every PR except a marker-free Dependabot or release-please
         # one must end with exactly one such block, and a marker anywhere
         # else would make release-please read the wrong text. A PR labelled
-        # rebase-merge is the exception: release-please would apply its
-        # block to each of its commits, so its body holds no marker at all
-        # (the commits step checks the commits instead). The body is
-        # untrusted: it reaches the step only through env, is never echoed,
-        # and is only matched line by line.
+        # rebase-merge fails: rebase merging is retired, and every PR is
+        # squash-merged with such a block. The body is untrusted: it reaches
+        # the step only through env, is never echoed, and is only matched
+        # line by line.
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
           HEAD_REF: ${{ github.head_ref }}
@@ -94,30 +86,9 @@ jobs:
               print("::error::the PR's labels could not be read")
               sys.exit(1)
           if REBASE_LABEL in labels:
-              if BEGIN in text or END in text:
-                  print("::error::a PR labelled rebase-merge must hold no commit-override marker in its body: "
-                        "release-please would apply the block to every one of its commits")
-                  sys.exit(1)
-              # Should such a PR be squash-merged after all, its body becomes
-              # the squash commit's body, which release-please parses: no line
-              # in it may read as a commit, a breaking change or a release.
-              INSTRUCTION = re.compile(r"\s*(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)"
-                                       r"(\([^)]*\))?!?:", re.I)
-              BREAKING = re.compile(r"BREAKING[ -]CHANGE", re.I)
-              bad = []
-              if any(INSTRUCTION.match(s) for s in lines):
-                  bad.append("a line that reads as a Conventional Commit subject")
-              if BREAKING.search(text):
-                  bad.append("a breaking-change mention")
-              if any(s.lstrip(" \t").lower().startswith("release-as:") for s in lines):
-                  bad.append("a line starting Release-As:")
-              for b in bad:
-                  print("::error::a PR labelled rebase-merge must hold no " + b + " in its body: "
-                        "squash-merged, release-please would read it")
-              if bad:
-                  sys.exit(1)
-              print("rebase-merge PR without an override marker; its commits are checked by the commits step")
-              sys.exit(0)
+              print("::error::the rebase-merge label is retired: remove it and squash-merge the PR, "
+                    "its body ending with a commit-override block")
+              sys.exit(1)
 
           def blank(s):
               return s.strip(" \t") == ""
@@ -169,100 +140,4 @@ jobs:
           if errors:
               sys.exit(1)
           print("commit-override block is well-formed")
-          PY
-
-      - name: Checkout (history for the commits step)
-        id: checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          submodules: false
-          fetch-depth: 0
-
-      - name: Commits of a rebase-merged PR
-        id: commits
-        # Only for a PR labelled rebase-merge (a squash-merged PR's commits
-        # never reach main). Each commit the PR adds (HEAD_SHA's commits not
-        # reachable from the base, from BASE_SHA or the base branch's current
-        # tip) must have a Conventional subject, the title's rule, and no
-        # line release-please would read as an instruction: an override or
-        # nested-commit marker anywhere, a Release-As or breaking-change
-        # footer. Commit text is untrusted: it is never echoed; a finding
-        # names the short commit id and the rule only.
-        env:
-          PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          BASE_REF: ${{ github.base_ref }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          python3 -I - <<'PY'
-          import json, os, re, subprocess, sys
-
-          REBASE_LABEL = "rebase-merge"
-          SUBJECT = re.compile(r"(feat|fix|perf|refactor|test|build|ci|docs|chore|revert)(\([a-z0-9-]+\))?!?: .+")
-          MARKERS = ("BEGIN_COMMIT_OVERRIDE", "END_COMMIT_OVERRIDE", "BEGIN_NESTED_COMMIT", "END_NESTED_COMMIT")
-          FOOTER = re.compile(r"(release-as|breaking[ -]change)\s*:", re.I)
-          INSTRUCTION = re.compile(r"\s*(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)"
-                                   r"(\([^)]*\))?!?:", re.I)
-          BREAKING = re.compile(r"BREAKING[ -]CHANGE", re.I)
-          SHA = re.compile(r"[0-9a-f]{40}")
-          REF = re.compile(r"[A-Za-z0-9._][A-Za-z0-9._/-]*")
-
-          def fail(msg):
-              print("::error::" + msg)
-              sys.exit(1)
-
-          try:
-              labels = json.loads(os.environ["PR_LABELS"])
-          except (KeyError, ValueError):
-              labels = None
-          if not isinstance(labels, list) or not all(isinstance(x, str) for x in labels):
-              fail("the PR's labels could not be read")
-          if REBASE_LABEL not in labels:
-              print("not labelled rebase-merge: the PR is squash-merged and its commits are not checked")
-              sys.exit(0)
-
-          base = os.environ.get("BASE_SHA", "")
-          head = os.environ.get("HEAD_SHA", "")
-          base_ref = os.environ.get("BASE_REF", "")
-          if not SHA.fullmatch(base) or not SHA.fullmatch(head):
-              fail("the PR's base and head commits are not known")
-          if not REF.fullmatch(base_ref) or ".." in base_ref:
-              fail("the PR's base branch name cannot be used")
-
-          def git(*args):
-              p = subprocess.run(["git", *args], capture_output=True, stdin=subprocess.DEVNULL)
-              if p.returncode != 0:
-                  fail("git " + args[0] + " failed (exit " + str(p.returncode) + ")")
-              return p.stdout.decode("utf-8", "replace")
-
-          exclude = [base]
-          tip = "refs/remotes/origin/" + base_ref
-          if subprocess.run(["git", "rev-parse", "-q", "--verify", tip + "^{commit}"], capture_output=True,
-                            stdin=subprocess.DEVNULL).returncode == 0:
-              exclude.append(tip)
-          shas = git("rev-list", "--reverse", head, "--not", *exclude).split()
-          if not shas:
-              fail("the PR adds no commit")
-          errors = []
-          for sha in shas:
-              msg = git("log", "-1", "--format=%B", sha)
-              lines = msg.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-              short = sha[:12]
-              if not SUBJECT.fullmatch(lines[0]):
-                  errors.append(f"{short}: the subject is not a Conventional Commit (type(scope)!: description)")
-              if any(m in msg for m in MARKERS):
-                  errors.append(f"{short}: the message holds a commit-override or nested-commit marker")
-              if any(FOOTER.match(s.lstrip(" \t")) for s in lines[1:]):
-                  errors.append(f"{short}: a body line starts a Release-As or breaking-change footer")
-              if any(INSTRUCTION.match(s) for s in lines[1:]):
-                  errors.append(f"{short}: a body line reads as a Conventional Commit subject")
-              if BREAKING.search("\n".join(lines[1:])):
-                  errors.append(f"{short}: the body mentions a breaking change")
-          for e in errors:
-              print("::error::" + e)
-          if errors:
-              sys.exit(1)
-          print(f"{len(shas)} commit(s) checked")
           PY
