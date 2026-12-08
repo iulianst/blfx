@@ -234,9 +234,11 @@ bool free_object(read_state& s, const unsigned char* object) noexcept {
   // it would let that free read every slot, past a small buffer's end); a
   // later read into this address replaces it, the close drops it.
   std::optional<std::size_t> limit;
+  bool read_here = false;
   if (const auto record = s.read_records.find(reinterpret_cast<std::uintptr_t>(object));
       record != s.read_records.end()) {
     limit = record->second;
+    read_here = true;
   }
   if (limit && *limit < base_header_size) {
     // A refused read recorded a buffer smaller than a base header: not even
@@ -259,6 +261,12 @@ bool free_object(read_state& s, const unsigned char* object) noexcept {
     // Looked up, never dereferenced: a value blfx did not hand out (or no
     // longer holds) is ignored.
     if (part == empty_part_sentinel()) {
+      released = true;
+      continue;
+    }
+    // An empty part of a type whose read leaves it null (139, 140) counts as
+    // the empty-part address does, for a buffer this handle read into.
+    if (part == nullptr && layout->empty_part_null && read_here) {
       released = true;
       continue;
     }

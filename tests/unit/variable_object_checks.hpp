@@ -19,7 +19,9 @@
 // timestamp status, zero reserved byte at +21 and original timestamp, and
 // members from 40; format-notes §6, §9). A case may give its own part sizes
 // (`part_sizes()`, else 3, 5 and 7) for a type whose parts have a form of
-// their own. A wide-text
+// their own. A case may give the flags its default image raises from its
+// member patterns alone (`image_flags`, else none: type 139's relation
+// checks read its patterned flags and DLC). A wide-text
 // case gives `unit` (bytes per code unit: its length members count units,
 // its default parts are 3, 5 and 7 units) and `exact_fit` (its parts end
 // exactly at the object's end, never followed by trailing bytes).
@@ -110,6 +112,16 @@ constexpr std::uint16_t header_version_of() {
     return C::header_version;
   } else {
     return 1;
+  }
+}
+
+// The flags a decode of the case's default image raises (see above).
+template <class C>
+constexpr object_flags image_flags_of() {
+  if constexpr (requires { C::image_flags; }) {
+    return C::image_flags;
+  } else {
+    return object_flags::none;
   }
 }
 
@@ -322,7 +334,7 @@ void check_decode() {
   EXPECT_EQ(presence(C::tie(s)), std::vector<bool>(C::members().size(), true));
   EXPECT_EQ(parts_of<C>(s), want_parts<C>(parts));
   EXPECT_TRUE(s.trailing.empty());
-  EXPECT_EQ(s.anomalies, object_flags::none);
+  EXPECT_EQ(s.anomalies, image_flags_of<C>());
   EXPECT_EQ(encode(s), bytes);
 }
 
@@ -568,7 +580,7 @@ void check_header_mismatch() {
   const std::uint16_t other = v2 ? 1 : 2;
   put(in, 6, other, 2);
   const auto s = decode_ok<typename C::type>(in);
-  EXPECT_EQ(s.anomalies, object_flags::header_mismatch);
+  EXPECT_EQ(s.anomalies, object_flags::header_mismatch | image_flags_of<C>());
   EXPECT_EQ(s.header.header_version, other);
   if (v2) {
     EXPECT_EQ(s.header.timestamp_status, hdr2_status);

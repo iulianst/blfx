@@ -1,5 +1,6 @@
 // The fixed-size general, AFDX and A429 objects of the CAN_and_General
-// document (§3.16, §3.18, §3.25 to §3.33, §3.35 to §3.37): decode and encode
+// document (§3.16, §3.18, §3.25 to §3.33, §3.35 to §3.37, and §3.41, §3.42
+// of the 2026 edition): decode and encode
 // by the layout rows of layouts/can_general.inc through the shared
 // fixed-size codec (codec_fixed.hpp; docs/format-notes.md §11, §12.1).
 #include "codec_fixed.hpp"
@@ -59,6 +60,9 @@ BLFX_FIXED_BINDING(data_lost_begin, data_lost_begin, s.queue_identifier);
 BLFX_FIXED_BINDING(data_lost_end, data_lost_end, s.queue_identifier, s.first_object_lost_time_stamp,
                    s.number_of_lost_events);
 BLFX_FIXED_BINDING(water_mark_event, water_mark_event, s.queue_state);
+BLFX_FIXED_BINDING(tunnel_protocol_decoder_event, tunnel_protocol_decoder_event, s.decoder_type, s.event_type,
+                   s.device_id, s.stream_id, s.interface_id);
+BLFX_FIXED_BINDING(video_sync, video_sync, s.frame_number);
 
 // Each binding is checked here by name, and again inside decode_fixed,
 // fixed_size and encode_fixed.
@@ -76,6 +80,8 @@ BLFX_ROWS_OK(a429_message);
 BLFX_ROWS_OK(data_lost_begin);
 BLFX_ROWS_OK(data_lost_end);
 BLFX_ROWS_OK(water_mark_event);
+BLFX_ROWS_OK(tunnel_protocol_decoder_event);
+BLFX_ROWS_OK(video_sync);
 #undef BLFX_ROWS_OK
 
 }  // namespace detail
@@ -93,5 +99,7 @@ BLFX_FIXED_CODEC(a429_message)        // type 113 (§3.30; measured layout, form
 BLFX_FIXED_CODEC(data_lost_begin)     // type 125 (§3.35)
 BLFX_FIXED_CODEC(data_lost_end)       // type 126 (§3.36; 8-byte time stamp, format-notes §12.1)
 BLFX_FIXED_CODEC(water_mark_event)    // type 127 (§3.37)
+BLFX_FIXED_CODEC(tunnel_protocol_decoder_event)  // type 138 (§3.41, 2026 edition)
+BLFX_FIXED_CODEC(video_sync)                     // type 108 (§3.42, 2026 edition)
 
 }  // namespace blfx

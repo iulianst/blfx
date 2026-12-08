@@ -108,7 +108,7 @@ std::vector<std::byte> typed_header_object(std::uint32_t type, std::uint32_t siz
   if ((type >= 33 && type <= 39) || (type >= 67 && type <= 70) || (type >= 76 && type <= 85) || type == 95) {
     o.header_version = 2;
     o.header_size = 40;
-  } else if (type == 128) {
+  } else if (type == 128 || type == 139 || type == 140) {
     o.header_version = 3;
   }
   return make_object(type, size, seed, o);
@@ -274,19 +274,23 @@ TEST(InnerPadding, EachPaddedTypeResidues) {
 // Unpadded types at odd sizes, followed directly by a CAN message: both
 // read, no anomaly.
 TEST(InnerPadding, UnpaddedTypes) {
-  std::vector<std::uint32_t> types = {118, 119, 120, 121, 122, 123, 128, 115, 82, 10, 0, 200, 300, 65535};
+  std::vector<std::uint32_t> types = {118, 119, 120, 121, 122, 123, 128, 139, 140, 115, 82, 10, 0, 200, 300, 65535};
   // Fixed-size types of the published documents (CAN_and_General).
   for (const std::uint32_t t : {1u, 2u, 3u, 4u, 5u, 31u, 44u, 73u, 86u, 101u, 104u}) {
     types.push_back(t);
   }
+  // Fixed-size types of the 2026 editions (CAN_and_General, Ethernet).
+  for (const std::uint32_t t : {108u, 134u, 136u, 137u, 138u, 141u}) {
+    types.push_back(t);
+  }
   // No-layout and undocumented types other than 90.
-  for (const std::uint32_t t : {26u, 27u, 28u, 29u, 30u, 45u, 51u, 52u, 53u, 55u, 56u, 91u, 99u, 100u, 108u, 116u,
-                                124u, 130u, 131u, 132u}) {
+  for (const std::uint32_t t : {26u, 27u, 28u, 29u, 30u, 45u, 51u, 52u, 53u, 55u, 56u, 91u, 99u, 100u, 116u, 124u,
+                                130u, 131u, 132u}) {
     types.push_back(t);
   }
   for (const std::uint32_t type : types) {
     ASSERT_FALSE(listed_padded(type));
-    for (const std::uint32_t osz : {57u, 49u, 50u, 51u}) {
+    for (const std::uint32_t osz : {57u, 49u, 50u, 51u, 41u, 141u, 149u}) {
       SCOPED_TRACE(testing::Message() << "type " << type << " osz " << osz);
       const auto obj = typed_header_object(type, osz, type + 1);
       const auto next = can();

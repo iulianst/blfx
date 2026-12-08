@@ -165,7 +165,9 @@ bool read_object_secure(reader& r, read_state& s, unsigned char* object, std::si
 // sentinel counts as released, any other value is ignored. The read record of `object`'s address is kept, so
 // a repeated free reads within the same size (a later read into that
 // address replaces it; the close drops it). True for a type without pointers, or when at least one slot named a
-// registered block or the sentinel. Never writes `object`, never calls the
+// registered block or the sentinel, or was a null empty part of a type with
+// empty_part_null (139, 140) in a buffer recorded as read here: true means
+// nothing is outstanding for this buffer. Never writes `object`, never calls the
 // reader, allocates nothing.
 bool free_object(read_state& s, const unsigned char* object) noexcept;
 

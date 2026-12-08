@@ -203,6 +203,21 @@ inline std::vector<std::byte> test_structure(int width, const std::vector<std::v
   return o;
 }
 
+// The type-139 and type-140 reference objects (CAN_and_General §3.39,
+// §3.40): header version 3, flags 2, 2 ms, static size +20 104 / 112; data
+// length (+52 / +60) 5 and the data D0..D4 at the disk fixed part's end
+// (+136 / +144): 141 and 149 bytes; the other bytes the builder's pattern.
+inline std::vector<std::byte> can_xl_reference(std::uint32_t type) {
+  const std::uint32_t fixed = type == 139 ? 136 : 144;
+  auto o = case_object(type, fixed + 5, 3);
+  put_field(o, 20, fixed - 32, 2);
+  put_field(o, type == 139 ? 52 : 60, 5, 2);
+  for (std::size_t i = 0; i < 5; ++i) {
+    o.at(fixed + i) = static_cast<std::byte>(0xD0 + i);
+  }
+  return o;
+}
+
 // The type-118 reference object: texts "ab", "cd" and "efg" (lengths 2, 2
 // and 3) at `width` bytes a unit: 74 bytes at width 2, 88 at width 4.
 inline std::vector<std::byte> test_structure_reference(int width) {

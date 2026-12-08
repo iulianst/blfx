@@ -425,7 +425,7 @@ inline constexpr member_row water_mark_event[] = {
 // The variable-length general objects (docs/format-notes.md §11, §12.1). The
 // disk offset of each row is the 32-bit Windows structure's: the fixed part
 // on disk is that structure (types 6 to 9, 65, 72, 92, 93, 96, 97), or its
-// prefix up to the first pointer member (type 128). A pointer row is the
+// prefix up to the first pointer member (types 128, 139, 140). A pointer row is the
 // 4-byte slot of the 32-bit structure (zero on disk, or past the fixed
 // part); its 64-bit offset is the 8-byte pointer's. Each type's parts table
 // pairs a part with its length member and its pointer slots, in the order
@@ -563,6 +563,87 @@ inline constexpr variable_part_row trigger_condition_parts[] = {
     {"mTriggerCondition", 40, 4, 1, 56, 48},
 };
 
+// The CAN XL bit timing block (CAN_and_General §3.39 and §3.40, struct
+// VBLCANXLBitTimingData): 16 bytes, no gap; nested three times in the
+// static part of types 139 and 140. Offsets relative to the block.
+inline constexpr member_row can_xl_bit_timing_data[] = {
+    {"mBitTimingConfiguration", 0, 8, mk::u64, 0, 0},
+    {"mHardwareChannelSettings", 8, 8, mk::u64, 8, 8},
+};
+
+// Type 139, VBLCANXLChannelFrame (CAN_and_General §3.39, 2026 edition):
+// header version 3; the static part (104 bytes) at 32..135 is the whole
+// fixed part on disk (136 bytes); the data pointer of the dynamic part lies
+// past it, at 136 in every structure (144 bytes on 64-bit targets, and on
+// 32-bit Windows by natural alignment: a 4-byte pointer, then 4 bytes of
+// tail padding). Alignment gaps: 35, 42..43, 49, 59, 65..67.
+inline constexpr member_row can_xl_channel_frame[] = {
+    {"mHeader", 0, 32, mk::bytes, 0, 0},
+    {"mChannel", 32, 1, mk::u8, 32, 32},
+    {"mTxCount", 33, 1, mk::u8, 33, 33},
+    {"mDir", 34, 1, mk::u8, 34, 34},
+    {"mFrameLength", 36, 4, mk::u32, 36, 36},
+    {"mBitCount", 40, 2, mk::u16, 40, 40},
+    {"mID", 44, 4, mk::u32, 44, 44},
+    {"mSDT", 48, 1, mk::u8, 48, 48},
+    {"mDLC", 50, 2, mk::u16, 50, 50},
+    {"mDataLength", 52, 2, mk::u16, 52, 52},
+    {"mSBC", 54, 2, mk::u16, 54, 54},
+    {"mPCRC", 56, 2, mk::u16, 56, 56},
+    {"mVCID", 58, 1, mk::u8, 58, 58},
+    {"mAF", 60, 4, mk::u32, 60, 60},
+    {"mStuffCount", 64, 1, mk::u8, 64, 64},
+    {"mFCRC", 68, 4, mk::u32, 68, 68},
+    {"mTimeOffsetBrsNs", 72, 4, mk::u32, 72, 72},
+    {"mTimeOffsetCrcDelNs", 76, 4, mk::u32, 76, 76},
+    {"mFlags", 80, 4, mk::u32, 80, 80},
+    {"mReserved", 84, 4, mk::u32, 84, 84},
+    {"mArbitrationData", 88, 16, mk::bytes, 88, 88},  // can_xl_bit_timing_data
+    {"mFDPhaseData", 104, 16, mk::bytes, 104, 104},    // can_xl_bit_timing_data
+    {"mXLPhaseData", 120, 16, mk::bytes, 120, 120},    // can_xl_bit_timing_data
+    {"mData", 136, 4, mk::pointer, 136, 136},
+};
+inline constexpr variable_part_row can_xl_channel_frame_parts[] = {
+    {"mData", 52, 2, 1, 136, 136},
+};
+
+// Type 140, VBLCANXLChannelErrorFrame (CAN_and_General §3.40, 2026
+// edition): header version 3; the static part (112 bytes) at 32..143 is the
+// whole fixed part on disk (144 bytes); the data pointer lies past it, at
+// 144 in every structure (152 bytes; on 32-bit Windows by natural
+// alignment). Alignment gaps: 33..35, 67, 78..79, 92..95.
+inline constexpr member_row can_xl_channel_error_frame[] = {
+    {"mHeader", 0, 32, mk::bytes, 0, 0},
+    {"mChannel", 32, 1, mk::u8, 32, 32},
+    {"mValidityFlags", 36, 4, mk::u32, 36, 36},
+    {"mErrorCode", 40, 2, mk::u16, 40, 40},
+    {"mErrorPosition", 42, 2, mk::u16, 42, 42},
+    {"mMessageFlags", 44, 4, mk::u32, 44, 44},
+    {"mFrameLength", 48, 4, mk::u32, 48, 48},
+    {"mID", 52, 4, mk::u32, 52, 52},
+    {"mADS", 56, 1, mk::u8, 56, 56},
+    {"mSDT", 57, 1, mk::u8, 57, 57},
+    {"mDLC", 58, 2, mk::u16, 58, 58},
+    {"mDataLength", 60, 2, mk::u16, 60, 60},
+    {"mSBC", 62, 2, mk::u16, 62, 62},
+    {"mPCRC", 64, 2, mk::u16, 64, 64},
+    {"mVCID", 66, 1, mk::u8, 66, 66},
+    {"mAF", 68, 4, mk::u32, 68, 68},
+    {"mFCRC", 72, 4, mk::u32, 72, 72},
+    {"mFCP", 76, 1, mk::u8, 76, 76},
+    {"mDAS", 77, 1, mk::u8, 77, 77},
+    {"mTimeOffsetArb2DataNs", 80, 4, mk::u32, 80, 80},
+    {"mTimeOffsetData2ArbNs", 84, 4, mk::u32, 84, 84},
+    {"mReserved", 88, 4, mk::u32, 88, 88},
+    {"mArbitrationData", 96, 16, mk::bytes, 96, 96},  // can_xl_bit_timing_data
+    {"mFDPhaseData", 112, 16, mk::bytes, 112, 112},    // can_xl_bit_timing_data
+    {"mXLPhaseData", 128, 16, mk::bytes, 128, 128},    // can_xl_bit_timing_data
+    {"mData", 144, 4, mk::pointer, 144, 144},
+};
+inline constexpr variable_part_row can_xl_channel_error_frame_parts[] = {
+    {"mData", 60, 2, 1, 144, 144},
+};
+
 // Type 118, VBLTestStructure (CAN_and_General §3.34): fixed part 60 bytes,
 // the 32-bit structure up to its first pointer; 38..39 an alignment gap. The
 // three lengths count wide characters, whose width the object's size
@@ -585,6 +666,24 @@ inline constexpr variable_part_row test_structure_parts[] = {
     {"mExecutingObjectName", 48, 4, 1, 64, 60},
     {"mName", 52, 4, 1, 72, 64},
     {"mText", 56, 4, 1, 80, 68},
+};
+
+// Type 138, VBLTunnelProtocolDecoderEvent (CAN_and_General §3.41, 2026
+// edition): 56 bytes, 52..55 tail padding.
+inline constexpr member_row tunnel_protocol_decoder_event[] = {
+    {"mHeader", 0, 32, mk::bytes, 0, 0},
+    {"mDecoderType", 32, 4, mk::u32, 32, 32},
+    {"mEventType", 36, 4, mk::u32, 36, 36},
+    {"mDeviceId", 40, 4, mk::u32, 40, 40},
+    {"mStreamId", 44, 4, mk::u32, 44, 44},
+    {"mInterfaceId", 48, 4, mk::u32, 48, 48},
+};
+
+// Type 108, VBLVideoSync (CAN_and_General §3.42, 2026 edition): 40 bytes, no
+// gap.
+inline constexpr member_row video_sync[] = {
+    {"mHeader", 0, 32, mk::bytes, 0, 0},
+    {"mFrameNumber", 32, 8, mk::u64, 32, 32},
 };
 
 }  // namespace blfx::detail::layouts

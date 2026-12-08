@@ -1,5 +1,5 @@
 /* The measured 64-bit layouts of the Ethernet and FlexRay object structures
- * of the binlog-compatible C header (Ethernet sections 3.1 to 3.9, FlexRay
+ * of the binlog-compatible C header (Ethernet sections 3.1 to 3.13, FlexRay
  * sections 3.4 to 3.11; the obsolete FlexRay types 29, 30 and 45 have no
  * member table: docs/format-notes.md sections 12.2, 12.3, 12.7 and 17),
  * written out by hand from the reference interface's compiler measurements,
@@ -23,7 +23,10 @@
  * layout_test.cpp check every row, so every member of every structure here
  * is also spelled by a C and a C++ program. */
 
-/* Ethernet */
+/* Ethernet. The 2026 edition's objects (sections 3.10 to 3.13): sizes,
+ * alignments, offsets and widths measured on the 2026 reference interface;
+ * their member types are blfx's, chosen from the measured widths, not
+ * probed. */
 
 BLFX_LAYOUT_STRUCT(VBLEthernetFrame, 64, 8,
   BLFX_LAYOUT_MEMBER(VBLEthernetFrame, mHeader, 0, 32, VBLObjectHeader)
@@ -72,6 +75,40 @@ BLFX_LAYOUT_STRUCT(VBLEthernetStatistic, 104, 8,
   BLFX_LAYOUT_MEMBER(VBLEthernetStatistic, mRcvNoBuffer_HW, 88, 8, uint64_t)
   BLFX_LAYOUT_MEMBER(VBLEthernetStatistic, mSQI, 96, 2, short)
   BLFX_LAYOUT_MEMBER(VBLEthernetStatistic, mHardwareChannel, 98, 2, unsigned short))
+
+BLFX_LAYOUT_STRUCT(VBLMacsecStatus, 48, 8,
+  BLFX_LAYOUT_MEMBER(VBLMacsecStatus, mHeader, 0, 32, VBLObjectHeader)
+  BLFX_LAYOUT_MEMBER(VBLMacsecStatus, mChannel, 32, 2, unsigned short)
+  BLFX_LAYOUT_MEMBER(VBLMacsecStatus, mFlags, 34, 2, unsigned short)
+  BLFX_LAYOUT_MEMBER(VBLMacsecStatus, mLinkStatus, 36, 1, unsigned char)
+  BLFX_LAYOUT_MEMBER(VBLMacsecStatus, mAddr, 37, 6, unsigned char[6])
+  BLFX_LAYOUT_MEMBER(VBLMacsecStatus, mPort, 44, 2, unsigned short)
+  BLFX_LAYOUT_MEMBER(VBLMacsecStatus, mAN, 46, 1, unsigned char)
+  BLFX_LAYOUT_MEMBER(VBLMacsecStatus, mHardwareChannel, 47, 1, unsigned char))
+
+BLFX_LAYOUT_STRUCT(VBL10BaseT1SStatus, 40, 8,
+  BLFX_LAYOUT_MEMBER(VBL10BaseT1SStatus, mHeader, 0, 32, VBLObjectHeader)
+  BLFX_LAYOUT_MEMBER(VBL10BaseT1SStatus, mChannel, 32, 2, unsigned short)
+  BLFX_LAYOUT_MEMBER(VBL10BaseT1SStatus, mStatusField, 34, 2, unsigned short)
+  BLFX_LAYOUT_MEMBER(VBL10BaseT1SStatus, mHardwareChannel, 36, 1, unsigned char))
+
+BLFX_LAYOUT_STRUCT(VBL10BaseT1SStatistic, 48, 8,
+  BLFX_LAYOUT_MEMBER(VBL10BaseT1SStatistic, mHeader, 0, 32, VBLObjectHeader)
+  BLFX_LAYOUT_MEMBER(VBL10BaseT1SStatistic, mChannel, 32, 2, unsigned short)
+  BLFX_LAYOUT_MEMBER(VBL10BaseT1SStatistic, mRemoteJabberCount, 36, 4, unsigned int)
+  BLFX_LAYOUT_MEMBER(VBL10BaseT1SStatistic, mCorruptedTransmitCount, 40, 4, unsigned int)
+  BLFX_LAYOUT_MEMBER(VBL10BaseT1SStatistic, mHardwareChannel, 44, 2, unsigned short))
+
+BLFX_LAYOUT_STRUCT(VBL10BaseT1SCycleStatistic, 72, 8,
+  BLFX_LAYOUT_MEMBER(VBL10BaseT1SCycleStatistic, mHeader, 0, 32, VBLObjectHeader)
+  BLFX_LAYOUT_MEMBER(VBL10BaseT1SCycleStatistic, mChannel, 32, 2, unsigned short)
+  BLFX_LAYOUT_MEMBER(VBL10BaseT1SCycleStatistic, mCycleCounter, 40, 8, uint64_t)
+  BLFX_LAYOUT_MEMBER(VBL10BaseT1SCycleStatistic, mObservedEmptyCycles, 48, 2, unsigned short)
+  BLFX_LAYOUT_MEMBER(VBL10BaseT1SCycleStatistic, mObservedCycles, 50, 2, unsigned short)
+  BLFX_LAYOUT_MEMBER(VBL10BaseT1SCycleStatistic, mCurrShortestCycleTime, 52, 4, unsigned int)
+  BLFX_LAYOUT_MEMBER(VBL10BaseT1SCycleStatistic, mCurrLongestCycleTime, 56, 4, unsigned int)
+  BLFX_LAYOUT_MEMBER(VBL10BaseT1SCycleStatistic, mFlags, 60, 4, unsigned int)
+  BLFX_LAYOUT_MEMBER(VBL10BaseT1SCycleStatistic, mHardwareChannel, 64, 2, unsigned short))
 
 BLFX_LAYOUT_STRUCT(VBLEthernetRxError, BLFX_LAYOUT_W32(64, 56), 8,
   BLFX_LAYOUT_MEMBER(VBLEthernetRxError, mHeader, 0, 32, VBLObjectHeader)

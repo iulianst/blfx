@@ -50,6 +50,7 @@ blfx_add_test_executable(blfx_unit_tests
   unit/io_test.cpp
   unit/object_type_test.cpp
   unit/objects_can_test.cpp
+  unit/objects_can_xl_test.cpp
   unit/objects_canfd64_test.cpp
   unit/objects_ethernet_test.cpp
   unit/objects_flexray_test.cpp
@@ -77,14 +78,15 @@ target_compile_definitions(blfx_unit_tests PRIVATE
   BLFX_TEST_PROJECT_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
   BLFX_TEST_PROJECT_VERSION_MINOR=${PROJECT_VERSION_MINOR}
   BLFX_TEST_PROJECT_VERSION_PATCH=${PROJECT_VERSION_PATCH})
-# The general, LIN, fixed-size MOST and variable-length MOST object tests
-# instantiate the shared checks for thirteen, nineteen, fifteen and eleven
-# types, each with a blfx::visit()
+# The general, Ethernet, LIN, fixed-size MOST and variable-length MOST
+# object tests instantiate the shared checks for fifteen, seven, nineteen,
+# fifteen and eleven types, each with a blfx::visit()
 # over every typed struct, and the encode_with test its checks for every
 # typed struct: more sections than a default MSVC object file holds.
 if(MSVC)
-  set_source_files_properties(unit/objects_general_test.cpp unit/objects_lin_test.cpp unit/objects_most_test.cpp
-    unit/objects_most_var_test.cpp unit/encode_with_test.cpp PROPERTIES COMPILE_OPTIONS /bigobj)
+  set_source_files_properties(unit/objects_general_test.cpp unit/objects_ethernet_test.cpp unit/objects_lin_test.cpp
+    unit/objects_most_test.cpp unit/objects_most_var_test.cpp unit/encode_with_test.cpp PROPERTIES COMPILE_OPTIONS
+    /bigobj)
 endif()
 
 if("undefined" IN_LIST BLFX_SANITIZE)
@@ -131,7 +133,7 @@ endif()
 
 blfx_add_test_executable(blfx_hostile_tests hostile/io_hostile_test.cpp hostile/writer_hostile_test.cpp
   hostile/objects_general_var_hostile_test.cpp hostile/wide_hostile_test.cpp
-  hostile/canfd64_hostile_test.cpp hostile/ethernet_hostile_test.cpp hostile/most_var_hostile_test.cpp
+  hostile/canfd64_hostile_test.cpp hostile/can_xl_hostile_test.cpp hostile/ethernet_hostile_test.cpp hostile/most_var_hostile_test.cpp
   hostile/tail_hostile_test.cpp hostile/seek_hostile_test.cpp)
 target_link_libraries(blfx_hostile_tests PRIVATE blfx_test_support)
 if(BLFX_WITH_C_ABI)

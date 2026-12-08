@@ -520,6 +520,14 @@ void blfx_source_compat_c(void) {
   struct VBLVarObjectHeader_t* var_header_tag = &var_header;
   struct VBLFileStatistics_t* statistics_tag = &statistics;
   struct VBLFileStatisticsEx_t* statistics_ex_tag = &statistics_ex;
+  /* The CAN XL parts' structure tags are file-scope names in C. */
+  VBLCANXLChannelFrame xl_frame;
+  VBLCANXLChannelErrorFrame xl_error;
+  struct VBLCANXLBitTimingDataStatic_t* xl_static = &xl_frame.mStatic;
+  struct VBLCANXLBitTimingDataDynamic_t* xl_dynamic = &xl_frame.mDynamic;
+  struct VBLCANXLChannelErrorFrameStatic_t* xl_error_static = &xl_error.mStatic;
+  struct VBLCANXLChannelErrorFrameDynamic_t* xl_error_dynamic = &xl_error.mDynamic;
+  struct VBLCANXLBitTimingData_t* xl_timing = &xl_frame.mStatic.mArbitrationData;
   VBLCANFDMessage64 fd64;
   VBLCANFDExtFrameData* ext = NULL;
   uint64_t timestamp = 0;
@@ -685,6 +693,11 @@ void blfx_source_compat_c(void) {
   (void)var_header_tag;
   (void)statistics_tag;
   (void)statistics_ex_tag;
+  (void)xl_static;
+  (void)xl_dynamic;
+  (void)xl_error_static;
+  (void)xl_error_dynamic;
+  (void)xl_timing;
   (void)statistics_ex_zero;
   (void)ext;
   (void)flags;

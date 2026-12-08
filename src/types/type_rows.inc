@@ -135,6 +135,7 @@ inline constexpr std::array rows{
   fixed(105, "VBLLINShortOrSlowResponse2", 176, "C"),
   fixed(106, "VBLAfdxStatus", 72, "C"),
   fixed(107, "VBLAfdxBusStatistic", 96, "C"),
+  fixed(108, "VBLVideoSync", 40, "C"),
   fixed(109, "VBLAfdxErrorEvent", 1064, "C"),
   fixed(110, "VBLA429ErrorEvent", 1072, "C"),
   fixed(111, "VBLA429Status", 56, "C"),
@@ -154,6 +155,13 @@ inline constexpr std::array rows{
   variable(128, "VBLTriggerCondition", 3, 44, 64, 56, U, 2, "W, R"),
   fixed(129, "VBLCANSettingsChanged", 48, "C"),
   fixed(133, "VBLEthernetPhyState", 40, "C, L"),
+  fixed(134, "VBLMacsecStatus", 48, "C"),
+  fixed(136, "VBL10BaseT1SStatus", 40, "C"),
+  fixed(137, "VBL10BaseT1SStatistic", 48, "C"),
+  fixed(138, "VBLTunnelProtocolDecoderEvent", 56, "C"),
+  variable(139, "VBLCANXLChannelFrame", 3, 136, 144, 144, U, 1, "C, W, R"),
+  variable(140, "VBLCANXLChannelErrorFrame", 3, 144, 152, 152, U, 1, "C, W, R"),
+  fixed(141, "VBL10BaseT1SCycleStatistic", 72, "C"),
 };
 // clang-format on
 

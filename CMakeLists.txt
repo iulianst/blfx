@@ -217,6 +217,7 @@ target_sources(blfx PRIVATE
   src/io/memory_sink.cpp
   src/io/memory_source.cpp
   src/types/codec_can.cpp
+  src/types/codec_can_xl.cpp
   src/types/codec_canfd64.cpp
   src/types/codec_common.cpp
   src/types/codec_ethernet.cpp

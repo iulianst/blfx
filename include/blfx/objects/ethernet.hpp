@@ -1,8 +1,9 @@
 // Typed structs for the objects of the Ethernet document (docs/format-notes.md
 // §12.2).
 //
-// The fixed-size objects (types 103, 114 and 133) follow the rules of the
-// fixed-size CAN objects (blfx/objects/can.hpp): the object's header and its
+// The fixed-size objects (types 103, 114, 133, 134, 136, 137 and 141) follow
+// the rules of the fixed-size CAN objects (blfx/objects/can.hpp): the
+// object's header and its
 // members in the measured order and width, named after the document's
 // members; a member present only when the object holds all its bytes;
 // fixed_part_short on an object shorter than its structure; `trailing` from
@@ -149,6 +150,105 @@ struct ethernet_statistic {
   object_flags anomalies = object_flags::none;
 
   BLFX_API static result<ethernet_statistic> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
+};
+
+// Type 134 (Ethernet §3.10, 2026 edition); layout: format-notes §12.2. Byte
+// 43 is an alignment gap (written as zero). Flag bits the document does not
+// list are kept as found.
+struct macsec_status {
+  static constexpr object_type type = object_type::macsec_status;
+  static constexpr std::uint32_t disk_fixed_size = 48;
+
+  object_header header;
+  std::optional<std::uint16_t> channel;  // +32
+  // +34, which members are valid (Ethernet §3.10): bit 0 hardware channel,
+  // 1 link-up duration (no such member; format-notes §22), 2 MACsec status,
+  // 3 secure channel ID (SCI), 4 association number (AN).
+  std::optional<std::uint16_t> flags;
+  std::optional<std::uint8_t> link_status;       // +36: 0 unknown, 1 link up, 2 link down, 3 to 10 SA events
+  std::optional<std::array<std::byte, 6>> addr;  // +37, the address part of the secure channel ID
+  std::optional<std::uint16_t> port;             // +44, the SCI port number
+  std::optional<std::uint8_t> an;                // +46, the secure association number
+  std::optional<std::uint8_t> hardware_channel;  // +47
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  BLFX_API static result<macsec_status> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
+};
+
+// Type 136 (Ethernet §3.11, 2026 edition); layout: format-notes §12.2.
+// Bytes 37..39 are tail padding (trailing).
+struct ten_base_t1s_status {
+  static constexpr object_type type = object_type::ten_base_t1s_status;
+  static constexpr std::uint32_t disk_fixed_size = 40;
+
+  object_header header;
+  std::optional<std::uint16_t> channel;  // +32
+  // +34, status bits (Ethernet §3.11): 0 PLCA beacon, 1 transmit collision,
+  // 2 transmit jabber, 3 receive in transmit opportunity, 4 unexpected
+  // beacon, 5 beacon before transmit opportunity, 6 PLCA symbols with PLCA
+  // disabled, 7 end-of-stream delimiter error or jabber, 8 5B decode error;
+  // 9 to 15 reserved, kept as found.
+  std::optional<std::uint16_t> status_field;
+  std::optional<std::uint8_t> hardware_channel;  // +36
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  BLFX_API static result<ten_base_t1s_status> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
+};
+
+// Type 137 (Ethernet §3.12, 2026 edition); layout: format-notes §12.2. Bytes
+// 34..35 are an alignment gap (written as zero), 46..47 tail padding
+// (trailing). The hardware channel is 2 bytes wide, as measured; the
+// document prints uint8_t.
+struct ten_base_t1s_statistic {
+  static constexpr object_type type = object_type::ten_base_t1s_statistic;
+  static constexpr std::uint32_t disk_fixed_size = 48;
+
+  object_header header;
+  std::optional<std::uint16_t> channel;                   // +32
+  std::optional<std::uint32_t> remote_jabber_count;       // +36
+  std::optional<std::uint32_t> corrupted_transmit_count;  // +40
+  std::optional<std::uint16_t> hardware_channel;          // +44
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  BLFX_API static result<ten_base_t1s_statistic> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
+};
+
+// Type 141 (Ethernet §3.13, 2026 edition); layout: format-notes §12.2. Bytes
+// 34..39 are an alignment gap (written as zero), 66..71 tail padding
+// (trailing). The document describes the longest cycle time as the "maximum
+// observed shortest cycle in interval".
+struct ten_base_t1s_cycle_statistic {
+  static constexpr object_type type = object_type::ten_base_t1s_cycle_statistic;
+  static constexpr std::uint32_t disk_fixed_size = 72;
+
+  object_header header;
+  std::optional<std::uint16_t> channel;                   // +32
+  std::optional<std::uint64_t> cycle_counter;             // +40
+  std::optional<std::uint16_t> observed_empty_cycles;     // +48
+  std::optional<std::uint16_t> observed_cycles;           // +50
+  std::optional<std::uint32_t> curr_shortest_cycle_time;  // +52
+  std::optional<std::uint32_t> curr_longest_cycle_time;   // +56
+  std::optional<std::uint32_t> flags;                     // +60, special events; kept as found
+  std::optional<std::uint16_t> hardware_channel;          // +64
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  BLFX_API static result<ten_base_t1s_cycle_statistic> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
   BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;

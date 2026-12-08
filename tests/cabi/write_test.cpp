@@ -17,6 +17,7 @@
 
 #include <blfx/binlog_compat.h>
 #include <blfx/reader.hpp>
+#include <blfx/visit.hpp>
 
 #include <gtest/gtest.h>
 
@@ -29,6 +30,7 @@
 #include <initializer_list>
 #include <iterator>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -161,7 +163,7 @@ S structure_of(std::uint32_t number, const std::vector<std::size_t>& pointers, c
   }
   const std::uint32_t not_the_size = static_cast<std::uint32_t>(sizeof s) + 1000u;
   std::memcpy(b + 8, &not_the_size, 4);
-  if (number == 128) {
+  if (number == 128 || number == 139 || number == 140) {  // the version-3 types' static size
     b[20] = 0x5A;
     b[21] = 0x5A;
   }
@@ -248,6 +250,74 @@ TEST(CabiWrite, TriggerConditionMatchesImage) {
   expect_image<VBLTriggerCondition, img::trigger_condition_image>(
       128, {BLFX_PTR(VBLTriggerCondition, mDynamic.mTriggerBlockName),
             BLFX_PTR(VBLTriggerCondition, mDynamic.mTriggerCondition)});
+}
+
+// Types 139 and 140 (CAN_and_General §3.39, §3.40): the static size at +20
+// written as 104 / 112 whatever the caller put there (0x5A5A here), the
+// static part's gaps (0xEE in the caller's structure) as zero.
+TEST(CabiWrite, CanXlFrameMatchesImage) {
+  expect_image<VBLCANXLChannelFrame, img::can_xl_channel_frame_image>(
+      139, {BLFX_PTR(VBLCANXLChannelFrame, mDynamic.mData)});
+}
+
+TEST(CabiWrite, CanXlErrorFrameMatchesImage) {
+  expect_image<VBLCANXLChannelErrorFrame, img::can_xl_channel_error_frame_image>(
+      140, {BLFX_PTR(VBLCANXLChannelErrorFrame, mDynamic.mData)});
+}
+
+// The static size the caller holds at +20 (0, 12 and 0xFFFF) is never
+// written: the file holds 104 / 112.
+TEST(CabiWrite, CanXlStaticSizeAlwaysFromTheType) {
+  for (const std::uint16_t held : {std::uint16_t{0}, std::uint16_t{12}, std::uint16_t{0xFFFF}}) {
+    SCOPED_TRACE(held);
+    scratch_dir dir;
+    write_file f(dir);
+    std::vector<std::vector<wchar_t>> wide;
+    const part_bytes parts = blfx_variable_checks::default_parts<img::can_xl_channel_frame_image>();
+    auto frame = structure_of<VBLCANXLChannelFrame, img::can_xl_channel_frame_image>(
+        139, {BLFX_PTR(VBLCANXLChannelFrame, mDynamic.mData)}, parts, wide);
+    std::memcpy(reinterpret_cast<unsigned char*>(&frame) + 20, &held, 2);
+    EXPECT_EQ(f.write(frame), 1);
+    auto error = structure_of<VBLCANXLChannelErrorFrame, img::can_xl_channel_error_frame_image>(
+        140, {BLFX_PTR(VBLCANXLChannelErrorFrame, mDynamic.mData)}, parts, wide);
+    std::memcpy(reinterpret_cast<unsigned char*>(&error) + 20, &held, 2);
+    EXPECT_EQ(f.write(error), 1);
+    const auto objects = f.close();
+    ASSERT_EQ(objects.size(), 2u);
+    EXPECT_EQ(blfx::test::le(objects[0], 20, 2), 104u);
+    EXPECT_EQ(blfx::test::le(objects[1], 20, 2), 112u);
+    EXPECT_EQ(objects[0], img::can_xl_channel_frame_bytes());
+    EXPECT_EQ(objects[1], img::can_xl_channel_error_frame_bytes());
+  }
+}
+
+// A null data pointer with a data length above 0 is refused and nothing is
+// written; with a length of 0 the fixed part alone is written.
+TEST(CabiWrite, CanXlNullDataNonZeroLength) {
+  scratch_dir dir;
+  write_file f(dir);
+  std::vector<std::vector<wchar_t>> wide;
+  const part_bytes parts = blfx_variable_checks::default_parts<img::can_xl_channel_frame_image>();
+  auto frame = structure_of<VBLCANXLChannelFrame, img::can_xl_channel_frame_image>(
+      139, {BLFX_PTR(VBLCANXLChannelFrame, mDynamic.mData)}, parts, wide);
+  frame.mDynamic.mData = nullptr;
+  EXPECT_EQ(f.write(frame), 0);
+  auto error = structure_of<VBLCANXLChannelErrorFrame, img::can_xl_channel_error_frame_image>(
+      140, {BLFX_PTR(VBLCANXLChannelErrorFrame, mDynamic.mData)}, parts, wide);
+  error.mDynamic.mData = nullptr;
+  EXPECT_EQ(f.write(error), 0);
+  f.write_sentinel();
+  frame.mStatic.mDataLength = 0;
+  EXPECT_EQ(f.write(frame), 1);
+  error.mStatic.mDataLength = 0;
+  EXPECT_EQ(f.write(error), 1);
+  const auto objects = f.close();
+  ASSERT_EQ(objects.size(), 3u);
+  EXPECT_EQ(objects[0], sentinel_bytes());
+  EXPECT_EQ(objects[1].size(), 136u);  // the fixed part alone
+  EXPECT_EQ(objects[2].size(), 144u);
+  EXPECT_EQ(blfx::test::le(objects[1], 52, 2), 0u);
+  EXPECT_EQ(blfx::test::le(objects[2], 60, 2), 0u);
 }
 
 // 3, 5 and 7 characters of the BMP: the same units at the disk width 2.
@@ -817,6 +887,160 @@ TEST(CabiWrite, FixedVerbatim) {
   EXPECT_EQ(objects[2], bytes_of(big.data(), 57));
   std::memcpy(big.data(), unknown, sizeof unknown);
   EXPECT_EQ(objects[3], bytes_of(big.data(), 45));
+}
+
+// A structure of type `type` with every byte 0xEE (its gaps and tail
+// padding included), then a version-1 header of its own size.
+template <class S>
+S filled_fixed(std::uint32_t type) {
+  S s;
+  std::memset(&s, 0xEE, sizeof s);
+  s.mHeader.mBase.mSignature = BL_OBJ_SIGNATURE;
+  s.mHeader.mBase.mHeaderSize = 32;
+  s.mHeader.mBase.mHeaderVersion = 1;
+  s.mHeader.mBase.mObjectSize = sizeof s;
+  s.mHeader.mBase.mObjectType = type;
+  s.mHeader.mObjectFlags = BL_OBJ_FLAG_TIME_ONE_NANS;
+  s.mHeader.mClientIndex = 0;
+  s.mHeader.mObjectVersion = 0;
+  s.mHeader.mObjectTimeStamp = 2000000;
+  return s;
+}
+
+// The decode of `bytes` into T, which must succeed.
+template <class T>
+T decoded(const std::vector<std::byte>& bytes) {
+  auto v = blfx::object_view::from_bytes(bytes);
+  EXPECT_TRUE(v.has_value());
+  auto d = blfx::decode<T>(v.value());
+  EXPECT_TRUE(d.has_value());
+  return d.has_value() ? d.value() : T{};
+}
+
+// The fixed-size structures of the 2026 editions (CAN_and_General §3.41,
+// §3.42; Ethernet §3.10 to §3.13) are written as their bytes, gaps and tail
+// padding as given: each object read back is the structure, each member at
+// its measured offset (docs/format-notes.md §12.1, §12.2), and the C++
+// decode of the same bytes gives the members' values.
+TEST(CabiWrite, Fixed2026StructuresAsDiskForm) {
+  scratch_dir dir;
+  write_file f(dir);
+  auto vs = filled_fixed<VBLVideoSync>(BL_OBJ_TYPE_VIDEOSYNC);
+  vs.mFrameNumber = 0x8877665544332211u;
+  auto ms = filled_fixed<VBLMacsecStatus>(BL_OBJ_TYPE_MACSEC_STATUS);
+  ms.mChannel = 0x0102;
+  ms.mFlags = 0xFFE5;
+  ms.mLinkStatus = 10;
+  for (int i = 0; i < 6; ++i) {
+    ms.mAddr[i] = static_cast<uint8_t>(0xA0 + i);
+  }
+  ms.mPort = 0x0304;
+  ms.mAN = 0x05;
+  ms.mHardwareChannel = 0x06;
+  auto st = filled_fixed<VBL10BaseT1SStatus>(BL_OBJ_TYPE_10BASET1S_STATUS);
+  st.mChannel = 0x1112;
+  st.mStatusField = 0xFE01;
+  st.mHardwareChannel = 0x13;
+  auto sc = filled_fixed<VBL10BaseT1SStatistic>(BL_OBJ_TYPE_10BASET1S_STATISTIC);
+  sc.mChannel = 0x2122;
+  sc.mRemoteJabberCount = 0x23242526u;
+  sc.mCorruptedTransmitCount = 0x27282930u;
+  sc.mHardwareChannel = 0x1234;
+  auto tp = filled_fixed<VBLTunnelProtocolDecoderEvent>(BL_OBJ_TYPE_TUNNEL_PROTOCOL_DECODER_EVENT);
+  tp.mDecoderType = 0x31323334u;
+  tp.mEventType = 0x35363738u;
+  tp.mDeviceId = 0x39404142u;
+  tp.mStreamId = 0x43444546u;
+  tp.mInterfaceId = 0x47484950u;
+  auto cy = filled_fixed<VBL10BaseT1SCycleStatistic>(BL_OBJ_TYPE_10BASET1S_CYCLESTATISTIC);
+  cy.mChannel = 0x5152;
+  cy.mCycleCounter = 0x5354555657585960u;
+  cy.mObservedEmptyCycles = 0x6162;
+  cy.mObservedCycles = 0x6364;
+  cy.mCurrShortestCycleTime = 0x65666768u;
+  cy.mCurrLongestCycleTime = 0x69707172u;
+  cy.mFlags = 0xFFFFFFFFu;
+  cy.mHardwareChannel = 0x7374;
+  EXPECT_EQ(f.write(vs), 1);
+  EXPECT_EQ(f.write(ms), 1);
+  EXPECT_EQ(f.write(st), 1);
+  EXPECT_EQ(f.write(sc), 1);
+  EXPECT_EQ(f.write(tp), 1);
+  EXPECT_EQ(f.write(cy), 1);
+  const auto objects = f.close();
+  ASSERT_EQ(objects.size(), 6u);
+  using blfx::test::le;
+
+  ASSERT_EQ(objects[0], bytes_of(&vs, 40));
+  EXPECT_EQ(le(objects[0], 32, 8), 0x8877665544332211u);
+  EXPECT_EQ(decoded<blfx::video_sync>(objects[0]).frame_number, std::optional<std::uint64_t>{0x8877665544332211u});
+
+  ASSERT_EQ(objects[1], bytes_of(&ms, 48));
+  EXPECT_EQ(le(objects[1], 32, 2), 0x0102u);
+  EXPECT_EQ(le(objects[1], 34, 2), 0xFFE5u);
+  EXPECT_EQ(le(objects[1], 36, 1), 10u);
+  EXPECT_EQ(le(objects[1], 37, 6), 0xA5A4A3A2A1A0u);
+  EXPECT_EQ(le(objects[1], 43, 1), 0xEEu);  // the alignment gap, as given
+  EXPECT_EQ(le(objects[1], 44, 2), 0x0304u);
+  EXPECT_EQ(le(objects[1], 46, 1), 0x05u);
+  EXPECT_EQ(le(objects[1], 47, 1), 0x06u);
+  const auto m = decoded<blfx::macsec_status>(objects[1]);
+  EXPECT_EQ(m.channel, std::optional<std::uint16_t>{0x0102});
+  EXPECT_EQ(m.flags, std::optional<std::uint16_t>{0xFFE5});
+  EXPECT_EQ(m.link_status, std::optional<std::uint8_t>{10});
+  ASSERT_TRUE(m.addr.has_value());
+  EXPECT_EQ((*m.addr)[0], std::byte{0xA0});
+  EXPECT_EQ((*m.addr)[5], std::byte{0xA5});
+  EXPECT_EQ(m.port, std::optional<std::uint16_t>{0x0304});
+  EXPECT_EQ(m.an, std::optional<std::uint8_t>{0x05});
+  EXPECT_EQ(m.hardware_channel, std::optional<std::uint8_t>{0x06});
+
+  ASSERT_EQ(objects[2], bytes_of(&st, 40));
+  EXPECT_EQ(le(objects[2], 32, 2), 0x1112u);
+  EXPECT_EQ(le(objects[2], 34, 2), 0xFE01u);
+  EXPECT_EQ(le(objects[2], 36, 1), 0x13u);
+  const auto s = decoded<blfx::ten_base_t1s_status>(objects[2]);
+  EXPECT_EQ(s.status_field, std::optional<std::uint16_t>{0xFE01});
+  EXPECT_EQ(s.hardware_channel, std::optional<std::uint8_t>{0x13});
+  EXPECT_EQ(s.trailing.size(), 3u);
+
+  ASSERT_EQ(objects[3], bytes_of(&sc, 48));
+  EXPECT_EQ(le(objects[3], 32, 2), 0x2122u);
+  EXPECT_EQ(le(objects[3], 36, 4), 0x23242526u);
+  EXPECT_EQ(le(objects[3], 40, 4), 0x27282930u);
+  EXPECT_EQ(le(objects[3], 44, 2), 0x1234u);
+  const auto c = decoded<blfx::ten_base_t1s_statistic>(objects[3]);
+  EXPECT_EQ(c.remote_jabber_count, std::optional<std::uint32_t>{0x23242526u});
+  EXPECT_EQ(c.corrupted_transmit_count, std::optional<std::uint32_t>{0x27282930u});
+  EXPECT_EQ(c.hardware_channel, std::optional<std::uint16_t>{0x1234});
+
+  ASSERT_EQ(objects[4], bytes_of(&tp, 56));
+  EXPECT_EQ(le(objects[4], 32, 4), 0x31323334u);
+  EXPECT_EQ(le(objects[4], 48, 4), 0x47484950u);
+  const auto t = decoded<blfx::tunnel_protocol_decoder_event>(objects[4]);
+  EXPECT_EQ(t.decoder_type, std::optional<std::uint32_t>{0x31323334u});
+  EXPECT_EQ(t.event_type, std::optional<std::uint32_t>{0x35363738u});
+  EXPECT_EQ(t.device_id, std::optional<std::uint32_t>{0x39404142u});
+  EXPECT_EQ(t.stream_id, std::optional<std::uint32_t>{0x43444546u});
+  EXPECT_EQ(t.interface_id, std::optional<std::uint32_t>{0x47484950u});
+
+  ASSERT_EQ(objects[5], bytes_of(&cy, 72));
+  EXPECT_EQ(le(objects[5], 32, 2), 0x5152u);
+  EXPECT_EQ(le(objects[5], 40, 8), 0x5354555657585960u);
+  EXPECT_EQ(le(objects[5], 48, 2), 0x6162u);
+  EXPECT_EQ(le(objects[5], 50, 2), 0x6364u);
+  EXPECT_EQ(le(objects[5], 52, 4), 0x65666768u);
+  EXPECT_EQ(le(objects[5], 56, 4), 0x69707172u);
+  EXPECT_EQ(le(objects[5], 60, 4), 0xFFFFFFFFu);
+  EXPECT_EQ(le(objects[5], 64, 2), 0x7374u);
+  const auto y = decoded<blfx::ten_base_t1s_cycle_statistic>(objects[5]);
+  EXPECT_EQ(y.cycle_counter, std::optional<std::uint64_t>{0x5354555657585960u});
+  EXPECT_EQ(y.observed_empty_cycles, std::optional<std::uint16_t>{0x6162});
+  EXPECT_EQ(y.observed_cycles, std::optional<std::uint16_t>{0x6364});
+  EXPECT_EQ(y.curr_shortest_cycle_time, std::optional<std::uint32_t>{0x65666768u});
+  EXPECT_EQ(y.curr_longest_cycle_time, std::optional<std::uint32_t>{0x69707172u});
+  EXPECT_EQ(y.flags, std::optional<std::uint32_t>{0xFFFFFFFFu});
+  EXPECT_EQ(y.hardware_channel, std::optional<std::uint16_t>{0x7374});
 }
 
 // The CAN FD 64 objects are written as the caller's bytes, whatever form

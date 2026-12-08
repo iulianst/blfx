@@ -1,5 +1,6 @@
 // The objects of the Ethernet document (types 71, 102, 103, 114, 120 to 123,
-// 133; Ethernet §3.1 to §3.9) through the public API, with the shared checks
+// 133, 134, 136, 137, 141; Ethernet §3.1 to §3.9 and the 2026 edition's
+// §3.10 to §3.13) through the public API, with the shared checks
 // of fixed_object_checks.hpp and variable_object_checks.hpp: typed encode
 // against byte images written by hand from the measured offsets (here, and
 // in expected_images.hpp for the variable-length objects;
@@ -118,9 +119,149 @@ struct ethernet_statistic_case {
   }
 };
 
+// The 2026 edition's objects (Ethernet §3.10 to §3.13), as measured.
+struct macsec_status_case {
+  using type = blfx::macsec_status;
+  static constexpr std::uint32_t number = 134;
+  static constexpr std::size_t size = 48;  // 43 alignment gap
+  static std::vector<member_spec> members() { return {{32, 2}, {34, 2}, {36, 1}, {37, 6}, {44, 2}, {46, 1}, {47, 1}}; }
+  static type value() {
+    type s;
+    s.header = header_value();
+    s.channel = pat<std::uint16_t>(1);
+    s.flags = pat<std::uint16_t>(2);
+    s.link_status = pat<std::uint8_t>(3);
+    s.addr = pat_bytes<6>(4);
+    s.port = pat<std::uint16_t>(5);
+    s.an = pat<std::uint8_t>(6);
+    s.hardware_channel = pat<std::uint8_t>(7);
+    return s;
+  }
+  template <class S>
+  static auto tie(S& s) {
+    return std::tie(s.channel, s.flags, s.link_status, s.addr, s.port, s.an, s.hardware_channel);
+  }
+};
+
+struct ten_base_t1s_status_case {
+  using type = blfx::ten_base_t1s_status;
+  static constexpr std::uint32_t number = 136;
+  static constexpr std::size_t size = 40;  // 37..39 tail padding
+  static std::vector<member_spec> members() { return {{32, 2}, {34, 2}, {36, 1}}; }
+  static type value() {
+    type s;
+    s.header = header_value();
+    s.channel = pat<std::uint16_t>(1);
+    s.status_field = pat<std::uint16_t>(2);
+    s.hardware_channel = pat<std::uint8_t>(3);
+    return s;
+  }
+  template <class S>
+  static auto tie(S& s) {
+    return std::tie(s.channel, s.status_field, s.hardware_channel);
+  }
+};
+
+struct ten_base_t1s_statistic_case {
+  using type = blfx::ten_base_t1s_statistic;
+  static constexpr std::uint32_t number = 137;
+  static constexpr std::size_t size = 48;  // 34..35 alignment gap, 46..47 tail padding
+  static std::vector<member_spec> members() { return {{32, 2}, {36, 4}, {40, 4}, {44, 2}}; }
+  static type value() {
+    type s;
+    s.header = header_value();
+    s.channel = pat<std::uint16_t>(1);
+    s.remote_jabber_count = pat<std::uint32_t>(2);
+    s.corrupted_transmit_count = pat<std::uint32_t>(3);
+    s.hardware_channel = pat<std::uint16_t>(4);
+    return s;
+  }
+  template <class S>
+  static auto tie(S& s) {
+    return std::tie(s.channel, s.remote_jabber_count, s.corrupted_transmit_count, s.hardware_channel);
+  }
+};
+
+struct ten_base_t1s_cycle_statistic_case {
+  using type = blfx::ten_base_t1s_cycle_statistic;
+  static constexpr std::uint32_t number = 141;
+  static constexpr std::size_t size = 72;  // 34..39 alignment gap, 66..71 tail padding
+  static std::vector<member_spec> members() {
+    return {{32, 2}, {40, 8}, {48, 2}, {50, 2}, {52, 4}, {56, 4}, {60, 4}, {64, 2}};
+  }
+  static type value() {
+    type s;
+    s.header = header_value();
+    s.channel = pat<std::uint16_t>(1);
+    s.cycle_counter = pat<std::uint64_t>(2);
+    s.observed_empty_cycles = pat<std::uint16_t>(3);
+    s.observed_cycles = pat<std::uint16_t>(4);
+    s.curr_shortest_cycle_time = pat<std::uint32_t>(5);
+    s.curr_longest_cycle_time = pat<std::uint32_t>(6);
+    s.flags = pat<std::uint32_t>(7);
+    s.hardware_channel = pat<std::uint16_t>(8);
+    return s;
+  }
+  template <class S>
+  static auto tie(S& s) {
+    return std::tie(s.channel, s.cycle_counter, s.observed_empty_cycles, s.observed_cycles,
+                    s.curr_shortest_cycle_time, s.curr_longest_cycle_time, s.flags, s.hardware_channel);
+  }
+};
+
 BLFX_FIXED_TESTS(EthernetStatus, ethernet_status_case)
 BLFX_FIXED_TESTS(EthernetPhyState, ethernet_phy_state_case)
 BLFX_FIXED_TESTS(EthernetStatistic, ethernet_statistic_case)
+BLFX_FIXED_TESTS(MacsecStatus, macsec_status_case)
+BLFX_FIXED_TESTS(TenBaseT1SStatus, ten_base_t1s_status_case)
+BLFX_FIXED_TESTS(TenBaseT1SStatistic, ten_base_t1s_statistic_case)
+BLFX_FIXED_TESTS(TenBaseT1SCycleStatistic, ten_base_t1s_cycle_statistic_case)
+
+// Type 137's hardware channel is 2 bytes wide at 44, as measured (the
+// document prints uint8_t): 0x1234 comes back whole, not cut to 0x34, and
+// the tail padding after it (46..47) stays trailing.
+TEST(TenBaseT1SStatistic, HardwareChannelU16At44) {
+  auto bytes = case_image<ten_base_t1s_statistic_case>();
+  put(bytes, 44, 0x1234, 2);
+  const auto s = decode_ok<blfx::ten_base_t1s_statistic>(bytes);
+  EXPECT_EQ(s.hardware_channel, std::optional<std::uint16_t>{0x1234});
+  EXPECT_EQ(s.trailing.size(), 2u);
+  EXPECT_EQ(encode(s), bytes);
+  auto built = ten_base_t1s_statistic_case::value();
+  built.hardware_channel = std::uint16_t{0x1234};
+  const auto written = encode(built);
+  ASSERT_EQ(written.size(), 48u);
+  EXPECT_EQ(written[44], std::byte{0x34});
+  EXPECT_EQ(written[45], std::byte{0x12});
+}
+
+// Flag and status bits the documents mark reserved or do not list are kept
+// as found: the MACsec valid-field bits 5 to 15 (Ethernet §3.10), the
+// 10BASE-T1S status bits 9 to 15 (§3.11) and every bit of the cycle
+// statistic's flags (§3.13).
+TEST(MacsecStatus, UnlistedFlagBitsKept) {
+  auto bytes = case_image<macsec_status_case>();
+  put(bytes, 34, 0xFFE0, 2);
+  const auto s = decode_ok<blfx::macsec_status>(bytes);
+  EXPECT_EQ(s.flags, std::optional<std::uint16_t>{0xFFE0});
+  EXPECT_EQ(encode(s), bytes);
+}
+
+TEST(TenBaseT1SStatus, ReservedStatusBitsKept) {
+  auto bytes = case_image<ten_base_t1s_status_case>();
+  put(bytes, 34, 0xFE00, 2);
+  const auto s = decode_ok<blfx::ten_base_t1s_status>(bytes);
+  EXPECT_EQ(s.status_field, std::optional<std::uint16_t>{0xFE00});
+  EXPECT_EQ(encode(s), bytes);
+}
+
+TEST(TenBaseT1SCycleStatistic, EveryFlagBitKept) {
+  auto bytes = case_image<ten_base_t1s_cycle_statistic_case>();
+  put(bytes, 60, 0xFFFFFFFFu, 4);
+  const auto s = decode_ok<blfx::ten_base_t1s_cycle_statistic>(bytes);
+  EXPECT_EQ(s.flags, std::optional<std::uint32_t>{0xFFFFFFFFu});
+  EXPECT_EQ(encode(s), bytes);
+}
 
 // Type 103 before revision 1.5 of the document (Ethernet §3.2) is 48 bytes:
 // every member up to the bit rate, no link-up duration. It decodes with that

@@ -620,7 +620,7 @@ typedef struct VBLFileStatisticsEx_t {
 #undef BLFX_ANON
 
 /* ------------------------------------------------------------------------ */
-/* CAN and general object structures (CAN_and_General sections 3.2 to 3.37; */
+/* CAN and general object structures (CAN_and_General sections 3.2 to 3.42; */
 /* docs/format-notes.md sections 12.1, 12.7, 13 and 17)                     */
 /* ------------------------------------------------------------------------ */
 
@@ -903,6 +903,88 @@ typedef struct VBLTriggerCondition_t {
   } mDynamic;                         /* +48, 16 bytes */
 } VBLTriggerCondition;
 
+/* The bit timing of one CAN XL phase (CAN_and_General sections 3.39 and
+ * 3.40, 2026 edition). 16 bytes, no gap. */
+typedef struct VBLCANXLBitTimingData_t {
+  uint64_t mBitTimingConfiguration;  /* +0, TSEG1, TSEG2, SJW */
+  uint64_t mHardwareChannelSettings; /* +8, prescaler, quartz MHz */
+} VBLCANXLBitTimingData;
+
+/* Type 139, CAN XL channel frame (CAN_and_General section 3.39, 2026
+ * edition), with the version-3 header: a static part and a dynamic part
+ * holding mDataLength data bytes. Each part is a member of a structure type
+ * of its own, tagged as the reference interface tags it (in C++ the tags
+ * are members of the outer structure). 144 bytes, also on 32-bit Windows
+ * (unverified: a 4-byte pointer, then 4 bytes of tail padding); gaps in the
+ * static part at 35, 42..43, 49, 59 and 65..67. */
+typedef struct VBLCANXLChannelFrame_t {
+  VBLVarObjectHeader mHeader;             /* +0 */
+  struct VBLCANXLBitTimingDataStatic_t {
+    uint8_t mChannel;                     /* +32 */
+    uint8_t mTxCount;                     /* +33 */
+    uint8_t mDir;                         /* +34 */
+    uint32_t mFrameLength;                /* +36 */
+    uint16_t mBitCount;                   /* +40 */
+    uint32_t mID;                         /* +44 */
+    uint8_t mSDT;                         /* +48 */
+    uint16_t mDLC;                        /* +50 */
+    uint16_t mDataLength;                 /* +52 */
+    uint16_t mSBC;                        /* +54 */
+    uint16_t mPCRC;                       /* +56 */
+    uint8_t mVCID;                        /* +58 */
+    uint32_t mAF;                         /* +60 */
+    uint8_t mStuffCount;                  /* +64 */
+    uint32_t mFCRC;                       /* +68 */
+    uint32_t mTimeOffsetBrsNs;            /* +72 */
+    uint32_t mTimeOffsetCrcDelNs;         /* +76 */
+    uint32_t mFlags;                      /* +80 */
+    uint32_t mReserved;                   /* +84 */
+    VBLCANXLBitTimingData mArbitrationData; /* +88 */
+    VBLCANXLBitTimingData mFDPhaseData;   /* +104 */
+    VBLCANXLBitTimingData mXLPhaseData;   /* +120 */
+  } mStatic;                              /* +32, 104 bytes */
+  struct VBLCANXLBitTimingDataDynamic_t {
+    char* mData;                          /* +136 */
+  } mDynamic;                             /* +136, 8 bytes */
+} VBLCANXLChannelFrame;
+
+/* Type 140, CAN XL channel error frame (CAN_and_General section 3.40, 2026
+ * edition), with the version-3 header, as type 139. 152 bytes, also on
+ * 32-bit Windows (unverified); gaps in the static part at 33..35, 67,
+ * 78..79 and 92..95. */
+typedef struct VBLCANXLChannelErrorFrame_t {
+  VBLVarObjectHeader mHeader;             /* +0 */
+  struct VBLCANXLChannelErrorFrameStatic_t {
+    uint8_t mChannel;                     /* +32 */
+    uint32_t mValidityFlags;              /* +36 */
+    uint16_t mErrorCode;                  /* +40 */
+    uint16_t mErrorPosition;              /* +42 */
+    uint32_t mMessageFlags;               /* +44 */
+    uint32_t mFrameLength;                /* +48 */
+    uint32_t mID;                         /* +52 */
+    uint8_t mADS;                         /* +56 */
+    uint8_t mSDT;                         /* +57 */
+    uint16_t mDLC;                        /* +58 */
+    uint16_t mDataLength;                 /* +60 */
+    uint16_t mSBC;                        /* +62 */
+    uint16_t mPCRC;                       /* +64 */
+    uint8_t mVCID;                        /* +66 */
+    uint32_t mAF;                         /* +68 */
+    uint32_t mFCRC;                       /* +72 */
+    uint8_t mFCP;                         /* +76 */
+    uint8_t mDAS;                         /* +77 */
+    uint32_t mTimeOffsetArb2DataNs;       /* +80 */
+    uint32_t mTimeOffsetData2ArbNs;       /* +84 */
+    uint32_t mReserved;                   /* +88 */
+    VBLCANXLBitTimingData mArbitrationData; /* +96 */
+    VBLCANXLBitTimingData mFDPhaseData;   /* +112 */
+    VBLCANXLBitTimingData mXLPhaseData;   /* +128 */
+  } mStatic;                              /* +32, 112 bytes */
+  struct VBLCANXLChannelErrorFrameDynamic_t {
+    char* mData;                          /* +144 */
+  } mDynamic;                             /* +144, 8 bytes */
+} VBLCANXLChannelErrorFrame;
+
 /* Type 5, application trigger (CAN_and_General section 3.20); the two
  * trigger times are 8 bytes wide (docs/format-notes.md section 12.1). 56
  * bytes. */
@@ -1159,8 +1241,26 @@ typedef struct VBLWaterMarkEvent_t {
   uint32_t mQueueState;    /* +32, BL_WM_QS_STATUS_* */
 } VBLWaterMarkEvent;
 
+/* Type 138, tunnel protocol decoder event (CAN_and_General section 3.41,
+ * 2026 edition). 56 bytes, 52..55 tail padding. */
+typedef struct VBLTunnelProtocolDecoderEvent_t {
+  VBLObjectHeader mHeader; /* +0 */
+  uint32_t mDecoderType;   /* +32 */
+  uint32_t mEventType;     /* +36 */
+  uint32_t mDeviceId;      /* +40 */
+  uint32_t mStreamId;      /* +44 */
+  uint32_t mInterfaceId;   /* +48 */
+} VBLTunnelProtocolDecoderEvent;
+
+/* Type 108, video sync (CAN_and_General section 3.42, 2026 edition): a video
+ * frame number for the time stamp in the header. 40 bytes. */
+typedef struct VBLVideoSync_t {
+  VBLObjectHeader mHeader; /* +0 */
+  uint64_t mFrameNumber;   /* +32 */
+} VBLVideoSync;
+
 /* ------------------------------------------------------------------------ */
-/* Ethernet object structures (Ethernet sections 3.1 to 3.9;               */
+/* Ethernet object structures (Ethernet sections 3.1 to 3.13;              */
 /* docs/format-notes.md sections 12.2 and 17)                               */
 /* ------------------------------------------------------------------------ */
 
@@ -1281,6 +1381,53 @@ typedef struct VBLEthernetErrorEx_t {
 /* Type 123, Ethernet error forwarded (Ethernet section 3.9): the same
  * structure type as type 122's. */
 typedef VBLEthernetErrorEx VBLEthernetErrorForwarded;
+
+/* Type 134, MACsec status (Ethernet section 3.10, 2026 edition). 48 bytes,
+ * 43 an alignment gap. */
+typedef struct VBLMacsecStatus_t {
+  VBLObjectHeader mHeader;  /* +0 */
+  uint16_t mChannel;        /* +32 */
+  uint16_t mFlags;          /* +34 */
+  uint8_t mLinkStatus;      /* +36 */
+  uint8_t mAddr[6];         /* +37 */
+  uint16_t mPort;           /* +44 */
+  uint8_t mAN;              /* +46 */
+  uint8_t mHardwareChannel; /* +47 */
+} VBLMacsecStatus;
+
+/* Type 136, 10BASE-T1S status (Ethernet section 3.11, 2026 edition). 40
+ * bytes, 37..39 tail padding. */
+typedef struct VBL10BaseT1SStatus_t {
+  VBLObjectHeader mHeader;  /* +0 */
+  uint16_t mChannel;        /* +32 */
+  uint16_t mStatusField;    /* +34 */
+  uint8_t mHardwareChannel; /* +36 */
+} VBL10BaseT1SStatus;
+
+/* Type 137, 10BASE-T1S statistic (Ethernet section 3.12, 2026 edition); the
+ * hardware channel is 2 bytes wide (docs/format-notes.md section 12.2). 48
+ * bytes, 34..35 an alignment gap, 46..47 tail padding. */
+typedef struct VBL10BaseT1SStatistic_t {
+  VBLObjectHeader mHeader;          /* +0 */
+  uint16_t mChannel;                /* +32 */
+  uint32_t mRemoteJabberCount;      /* +36 */
+  uint32_t mCorruptedTransmitCount; /* +40 */
+  uint16_t mHardwareChannel;        /* +44 */
+} VBL10BaseT1SStatistic;
+
+/* Type 141, 10BASE-T1S cycle statistic (Ethernet section 3.13, 2026
+ * edition). 72 bytes, 34..39 an alignment gap, 66..71 tail padding. */
+typedef struct VBL10BaseT1SCycleStatistic_t {
+  VBLObjectHeader mHeader;         /* +0 */
+  uint16_t mChannel;               /* +32 */
+  uint64_t mCycleCounter;          /* +40 */
+  uint16_t mObservedEmptyCycles;   /* +48 */
+  uint16_t mObservedCycles;        /* +50 */
+  uint32_t mCurrShortestCycleTime; /* +52 */
+  uint32_t mCurrLongestCycleTime;  /* +56 */
+  uint32_t mFlags;                 /* +60 */
+  uint16_t mHardwareChannel;       /* +64 */
+} VBL10BaseT1SCycleStatistic;
 
 /* ------------------------------------------------------------------------ */
 /* FlexRay object structures (FlexRay sections 3.4 to 3.11;                 */

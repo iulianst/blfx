@@ -81,6 +81,8 @@ pointer_layout layout_of(std::uint32_t type) {
     case 119: return {80, {{56, 44, 4, 1}, {64, 48, 4, 1}, {72, 52, 4, 1}}, {}};
     case 120: case 121: case 122: case 123: return {72, {{64, 54, 2, 1}}, {}};
     case 128: return {64, {{48, 36, 4, 1}, {56, 40, 4, 1}}, {{44, 4}}};
+    case 139: return {144, {{136, 52, 2, 1}}, {{35, 1}, {42, 2}, {49, 1}, {59, 1}, {65, 3}}};
+    case 140: return {152, {{144, 60, 2, 1}}, {{33, 3}, {67, 1}, {78, 2}, {92, 4}}};
     default: return {0, {}, {}};
   }
 }
@@ -91,7 +93,7 @@ pointer_layout layout_of(std::uint32_t type) {
 // memory (format-notes §18). Written by hand from the observed split.
 bool size_field_is_disk_size(std::uint32_t type) {
   return type == 71 || type == 78 || type == 83 || type == 92 || type == 102 || (type >= 120 && type <= 123) ||
-         type == 128;
+         type == 128 || type == 139 || type == 140;
 }
 
 bool has_pointers(std::uint32_t type) { return !layout_of(type).pointers.empty(); }
@@ -225,6 +227,8 @@ std::vector<object_entry> every_type_objects() {
   v.push_back(variable("type_96", img::global_marker_bytes()));
   v.push_back(variable("type_97", img::afdx_frame_bytes()));
   v.push_back(variable("type_128", img::trigger_condition_bytes()));
+  v.push_back(variable("type_139", img::can_xl_channel_frame_bytes()));
+  v.push_back(variable("type_140", img::can_xl_channel_error_frame_bytes()));
   v.push_back(variable("type_71", img::ethernet_frame_bytes()));
   v.push_back(variable("type_102", img::ethernet_rx_error_bytes()));
   for (const std::uint32_t n : {120u, 121u, 122u, 123u}) {

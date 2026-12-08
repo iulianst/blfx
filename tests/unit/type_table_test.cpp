@@ -134,6 +134,7 @@ const std::vector<hand_row> hand = {
   {object_type::lin_short_or_slow_response2, 105, "VBLLINShortOrSlowResponse2", 1, 32, 176, 176, 176, '-', 'F', 0, "C"},
   {object_type::afdx_status, 106, "VBLAfdxStatus", 1, 32, 72, 72, 72, '-', 'F', 0, "C"},
   {object_type::afdx_bus_statistic, 107, "VBLAfdxBusStatistic", 1, 32, 96, 96, 96, '-', 'F', 0, "C"},
+  {object_type::video_sync, 108, "VBLVideoSync", 1, 32, 40, 40, 40, '-', 'F', 0, "C"},
   {object_type::afdx_error_event, 109, "VBLAfdxErrorEvent", 1, 32, 1064, 1064, 1064, '-', 'F', 0, "C"},
   {object_type::a429_error_event, 110, "VBLA429ErrorEvent", 1, 32, 1072, 1072, 1072, '-', 'F', 0, "C"},
   {object_type::a429_status, 111, "VBLA429Status", 1, 32, 56, 56, 56, '-', 'F', 0, "C"},
@@ -153,6 +154,14 @@ const std::vector<hand_row> hand = {
   {object_type::trigger_condition, 128, "VBLTriggerCondition", 3, 32, 44, 64, 56, '-', 'V', 2, "W, R"},
   {object_type::can_settings_changed, 129, "VBLCANSettingsChanged", 1, 32, 48, 48, 48, '-', 'F', 0, "C"},
   {object_type::ethernet_phy_state, 133, "VBLEthernetPhyState", 1, 32, 40, 40, 40, '-', 'F', 0, "C, L"},
+  {object_type::macsec_status, 134, "VBLMacsecStatus", 1, 32, 48, 48, 48, '-', 'F', 0, "C"},
+  {object_type::ten_base_t1s_status, 136, "VBL10BaseT1SStatus", 1, 32, 40, 40, 40, '-', 'F', 0, "C"},
+  {object_type::ten_base_t1s_statistic, 137, "VBL10BaseT1SStatistic", 1, 32, 48, 48, 48, '-', 'F', 0, "C"},
+  {object_type::tunnel_protocol_decoder_event, 138, "VBLTunnelProtocolDecoderEvent", 1, 32, 56, 56, 56, '-', 'F', 0, "C"},
+  {object_type::can_xl_channel_frame, 139, "VBLCANXLChannelFrame", 3, 32, 136, 144, 144, '-', 'V', 1, "C, W, R"},
+  {object_type::can_xl_channel_error_frame, 140, "VBLCANXLChannelErrorFrame", 3, 32, 144, 152, 152, '-', 'V', 1,
+   "C, W, R"},
+  {object_type::ten_base_t1s_cycle_statistic, 141, "VBL10BaseT1SCycleStatistic", 1, 32, 72, 72, 72, '-', 'F', 0, "C"},
 };
 // clang-format on
 
@@ -201,10 +210,11 @@ TEST(TypeTable, EveryRowMatchesHandTable) {
   }
 }
 
-// Numbers without a row: none of the documents' gaps, nor anything past 133.
+// Numbers without a row: none of the documents' gaps, nor 135 or anything
+// past 141.
 TEST(TypeTable, NoRowForOtherNumbers) {
-  for (std::uint32_t n : {0u, 26u, 27u, 28u, 51u, 52u, 53u, 55u, 56u, 91u, 99u, 108u, 116u, 117u, 124u, 130u, 131u,
-                          132u, 134u, 200u, 0xFFFFFFFFu}) {
+  for (std::uint32_t n : {0u, 26u, 27u, 28u, 51u, 52u, 53u, 55u, 56u, 91u, 99u, 116u, 117u, 124u, 130u, 131u, 132u,
+                          135u, 142u, 200u, 0xFFFFFFFFu}) {
     SCOPED_TRACE(n);
     EXPECT_EQ(blfx::detail::find_type(n), nullptr);
   }

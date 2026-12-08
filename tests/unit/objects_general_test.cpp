@@ -1,6 +1,7 @@
-// The fixed-size general, AFDX and A429 objects (types 46, 94, 98, 106, 107,
-// 109 to 113, 125 to 127; CAN_and_General §3.16, §3.18, §3.25 to §3.33,
-// §3.35 to §3.37) through the public API, with the shared checks of
+// The fixed-size general, AFDX and A429 objects (types 46, 94, 98, 106 to
+// 113, 125 to 127 and 138; CAN_and_General §3.16, §3.18, §3.25 to §3.33,
+// §3.35 to §3.37, and the 2026 edition's §3.41 and §3.42) through the public
+// API, with the shared checks of
 // fixed_object_checks.hpp: typed encode against byte images written here by
 // hand from the measured offsets (docs/format-notes.md §12.1), decode of
 // those images, short objects cut at every member boundary, byte identity of
@@ -381,6 +382,41 @@ struct water_mark_event_case {
   static auto tie(S& s) { return std::tie(s.queue_state); }
 };
 
+// The 2026 edition's objects (CAN_and_General §3.41, §3.42), as measured.
+struct tunnel_protocol_decoder_event_case {
+  using type = blfx::tunnel_protocol_decoder_event;
+  static constexpr std::uint32_t number = 138;
+  static constexpr std::size_t size = 56;  // 52..55 tail padding
+  static std::vector<member_spec> members() { return {{32, 4}, {36, 4}, {40, 4}, {44, 4}, {48, 4}}; }
+  static type value() {
+    type s;
+    s.header = header_value();
+    s.decoder_type = pat<std::uint32_t>(1);
+    s.event_type = pat<std::uint32_t>(2);
+    s.device_id = pat<std::uint32_t>(3);
+    s.stream_id = pat<std::uint32_t>(4);
+    s.interface_id = pat<std::uint32_t>(5);
+    return s;
+  }
+  template <class S>
+  static auto tie(S& s) { return std::tie(s.decoder_type, s.event_type, s.device_id, s.stream_id, s.interface_id); }
+};
+
+struct video_sync_case {
+  using type = blfx::video_sync;
+  static constexpr std::uint32_t number = 108;
+  static constexpr std::size_t size = 40;
+  static std::vector<member_spec> members() { return {{32, 8}}; }
+  static type value() {
+    type s;
+    s.header = header_value();
+    s.frame_number = pat<std::uint64_t>(1);
+    return s;
+  }
+  template <class S>
+  static auto tie(S& s) { return std::tie(s.frame_number); }
+};
+
 BLFX_FIXED_TESTS(GpsEvent, gps_event_case)
 BLFX_FIXED_TESTS(WlanStatistic, wlan_statistic_case)
 BLFX_FIXED_TESTS(AfdxStatistic, afdx_statistic_case)
@@ -394,6 +430,8 @@ BLFX_FIXED_TESTS(A429Message, a429_message_case)
 BLFX_FIXED_TESTS(DataLostBegin, data_lost_begin_case)
 BLFX_FIXED_TESTS(DataLostEnd, data_lost_end_case)
 BLFX_FIXED_TESTS(WaterMarkEvent, water_mark_event_case)
+BLFX_FIXED_TESTS(TunnelProtocolDecoderEvent, tunnel_protocol_decoder_event_case)
+BLFX_FIXED_TESTS(VideoSync, video_sync_case)
 
 // ---------------------------------------------------------------------------
 // Per-type rules.
@@ -500,6 +538,27 @@ TEST(DataLostEnd, U64At40) {
   EXPECT_EQ(blfx::data_lost_end::disk_fixed_size, 56u);
   EXPECT_EQ(s.first_object_lost_time_stamp, std::optional<std::uint64_t>{0xFEDCBA9876543210u});
   EXPECT_EQ(s.number_of_lost_events, std::optional<std::uint32_t>{0x33323130u});
+  EXPECT_EQ(encode(s), bytes);
+}
+
+// Type 108's frame number is 8 bytes wide at 32 (CAN_and_General §3.42): a
+// value with its high half set comes back whole.
+TEST(VideoSync, U64At32) {
+  auto bytes = case_image<video_sync_case>();
+  put(bytes, 32, 0x8877665544332211u, 8);
+  const auto s = decode_ok<blfx::video_sync>(bytes);
+  EXPECT_EQ(s.frame_number, std::optional<std::uint64_t>{0x8877665544332211u});
+  EXPECT_TRUE(s.trailing.empty());
+  EXPECT_EQ(encode(s), bytes);
+}
+
+// Type 138's tail padding (52..55) is kept as found, as trailing bytes.
+TEST(TunnelProtocolDecoderEvent, TailPaddingKept) {
+  auto bytes = case_image<tunnel_protocol_decoder_event_case>();
+  fill(bytes, 52, 4, 0xA5);
+  const auto s = decode_ok<blfx::tunnel_protocol_decoder_event>(bytes);
+  EXPECT_EQ(s.interface_id, std::optional<std::uint32_t>{pat<std::uint32_t>(5)});
+  ASSERT_EQ(s.trailing.size(), 4u);
   EXPECT_EQ(encode(s), bytes);
 }
 

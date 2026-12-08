@@ -2,10 +2,12 @@
 //
 // Each enumerator is the snake_case of the object's name in Vector's
 // published BLF documents, without the "VBL" prefix (VBLCANMessage2 is
-// can_message2). Types 6 to 9 are the four kinds of one environment variable
-// object, and 121 and 123 share the objects of 120 and 122. Types 10 (the log
-// container) and 115 (the reference library's tail index objects) have no
-// object in the documents. The numbers are file facts: how each was
+// can_message2); a leading digit is spelled out in words, so
+// VBL10BaseT1SStatus is ten_base_t1s_status. Types 6 to 9 are the four
+// kinds of one environment variable object, and 121 and 123 share the
+// objects of 120 and 122. Types 10 (the log container) and 115 (the
+// reference library's tail index objects) have no object in the documents.
+// The numbers are file facts: how each was
 // established, and with what evidence, is in docs/format-notes.md §10.
 //
 // A file may hold any other number too: such an object is read and written
@@ -118,6 +120,7 @@ enum class object_type : std::uint32_t {
   lin_short_or_slow_response2 = 105,
   afdx_status = 106,
   afdx_bus_statistic = 107,
+  video_sync = 108,
   afdx_error_event = 109,
   a429_error_event = 110,
   a429_status = 111,
@@ -136,7 +139,14 @@ enum class object_type : std::uint32_t {
   water_mark_event = 127,
   trigger_condition = 128,
   can_settings_changed = 129,
-  ethernet_phy_state = 133
+  ethernet_phy_state = 133,
+  macsec_status = 134,
+  ten_base_t1s_status = 136,
+  ten_base_t1s_statistic = 137,
+  tunnel_protocol_decoder_event = 138,
+  can_xl_channel_frame = 139,
+  can_xl_channel_error_frame = 140,
+  ten_base_t1s_cycle_statistic = 141
 };
 
 // The name of the type's object in the published documents

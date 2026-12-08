@@ -55,6 +55,7 @@ BLFX_ROWS_OK(global_marker);
 BLFX_ROWS_OK(afdx_frame);
 BLFX_ROWS_OK(trigger_condition);
 #undef BLFX_ROWS_OK
+static_assert(static_size_matches_row<trigger_condition>(), "type 128's static size does not match its row");
 
 // exceeds_documented_max when a part holds more bytes than the document
 // allows (format-notes §12.1).

@@ -21,6 +21,7 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "secure_read_cases.inc"
@@ -339,13 +340,20 @@ void expect_verbatim(const scratch_dir& dir, std::uint32_t type, std::uint32_t s
 // and the unknown type numbers 200, 256 and 0xFFFFFFFF (the last two past
 // the type table), each at the odd size 45, which none of them pads; and
 // type 90, which has no documented layout but is padded: at 69 bytes one
-// pad byte follows it. A read copies the object as stored,
+// pad byte follows it. The fixed-size types of the 2026 editions (108, 134,
+// 136, 137, 138, 141) are read the same way, unpadded, at their structure's
+// size and at the odd size 41. A read copies the object as stored,
 // zeros after it up to the buffer size (the pad byte is not copied); a
 // skip with the peeked header, and a skip without a peek, pass over it and
 // its padding. Each time the next peek names S.
 TEST(CabiRead, VerbatimTypesReadAndSkipped) {
   scratch_dir dir;
   expect_verbatim(dir, 1, 48, 0);
+  for (const auto& [type, size] : {std::pair{108u, 40u}, std::pair{134u, 48u}, std::pair{136u, 40u},
+                                   std::pair{137u, 48u}, std::pair{138u, 56u}, std::pair{141u, 72u}}) {
+    expect_verbatim(dir, type, size, 0);
+    expect_verbatim(dir, type, 41, 0);
+  }
   for (const std::uint32_t type : {29u, 30u, 45u, 100u, 200u, 256u, 0xFFFFFFFFu}) {
     expect_verbatim(dir, type, 45, 0);
   }

@@ -21,8 +21,8 @@
 //    library reads (docs/format-notes.md §14).
 // 5. Every memory form that test hands to the other library's write carries
 //    the size field that writer takes (docs/format-notes.md §18): the
-//    object's size on disk for types 71, 78, 83, 92, 102, 120 to 123 and
-//    128, else the structure's size plus its parts' bytes in memory, both
+//    object's size on disk for types 71, 78, 83, 92, 102, 120 to 123, 128,
+//    139 and 140, else the structure's size plus its parts' bytes in memory, both
 //    computed here from the structures' sizeof and offsetof and the
 //    object's length members.
 // 6. The alignment gaps that test skips when it compares two reads are
@@ -147,6 +147,18 @@ std::map<std::uint32_t, expected_layout> expected_layouts() {
       trigger(offsetof(trigger_dynamic, mTriggerCondition), offsetof(trigger_static, mTriggerConditionLength),
               sizeof(std::declval<trigger_static&>().mTriggerConditionLength),
               sizeof(*std::declval<trigger_dynamic&>().mTriggerCondition)));
+  // Types 139 and 140 likewise: the data pointer in the dynamic part, its
+  // length in the static part.
+  m[139] = BLFX_LAYOUT(VBLCANXLChannelFrame,
+                       oracle::pointer_slot{offsetof(VBLCANXLChannelFrame, mDynamic.mData),
+                                            offsetof(VBLCANXLChannelFrame, mStatic.mDataLength),
+                                            sizeof(std::declval<VBLCANXLChannelFrame&>().mStatic.mDataLength),
+                                            sizeof(*std::declval<VBLCANXLChannelFrame&>().mDynamic.mData)});
+  m[140] = BLFX_LAYOUT(VBLCANXLChannelErrorFrame,
+                       oracle::pointer_slot{offsetof(VBLCANXLChannelErrorFrame, mDynamic.mData),
+                                            offsetof(VBLCANXLChannelErrorFrame, mStatic.mDataLength),
+                                            sizeof(std::declval<VBLCANXLChannelErrorFrame&>().mStatic.mDataLength),
+                                            sizeof(*std::declval<VBLCANXLChannelErrorFrame&>().mDynamic.mData)});
   return m;
 }
 
@@ -294,6 +306,29 @@ std::map<std::uint32_t, expected_members> expected_member_lists() {
 #undef BLFX_FRAME_EX
   using TC = VBLTriggerCondition;
   m[128] = {sizeof(TC), {BLFX_M(TC, mHeader), BLFX_M(TC, mStatic), BLFX_M(TC, mDynamic)}};
+  // Types 139 and 140: their static parts hold gaps, so each of their
+  // members counts on its own.
+  using XF = VBLCANXLChannelFrame;
+  m[139] = {sizeof(XF),
+            {BLFX_M(XF, mHeader), BLFX_M(XF, mStatic.mChannel), BLFX_M(XF, mStatic.mTxCount),
+             BLFX_M(XF, mStatic.mDir), BLFX_M(XF, mStatic.mFrameLength), BLFX_M(XF, mStatic.mBitCount),
+             BLFX_M(XF, mStatic.mID), BLFX_M(XF, mStatic.mSDT), BLFX_M(XF, mStatic.mDLC),
+             BLFX_M(XF, mStatic.mDataLength), BLFX_M(XF, mStatic.mSBC), BLFX_M(XF, mStatic.mPCRC),
+             BLFX_M(XF, mStatic.mVCID), BLFX_M(XF, mStatic.mAF), BLFX_M(XF, mStatic.mStuffCount),
+             BLFX_M(XF, mStatic.mFCRC), BLFX_M(XF, mStatic.mTimeOffsetBrsNs), BLFX_M(XF, mStatic.mTimeOffsetCrcDelNs),
+             BLFX_M(XF, mStatic.mFlags), BLFX_M(XF, mStatic.mReserved), BLFX_M(XF, mStatic.mArbitrationData),
+             BLFX_M(XF, mStatic.mFDPhaseData), BLFX_M(XF, mStatic.mXLPhaseData), BLFX_M(XF, mDynamic)}};
+  using XE = VBLCANXLChannelErrorFrame;
+  m[140] = {sizeof(XE),
+            {BLFX_M(XE, mHeader), BLFX_M(XE, mStatic.mChannel), BLFX_M(XE, mStatic.mValidityFlags),
+             BLFX_M(XE, mStatic.mErrorCode), BLFX_M(XE, mStatic.mErrorPosition), BLFX_M(XE, mStatic.mMessageFlags),
+             BLFX_M(XE, mStatic.mFrameLength), BLFX_M(XE, mStatic.mID), BLFX_M(XE, mStatic.mADS),
+             BLFX_M(XE, mStatic.mSDT), BLFX_M(XE, mStatic.mDLC), BLFX_M(XE, mStatic.mDataLength),
+             BLFX_M(XE, mStatic.mSBC), BLFX_M(XE, mStatic.mPCRC), BLFX_M(XE, mStatic.mVCID),
+             BLFX_M(XE, mStatic.mAF), BLFX_M(XE, mStatic.mFCRC), BLFX_M(XE, mStatic.mFCP), BLFX_M(XE, mStatic.mDAS),
+             BLFX_M(XE, mStatic.mTimeOffsetArb2DataNs), BLFX_M(XE, mStatic.mTimeOffsetData2ArbNs),
+             BLFX_M(XE, mStatic.mReserved), BLFX_M(XE, mStatic.mArbitrationData), BLFX_M(XE, mStatic.mFDPhaseData),
+             BLFX_M(XE, mStatic.mXLPhaseData), BLFX_M(XE, mDynamic)}};
   return m;
 }
 
@@ -563,7 +598,7 @@ TEST(OracleInputs, MemoryFormsCarryTheReferenceWritersSize) {
     // PointerLayoutsAreTheStructures).
     GTEST_SKIP() << "the differential test's inputs hold the 64-bit structures";
   }
-  const std::set<std::uint32_t> disk_size = {71, 78, 83, 92, 102, 120, 121, 122, 123, 128};
+  const std::set<std::uint32_t> disk_size = {71, 78, 83, 92, 102, 120, 121, 122, 123, 128, 139, 140};
   const std::set<std::uint32_t> sizes_coincide = {71, 78, 83, 92};
   const auto layouts = expected_layouts();
   const auto files = oracle::oracle_files();
@@ -745,13 +780,20 @@ TEST(OracleInputs, NewTypesOnlyForALibraryThatKnowsThem) {
   added.bytes = blfx::test::make_object(139, 64);
   added.memory_size = 64;
   std::size_t every_type = 0;
+  std::size_t new_in_every_type = 0;  // the typed structs of 2026 types
   for (auto& f : files) {
     if (f.name == "every_type") {
       every_type = f.objects.size();
+      for (const auto& o : f.objects) {
+        const auto type = static_cast<std::uint32_t>(blfx::test::read_le(o.bytes, 12, 4));
+        new_in_every_type += oracle::added_in_2026(type) ? 1u : 0u;
+      }
       f.objects.push_back(added);
     }
   }
   ASSERT_GT(every_type, 0u);
+  // Types 108, 134, 136 to 141 have typed structs.
+  EXPECT_EQ(new_in_every_type, 8u);
   for (const auto& x : every_expectation()) {
     SCOPED_TRACE(x.knows_new_types);
     const auto written = oracle::written_objects(files, x);
@@ -760,9 +802,9 @@ TEST(OracleInputs, NewTypesOnlyForALibraryThatKnowsThem) {
       seen += o.name == "added_139" ? 1u : 0u;
     }
     EXPECT_EQ(seen, x.knows_new_types ? 1u : 0u);
-    // The every-type objects (with the added one where kept), then the
-    // three objects of the type-118 file.
-    EXPECT_EQ(written.size(), every_type + seen + 3);
+    // The every-type objects (those of 2026 types and the added one only
+    // where kept), then the three objects of the type-118 file.
+    EXPECT_EQ(written.size(), every_type - (x.knows_new_types ? 0u : new_in_every_type) + seen + 3);
   }
 }
 

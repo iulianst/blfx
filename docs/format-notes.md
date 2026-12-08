@@ -626,8 +626,10 @@ object version (2 bytes), the timestamp, and the original timestamp. The
 timestamps are **8 bytes** on disk: a timestamp of 0x1122334455 was written
 as 55 44 33 22 11 00 00 00, and the version-2 original timestamp follows at
 +32. The 2026 edition of CAN_and_General prints them as 8-byte members
-(§3.1.4 to §3.1.6); the 2021 edition printed 4. Only type 128 was seen with
-version 3, and it held 12 in the static-size field.
+(§3.1.4 to §3.1.6); the 2021 edition printed 4. Type 128 was seen with
+version 3, holding 12 in the static-size field; the 2026 version of the
+reference library (binlog 5.9.2) writes types 139 and 140, the CAN XL
+objects, with version 3 too, holding 104 and 112 (§12.1).
 
 **What blfx decodes.** blfx decodes the common header by the header
 version, from an object size of 32 bytes on: versions 1 and 3 whole, and
@@ -655,7 +657,7 @@ container pad (§4), this is not "round up to a multiple of 4".
 The padded types are 6, 7, 8, 9, 32, 33, 65, 69, 71, 72, 76, 77, 78, 79,
 80, 81, 83, 84, 85, 90, 92, 93, 96, 97 and 102. Every other type, documented
 or not, is unpadded: among them 115, 118 to 123, 124, 128, 130, 131, 132,
-the fixed-size types, and unknown types such as 0, 200 and 300.
+139, 140, the fixed-size types, and unknown types such as 0, 200 and 300.
 
 What was observed and what is extended: the reader's expectation for the
 fixed-size types (written verbatim, without padding) was checked only for
@@ -663,6 +665,17 @@ types 1 and 86, and is extended from them to every fixed-size type (written
 through the documented API a fixed-size type never has an odd size). Type 82
 (fixed-size in the published layout) was not exercised for padding; it is
 counted as unpadded with the other fixed-size types.
+
+The fixed-size types of the 2026 editions (108, 134, 136, 137, 138, 141)
+are unpadded by the same rule, as every fixed-size and unknown type is.
+The 2026 version of the reference library (binlog 5.9.2) wrote each of
+them verbatim, with no pad after it, at every size it was given: 32, 48
+and the structure's size, all multiples of 4, so their padding was not
+observable there; they are counted as unpadded by the rule, not by an
+observation at an odd size. Types 139 and 140 were observed at odd sizes:
+the 2026 version of the reference library wrote a 139 of 141 bytes and a
+140 of 149 bytes (5 data bytes each) with the next object directly after
+them, no pad.
 
 Examples: osz 69, type 71: 1 pad byte; osz 69, type 120: none; osz 55,
 type 8: 3; osz 69, type 90: 1; osz 55, types 124 and 130: none; osz 57,
@@ -825,7 +838,8 @@ carries one of three blocks, chosen by its type (CAN_and_General §3.1.4 to
   original timestamp (+32, 8 bytes). The MOST objects of types 33 to 39, 67
   to 70, 76 to 85 and 95 carry it.
 - Version 3, 32 bytes: as version 1, but +20 holds the size of the object's
-  static part. Only type 128 carries it, with static size 12.
+  static part. Types 128, 139 and 140 carry it, with static sizes 12, 104
+  and 112.
 
 Both timestamps are 8 bytes on disk (§6 gives the evidence), as the 2026
 edition of CAN_and_General prints them (§3.1.4 to §3.1.6, 8-byte members
@@ -1012,6 +1026,7 @@ objects carry (§9).
 | 105 | VBLLINShortOrSlowResponse2 | 1/32 | C |
 | 106 | VBLAfdxStatus | 1/32 | C |
 | 107 | VBLAfdxBusStatistic | 1/32 | C |
+| 108 | VBLVideoSync (2026 edition) | 1/32 | C |
 | 109 | VBLAfdxErrorEvent | 1/32 | C |
 | 110 | VBLA429ErrorEvent | 1/32 | C |
 | 111 | VBLA429Status | 1/32 | C |
@@ -1031,8 +1046,31 @@ objects carry (§9).
 | 128 | VBLTriggerCondition | 3/32 | W, R |
 | 129 | VBLCANSettingsChanged | 1/32 | C |
 | 133 | VBLEthernetPhyState | 1/32 | C, L |
+| 134 | VBLMacsecStatus (2026 edition) | 1/32 | C |
+| 136 | VBL10BaseT1SStatus (2026 edition) | 1/32 | C |
+| 137 | VBL10BaseT1SStatistic (2026 edition) | 1/32 | C |
+| 138 | VBLTunnelProtocolDecoderEvent (2026 edition) | 1/32 | C |
+| 139 | VBLCANXLChannelFrame (2026 edition) | 3/32 | C, W, R |
+| 140 | VBLCANXLChannelErrorFrame (2026 edition) | 3/32 | C, W, R |
+| 141 | VBL10BaseT1SCycleStatistic (2026 edition) | 1/32 | C |
 
 Remarks:
+- The rows marked 2026 edition are objects the 2026 documents add. Their
+  numbers are those of the constants the 2026 version of the reference
+  interface (binlog 5.9.2) names for them; that library wrote objects of
+  the six fixed-size numbers verbatim with the caller's header and size,
+  as for every C row, and built objects of 139 and 140 from their
+  structures as for every W row (version-3 header, the size on disk; read
+  back through it, R), while the earlier version (5.5.6) knows none of
+  them and writes them as unknown numbers.
+- The sync status event (VBLSyncStatusEvent, CAN_and_General §3.38,
+  available from CANoe/CANalyzer 18.0 by the document) has no row. The
+  document names its constant, BL_OBJ_TYPE_SYNC_STATUS_EVENT, but gives it
+  no value, and neither version of the reference interface defines that
+  constant or the event's structure. An object of whatever number such an
+  event is written with is read and written as an opaque object, header
+  and bytes as found. No log known to hold such an event was available;
+  no number is known.
 - For the C rows the header and the object size were equally the
   caller's (the size of the structure the program wrote, echoed by the
   library); where an L mark is added, real logs confirm the size (§11).
@@ -1077,7 +1115,7 @@ pointer) form of the structure:
   padding included, for types 6 to 9, 32, 33, 65, 69, 71, 72, 76 to 81, 83
   to 85, 92, 93, 96 and 97;
 - that structure up to its first pointer member for types 102, 118, 119,
-  120 to 123 and 128.
+  120 to 123, 128, 139 and 140.
 
 | Types | Variable parts start at | Bytes before the start | Parts, in order |
 |---|---|---|---|
@@ -1100,6 +1138,8 @@ pointer) form of the structure:
 | 119 | 56 | none | ECU qualifier, variant qualifier, service qualifier |
 | 120 to 123 | 64 | none | frame data |
 | 128 | 44 | none | trigger block name, trigger condition |
+| 139 | 136 | none | data |
+| 140 | 144 | none | data |
 
 The bytes before the start are written as zero by blfx and kept as they
 are on read. Each part's length is its length member (bytes; for type 118
@@ -1213,7 +1253,8 @@ one, plus its parts:
   the header, the present members (length members as the struct holds them)
   and the trailing bytes; a decode then encode of such an object gives it
   back byte for byte, except a gap between two present members (written as
-  zero), type 128's word at +20 (written as 12, as below) and, when the
+  zero), the word at +20 of types 128, 139 and 140 (written as 12, 104
+  and 112, as below) and, when the
   object holds it, the structure length of types 120 to 123 (written as
   30, §12.2). Such a struct holding a part is refused (invalid_object): the flag
   must be cleared to write parts. So is one whose extent (last present
@@ -1230,8 +1271,9 @@ one, plus its parts:
   and absent members zero, each length member from its part's size (an
   absent part is written as empty), the parts back to back, then the
   trailing bytes. Non-zero bytes in a gap or pointer slot therefore come
-  back as zero, type 128's word at +20 (the static size, §12.1) is
-  written as 12 and the structure length of types 120 to 123 (§12.2) as 30
+  back as zero, the word at +20 of types 128, 139 and 140 (the static
+  size, §12.1) is written as 12, 104 and 112, and the structure length of
+  types 120 to 123 (§12.2) as 30
   whatever was read; everything else comes back as it was.
 - The trailing bytes may lie in the output buffer (they are moved first, as
   for the fixed-size types); a part lying in the output buffer is refused
@@ -1358,8 +1400,8 @@ helper bit 7, the direction helper bits 0 to 3; the composing helper gives
 0xE1 for direction 1 with all three bits set and 0xEF with every argument
 0xFF).
 
-**Fixed-size general, AFDX and A429 objects** (types 46, 94, 98, 106, 107,
-109 to 113, 125 to 127). As for the CAN objects, each is on disk its 64-bit C
+**Fixed-size general, AFDX and A429 objects** (types 46, 94, 98, 106 to
+113, 125 to 127, 138). As for the CAN objects, each is on disk its 64-bit C
 structure (§11), the same on 32-bit Windows (no pointers). Members, in
 order, with offset and width in bytes after the 32-byte version-1 header:
 
@@ -1378,6 +1420,8 @@ order, with offset and width in bytes after the 32-byte version-1 header:
 | 125 | data lost, begin (§3.35) | queue identifier 32/4 | 40 | 36..39 tail padding |
 | 126 | data lost, end (§3.36) | queue identifier 32/4, first lost object's time stamp **40/8**, number of lost events 48/4 | **56** | 36..39 alignment gap, 52..55 tail padding |
 | 127 | water mark event (§3.37) | queue state 32/4 | 40 | 36..39 tail padding |
+| 138 | tunnel protocol decoder event (§3.41, 2026 edition) | decoder type 32/4, event type 36/4, device ID 40/4, stream ID 44/4, interface ID 48/4 | 56 | 52..55 tail padding |
+| 108 | video sync (§3.42, 2026 edition) | frame number 32/8 | 40 | none |
 
 The AFDX line status (§3.27), held twice by type 106, is a 16-byte structure
 of its own: flags 0/2, then link status, Ethernet PHY, duplex, MDI,
@@ -1416,8 +1460,17 @@ Further facts blfx relies on:
 - Type 98's three redundancy and integrity counters (at 60, 64, 68) carry
   the names the document prints; the reference library's interface spells
   two of them differently (§17).
-- Type numbers: all thirteen are class C (§10); 125, 126 and 127 are also
+- Type numbers: all fifteen are class C (§10); 125, 126 and 127 are also
   class L.
+- Types 108 and 138 come from the 2026 edition (§3.42 and §3.41; the
+  document states type 138's objects available from CANoe/CANalyzer 19.0
+  and names no version for type 108). Video sync matches
+  a video frame number to the time stamp in its header; the tunnel
+  protocol decoder event reports errors, warnings or information of a
+  tunnel protocol decoder channel, its decoder and event types being
+  internal identifiers (§3.41). The document names the header member mBase;
+  the interface calls it mHeader, as in every other structure. blfx keeps
+  every value as found.
 - As for the CAN objects, the reference library does not check these
   objects' sizes on read: shorter objects decode with the later members
   absent, and every byte after the last present member is kept as trailing
@@ -1430,7 +1483,12 @@ measured on Windows x64, Linux x86-64 and 32-bit Windows (identical for
 these types, natural alignment over the measured member types, the unlisted
 byte of type 113 included); objects of each type written through the
 documented interface came back with those sizes; real logs held types 125,
-126 and 127 at 40, 56 and 40 bytes in every occurrence (§11).
+126 and 127 at 40, 56 and 40 bytes in every occurrence (§11). Types 108 and
+138 were measured on the 2026 version of the interface (binlog 5.9.2) on
+Linux x86-64 and 64-bit Windows, the same on both, with no member at the
+tail padding of 138; no 32-bit library of that version exists, so their
+32-bit layout is taken to be the same by the rule above (they hold no
+pointer), unverified (§20).
 
 **Variable-length general objects** (types 6 to 9, 65, 72, 92, 93, 96, 97
 and 128). On disk each is its fixed part, the 32-bit C structure with its
@@ -1516,6 +1574,84 @@ header held version 3 with 12 at +20. Real logs held system variables with
 (type, data length) pairs (1, 8), (2, 4), (6, 8) and byte arrays of 7 to
 1000 bytes.
 
+**CAN XL objects** (types 139 and 140, CAN_and_General §3.39 and §3.40,
+2026 edition; objects available from CANoe/CANalyzer 19 by the document).
+Each has the version-3 header, whose word at +20 is the size of the static
+part; the static part follows the header and is the whole fixed part on
+disk, then the data (one part, mDataLength bytes, its length member 2
+bytes wide), without padding (§7). The C structure holds the static part
+and the dynamic part (the data pointer) as members of structure types of
+their own, named in §17. Members of the static part, with object offset and
+width:
+
+| Type | Object | Members | Fixed part | Bytes that are not members | Part (length member) |
+|---|---|---|---|---|---|
+| 139 | CAN XL channel frame (§3.39) | channel 32/1, transmission count 33/1, direction 34/1, frame length 36/4 (ns), bit count 40/2, ID 44/4, SDT 48/1, DLC 50/2, data length 52/2, stuff bit count 54/2, preface CRC 56/2, VCID 58/1, acceptance field 60/4, stuff count 64/1, frame CRC 68/4, BRS time offset 72/4, CRC delimiter time offset 76/4, flags 80/4, reserved 84/4, arbitration bit timing 88/16, CAN FD phase bit timing 104/16, CAN XL phase bit timing 120/16 | 136 | 35, 42..43, 49, 59, 65..67 alignment gaps | data (52) |
+| 140 | CAN XL channel error frame (§3.40) | channel 32/1, validity flags 36/4, error code 40/2, error position 42/2, message flags 44/4, frame length 48/4, ID 52/4, ADS 56/1, SDT 57/1, DLC 58/2, data length 60/2, stuff bit count 62/2, preface CRC 64/2, VCID 66/1, acceptance field 68/4, frame CRC 72/4, FCP 76/1, DAS 77/1, arbitration-to-data time offset 80/4, data-to-arbitration time offset 84/4, reserved 88/4, arbitration bit timing 96/16, CAN FD phase bit timing 112/16, CAN XL phase bit timing 128/16 | 144 | 33..35, 67, 78..79, 92..95 alignment gaps | data (60) |
+
+Each bit timing block is two 8-byte values: the bit timing configuration
+(bits 0 to 15 TSEG1, 16 to 31 TSEG2, 32 to 47 SJW, 48 to 55 internal use)
+and the hardware channel settings (bits 0 to 15 the prescaler, 16 to 31
+the quartz frequency in MHz); blfx keeps both as found. The C structures
+are 144 and 152 bytes, alignment 8, the data pointer at 136 and 144: the
+first byte after the static part, the same offset as on disk.
+
+Further facts blfx relies on:
+
+- The static size at +20 is 104 (139) and 112 (140). blfx reads it as found
+  and never uses it to find the data, which starts at the fixed part's end;
+  it always writes 104 and 112. A header version other than 3 is decoded by
+  the type's header and flagged header_mismatch (§9).
+- The data holds at most 2048 bytes ("The maximum value is 2048"). More is
+  decoded as it is and flagged exceeds_documented_max; such a struct is
+  still written, up to 65535 bytes (the length member's width).
+- Type 139's relations, checked on decode and flagged, the object decoded
+  as it is (frame_inconsistent unless noted). Its kind is read from mFlags:
+  a remote frame when bit 4 is set ("only CAN"), whatever the other bits;
+  else a CAN XL frame when bit 22 (XLF) is set; else a CAN FD frame when
+  bit 12 (FDF) is set; else a CAN frame. A remote frame's data length must
+  be 0 whatever its DLC ("The value is 0, if the message was an CAN remote
+  frame"), and the FDF or XLF bit beside the remote bit is inconsistent.
+  A CAN XL frame's data length must be its DLC + 1 ("valid payload length
+  is always mDLC+1"), computed without wrapping, so a DLC of 0xFFFF asks
+  for 65536 bytes. A CAN or CAN FD frame's data length must be the one the
+  DLC table gives in its column (DLC 0 to 8 that many bytes; 9 to 15 give
+  8 for CAN, and 12, 16, 20, 24, 32, 48, 64 for CAN FD). A DLC above 2047
+  (CAN XL) or above 15 (the others, remote frames included) is flagged
+  exceeds_documented_max; such a DLC has no table length, so the table is
+  not checked for it. The relations are checked only when the flags, the
+  DLC and the data length are all held by the object.
+- Type 140 has no such check: its data length "depends on error position
+  if bit error or form error occurs within data field" (§3.40), so any
+  length the object holds is legal. Its CAN XL bit is mMessageFlags bit 6;
+  it has no remote bit.
+- A read through the C interface leaves the data pointer null when the
+  data length is 0, as binlog 5.9.2's read does; every other type's empty
+  part names the shared empty-part address (§18). A free of such a read
+  returns 1, as for an empty part of any other type.
+- A data length that runs past the object is corrupt: the typed decode
+  fails (corrupt_object) and the C interface's read refuses the object
+  (§18), reading nothing past it. The 2026 version of the reference library
+  reads these objects by 32 + static part + data length rather than by
+  their size field, so it reads past a short object, and a data length one
+  past the object makes it take a byte of the next object and lose the
+  stream; blfx frames every object by its size field (§6).
+- The table of §3.39 leaves the frame length's width blank and §3.40 those
+  of the error position and the FCP; the measured widths are above (§22).
+- Type numbers: 139 and 140 are class C, W and R (§10).
+
+Established by: the structures' sizes and member offsets were measured on
+the 2026 version of the reference interface (binlog 5.9.2) on Linux x86-64
+and 64-bit Windows, the same on both; that library wrote each type from its
+structure with 5 data bytes as an object of 141 and 149 bytes (the static
+part, then the data; +20 104 and 112; header version 3) and read them back
+with the size on disk in the size field. It wrote every relation case
+above as given (it checks none of them) and read objects whose +20 or
+header version had been changed as written, by their fixed static part.
+No 32-bit library of that version exists: the 32-bit Windows structures are
+taken to be 144 and 152 bytes by natural alignment (a 4-byte pointer, then
+4 bytes of tail padding), unverified (§20).
+
 **The test structure** (type 118, CAN_and_General §3.34). Its fixed part is
 the 32-bit C structure up to its first pointer, 60 bytes, followed by three
 wide-character texts (§14) back to back: the executing object's name, the
@@ -1591,7 +1727,8 @@ action constants are BEGIN 1, END 2 and ABORT 3.
 
 ### 12.2 Ethernet
 
-**Fixed-size Ethernet objects** (types 103, 114, 133). On disk each is its
+**Fixed-size Ethernet objects** (types 103, 114, 133, and 134, 136, 137, 141
+of the 2026 edition). On disk each is its
 64-bit C structure (§11); the structures hold no pointers, so the 32-bit
 Windows structures have the same offsets and sizes. Members, in order, with
 offset and width in bytes after the 32-byte version-1 header:
@@ -1601,8 +1738,15 @@ offset and width in bytes after the 32-byte version-1 header:
 | 103 | Ethernet status (§3.2) | channel 32/2, flags 34/2, link status 36/1, Ethernet PHY 37/1, duplex 38/1, MDI 39/1, connector 40/1, clock mode 41/1, pairs 42/1, hardware channel 43/1, bit rate 44/4, link-up duration 48/8 | 56 (48 before §3.2's revision 1.5) | none |
 | 114 | Ethernet statistic (§3.4) | channel 32/2, then seven 8-byte counters at 40, 48, 56, 64, 72, 80, 88, SQI 96/2 (signed), hardware channel 98/2 | 104 | 34..39 alignment gap, 100..103 tail padding |
 | 133 | Ethernet PHY state (§3.3) | channel 32/2, flags 34/2, PHY state 36/1, PHY event 37/1, hardware channel 38/1 | 40 | 39 tail padding |
+| 134 | MACsec status (§3.10) | channel 32/2, flags 34/2, link status 36/1, address 37/6, port 44/2, association number 46/1, hardware channel 47/1 | 48 | 43 alignment gap |
+| 136 | 10BASE-T1S status (§3.11) | channel 32/2, status field 34/2, hardware channel 36/1 | 40 | 37..39 tail padding |
+| 137 | 10BASE-T1S statistic (§3.12) | channel 32/2, remote jabber count 36/4, corrupted transmit count 40/4, hardware channel **44/2** | 48 | 34..35 alignment gap, 46..47 tail padding |
+| 141 | 10BASE-T1S cycle statistic (§3.13) | channel 32/2, cycle counter 40/8, observed empty cycles 48/2, observed cycles 50/2, current shortest cycle time 52/4, current longest cycle time 56/4, flags 60/4, hardware channel 64/2 | 72 | 34..39 alignment gap, 66..71 tail padding |
 
-Every offset is the natural alignment of the documented member types. The
+Every offset is the natural alignment of the documented member types,
+except type 137's hardware channel: the 2026 edition prints it as uint8_t,
+while the measured structure holds a 2-byte member at 44 (and 2 bytes of
+tail padding after it); blfx follows the measurement. The
 document spells the statistic's Tx byte counter "mtXmitBytes_HW"; blfx keeps
 that spelling as the member's name in its layout table and calls the struct
 member xmit_bytes_hw. The statistic's SQI is kept as found; the 2026
@@ -1686,7 +1830,19 @@ Further facts blfx relies on:
   is decoded as it is and flagged exceeds_documented_max; such a struct is
   still written. The document states no maximum for type 102's frame data.
 - Type numbers: 71 is class W, R and L; 102, 121, 122 and 123 W and R; 120
-  W, R and L; 103, 114 and 133 C and L (§10).
+  W, R and L; 103, 114 and 133 C and L; 134, 136, 137 and 141 C (§10).
+- Types 134, 136, 137 and 141 come from the 2026 edition (revisions 1.7 to
+  1.10). The MACsec status's flags say which members are valid (bit 0
+  hardware channel, 1 link-up duration, 2 MACsec status, 3 secure channel
+  ID, 4 association number), its link status counts 0 to 10 (unknown, link
+  up, link down, then the transmit and receive secure association events),
+  and its address is the address part of the secure channel ID (§3.10).
+  The 10BASE-T1S status field's bits 0 to 8 are the PLCA and decode events
+  §3.11 lists, bits 9 to 15 reserved. The cycle statistic's flags mark
+  special events (§3.13), and the document describes its longest cycle
+  time as the "maximum observed shortest cycle in interval". blfx keeps
+  every flag and status bit as found, the reserved and unlisted ones
+  included.
 
 Established by: the C structures' sizes and member offsets were measured on
 Windows x64, Linux x86-64 and 32-bit Windows (natural alignment over the
@@ -1697,7 +1853,11 @@ the fixed part directly, the fixed part has the size above, type 71's
 pointer slot and tail padding are zero; the structure length was written
 with caller values 0 and 99 for types 102 and 120 (and with zero bodies for
 120 to 123); real logs held types 103, 114 and 133 at 56, 104 and 40 bytes
-in every occurrence (§11).
+in every occurrence (§11). Types 134, 136, 137 and 141 were measured on
+the 2026 version of the interface (binlog 5.9.2) on Linux x86-64 and 64-bit
+Windows, the same on both, with no member at any of the gaps above; no
+32-bit library of that version exists, so their 32-bit layout is taken to
+be the same (no pointers), unverified (§20).
 
 ### 12.3 FlexRay
 
@@ -3380,6 +3540,19 @@ members listed here; the tests check every member's type and each
 structure's member count. (The extended statistics structure, above, is
 the one structure with an anonymous union.)
 
+The structures of the objects the 2026 editions add (types 108, 134, 136,
+137, 138, 141) were measured on the 2026 version of the interface (binlog
+5.9.2) on 64-bit Windows and Linux x86-64 only (it has no 32-bit
+library): tag names, member names, offsets, widths, sizes and alignment,
+and that no member lies at any of their gaps, with each member's width and
+signedness. Their member types are the unsigned types those measurements
+give (uint8_t, uint16_t, uint32_t, uint64_t, and unsigned char[6] for the
+MACsec address), as the 2026 documents print them, except type 137's
+hardware channel, which the document prints as uint8_t and which measures
+2 bytes (uint16_t). The same holds for the CAN XL structures (types 139
+and 140), measured the same way, whose data pointer is char* as the
+documents' BL_LPSTR; the pointee type was not probed.
+
 Where a document prints a structure or member name differently from the
 interface, the interface's spelling is used and the document's is not
 added: type 110's structure is VBLA429Error (CAN_and_General §3.31 calls it
@@ -3396,7 +3569,15 @@ but blfx does not know it (it is not among the identifiers measured), so
 the header declares them without a tag and invents none. Access through
 mStatic and mDynamic works as with the interface, but a program that names
 either part's type does not compile against this header (a known
-limitation).
+limitation). The CAN XL objects (types 139 and 140) hold their parts the
+same way, and there the tags are known (measured on the 2026 version of
+the interface): VBLCANXLBitTimingDataStatic_t and
+VBLCANXLBitTimingDataDynamic_t for 139 (named after the bit timing
+block, not the frame), VBLCANXLChannelErrorFrameStatic_t and
+VBLCANXLChannelErrorFrameDynamic_t for 140. The header declares them
+inside the outer structure, as the interface does: in C they are names
+at file scope, in C++ members of the outer structure
+(VBLCANXLChannelFrame_t::VBLCANXLBitTimingDataStatic_t).
 
 CAN and general structures (64-bit: offset/width; member widths as the
 documents give them unless noted, member types as above):
@@ -3423,6 +3604,9 @@ documents give them unless noted, member types as above):
 | VBLWlanFrame (§3.17) | 56 / 8 | mHeader 0/32, mChannel 32/2, mFlags 34/2, mDir 36/1, mRadioChannel 37/1, mSignalStrength 38/2 (signed), mSignalQuality 40/2, mFrameLength 42/2, mFrameData 48/8 (uint8_t*) |
 | VBLWlanStatistic (§3.18) | 64 / 8 | mHeader 0/32, mChannel 32/2, mFlags 34/2, then six u32 counters at 36 to 56 |
 | VBLTriggerCondition (§3.19) | 64 / 8 | mHeader 0/32 (version-3 header), mStatic 32/12 (mState 32/4, mTriggerBlockNameLength 36/4, mTriggerConditionLength 40/4), mDynamic 48/16 (mTriggerBlockName 48/8, mTriggerCondition 56/8, char* each) |
+| VBLCANXLBitTimingData (§3.39, 2026) | 16 / 8 | mBitTimingConfiguration 0/8, mHardwareChannelSettings 8/8 |
+| VBLCANXLChannelFrame (139, §3.39, 2026) | 144 / 8 | mHeader 0/32 (version-3 header), mStatic 32/104 (mChannel 32/1, mTxCount 33/1, mDir 34/1, mFrameLength 36/4, mBitCount 40/2, mID 44/4, mSDT 48/1, mDLC 50/2, mDataLength 52/2, mSBC 54/2, mPCRC 56/2, mVCID 58/1, mAF 60/4, mStuffCount 64/1, mFCRC 68/4, mTimeOffsetBrsNs 72/4, mTimeOffsetCrcDelNs 76/4, mFlags 80/4, mReserved 84/4, mArbitrationData 88/16, mFDPhaseData 104/16, mXLPhaseData 120/16), mDynamic 136/8 (mData 136/8, char*) |
+| VBLCANXLChannelErrorFrame (140, §3.40, 2026) | 152 / 8 | mHeader 0/32 (version-3 header), mStatic 32/112 (mChannel 32/1, mValidityFlags 36/4, mErrorCode 40/2, mErrorPosition 42/2, mMessageFlags 44/4, mFrameLength 48/4, mID 52/4, mADS 56/1, mSDT 57/1, mDLC 58/2, mDataLength 60/2, mSBC 62/2, mPCRC 64/2, mVCID 66/1, mAF 68/4, mFCRC 72/4, mFCP 76/1, mDAS 77/1, mTimeOffsetArb2DataNs 80/4, mTimeOffsetData2ArbNs 84/4, mReserved 88/4, mArbitrationData 96/16, mFDPhaseData 112/16, mXLPhaseData 128/16), mDynamic 144/8 (mData 144/8, char*) |
 | VBLAppTrigger (§3.20) | 56 / 8 | as §12.1 (type 5) |
 | VBLAppText (§3.21) | 56 / 8 | mHeader 0/32, mSource 32/4, mReserved 36/4, mTextLength 40/4, mText 48/8 (char*) |
 | VBLEventComment (§3.22) | 48 / 8 | mHeader 0/32, mCommentedEventType 32/4, mTextLength 36/4, mText 40/8 (char*) |
@@ -3441,6 +3625,8 @@ documents give them unless noted, member types as above):
 | VBLDataLostBegin (§3.35) | 40 / 8 | mHeader 0/32, mQueueIdentifier 32/4 |
 | VBLDataLostEnd (§3.36) | 56 / 8 | mHeader 0/32, mQueueIdentifier 32/4, mFirstObjectLostTimeStamp 40/8 (uint64_t; the 2021 edition printed a 4-byte member, as §12.1 type 126), mNumberOfLostEvents 48/4 |
 | VBLWaterMarkEvent (§3.37) | 40 / 8 | mHeader 0/32, mQueueState 32/4 |
+| VBLTunnelProtocolDecoderEvent (138, §3.41, 2026) | 56 / 8 | mHeader 0/32, mDecoderType 32/4, mEventType 36/4, mDeviceId 40/4, mStreamId 44/4, mInterfaceId 48/4 |
+| VBLVideoSync (108, §3.42, 2026) | 40 / 8 | mHeader 0/32, mFrameNumber 32/8 |
 
 Ethernet structures (64-bit: offset/width; member types as above):
 
@@ -3450,6 +3636,10 @@ Ethernet structures (64-bit: offset/width; member types as above):
 | VBLEthernetStatus (103, §3.2) | 56 / 8 | as §12.2 (type 103): mChannel 32/2, mFlags 34/2, eight single bytes at 36 to 43 (mLinkStatus to mHardwareChannel), mBitrate 44/4, mLinkUpDuration 48/8 |
 | VBLEthernetPhyState (133, §3.3) | 40 / 8 | mHeader 0/32, mChannel 32/2, mFlags 34/2, mPhyState 36/1, mPhyEvent 37/1, mHardwareChannel 38/1 |
 | VBLEthernetStatistic (114, §3.4) | 104 / 8 | mHeader 0/32, mChannel 32/2, seven 8-byte counters mRcvOk_HW, mXmitOk_HW, mRcvError_HW, mXmitError_HW, mRcvBytes_HW, mXmitBytes_HW, mRcvNoBuffer_HW at 40 to 88, mSQI 96/2 (signed), mHardwareChannel 98/2 |
+| VBLMacsecStatus (134, §3.10, 2026) | 48 / 8 | mHeader 0/32, mChannel 32/2, mFlags 34/2, mLinkStatus 36/1, mAddr 37/6, mPort 44/2, mAN 46/1, mHardwareChannel 47/1 |
+| VBL10BaseT1SStatus (136, §3.11, 2026) | 40 / 8 | mHeader 0/32, mChannel 32/2, mStatusField 34/2, mHardwareChannel 36/1 |
+| VBL10BaseT1SStatistic (137, §3.12, 2026) | 48 / 8 | mHeader 0/32, mChannel 32/2, mRemoteJabberCount 36/4, mCorruptedTransmitCount 40/4, mHardwareChannel 44/2 (the document: uint8_t, §12.2) |
+| VBL10BaseT1SCycleStatistic (141, §3.13, 2026) | 72 / 8 | mHeader 0/32, mChannel 32/2, mCycleCounter 40/8, mObservedEmptyCycles 48/2, mObservedCycles 50/2, mCurrShortestCycleTime 52/4, mCurrLongestCycleTime 56/4, mFlags 60/4, mHardwareChannel 64/2 |
 | VBLEthernetRxError (102, §3.5) | 64 / 8 | mHeader 0/32, mStructLength 32/2, mChannel 34/2, mDir 36/2, mHardwareChannel 38/2, mFcs 40/4, mFrameDataLength 44/2, mReserved2 46/2 (not in the document, §12.2), mError 48/4, mFrameData 56/8 (uint8_t*) |
 | VBLEthernetFrameEx (120, §3.6) | 72 / 8 | mHeader 0/32, mStructLength 32/2, mFlags 34/2, mChannel 36/2, mHardwareChannel 38/2, mFrameDuration 40/8, mFrameChecksum 48/4, mDir 52/2, mFrameLength 54/2, mFrameHandle 56/4, mReserved 60/4, mFrameData 64/8 (uint8_t*) |
 | VBLEthernetErrorEx (122, §3.8) | 72 / 8 | as VBLEthernetFrameEx, mError 60/4 in place of mReserved |
@@ -3673,7 +3863,7 @@ signature is not "LOBJ", whose size field is below 16, or whose type is 10
 (§8 records what the reference library did with such objects). Then:
 
 - **Variable-length types** (6 to 9, 32, 33, 65, 69, 71, 72, 76 to 81, 83
-  to 85, 92, 93, 96, 97, 102, 118 to 123 and 128): the structure holds
+  to 85, 92, 93, 96, 97, 102, 118 to 123, 128, 139 and 140): the structure holds
   pointers to the parts, so blfx builds the disk form of §11 from it. In
   every one of these structures the members that are not pointers come
   first, at the same offsets in the 64-bit structure, the 32-bit one and
@@ -3690,7 +3880,15 @@ signature is not "LOBJ", whose size field is below 16, or whose type is 10
   of these objects with one value there only, and refuses it (returns
   0) with any other. For 102, 120 to 123 and 128 that value is the disk
   size; when it was not, it returned 0 after writing the caller's header
-  and fewer body bytes, which left the stream malformed. For 71, 78, 83
+  and fewer body bytes, which left the stream malformed. The 2026 version
+  (binlog 5.9.2) takes 139 and 140 with their disk size too (141 and 149
+  with 5 data bytes); with another value it returned 0 but still wrote an
+  object, malformed. It also wrote the header and static part of a 139 or
+  140 whose data pointer was null while its data length was not 0, and
+  returned 0, leaving the stream unreadable after it; blfx refuses that
+  object and writes nothing, as for every type here. blfx writes the static
+  size at +20 as 104 and 112 whatever the caller's structure holds (the
+  type-128 rule). For 71, 78, 83
   and 92 it is the disk size too, which for these types equals the
   64-bit structure's size plus the parts' bytes. For every other type
   (6 to 9, 32, 33, 65, 69, 72, 76, 77, 79 to 81, 84, 85, 93, 96, 97, 118
@@ -4041,8 +4239,12 @@ address it wrote and its size. An empty part's slot names one shared address, th
 empty part of every read: a static object aligned to 8 bytes, so it is a
 valid pointer to 8-bit text, bytes and wchar_t text on every target (the
 reference library left non-null pointers for empty parts too, observed with
-every length 0). An allocation that fails leaves nothing allocated but the
-read record, writes nothing, and leaves the object announced, so the same
+every length 0, for the types its earlier version knew). Types 139 and 140
+are the exception: their empty data part reads as a null pointer, as the
+2026 reference library leaves it (§12.1), and a free of such a buffer, read
+by the handle, counts that part as released. An allocation that fails
+leaves nothing allocated but the read record, writes nothing, and leaves
+the object announced, so the same
 read, retried, returns it.
 
 *Type 118's text* is returned in the platform's wchar_t: 4 bytes on Linux,
@@ -4063,7 +4265,10 @@ library: for types 6 to 9, 32, 33, 65, 69, 72, 76, 77, 79 to 81, 84, 85,
 in memory (type 118: the returned characters times the size of their
 unit, which is wchar_t in blfx and in the libraries writing 5050600; the
 Linux library writing 5090200 returns 2-byte units, §14);
-for 71, 78, 83, 92, 102, 120 to 123 and 128 the object's size on disk.
+for 71, 78, 83, 92, 102, 120 to 123, 128, 139 and 140 the object's size on
+disk (139 and 140 as the 2026 version of the reference library returns
+them: 141 and 149 for 5 data bytes, not the structure plus the data, 149
+and 157).
 Observed (the Linux figures from the library writing 5050600): a type-8
 object of 55 bytes (3- and 4-byte parts) read back as 63, a type-96 of 87
 as 103, a type-118 of 90 (15 characters at width 2) as 118 on Windows x64
@@ -4112,7 +4317,9 @@ is only looked up, never followed: a block of the handle is released, the
 empty-part address counts as released, and any other value (memory blfx
 did not hand out, an address inside a block, a block already released) is
 ignored. The free returns 1 for a type without pointers, and when at least
-one member named a block or the empty-part address; otherwise 0. So the
+one member named a block or the empty-part address, or (types 139 and 140)
+was a null empty data part in a buffer the handle read into; otherwise 0.
+A 1 means nothing is outstanding for this buffer. So the
 free of a read whose parts were all empty returns 1, and returns 1 again
 when repeated. The free never writes the structure: its members keep
 naming what was released, as with the reference library. It keeps the
@@ -4303,7 +4510,11 @@ alignof and offsetof of every member, as for §17). Pointers and size_t are
 4 bytes; wchar_t is 2 bytes, as on 64-bit Windows; 8-byte integers and
 doubles keep an alignment of 8, and every structure is laid out by natural
 alignment. A structure without a pointer member is the same as on the
-64-bit targets. One with pointer members differs: each pointer is 4 bytes,
+64-bit targets. (The structures of the 2026 editions' fixed-size objects,
+types 108, 134, 136, 137, 138 and 141, hold no pointer and are taken to be
+the same by this rule; the 2026 version of the library has no 32-bit build
+to measure them on, so this is unverified.) One with pointer members
+differs: each pointer is 4 bytes,
 which moves what follows it and the tail padding. The 26 such structures,
 64-bit / 32-bit size: environment variable 56/48, system variable 72/64,
 WLAN frame 56/48, trigger condition 64/56, application text 56/48, event
@@ -4314,7 +4525,11 @@ error (extended and forwarded) 72/72, MOST packet 72/64, MOST packet 2
 Ethernet packet 88/88, MOST150 message and packet fragment 88/80, MOST
 Ethernet packet fragment 96/88, MOST150 allocation table 56/56, MOST50
 message and packet 80/72, diagnostic request interpretation 80/72; every
-alignment 8. The pointer offsets on 32-bit Windows are those of §11's
+alignment 8. The CAN XL frame and error frame of the 2026 edition (types
+139 and 140) are taken to be 144/144 and 152/152 by the same rule: their
+pointer is the last member, so on 32-bit Windows it sits at the same
+offset (136, 144) and 4 bytes of tail padding follow it; the 2026 version
+of the library has no 32-bit build, so this is unverified. The pointer offsets on 32-bit Windows are those of §11's
 memory-form table (its 32-bit column), which the C interface's conversion
 uses on that target. The statistics structures read the same bytes as on
 64-bit targets (sizes 32 and 136).
@@ -4422,7 +4637,7 @@ Where the 2026 editions or the library manual (§1) contradict themselves,
 or differ from what the reference library was observed to do, the record
 sits with the object or function it concerns (§1, §4, §6, §9, §12, §14,
 §15, §16, §17, §18). This section holds the rest: the object types the
-2026 editions add, for which blfx has no typed form, and the parts of the
+2026 editions add, and the parts of the
 manual that describe functions blfx's C interface does not have, and the
 errata that change no layout and no behaviour. The library versions are
 named by the version field they write at 0x08 (§2): 5050600 and 5090200.
@@ -4432,8 +4647,11 @@ status event (§3.38), the CAN XL channel frame (§3.39), the CAN XL channel
 error frame (§3.40), the tunnel protocol decoder event (§3.41) and the
 video sync event (§3.42); Ethernet adds the MACsec status (§3.10) and the
 10BASE-T1S status, statistic and cycle statistic (§3.11 to §3.13). blfx
-has no typed form for any of them: their objects are read and written as
-opaque objects, header and bytes as found. The C header names the type
+reads and writes the six fixed-size ones (video sync 108, MACsec status
+134, the three 10BASE-T1S objects 136, 137 and 141, the tunnel protocol
+decoder event 138) and the two CAN XL objects (139, 140) as typed
+objects, with typed structs and C structures (§12.1, §12.2, §17). It has
+no typed form for the sync status event. The C header names the type
 numbers of all but the sync status event, as the interface of the library
 writing 5090200 does (§17); neither the documents nor that interface give
 the sync status event a number.
