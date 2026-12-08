@@ -213,6 +213,7 @@ target_sources(blfx PRIVATE
   src/format/seek_index.cpp
   src/format/tail.cpp
   src/format/zlib_codec.cpp
+  src/io/file_sink_registry.cpp
   src/io/memory_sink.cpp
   src/io/memory_source.cpp
   src/types/codec_can.cpp

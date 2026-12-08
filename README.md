@@ -104,6 +104,19 @@ target `blfx::blfx`. The C++ API is in `blfx/blfx.hpp`, the C interface in
 
 ## C++ interface notes
 
+- **Sync at close.** `writer::close` has the operating system write the
+  file to disk (`fsync` on POSIX, `FlushFileBuffers` on Windows) before it
+  returns. `writer::set_sync_on_close(false)` skips that sync for blfx's
+  own file sinks: the file `writer::create(path)` opens, and a sink from
+  `create_file_sink` given to `writer::create`. Every byte still reaches
+  the file, but when `close` returns the file may not be on disk yet (a
+  crash or power loss can lose it), and an error the operating system meets
+  writing it back later (a full disk, an I/O error) is not reported by
+  `close`. Any other sink, including a caller's own wrapper around a
+  `create_file_sink` sink, is flushed with its `flush` at close either way,
+  and `flush(flush_mode::file)` always syncs. blfx recognises its own file
+  sinks without RTTI, so a caller's sink built with `-fno-rtti` (or `/GR-`)
+  is safe to pass.
 - **Typed writes encode in place.** `writer::write` of a typed struct
   encodes it straight into the current log container when it fits there,
   else into a buffer the writer keeps; a typed write allocates only for an

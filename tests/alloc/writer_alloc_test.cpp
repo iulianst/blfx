@@ -12,6 +12,7 @@
 #include "closing_test_sink.hpp"
 #include "counting_new.hpp"
 #include "failing_sink.hpp"
+#include "io/file_sink_registry.hpp"
 #include "object_read.hpp"
 #include "writer_helpers.hpp"
 
@@ -22,12 +23,15 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <new>
+#include <random>
 #include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -544,6 +548,7 @@ TEST(WriterAlloc, CloseOfOwnFileUnderAllocationFailure) {
       // here, and it reports its own failure.
       const bool closing = r.state->closes == 1;
       EXPECT_TRUE(closing || writer_failed);
+      const int flushes_at_throw = r.state->flushes;
       const auto late_write = blfx::test::write_bytes(*r.w, make_object(86, 56, 3));
       const auto late_flush = r.w->flush(flush_mode::both);
       for (const auto* late : {&late_write, &late_flush}) {
@@ -556,6 +561,11 @@ TEST(WriterAlloc, CloseOfOwnFileUnderAllocationFailure) {
         }
       }
       auto again = r.w->close();
+      // A closing writer's file was synced (flush_for_close) before the
+      // throw: the retry does not sync it again.
+      if (closing) {
+        EXPECT_EQ(r.state->flushes, flushes_at_throw);
+      }
       ASSERT_FALSE(again.has_value());
       EXPECT_EQ(again.error().code, errc::io_error);
       if (again.error().message == want_interrupted) {
@@ -684,6 +694,129 @@ TEST(WriterAlloc, CallsAfterCloseThrewPastHeaderRewrite) {
         EXPECT_EQ(out.objects(), 1u);
       }
       EXPECT_EQ(read_le(state->bytes, 0x0C, 1), app.has_value() ? 1u : 0u);
+    }
+    EXPECT_GT(closing_seen, 0);
+  }
+  cn::never_fail_size(0);
+}
+
+// The file-sink registry (src/io/file_sink_registry.hpp): registering a
+// sink, looking it up and removing it allocate nothing.
+TEST(WriterAlloc, FileSinkRegistryAllocatesNothing) {
+  blfx::detail::file_sink_registry& registry = blfx::detail::file_sink_registry::get();
+  blfx::test::closing_test_sink sink(std::make_shared<blfx::test::sink_state>());
+  blfx::detail::file_sink_hook hook;
+  cn::reset();
+  registry.insert(hook, sink);
+  const bool found = registry.find(&sink) == &sink;
+  const bool registered = hook.registered();
+  hook.unregister();
+  const bool gone = registry.find(&sink) == nullptr;
+  const cn::stats st = cn::snapshot();
+  EXPECT_TRUE(found);
+  EXPECT_TRUE(registered);
+  EXPECT_TRUE(gone);
+  EXPECT_EQ(st.count, 0u);
+}
+
+// create_file_sink() while each of its allocations in turn fails: the
+// std::bad_alloc leaves the registry as it was; once none fails, the sink is
+// registered.
+TEST(WriterAlloc, CreateFileSinkAllocationFailureLeavesTheRegistry) {
+  std::random_device rd;
+  const std::filesystem::path dir = std::filesystem::temp_directory_path() /
+                                    ("blfx_alloc_sink_" + std::to_string(rd()) + "_" + std::to_string(rd()));
+  std::filesystem::create_directories(dir);
+  const std::filesystem::path path = dir / "s.blf";
+  blfx::detail::file_sink_registry& registry = blfx::detail::file_sink_registry::get();
+  const std::size_t registered = registry.size();
+  cn::never_fail_size(debug_proxy_size());
+  int failures = 0;
+  for (int k = 0;; ++k) {
+    SCOPED_TRACE(k);
+    const int before = cn::injected_failures();
+    bool threw = false;
+    try {
+      cn::fail_after(k);
+      auto sink = blfx::create_file_sink(path);
+      cn::fail_after(-1);
+      ASSERT_TRUE(sink.has_value());
+      EXPECT_EQ(registry.size(), registered + 1);
+      EXPECT_TRUE(registry.contains(sink.value().get()));
+    } catch (const std::bad_alloc&) {
+      cn::fail_after(-1);
+      threw = true;
+    }
+    EXPECT_EQ(registry.size(), registered);
+    if (cn::injected_failures() == before) {
+      EXPECT_FALSE(threw);
+      break;
+    }
+    ++failures;
+    EXPECT_TRUE(threw);
+  }
+  cn::never_fail_size(0);
+  EXPECT_GT(failures, 0);
+  std::error_code ignored;
+  std::filesystem::remove_all(dir, ignored);
+}
+
+// close() of a writer over a registered file sink (as a create_file_sink()
+// sink given to writer::create) whose header rewrite fails, while each
+// allocation of close() in turn fails, with the sync at close on and off.
+// Before the closing state a retried close() syncs again; after it, it does
+// not. A throw before close() has finished its steps leaves them to be
+// redone, the flush included (the writer cuts the sink back on the
+// exception and the retry rewrites the header, which must reach the disk);
+// a throw once the writer is closing (header rewritten, sink flushed) is
+// followed by a close() that does not sync again.
+TEST(WriterAlloc, RetriedCloseResyncsOnlyBeforeTheClosingState) {
+  cn::never_fail_size(debug_proxy_size());
+  for (const bool on : {true, false}) {
+    SCOPED_TRACE(on ? "on" : "off");
+    int closing_seen = 0;
+    for (int k = 0;; ++k) {
+      SCOPED_TRACE(k);
+      auto state = std::make_shared<blfx::test::sink_state>();
+      writer_options o;
+      o.compression_level = 0;
+      auto made = blfx::writer::create(std::make_unique<blfx::test::registered_test_sink>(state), o);
+      ASSERT_TRUE(made.has_value());
+      std::optional<blfx::writer> w;
+      w.emplace(std::move(made).value());
+      ASSERT_TRUE(w->set_sync_on_close(on).has_value());
+      ASSERT_TRUE(blfx::test::write_bytes(*w, make_object(86, 56, 1)).has_value());
+      state->fail_write_at = true;
+      const int before = cn::injected_failures();
+      bool threw = false;
+      try {
+        cn::fail_after(k);
+        (void)w->close();
+        cn::fail_after(-1);
+      } catch (const std::bad_alloc&) {
+        cn::fail_after(-1);
+        threw = true;
+      }
+      if (cn::injected_failures() == before) {
+        EXPECT_FALSE(threw);
+        EXPECT_EQ(state->flushes + state->skipped_syncs, 1);
+        break;
+      }
+      ASSERT_TRUE(threw);
+      const int syncs = state->flushes + state->skipped_syncs;
+      // The setter is refused only once close() has flushed (closing).
+      const auto probe = w->set_sync_on_close(on);
+      const bool closing = !probe.has_value();
+      if (closing) {
+        ++closing_seen;
+        EXPECT_EQ(probe.error().message, "the writer is closing; call close() again");
+        EXPECT_EQ(syncs, 1);
+      }
+      const auto again = w->close();
+      ASSERT_FALSE(again.has_value());
+      EXPECT_EQ(state->flushes + state->skipped_syncs, closing ? syncs : syncs + 1);
+      EXPECT_EQ(state->skipped_syncs, on ? 0 : state->flushes + state->skipped_syncs);
+      EXPECT_EQ(state->closes, 0);
     }
     EXPECT_GT(closing_seen, 0);
   }

@@ -4,6 +4,7 @@
 
 #include "../result_util.hpp"
 #include "closing_sink.hpp"
+#include "file_sink_registry.hpp"
 #include "file_kind_win32.hpp"
 
 #ifndef NOMINMAX
@@ -16,6 +17,7 @@
 
 #include <memory>
 #include <string>
+#include <type_traits>
 #include <utility>
 
 namespace blfx {
@@ -102,7 +104,18 @@ private:
 
 class file_sink final : public detail::closing_sink {
 public:
-  explicit file_sink(handle h) noexcept : h_(std::move(h)) {}
+  explicit file_sink(handle h) noexcept : h_(std::move(h)) { detail::run_file_sink_constructed_hook(); }
+  // Its registry entry lives in it, so it never moves (file_sink_registry.hpp).
+  file_sink(const file_sink&) = delete;
+  file_sink& operator=(const file_sink&) = delete;
+  file_sink(file_sink&&) = delete;
+  file_sink& operator=(file_sink&&) = delete;
+  // A registered sink leaves the registry before its storage is freed.
+  ~file_sink() override { hook_.unregister(); }
+
+  // Puts the sink in the registry (create_file_sink() only, once the sink
+  // is made); cannot fail.
+  void enrol(detail::file_sink_registry& registry) noexcept { registry.insert(hook_, *this); }
 
   result<void> write(std::span<const std::byte> data) override {
     if (released()) {
@@ -131,10 +144,18 @@ public:
     if (released()) {
       return closed_error();
     }
+    detail::count_file_sink_sync();
     if (!FlushFileBuffers(h_.get())) {
       return detail::fail(errc::io_error, system_message("flush failed"), size_);
     }
     return {};
+  }
+
+  result<void> flush_for_close(bool durable) override {
+    if (released()) {
+      return closed_error();
+    }
+    return durable ? flush() : result<void>{};
   }
 
   result<void> truncate(std::uint64_t new_size) override {
@@ -196,7 +217,11 @@ private:
 
   handle h_;
   std::uint64_t size_ = 0;
+  detail::file_sink_hook hook_;
 };
+
+static_assert(!std::is_copy_constructible_v<file_sink> && !std::is_copy_assignable_v<file_sink> &&
+              !std::is_move_constructible_v<file_sink> && !std::is_move_assignable_v<file_sink>);
 
 }  // namespace
 
@@ -256,7 +281,9 @@ result<std::unique_ptr<byte_source>> open_file_source(const std::filesystem::pat
       std::make_unique<file_source>(std::move(h), static_cast<std::uint64_t>(size.QuadPart)));
 }
 
-result<std::unique_ptr<detail::closing_sink>> detail::create_closing_file_sink(const std::filesystem::path& path) {
+namespace {
+
+result<std::unique_ptr<file_sink>> make_file_sink(const std::filesystem::path& path) {
   // FILE_READ_ATTRIBUTES: require_disk_file reads the file's attributes.
   handle h(CreateFileW(path.c_str(), GENERIC_WRITE | FILE_READ_ATTRIBUTES, FILE_SHARE_READ, nullptr,
                        CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
@@ -267,14 +294,28 @@ result<std::unique_ptr<detail::closing_sink>> detail::create_closing_file_sink(c
   if (!disk.has_value()) {
     return detail::fail(std::move(disk).error());
   }
-  return std::unique_ptr<detail::closing_sink>(std::make_unique<file_sink>(std::move(h)));
+  return std::make_unique<file_sink>(std::move(h));
 }
 
-result<std::unique_ptr<byte_sink>> create_file_sink(const std::filesystem::path& path) {
-  auto sink = detail::create_closing_file_sink(path);
+}  // namespace
+
+result<std::unique_ptr<detail::closing_sink>> detail::create_closing_file_sink(const std::filesystem::path& path) {
+  auto sink = make_file_sink(path);
   if (!sink.has_value()) {
     return detail::fail(std::move(sink).error());
   }
+  return std::unique_ptr<detail::closing_sink>(std::move(sink).value());
+}
+
+result<std::unique_ptr<byte_sink>> create_file_sink(const std::filesystem::path& path) {
+  // The registry is made (its only allocation) before the file is opened
+  // and emptied, so registering the sink below cannot fail.
+  detail::file_sink_registry& registry = detail::file_sink_registry::get();
+  auto sink = make_file_sink(path);
+  if (!sink.has_value()) {
+    return detail::fail(std::move(sink).error());
+  }
+  sink.value()->enrol(registry);
   return std::unique_ptr<byte_sink>(std::move(sink).value());
 }
 

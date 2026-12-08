@@ -696,7 +696,9 @@ in 64 bits and written saturated at 2^32 - 1 (reasoning; a file of more
 objects was not observed).
 A file with no object is the header alone (0x10 = 0x18 = 144, 0x20 = 0).
 After the rewrite close() flushes the sink and closes a file the writer
-opened itself. Its error is the writer's first I/O error, else the first
+opened itself. For blfx's own file sinks (create_file_sink() and the files
+the writer opens) that flush ends with the operating system's sync to
+disk, which set_sync_on_close(false) skips. Its error is the writer's first I/O error, else the first
 of these steps that failed; every later failed step (the header rewrite,
 the flush, closing the file) is named in its message.
 

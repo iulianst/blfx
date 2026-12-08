@@ -8,6 +8,7 @@
 #include "../format/last_object_time.hpp"
 #include "../format/object_writer.hpp"
 #include "../io/closing_sink.hpp"
+#include "../io/file_sink_registry.hpp"
 #include "../result_util.hpp"
 #include "writer_access.hpp"
 
@@ -104,12 +105,19 @@ struct writer::impl {
   // Not noexcept: moving the object writer's vector, and making the empty
   // vectors below, allocates with a debug standard library (MSVC's). A
   // throw here destroys the sink, as one from make()'s allocations does.
-  impl(std::unique_ptr<byte_sink> s, const writer_options& o, detail::closing_sink* f, detail::object_writer w)
-      : sink(std::move(s)), options(o), file(f), level(o.compression_level), objects(std::move(w)) {}
+  impl(std::unique_ptr<byte_sink> s, const writer_options& o, detail::closing_sink* f, detail::closing_sink* t,
+       detail::object_writer w)
+      : sink(std::move(s)), options(o), file(f), sync_target(t), level(o.compression_level), objects(std::move(w)) {}
 
   std::unique_ptr<byte_sink> sink;  // null after close() for a file the writer opened
   writer_options options;           // application values and start follow the setters
   detail::closing_sink* file;       // the sink, when it is a file the writer opened; else null
+  // The sink, when it is one of blfx's own file sinks (`file`, or a
+  // create_file_sink() sink found in the registry); else null. close()
+  // flushes it through flush_for_close(sync_on_close). Null whenever `sink`
+  // is.
+  detail::closing_sink* sync_target;
+  bool sync_on_close = true;        // set_sync_on_close()
   int level;                        // the last level set (containers take it as they start)
   detail::object_writer objects;
 
@@ -623,12 +631,20 @@ result<writer> writer::create(std::unique_ptr<byte_sink> sink, writer_options op
 }
 
 // Checks the arguments, allocates everything the writer needs, then writes
-// the provisional header.
+// the provisional header. A sink that is not a file the writer opened is
+// looked up in the file-sink registry: create_file_sink()'s sinks are
+// blfx's own file sinks, whose close-time sync set_sync_on_close() governs;
+// any other sink (a caller's, a caller's wrapper around a create_file_sink()
+// sink included) is flushed with flush() at close. The registry is made on
+// its first use in the process, so the first create(sink) when no
+// create_file_sink() has run yet may throw std::bad_alloc from there.
 result<writer> writer::make(std::unique_ptr<byte_sink> sink, const writer_options& options,
                             detail::closing_sink* file) {
   if (!sink) {
     return detail::fail(errc::invalid_argument, "no byte sink");
   }
+  detail::closing_sink* const sync_target =
+      file != nullptr ? file : detail::file_sink_registry::get().find(sink.get());
   auto checked = check_options(options);
   if (!checked) {
     return detail::fail(std::move(checked).error());
@@ -640,7 +656,7 @@ result<writer> writer::make(std::unique_ptr<byte_sink> sink, const writer_option
   if (!objects) {
     return detail::fail(std::move(objects).error());
   }
-  auto state = std::make_unique<impl>(std::move(sink), options, file, std::move(objects).value());
+  auto state = std::make_unique<impl>(std::move(sink), options, file, sync_target, std::move(objects).value());
   // The provisional header (format-notes §2, §8): what is known now, every
   // statistic zero, so that the file reads as not closed until close().
   const auto head = detail::provisional_header(state->header(false));
@@ -819,6 +835,23 @@ result<void> writer::set_compression_level(int level) {
   return {};
 }
 
+result<void> writer::set_sync_on_close(bool on) {
+  if (!impl_) {
+    return detail::fail(invalid_state(moved_from));
+  }
+  if (impl_->is_busy()) {
+    return detail::fail(invalid_state(busy_text));
+  }
+  if (impl_->closed) {
+    return detail::fail(invalid_state(already_closed));
+  }
+  if (impl_->finished) {
+    return detail::fail(invalid_state(closing));
+  }
+  impl_->sync_on_close = on;
+  return {};
+}
+
 result<void> writer::set_measurement_start(const system_time& start) {
   if (!impl_) {
     return detail::fail(invalid_state(moved_from));
@@ -955,8 +988,11 @@ result<void> writer::close() {
       // containers before the failure and the objects they hold whole.
       const detail::raw_header h = s.header(false);
       auto rewritten = s.sink->write_at(0, detail::serialise_file_header(h));
-      // 4. Flush.
-      auto flushed = s.sink->flush();
+      // 4. Flush: blfx's own file sink through flush_for_close(), which
+      // skips the operating system's sync when set_sync_on_close(false) was
+      // called; any other sink through its flush(), as always.
+      auto flushed =
+          s.sync_target != nullptr ? s.sync_target->flush_for_close(s.sync_on_close) : s.sink->flush();
       // The error returned: the writer's own failure, else the first failed
       // step; every later failed step is named in its message. Made while
       // the writer's own file is still open: a throw up to here leaves it
@@ -1009,6 +1045,7 @@ result<void> writer::close() {
     s.closed = true;
     if (s.file != nullptr) {
       s.file = nullptr;
+      s.sync_target = nullptr;
       s.sink.reset();
     }
     return done;
