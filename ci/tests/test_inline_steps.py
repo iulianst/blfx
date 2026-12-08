@@ -1,5 +1,5 @@
 """Run the inline `run:` steps of the workflows (ci-ok's check, pr-title's
-title, body and commit checks, release.yml's plan and attach steps) under a
+title and body checks, release.yml's plan and attach steps) under a
 controlled environment, the way the runner runs them. `gh` is replaced by a
 stub on PATH that answers from a fixture and logs every call. The step text is read from the real workflow files through
 lint_workflows.run_blocks, so a test cannot pass against a stale copy.
@@ -28,7 +28,7 @@ WORKFLOWS = Path(__file__).resolve().parents[2] / ".github" / "workflows"
 # Every variable a tested step reads: the CI job running these tests sets
 # several of them for itself (GITHUB_SHA, GITHUB_REPOSITORY, ...), so none
 # may leak in from the environment.
-CONTROLLED = ("RESULTS", "PR_TITLE", "PR_BODY", "HEAD_REF", "PR_LABELS", "BASE_SHA", "BASE_REF", "HEAD_SHA",
+CONTROLLED = ("RESULTS", "PR_TITLE", "PR_BODY", "HEAD_REF", "PR_LABELS",
               "GITHUB_OUTPUT", "RUNNER_TEMP", "EVENT", "REF", "INPUT_TAG", "INPUT_DRY_RUN", "RP_CREATED", "RP_TAG",
               "RP_VERSION", "RP_SHA", "GH_TOKEN", "GH_REPO", "GH_HOST", "GH_ENTERPRISE_TOKEN", "GITHUB_TOKEN",
               "GITHUB_SHA", "GITHUB_REPOSITORY", "TAG", "FAKE_GH_CONFIG", "FAKE_GH_LOG")
@@ -81,7 +81,7 @@ class StepRun:
         self.tmp = tmp
 
 
-def run_step(block, env=None, tmp=None, cwd=None):
+def run_step(block, env=None, tmp=None):
     if block.shell != "bash":
         raise ValueError(f"unsupported shell {block.shell!r}")
     if BASH is None:
@@ -95,7 +95,7 @@ def run_step(block, env=None, tmp=None, cwd=None):
     e.update(env or {})
     script = tmp / "step.sh"
     script.write_bytes(block.script.encode("utf-8"))
-    p = subprocess.run([BASH, "--noprofile", "--norc", "-eo", "pipefail", str(script)], cwd=cwd or tmp, env=e,
+    p = subprocess.run([BASH, "--noprofile", "--norc", "-eo", "pipefail", str(script)], cwd=tmp, env=e,
                        capture_output=True, stdin=subprocess.DEVNULL)
     p.stdout = p.stdout.decode("utf-8", "replace")
     p.stderr = p.stderr.decode("utf-8", "replace")
@@ -361,46 +361,21 @@ class PrBodyTest(_Base):
     # ------------------------------------------- rebase-merge label
     REBASE = '["documentation", "rebase-merge"]'
 
-    def test_l01_rebase_label_with_a_block_is_refused(self):
-        r = self.run_body(body(WHY, block(["feat: a"])), labels=self.REBASE)
-        self.assertNotEqual(r.rc, 0, r.stdout)
-        self.assertIn("labelled rebase-merge must hold no", r.stdout)
-
-    def test_l02_rebase_label_with_a_lone_marker_is_refused(self):
-        for marker in (BEGIN, END):
-            with self.subTest(marker=marker):
-                r = self.run_body(WHY + f"\nprose naming {marker} mid-line\n", labels=self.REBASE)
-                self.assertNotEqual(r.rc, 0, r.stdout)
-                self.assertIn("labelled rebase-merge must hold no", r.stdout)
-
-    def test_l03_rebase_label_without_a_block_passes(self):
-        r = self.run_body(WHY, labels=self.REBASE)
-        self.assertEqual(r.rc, 0, r.stdout + r.stderr)
-        self.assertEqual(self.run_body("", labels='["rebase-merge"]').rc, 0)
+    def test_l01_rebase_label_fails(self):
+        # Rebase merging is retired: the label fails the PR whatever its
+        # body holds, and the message points to squash merging.
+        bodies = {"with a block": body(WHY, block(["feat: a"])), "without a block": WHY, "empty": ""}
+        for name, text in bodies.items():
+            for labels in (self.REBASE, '["rebase-merge"]'):
+                with self.subTest(body=name, labels=labels):
+                    r = self.run_body(text, labels=labels)
+                    self.assertEqual(r.rc, 1, r.stdout + r.stderr)
+                    self.assertIn("rebase-merge label is retired", r.stdout)
+                    self.assertIn("squash-merge the PR", r.stdout)
 
     def test_l04_other_labels_keep_the_block_rule(self):
         self.bad(WHY, labels='["rebase", "merge", "Rebase-Merge"]', why=ONCE)
         self.ok(body(WHY, block(["feat: a"])), labels='["documentation"]')
-
-    def test_l06_rebase_label_refuses_instruction_lines(self):
-        # Squash-merged by mistake, the body would be the squash commit's
-        # body: nothing in it may read as a commit, a breaking change or a
-        # release.
-        cases = {
-            "subject-like line": ("## Why\n\nfeat: a paragraph that starts like a subject\n", "Conventional Commit subject"),
-            "indented, scoped, any case": ("x\n  FIX(core)!: y\n", "Conventional Commit subject"),
-            "style type": ("x\nstyle: y\n", "Conventional Commit subject"),
-            "breaking change mid-line": ("this is not a Breaking Change, really\n", "breaking-change mention"),
-            "breaking-change": ("x\nBREAKING-CHANGE x\n", "breaking-change mention"),
-            "release-as line": ("x\n  Release-As: 1.0.0\n", "line starting Release-As:"),
-        }
-        for label, (text, why) in cases.items():
-            with self.subTest(case=label):
-                r = self.run_body(text, labels=self.REBASE)
-                self.assertNotEqual(r.rc, 0, r.stdout)
-                self.assertIn(why, r.stdout)
-        # Mid-line mentions of a type or of Release-As are prose.
-        self.assertEqual(self.run_body("It says feat: x and Release-As: 1 mid-line.\n", labels=self.REBASE).rc, 0)
 
     def test_l05_unreadable_labels_fail(self):
         for labels in (None, "", "not json", '{"a": 1}', '[1]', 'null'):
@@ -416,149 +391,22 @@ class PrBodyTest(_Base):
         self.assertNotIn(marker, r.stdout + r.stderr)
 
 
-def _git(repo, *args):
-    """git in a test repository, with an identity and no user or system
-    configuration (never on the checkout itself)."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    env.update({"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "HOME": str(repo)})
-    p = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
-                        "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false",
-                        "-c", "init.defaultBranch=main", *args],
-                       cwd=repo, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, check=True)
-    return p.stdout.strip()
+class PrTitleJobShapeTest(unittest.TestCase):
+    """The pr-title job reads nothing from the repository: no checkout step
+    and no job-level permissions (the workflow's own `permissions: {}`
+    applies). Parsed, so it runs wherever Python does."""
 
-
-@unittest.skipUnless(BASH_PY and shutil.which("git"), "no bash with a usable python3, or no git, here")
-class CommitsTest(_Base):
-    """The commits step of pr-title.yml on a test repository: main with its
-    own history, and a PR branch on top of it."""
-    block = step("pr-title.yml", "pr-title", "commits")
-    LABEL = '["rebase-merge"]'
-
-    def setUp(self):
-        super().setUp()
-        self.repo = self.tmp / "repo"
-        self.repo.mkdir()
-        _git(self.repo, "init", "-q")
-        # main's own commits are never checked: one has no Conventional
-        # subject, another holds a squash body with an override block.
-        self.commit("Initial import")
-        self.commit(f"ci: a squashed PR\n\n{BEGIN}\nfeat: a\n{END}\n")
-        self.base = _git(self.repo, "rev-parse", "HEAD")
-        _git(self.repo, "update-ref", "refs/remotes/origin/main", self.base)
-        _git(self.repo, "checkout", "-q", "-b", "pr")
-
-    def commit(self, message):
-        n = len(list(self.repo.glob("f*")))
-        (self.repo / f"f{n}").write_text(str(n))
-        _git(self.repo, "add", f"f{n}")
-        msg = self.repo.parent / "msg.txt"
-        msg.write_bytes(message.encode("utf-8"))
-        _git(self.repo, "commit", "-q", "--cleanup=verbatim", "-F", str(msg))
-        return _git(self.repo, "rev-parse", "HEAD")
-
-    def run_commits(self, labels=None, base=None, head=None, base_ref="main"):
-        env = {"PR_LABELS": self.LABEL if labels is None else labels,
-               "BASE_SHA": self.base if base is None else base,
-               "HEAD_SHA": _git(self.repo, "rev-parse", "HEAD") if head is None else head,
-               "BASE_REF": base_ref}
-        d = Path(tempfile.mkdtemp(dir=self.tmp))
-        return run_step(self.block, env, d, cwd=self.repo)
-
-    def ok(self, **kw):
-        r = self.run_commits(**kw)
-        self.assertEqual(r.rc, 0, r.stdout + r.stderr)
-        return r
-
-    def bad(self, why, **kw):
-        r = self.run_commits(**kw)
-        self.assertNotEqual(r.rc, 0, r.stdout)
-        self.assertIn(why, r.stdout)
-        return r
-
-    def test_c01_clean_commits_pass(self):
-        self.commit("feat: add a thing\n\nWhy it is added.\n")
-        self.commit("ci(build)!: change the matrix\n\nA body naming Release-As: mid-line.\n")
-        r = self.ok()
-        self.assertIn("2 commit(s) checked", r.stdout)
-
-    def test_c02_bad_subject(self):
-        self.commit("feat: fine")
-        self.commit("Update things\n\nbody\n")
-        self.bad("not a Conventional Commit")
-        self.ok(labels='["documentation"]')
-
-    def test_c03_marker_in_a_body(self):
-        for marker in (BEGIN, END, "BEGIN_NESTED_COMMIT", "END_NESTED_COMMIT"):
-            with self.subTest(marker=marker):
-                _git(self.repo, "reset", "-q", "--hard", self.base)
-                self.commit(f"fix: a\n\nfirst paragraph\n{marker}\nfeat: b\n")
-                self.bad("override or nested-commit marker")
-        _git(self.repo, "reset", "-q", "--hard", self.base)
-        self.commit(f"fix: a\n\nprose naming {BEGIN} mid-line\n")
-        self.bad("override or nested-commit marker")
-
-    def test_c04_footers(self):
-        for footer in ("Release-As: 1.0.0", "BREAKING CHANGE: x", "BREAKING-CHANGE: x", "  release-as : 2.0.0"):
-            with self.subTest(footer=footer):
-                _git(self.repo, "reset", "-q", "--hard", self.base)
-                self.commit(f"fix: a\n\nbody\n\n{footer}\n")
-                self.bad("Release-As or breaking-change footer")
-
-    def test_c10_subject_like_body_line(self):
-        for line in ("feat: b", "  fix(x)!: b", "Docs: b", "style: b", "revert: feat: b"):
-            with self.subTest(line=line):
-                _git(self.repo, "reset", "-q", "--hard", self.base)
-                self.commit(f"fix: a\n\nfirst paragraph\n{line}\n")
-                self.bad("reads as a Conventional Commit subject")
-        _git(self.repo, "reset", "-q", "--hard", self.base)
-        self.commit("fix: a\n\nprose that names feat: mid-line\n")
-        self.ok()
-
-    def test_c11_breaking_change_anywhere_in_the_body(self):
-        for text in ("not a breaking change at all", "a BREAKING-CHANGE here", "Breaking Change"):
-            with self.subTest(text=text):
-                _git(self.repo, "reset", "-q", "--hard", self.base)
-                self.commit(f"fix: a\n\nThis is {text}.\n")
-                self.bad("the body mentions a breaking change")
-
-    def test_c05_without_the_label_nothing_is_checked(self):
-        self.commit("Update things\n\nRelease-As: 9.9.9\n")
-        for labels in ("[]", '["Rebase-Merge", "rebase"]'):
-            with self.subTest(labels=labels):
-                self.ok(labels=labels)
-
-    def test_c06_stale_base_sha(self):
-        # main moved on after the event's base commit and the PR was rebased
-        # onto it: main's new squash commit (with its block) is not the PR's.
-        stale = self.base
-        _git(self.repo, "checkout", "-q", "main")
-        self.commit(f"ci: another squash\n\n{BEGIN}\nfix: x\n{END}\n")
-        self.base = _git(self.repo, "rev-parse", "HEAD")
-        _git(self.repo, "update-ref", "refs/remotes/origin/main", self.base)
-        _git(self.repo, "checkout", "-q", "-B", "pr")
-        self.commit("feat: the PR's own commit")
-        r = self.ok(base=stale)
-        self.assertIn("1 commit(s) checked", r.stdout)
-
-    def test_c07_unusable_inputs_fail(self):
-        self.commit("feat: a")
-        self.bad("labels could not be read", labels="not json")
-        self.bad("labels could not be read", labels="[1]")
-        self.bad("base and head commits are not known", base="")
-        self.bad("base and head commits are not known", head="HEAD")
-        self.bad("base branch name cannot be used", base_ref="-x")
-        self.bad("base branch name cannot be used", base_ref="a..b")
-        self.bad("git rev-list failed", head="0" * 40)
-
-    def test_c08_no_commits(self):
-        self.bad("adds no commit")
-
-    def test_c09_commit_text_is_never_echoed(self):
-        marker = "PLANTED-3f9c21"
-        self.commit(f"Update {marker}\n\n{BEGIN}\nRelease-As: 1.0.0 {marker}\n")
-        r = self.bad("not a Conventional Commit")
-        self.assertNotIn(marker, r.stdout + r.stderr)
+    def test_no_checkout_and_no_permissions(self):
+        doc = lint_workflows.parse_yaml((WORKFLOWS / "pr-title.yml").read_text(encoding="utf-8"))
+        jobs = dict(lint_workflows._jobs(doc))
+        self.assertIn("pr-title", jobs)
+        job = jobs["pr-title"]
+        steps = lint_workflows._steps(job)
+        self.assertTrue(steps, "the pr-title job has no steps")
+        for st in steps:
+            uses = lint_workflows._s(st.get("uses")) or ""
+            self.assertNotEqual(uses.split("@")[0].strip().lower(), "actions/checkout")
+        self.assertFalse([k for k in job if str(k).strip().casefold() == "permissions"])
 
 
 # ----------------------------------------------------------------------
@@ -892,8 +740,11 @@ class RunPrBodyTest(_Base):
         self.assertNotEqual(self.run_tool(WHY).returncode, 0)
 
     def test_labels(self):
-        self.assertEqual(self.run_tool(WHY, "--labels", '["rebase-merge"]').returncode, 0)
-        self.assertNotEqual(self.run_tool(body(WHY, block(["feat: a"])), "--labels", '["rebase-merge"]').returncode, 0)
+        # A labelled body fails with and without a block (exit 1: the step
+        # ran and refused it; 2 would mean it could not run).
+        self.assertEqual(self.run_tool(WHY, "--labels", '["rebase-merge"]').returncode, 1)
+        self.assertEqual(self.run_tool(body(WHY, block(["feat: a"])), "--labels", '["rebase-merge"]').returncode, 1)
+        self.assertEqual(self.run_tool(body(WHY, block(["feat: a"])), "--labels", '["documentation"]').returncode, 0)
 
 
 if __name__ == "__main__":

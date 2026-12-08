@@ -1365,20 +1365,21 @@ class JobShape(unittest.TestCase):
         doc, jobs = self.jobs("pr-title.yml")
         self.assertEqual(sorted(jobs), ["pr-title"])
         job = jobs["pr-title"]
-        # The job reads the repository (the commits step lists the PR's
-        # commits from a checkout); the workflow grants nothing by default.
-        self.assertEqual(dict(job.get("permissions")), {"contents": "read"})
+        # The job reads nothing from the repository: no job permissions, and
+        # the workflow grants nothing.
+        self.assertNotIn("permissions", job)
         self.assertEqual(str(doc.get("permissions")), "{}")
         self.assertEqual(str(job.get("if")), SAME_REPO)
         self.assertEqual(lw._list_values(job.get("runs-on")), ["self-hosted", "Linux"])
         steps = lw._steps(job)
-        self.assertEqual([lw._s(s.get("id")) for s in steps], ["check", "pr-body", "checkout", "commits"])
-        uses = [lw._s(s.get("uses")) for s in steps if "uses" in s]
-        self.assertEqual(uses, [f"actions/checkout@{SHA}"])
-        co = steps[2]["with"]
-        self.assertEqual(str(co.get("fetch-depth")), "0")
-        self.assertEqual(str(co.get("persist-credentials")), "false")
-        # The label re-runs the check when it is added or removed.
+        self.assertEqual([lw._s(s.get("id")) for s in steps], ["check", "pr-body"])
+        self.assertEqual([s for s in steps if "uses" in s], [])
+        # The pr-body step reads the PR's real label names (the retired
+        # rebase-merge label must reach it to fail the PR).
+        self.assertEqual(lw._s(steps[1]["env"].get("PR_LABELS")),
+                         "${{ toJSON(github.event.pull_request.labels.*.name) }}")
+        # A label added or removed re-runs the check (the retired
+        # rebase-merge label fails it).
         types = lw._list_values(doc.get("on").get("pull_request").get("types"))
         self.assertTrue({"labeled", "unlabeled", "edited", "synchronize"} <= set(types), types)
 

@@ -150,8 +150,8 @@ is made.
 
 ### Merging
 
-Pull requests are squash-merged by default, so the title becomes the
-commit subject on `main`. Because a squashed pull request may hold several
+Every pull request is squash-merged, so the title becomes the commit
+subject on `main`. Because a squashed pull request may hold several
 changes, its description ends with a commit-override block, which
 release-please reads instead of the squashed message: one Conventional
 Commit subject per line, between the two marker lines, and nothing after
@@ -167,12 +167,15 @@ END_COMMIT_OVERRIDE
 The marker words appear in that block only, never elsewhere in the
 description. A release at a chosen version (1.0.0, for instance) is asked
 for with a `Release-As: X.Y.Z` line as the block's last line, after a
-blank line. A CI check holds every description to these rules.
+blank line. A CI check holds every description to these rules, and it
+fails a pull request labelled `rebase-merge`: rebase merging is not used.
+Dependabot and release-please pull requests whose descriptions hold no
+marker are exempt from the block rule.
 
-A pull request labelled `rebase-merge` is rebase-merged instead: each of
-its commits lands on `main` as it is. Its description holds no
-commit-override block, and each commit must have a Conventional subject
-and a body without lines release-please would read as instructions.
+By convention, no line outside the block reads like a Conventional Commit
+subject (a type, an optional scope or `!`, and a colon) or mentions a
+breaking change in any spelling, so the block is the only text that looks
+like a commit instruction.
 
 Releases are made from `main` as [Versioning and
 releases](README.md#versioning-and-releases) describes; nobody changes the
