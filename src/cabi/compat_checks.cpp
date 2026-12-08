@@ -158,7 +158,7 @@ static_assert(std::uint64_t{BL_OBJ_TYPE_A429_STATUS} == number(object_type::a429
 static_assert(std::uint64_t{BL_OBJ_TYPE_A429_BUS_STATISTIC} == number(object_type::a429_bus_statistic));
 static_assert(std::uint64_t{BL_OBJ_TYPE_A429_MESSAGE} == number(object_type::a429_message));
 static_assert(std::uint64_t{BL_OBJ_TYPE_ETHERNET_STATISTIC} == number(object_type::ethernet_statistic));
-static_assert(std::uint64_t{BL_OBJ_TYPE_reserved_5} == number(object_type::tail_index));
+static_assert(std::uint64_t{BL_OBJ_TYPE_reserved_4} == number(object_type::tail_index));
 static_assert(std::uint64_t{BL_OBJ_TYPE_TEST_STRUCTURE} == number(object_type::test_structure));
 static_assert(std::uint64_t{BL_OBJ_TYPE_DIAG_REQUEST_INTERPRETATION} == number(object_type::diag_request_interpretation));
 static_assert(std::uint64_t{BL_OBJ_TYPE_ETHERNET_FRAME_EX} == number(object_type::ethernet_frame_ex));

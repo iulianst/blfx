@@ -3151,9 +3151,28 @@ editions add, §22), and 21 application IDs, BL_APPID_X2E 211 to
 BL_APPID_PREH 231, one per value. blfx's header defines all 29 with those
 values. Its library version constants stay those of the library writing
 5050600 (5, 5, 6, 0), as the writer's default version field does (§2).
-Type 108 has two names in blfx's header: BL_OBJ_TYPE_VIDEOSYNC and
-BL_OBJ_TYPE_reserved_4, to which the interface of the library writing
-5050600 gives the value 108.
+
+**Reserved type constants, renumbered by the library writing 5090200.**
+The same comparison found, besides the version constants, one set of
+integer constants both interfaces define with other values: the four
+reserved object type names.
+
+| Name | Library writing 5050600 | Library writing 5090200 |
+|---|---|---|
+| BL_OBJ_TYPE_reserved_4 | 108 | 115 |
+| BL_OBJ_TYPE_reserved_5 | 115 | 116 |
+| BL_OBJ_TYPE_reserved_6 | 116 | 117 |
+| BL_OBJ_TYPE_reserved_7 | 117 | 135 |
+
+blfx's header gives them the later numbers, so none of them shares a
+value with a named object type and a switch over them and those names
+compiles (BL_OBJ_TYPE_reserved_4 at 108 would repeat
+BL_OBJ_TYPE_VIDEOSYNC; 124 is the only object type number with two
+names). A program using a reserved_N name gets the later interface's
+number, as it does when built against that interface; one written for
+the earlier numbers sees different values. Type 115 (the tail's index
+objects, §15) is therefore BL_OBJ_TYPE_reserved_4 in blfx's header; the
+numbers carried by objects in files are unchanged.
 
 **Types.** A second set of local probes compiled small programs against
 the reference interface's header and printed type identities (C++

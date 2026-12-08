@@ -177,7 +177,7 @@ typedef struct _SYSTEMTIME {
 #define BL_OBJ_SIGNATURE                        0x4A424F4C
 
 /* Object type numbers (the u32 at +12 of every object; docs/format-notes.md section 10).
-   Types 108 and 124 have two names each. */
+   Type 124 has two names. */
 #define BL_OBJ_TYPE_UNKNOWN                     0x0
 #define BL_OBJ_TYPE_CAN_MESSAGE                 0x1
 #define BL_OBJ_TYPE_CAN_ERROR                   0x2
@@ -286,7 +286,6 @@ typedef struct _SYSTEMTIME {
 #define BL_OBJ_TYPE_LIN_SHORT_OR_SLOW_RESPONSE2 0x69
 #define BL_OBJ_TYPE_AFDX_STATUS                 0x6A
 #define BL_OBJ_TYPE_AFDX_BUS_STATISTIC          0x6B
-#define BL_OBJ_TYPE_reserved_4                  0x6C
 #define BL_OBJ_TYPE_VIDEOSYNC                   0x6C
 #define BL_OBJ_TYPE_AFDX_ERROR_EVENT            0x6D
 #define BL_OBJ_TYPE_A429_ERROR                  0x6E
@@ -294,9 +293,9 @@ typedef struct _SYSTEMTIME {
 #define BL_OBJ_TYPE_A429_BUS_STATISTIC          0x70
 #define BL_OBJ_TYPE_A429_MESSAGE                0x71
 #define BL_OBJ_TYPE_ETHERNET_STATISTIC          0x72
-#define BL_OBJ_TYPE_reserved_5                  0x73
-#define BL_OBJ_TYPE_reserved_6                  0x74
-#define BL_OBJ_TYPE_reserved_7                  0x75
+#define BL_OBJ_TYPE_reserved_4                  0x73
+#define BL_OBJ_TYPE_reserved_5                  0x74
+#define BL_OBJ_TYPE_reserved_6                  0x75
 #define BL_OBJ_TYPE_TEST_STRUCTURE              0x76
 #define BL_OBJ_TYPE_DIAG_REQUEST_INTERPRETATION 0x77
 #define BL_OBJ_TYPE_ETHERNET_FRAME_EX           0x78
@@ -315,6 +314,7 @@ typedef struct _SYSTEMTIME {
 #define BL_OBJ_TYPE_DISTRIBUTED_OBJECT_CHANGE   0x84
 #define BL_OBJ_TYPE_ETHERNET_PHY_STATE          0x85
 #define BL_OBJ_TYPE_MACSEC_STATUS               0x86
+#define BL_OBJ_TYPE_reserved_7                  0x87
 #define BL_OBJ_TYPE_10BASET1S_STATUS            0x88
 #define BL_OBJ_TYPE_10BASET1S_STATISTIC         0x89
 #define BL_OBJ_TYPE_TUNNEL_PROTOCOL_DECODER_EVENT 0x8A
