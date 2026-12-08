@@ -17,6 +17,7 @@
 
 #include <stddef.h>
 #include <stdio.h>
+#include <string.h>
 
 /* A number the tables give per target: the 64-bit one (Windows x64 and
  * Linux x86-64) or the 32-bit Windows one (docs/format-notes.md section
@@ -88,11 +89,67 @@ static int blfx_layout_check(const char* type, const char* member, const char* w
     }                                                                     \
   }
 
+/* The statistics structure's 72 bytes from +64 under both spellings, binlog
+ * 5.5.6's mReserved[18] and binlog 5.9.2's members (docs/format-notes.md
+ * section 17), and an initializer of {0} zeroing all of them. */
+static int blfx_statistics_ex_check(void) {
+  static const unsigned char zero[72] = {0};
+  unsigned char bytes[sizeof(VBLFileStatisticsEx)];
+  VBLFileStatisticsEx initialized = {0};
+  if (blfx_layout_check("VBLFileStatisticsEx", "", "size", sizeof(VBLFileStatisticsEx), 136) != 0 ||
+      blfx_layout_check("VBLFileStatisticsEx", "mReserved", "offset", offsetof(VBLFileStatisticsEx, mReserved), 64) != 0 ||
+      blfx_layout_check("VBLFileStatisticsEx", "mReserved", "size", sizeof initialized.mReserved, 72) != 0 ||
+      blfx_layout_check("VBLFileStatisticsEx", "mMeasurementStartTimeNs", "offset",
+                        offsetof(VBLFileStatisticsEx, mMeasurementStartTimeNs), 64) != 0 ||
+      blfx_layout_check("VBLFileStatisticsEx", "mMeasurementStartTimeNs", "size",
+                        sizeof initialized.mMeasurementStartTimeNs, 4) != 0 ||
+      blfx_layout_check("VBLFileStatisticsEx", "mTimezoneInfoValid", "offset",
+                        offsetof(VBLFileStatisticsEx, mTimezoneInfoValid), 68) != 0 ||
+      blfx_layout_check("VBLFileStatisticsEx", "mIsDST", "offset", offsetof(VBLFileStatisticsEx, mIsDST), 69) != 0 ||
+      blfx_layout_check("VBLFileStatisticsEx", "mUTCOffset", "offset", offsetof(VBLFileStatisticsEx, mUTCOffset), 70) != 0 ||
+      blfx_layout_check("VBLFileStatisticsEx", "mUTCOffset", "size", sizeof initialized.mUTCOffset, 2) != 0 ||
+      blfx_layout_check("VBLFileStatisticsEx", "mLastObjectTimeNs", "offset",
+                        offsetof(VBLFileStatisticsEx, mLastObjectTimeNs), 72) != 0 ||
+      blfx_layout_check("VBLFileStatisticsEx", "blfx_reserved_tail", "offset",
+                        offsetof(VBLFileStatisticsEx, blfx_reserved_tail), 76) != 0 ||
+      blfx_layout_check("VBLFileStatisticsEx", "blfx_reserved_tail", "size", sizeof initialized.blfx_reserved_tail,
+                        60) != 0) {
+    return 1;
+  }
+  memcpy(bytes, &initialized, sizeof bytes);
+  if (memcmp(bytes + 64, zero, sizeof zero) != 0) {
+    puts("VBLFileStatisticsEx: {0} left a byte from +64 not zero");
+    return 1;
+  }
+  {
+    /* A positional initializer written for binlog 5.5.6's interface: the
+     * union's first member is mReserved[18], so the 18 values fill it in
+     * order. */
+    VBLFileStatisticsEx positional = {136, 1, 2, 3, 4, 5, 6, 7, 8, {0}, {0},
+                                      {{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18}}};
+    if (positional.mReserved[0] != 1 || positional.mReserved[17] != 18 || positional.mObjectsRead != 8) {
+      puts("VBLFileStatisticsEx: a 5.5.6 positional initializer does not fill mReserved");
+      return 1;
+    }
+  }
+  /* A value written through one spelling is read through the other. */
+  initialized.mUTCOffset = -60;
+  if (((const unsigned char*)initialized.mReserved)[6] != 0xC4 ||
+      ((const unsigned char*)initialized.mReserved)[7] != 0xFF) {
+    puts("VBLFileStatisticsEx: mUTCOffset is not bytes 6 and 7 of mReserved");
+    return 1;
+  }
+  return 0;
+}
+
 int main(void) {
 #include "layout_expected_can_general.h"
 #include "layout_expected_eth_fr.h"
 #include "layout_expected_lin.h"
 #include "layout_expected_most_tpdiag.h"
+  if (blfx_statistics_ex_check() != 0) {
+    return 1;
+  }
   puts("every C layout as measured");
   return 0;
 }

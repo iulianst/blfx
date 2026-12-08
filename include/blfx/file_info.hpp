@@ -11,6 +11,7 @@
 #include <blfx/system_time.hpp>
 
 #include <cstdint>
+#include <optional>
 
 namespace blfx {
 
@@ -112,6 +113,15 @@ struct file_info {
   // (the tail and final containers', which return_tail_objects returns)
   // excluded; once the claim is refuted they are data and count.
   std::uint64_t objects_read;
+  // Header 0x58, 0x5C, 0x25 and 0x26 as the file holds them (zero in files
+  // written by binlog 5.5.6 and by earlier blfx releases); not validated.
+  std::uint32_t measurement_start_ns;  // 0x58: nanoseconds the start carries below its millisecond
+  std::uint32_t last_object_time_ns;   // 0x5C
+  std::uint8_t time_zone_flags;        // 0x25: bit 0 time zone valid, bit 1 daylight saving
+  std::int16_t utc_offset_minutes;     // 0x26 (two bytes, 0x26 and 0x27)
+  // Derived: present when bit 0 of 0x25 is set, then {0x26, bit 1 of 0x25};
+  // bits 2 to 7 of 0x25 are ignored.
+  std::optional<time_zone_info> time_zone;
 };
 
 }  // namespace blfx

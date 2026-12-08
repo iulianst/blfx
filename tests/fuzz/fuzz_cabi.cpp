@@ -499,8 +499,8 @@ private:
   // the stated size and the call's own structure size (32, 136), the size
   // field (bytes 0..3) never, nothing at all on a 0.
   void statistics() {
-    static constexpr std::array<std::uint32_t, 16> sizes = {0,  1,  3,  4,  5,   31,  32,  33,
-                                                             39, 40, 41, 64, 135, 136, 137, 200};
+    static constexpr std::array<std::uint32_t, 21> sizes = {0,  1,  3,  4,  5,  31, 32,  33,  39,  40, 41,
+                                                             64, 68, 70, 72, 76, 77, 135, 136, 137, 200};
     for (const bool ex : {false, true}) {
       const std::size_t own = ex ? sizeof(VBLFileStatisticsEx) : sizeof(VBLFileStatistics);
       for (const std::uint32_t stated : sizes) {

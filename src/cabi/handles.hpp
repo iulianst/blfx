@@ -68,9 +68,9 @@ struct handle_entry {
   std::atomic<std::thread::id> seeking{};
   // A read handle's announced object (read_state.hpp).
   read_state reading;
-  // The callback an Ex2 create was given (null for every other create):
-  // kept while the handle is open; blfx never calls it and never releases
-  // it, the caller owns it (docs/format-notes.md §19).
+  // The callback an Ex2 or Ex3W create was given (null for every other
+  // create): kept while the handle is open; blfx never calls it and never
+  // releases it, the caller owns it (docs/format-notes.md §19).
   IBLCallback* callback = nullptr;
 };
 

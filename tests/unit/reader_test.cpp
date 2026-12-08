@@ -281,6 +281,55 @@ TEST(Reader, InfoReportsHeaderFields) {
   EXPECT_EQ(i.application_build, 3u);
   EXPECT_EQ(i.actual_file_size, file.size());
   EXPECT_EQ(i.objects_read, 0u);
+  // A header with no start-time-2 bytes (binlog 5.5.6, blfx).
+  EXPECT_EQ(i.measurement_start_ns, 0u);
+  EXPECT_EQ(i.last_object_time_ns, 0u);
+  EXPECT_EQ(i.time_zone_flags, 0u);
+  EXPECT_EQ(i.utc_offset_minutes, 0);
+  EXPECT_FALSE(i.time_zone.has_value());
+}
+
+// The start-time-2 header bytes (docs/format-notes.md §2): 0x58 and 0x5C,
+// 0x25 and 0x26 (two bytes) reported as held; the time zone present only
+// when bit 0 of 0x25 is set, then with 0x26's offset and bit 1 as daylight
+// saving; bits 2 to 7 of 0x25 ignored.
+TEST(Reader, InfoReportsStartTime2Fields) {
+  struct row {
+    std::uint8_t flags;
+    std::int16_t offset;
+    bool present, dst;
+  };
+  const row rows[] = {
+      {0x03, 120, true, true},     // as binlog 5.9.2 wrote UTC+2 with daylight saving
+      {0x01, -60, true, false},    // c4 ff
+      {0x01, 330, true, false},    // 4a 01
+      {0x02, 120, false, false},   // daylight saving without a valid time zone
+      {0x00, 120, false, false},
+      {0xFD, -182, true, false},   // bit 0 with bits 2 to 7 set; 4a ff
+      {0xFE, -1, false, false},
+  };
+  for (const row& t : rows) {
+    SCOPED_TRACE(static_cast<unsigned>(t.flags));
+    blf_builder f;
+    f.container(make_object(86, 56, 1));
+    f.put_u32(0x24, 3u | (std::uint32_t{t.flags} << 8) |
+                        (std::uint32_t{static_cast<std::uint16_t>(t.offset)} << 16));
+    f.put_u32(0x58, 123456789u);
+    f.put_u32(0x5C, 456789u);
+    auto r = reader::open(blfx::make_memory_source(f.bytes()));
+    ASSERT_TRUE(r.has_value());
+    const auto& i = r.value().info();
+    EXPECT_EQ(i.application_build, 3u);
+    EXPECT_EQ(i.measurement_start_ns, 123456789u);
+    EXPECT_EQ(i.last_object_time_ns, 456789u);
+    EXPECT_EQ(i.time_zone_flags, t.flags);
+    EXPECT_EQ(i.utc_offset_minutes, t.offset);
+    ASSERT_EQ(i.time_zone.has_value(), t.present);
+    if (t.present) {
+      EXPECT_EQ(i.time_zone->utc_offset_minutes, t.offset);
+      EXPECT_EQ(i.time_zone->daylight_saving, t.dst);
+    }
+  }
 }
 
 // An owned copy keeps its bytes after the reader moved on and after the

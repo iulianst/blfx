@@ -48,6 +48,11 @@ file_info info_from(const detail::raw_header& h, std::uint64_t actual_size) noex
   fi.actual_file_size = actual_size;
   fi.closed = h.file_length != 0;  // a writer that never closed the file left 0x10 zero
   fi.objects_read = 0;
+  fi.measurement_start_ns = h.measurement_start_ns;
+  fi.last_object_time_ns = h.last_object_time_ns;
+  fi.time_zone_flags = h.time_zone_flags;
+  fi.utc_offset_minutes = h.utc_offset_minutes;
+  fi.time_zone = detail::time_zone_of(h);
   return fi;
 }
 

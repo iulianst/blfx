@@ -145,6 +145,14 @@ static_assert(std::is_same<decltype(&BLCreateFileEx2),
 static_assert(std::is_same<decltype(&BLCreateFileEx2W),
                            void* (BLFX_CC_STDCALL*)(const wchar_t*, unsigned int, const wchar_t*, const wchar_t*, IBLCallback*)>::value,
               "BLCreateFileEx2W's type");
+using ex3w_parameters = function_parameters<decltype(BLCreateFileEx3W)>;
+static_assert(ex3w_parameters::count == 6, "Ex3W takes six parameters");
+static_assert(std::is_same<ex3w_parameters::at<3>, void*>::value, "Ex3W's provider-info parameter is void*");
+static_assert(std::is_same<ex3w_parameters::at<5>, IBLCallback*>::value, "Ex3W's callback parameter is IBLCallback*");
+static_assert(std::is_same<decltype(&BLCreateFileEx3W),
+                           void* (BLFX_CC_STDCALL*)(const wchar_t*, unsigned int, const wchar_t*, void*, const wchar_t*,
+                                                    IBLCallback*)>::value,
+              "BLCreateFileEx3W's type");
 
 /* Instantiable overrides, passed to the create functions without a cast:
  * an IBLCallback* and an IBLCallback2* to both. */
@@ -162,6 +170,8 @@ void blfx_callback_compile() {
   BLHANDLE ex2w_extended = BLCreateFileEx2W(L"a.blf", GENERIC_READ, nullptr, nullptr, &event_void_handle);
   BLHANDLE ex2_none = BLCreateFileEx2("a.blf", GENERIC_READ, nullptr, nullptr, nullptr);
   BLHANDLE ex2_unmarked = BLCreateFileEx2("a.blf", GENERIC_READ, nullptr, nullptr, &message_unmarked);
+  BLHANDLE ex3w_extended = BLCreateFileEx3W(L"a.blf", GENERIC_READ, nullptr, nullptr, nullptr, as_extended);
+  BLHANDLE ex3w_basic = BLCreateFileEx3W(L"a.blf", GENERIC_READ, nullptr, nullptr, nullptr, &message_noexcept);
   as_basic->OutputMessage(IBLCallback::eSimple, IBLCallback::eWarning, "text");
   as_extended->OutputMessage(IBLCallback2::eAskStop, IBLCallback2::eError, "text");
   as_extended->SignalEvent(ex2_extended, IBLCallback2::eStreamConnected);
@@ -171,4 +181,6 @@ void blfx_callback_compile() {
   BLCloseHandle(ex2w_extended);
   BLCloseHandle(ex2_none);
   BLCloseHandle(ex2_unmarked);
+  BLCloseHandle(ex3w_extended);
+  BLCloseHandle(ex3w_basic);
 }

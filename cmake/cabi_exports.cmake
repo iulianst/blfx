@@ -9,6 +9,7 @@ set(BLFX_CABI_FUNCTIONS
   BLCreateFileExW
   BLCreateFileEx2
   BLCreateFileEx2W
+  BLCreateFileEx3W
   BLCloseHandle
   BLSetApplication
   BLSetWriteOptions

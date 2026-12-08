@@ -8,18 +8,21 @@
  * measured on test inputs; every declaration and macro body here is blfx's
  * own (docs/format-notes.md section 17).
  *
- * The header is valid C99 and C++. The functions have C linkage and return 1
- * on success and 0 on failure, with these exceptions (docs/format-notes.md
+ * The header is valid C99 and C++ for GCC, Clang and MSVC; the statistics
+ * structure's anonymous union and structure (VBLFileStatisticsEx) are
+ * marked as an extension for GCC and Clang and have MSVC's warning 4201
+ * turned off around them. The functions have C linkage and return 1 on
+ * success and 0 on failure, with these exceptions (docs/format-notes.md
  * section 18): the create functions return a handle, or
  * BLINVALID_HANDLE_VALUE on failure; BLReadObject always returns 0;
  * BLSetCommentAttributeString always returns 0 (blfx writes no comment
  * attributes); BLFreeObject returns 0 when it released nothing, which is
  * not an error; and BLCloseHandle returns 0 when the writer's close failed
  * or was interrupted, the handle being closed all the same (an
- * interrupted close may still have finished the file). Two create
- * functions, BLCreateFileEx2 and BLCreateFileEx2W, are declared in C++
- * only, since they take a C++ callback interface (docs/format-notes.md
- * section 19). Their parameter
+ * interrupted close may still have finished the file). Three create
+ * functions, BLCreateFileEx2, BLCreateFileEx2W and BLCreateFileEx3W, are
+ * declared in C++ only, since they take a C++ callback interface
+ * (docs/format-notes.md section 19). Their parameter
  * types, constness included, and the macros' result types are those of the
  * reference interface (docs/format-notes.md section 17).
  *
@@ -86,8 +89,32 @@
 #define BLHANDLE void*
 #define BL_LPBYTE uint8_t*
 #define BL_LPSTR char*
-#define BL_LPWSTR wchar_t*
 #define BL_PLONGLONG int64_t*
+
+/* BL_WCHAR is the character type of the test structure's texts
+ * (VBLTestStructure) and BL_LPWSTR points to it. A program may define it
+ * before it includes this header; undefined, it is wchar_t.
+ * - Linux: blfx's interface takes the texts as 4-byte wchar_t units, so
+ *   BL_LPWSTR and the texts stay wchar_t*, and the header fails to compile
+ *   unless both BL_WCHAR and wchar_t are 4 bytes (a 2-byte BL_WCHAR, or a
+ *   2-byte wchar_t as with -fshort-wchar): a program built for 2-byte
+ *   units would hand blfx a buffer half the size blfx reads.
+ * - Windows: a 2-byte BL_WCHAR (char16_t, say) is the texts' and
+ *   BL_LPWSTR's character type, with the same units and layout as
+ *   wchar_t; a BL_WCHAR of another width fails to compile here.
+ * The check is a typedef of a negative-size array, valid C99 and C++
+ * (docs/format-notes.md section 17). Cygwin (no _WIN32, a 2-byte wchar_t)
+ * is out of scope: it takes the Linux branch and fails to compile. */
+#ifndef BL_WCHAR
+#define BL_WCHAR wchar_t
+#endif
+#if defined(_WIN32)
+typedef char blfx_bl_wchar_width_check[sizeof(BL_WCHAR) == 2 ? 1 : -1];
+#define BL_LPWSTR BL_WCHAR*
+#else
+typedef char blfx_bl_wchar_width_check[sizeof(BL_WCHAR) == 4 && sizeof(wchar_t) == 4 ? 1 : -1];
+#define BL_LPWSTR wchar_t*
+#endif
 
 /* The handle every create function returns on failure: all bits set. */
 #ifdef __cplusplus
@@ -150,7 +177,7 @@ typedef struct _SYSTEMTIME {
 #define BL_OBJ_SIGNATURE                        0x4A424F4C
 
 /* Object type numbers (the u32 at +12 of every object; docs/format-notes.md section 10).
-   Type 124 has two names. */
+   Types 108 and 124 have two names each. */
 #define BL_OBJ_TYPE_UNKNOWN                     0x0
 #define BL_OBJ_TYPE_CAN_MESSAGE                 0x1
 #define BL_OBJ_TYPE_CAN_ERROR                   0x2
@@ -260,6 +287,7 @@ typedef struct _SYSTEMTIME {
 #define BL_OBJ_TYPE_AFDX_STATUS                 0x6A
 #define BL_OBJ_TYPE_AFDX_BUS_STATISTIC          0x6B
 #define BL_OBJ_TYPE_reserved_4                  0x6C
+#define BL_OBJ_TYPE_VIDEOSYNC                   0x6C
 #define BL_OBJ_TYPE_AFDX_ERROR_EVENT            0x6D
 #define BL_OBJ_TYPE_A429_ERROR                  0x6E
 #define BL_OBJ_TYPE_A429_STATUS                 0x6F
@@ -286,6 +314,13 @@ typedef struct _SYSTEMTIME {
 #define BL_OBJ_TYPE_ATTRIBUTE_EVENT             0x83
 #define BL_OBJ_TYPE_DISTRIBUTED_OBJECT_CHANGE   0x84
 #define BL_OBJ_TYPE_ETHERNET_PHY_STATE          0x85
+#define BL_OBJ_TYPE_MACSEC_STATUS               0x86
+#define BL_OBJ_TYPE_10BASET1S_STATUS            0x88
+#define BL_OBJ_TYPE_10BASET1S_STATISTIC         0x89
+#define BL_OBJ_TYPE_TUNNEL_PROTOCOL_DECODER_EVENT 0x8A
+#define BL_OBJ_TYPE_CAN_XL_CHANNEL_FRAME        0x8B
+#define BL_OBJ_TYPE_CAN_XL_CHANNEL_ERRORFRAME   0x8C
+#define BL_OBJ_TYPE_10BASET1S_CYCLESTATISTIC    0x8D
 
 /* Bus types. */
 #define BL_BUS_TYPE_INVALID                     0x0
@@ -404,6 +439,27 @@ typedef struct _SYSTEMTIME {
 #define BL_APPID_GEELY                          0xD0
 #define BL_APPID_ESR                            0xD1
 #define BL_APPID_VIGEM                          0xD2
+#define BL_APPID_X2E                            0xD3
+#define BL_APPID_CONTINENTAL                    0xD4
+#define BL_APPID_HYUNDAI_KIA                    0xD5
+#define BL_APPID_IAV                            0xD6
+#define BL_APPID_DAIMLERTRUCK                   0xD7
+#define BL_APPID_MINEBEAMITSUMI                 0xD8
+#define BL_APPID_MERCEDESBENZ                   0xD9
+#define BL_APPID_MONARCH_TRACTOR                0xDA
+#define BL_APPID_TTTECH                         0xDB
+#define BL_APPID_DSA                            0xDC
+#define BL_APPID_ETAS                           0xDD
+#define BL_APPID_ACTBLUE_FRANCE                 0xDE
+#define BL_APPID_INSTA_AUTOMATION               0xDF
+#define BL_APPID_FEVSYS                         0xE0
+#define BL_APPID_CARIAD                         0xE1
+#define BL_APPID_LG_ELECTRONICS                 0xE2
+#define BL_APPID_ZF                             0xE3
+#define BL_APPID_VITESCO                        0xE4
+#define BL_APPID_PMX_ENGINEERING_GMBH           0xE5
+#define BL_APPID_HONDA                          0xE6
+#define BL_APPID_PREH                           0xE7
 
 /* Compression levels of BLSetWriteOptions. */
 #define BL_COMPRESSION_NONE                     0x0
@@ -519,7 +575,21 @@ typedef struct VBLFileStatistics_t {
 } VBLFileStatistics;
 
 /* Filled by BLGetFileStatisticsEx: the same 32 bytes, the two times, and 72
- * reserved bytes. 136 bytes, alignment 8. */
+ * bytes from +64 under two spellings (docs/format-notes.md sections 17 and
+ * 18): binlog 5.5.6's mReserved[18], and binlog 5.9.2's start-time
+ * nanoseconds, time zone, last-object-time nanoseconds and 60 reserved
+ * bytes (blfx_reserved_tail; binlog 5.9.2 names that array mReserved). The
+ * array is the union's first member, so {0} zeroes all 72 bytes. 136 bytes,
+ * alignment 8. */
+#if defined(__GNUC__) || defined(__clang__)
+#define BLFX_ANON __extension__
+#else
+#define BLFX_ANON
+#endif
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4201) /* nameless struct/union */
+#endif
 typedef struct VBLFileStatisticsEx_t {
   uint32_t mStatisticsSize;          /* +0 */
   uint8_t mApplicationID;            /* +4 */
@@ -532,8 +602,22 @@ typedef struct VBLFileStatisticsEx_t {
   uint32_t mObjectsRead;             /* +28 */
   SYSTEMTIME mMeasurementStartTime;  /* +32 */
   SYSTEMTIME mLastObjectTime;        /* +48 */
-  uint32_t mReserved[18];            /* +64 */
+  BLFX_ANON union {
+    uint32_t mReserved[18]; /* +64, binlog 5.5.6's spelling of the 72 bytes */
+    BLFX_ANON struct {
+      uint32_t mMeasurementStartTimeNs; /* +64, header 0x58 */
+      uint8_t mTimezoneInfoValid;       /* +68, header 0x25 bit 0 */
+      uint8_t mIsDST;                   /* +69, header 0x25 bit 1 when bit 0 is set */
+      int16_t mUTCOffset;               /* +70, header 0x26 when bit 0 is set: minutes east of UTC */
+      uint32_t mLastObjectTimeNs;       /* +72, header 0x5C */
+      uint32_t blfx_reserved_tail[15];  /* +76, zero */
+    };
+  };
 } VBLFileStatisticsEx;
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif
+#undef BLFX_ANON
 
 /* ------------------------------------------------------------------------ */
 /* CAN and general object structures (CAN_and_General sections 3.2 to 3.37; */
@@ -1034,7 +1118,8 @@ typedef struct VBLA429BusStatistic_t {
 
 /* Type 118, test structure (CAN_and_General section 3.34): three texts of
  * wide characters, the lengths counting characters (docs/format-notes.md
- * section 14). 88 bytes, 38..39 and 60..63 alignment gaps. */
+ * section 14); each text is a BL_LPWSTR (above). 88 bytes, 38..39 and
+ * 60..63 alignment gaps. */
 typedef struct VBLTestStructure_t {
   VBLObjectHeader mHeader;             /* +0 */
   uint32_t mExecutingObjectIdentity;   /* +32 */
@@ -1045,9 +1130,9 @@ typedef struct VBLTestStructure_t {
   uint32_t mExecutingObjectNameLength; /* +48 */
   uint32_t mNameLength;                /* +52 */
   uint32_t mTextLength;                /* +56 */
-  wchar_t* mExecutingObjectName;       /* +64 */
-  wchar_t* mName;                      /* +72 */
-  wchar_t* mText;                      /* +80 */
+  BL_LPWSTR mExecutingObjectName;      /* +64 */
+  BL_LPWSTR mName;                     /* +72 */
+  BL_LPWSTR mText;                     /* +80 */
 } VBLTestStructure;
 
 /* Type 125, data lost begin (CAN_and_General section 3.35). 40 bytes, 36..39
@@ -2380,6 +2465,12 @@ BLFX_C_API BLHANDLE BLFX_CALL BLCreateFileEx2(const char* fileName, uint32_t acc
 BLFX_C_API BLHANDLE BLFX_CALL BLCreateFileEx2W(const wchar_t* fileName, uint32_t access,
                                                const wchar_t* provider, const wchar_t* host,
                                                IBLCallback* callback);
+/* As BLCreateFileEx2W, with a provider-info pointer after the provider
+ * (BINLOG manual section 2.8). blfx never reads through providerInfo: any
+ * value, null or not, opens the file as BLCreateFileEx2W does. */
+BLFX_C_API BLHANDLE BLFX_CALL BLCreateFileEx3W(const wchar_t* fileName, uint32_t access,
+                                               const wchar_t* provider, void* providerInfo,
+                                               const wchar_t* host, IBLCallback* callback);
 }
 #endif
 

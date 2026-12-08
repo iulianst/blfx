@@ -31,6 +31,7 @@ constexpr exported_function functions[] = {
     {"BLCreateFileExW", 16},
     {"BLCreateFileEx2", 20},
     {"BLCreateFileEx2W", 20},
+    {"BLCreateFileEx3W", 24},
     {"BLCloseHandle", 4},
     {"BLSetApplication", 20},
     {"BLSetWriteOptions", 12},
@@ -51,7 +52,7 @@ constexpr exported_function functions[] = {
     {"BLGetCommentAttributeName", 16},
     {"BLGetCommentAttributeString", 16},
 };
-static_assert(sizeof(functions) / sizeof(functions[0]) == 25, "the 25 functions");
+static_assert(sizeof(functions) / sizeof(functions[0]) == 26, "the 26 functions");
 
 // blfx's own C functions (blfx/blfx_ext.h).
 constexpr exported_function ext_functions[] = {

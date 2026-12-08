@@ -975,6 +975,40 @@ TEST(CabiWrite, TestStructureHugeTextLengthRefused) {
   EXPECT_EQ(objects[0], sentinel_bytes());
 }
 
+// A text whose pointer is null is refused unless its length is 0, as for
+// every other part (format-notes §18): nothing is read through it and
+// nothing written. A null text of length 0 is an empty text.
+TEST(CabiWrite, TestStructureNullTextNonZeroLength) {
+  scratch_dir dir;
+  write_file f(dir);
+  std::vector<wchar_t> a{L'A'};
+  std::vector<wchar_t> empty;
+  auto s = test_structure(a, empty, empty);
+  s.mText = nullptr;
+  s.mTextLength = 3;
+  EXPECT_EQ(f.write(s), 0);
+  auto t = test_structure(a, empty, empty);
+  t.mName = nullptr;
+  t.mNameLength = 1;
+  EXPECT_EQ(f.write(t), 0);
+  auto v = test_structure(empty, empty, empty);
+  v.mExecutingObjectName = nullptr;
+  v.mExecutingObjectNameLength = 2;
+  EXPECT_EQ(f.write(v), 0);
+  f.write_sentinel();
+  auto u = test_structure(a, empty, empty);
+  u.mName = nullptr;
+  u.mNameLength = 0;
+  u.mText = nullptr;
+  u.mTextLength = 0;
+  EXPECT_EQ(f.write(u), 1);
+  const auto objects = f.close();
+  ASSERT_EQ(objects.size(), 2u);
+  EXPECT_EQ(objects[0], sentinel_bytes());
+  const part_bytes want_parts{le16({0x41}), {}, {}};
+  EXPECT_EQ(objects[1], blfx_variable_checks::var_image<img::test_structure_image>(want_parts));
+}
+
 // ---------------------------------------------------------------------------
 // No byte past the object's size is read: a last object shorter than 32
 // bytes adds nothing to the header's last object time (format-notes §3,

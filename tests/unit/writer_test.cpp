@@ -654,6 +654,7 @@ TEST(Writer, WriteAfterCloseInvalidState) {
   EXPECT_EQ(t->close().error().code, errc::invalid_state);
   EXPECT_EQ(t->statistics().object_count, 0u);
   EXPECT_FALSE(t->statistics().closed);
+  EXPECT_FALSE(t->statistics().time_zone.has_value());
   ASSERT_TRUE(write_bytes(moved, obj).has_value());
   ASSERT_TRUE(moved.close().has_value());
   EXPECT_EQ(read_le(t.bytes(), 0x20, 4), 1u);
@@ -888,6 +889,12 @@ TEST(Writer, StatisticsBeforeClose) {
   EXPECT_EQ(time_text(before.last_object_time), time_text(system_time{2021, 3, 2, 9, 13, 14, 15, 681}));
   EXPECT_EQ(before.actual_file_size, 144u);
   EXPECT_FALSE(before.closed);
+  // blfx writes no start-time-2 bytes yet: 0x25, 0x26, 0x58 and 0x5C zero.
+  EXPECT_EQ(before.measurement_start_ns, 0u);
+  EXPECT_EQ(before.last_object_time_ns, 0u);
+  EXPECT_EQ(before.time_zone_flags, 0u);
+  EXPECT_EQ(before.utc_offset_minutes, 0);
+  EXPECT_FALSE(before.time_zone.has_value());
   ASSERT_TRUE(s->close().has_value());
   const blfx::file_info after = s->statistics();
   EXPECT_TRUE(after.closed);
@@ -895,6 +902,12 @@ TEST(Writer, StatisticsBeforeClose) {
   EXPECT_EQ(after.uncompressed_size, 344u);
   EXPECT_EQ(after.actual_file_size, 344u);
   EXPECT_EQ(after.object_count, 3u);
+  EXPECT_EQ(after.measurement_start_ns, 0u);
+  EXPECT_EQ(after.last_object_time_ns, 0u);
+  EXPECT_EQ(after.time_zone_flags, 0u);
+  EXPECT_FALSE(after.time_zone.has_value());
+  EXPECT_EQ(read_le(s.bytes(), 0x24, 4), 3u);
+  EXPECT_EQ(read_le(s.bytes(), 0x58, 8), 0u);
 }
 
 // A file created by path: an older, longer file there is emptied first, the

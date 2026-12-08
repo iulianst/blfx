@@ -144,6 +144,7 @@ const unsigned long long blfx_source_compat_cpp_constants[] = {
     BL_OBJ_TYPE_AFDX_STATUS,
     BL_OBJ_TYPE_AFDX_BUS_STATISTIC,
     BL_OBJ_TYPE_reserved_4,
+    BL_OBJ_TYPE_VIDEOSYNC,
     BL_OBJ_TYPE_AFDX_ERROR_EVENT,
     BL_OBJ_TYPE_A429_ERROR,
     BL_OBJ_TYPE_A429_STATUS,
@@ -170,6 +171,13 @@ const unsigned long long blfx_source_compat_cpp_constants[] = {
     BL_OBJ_TYPE_ATTRIBUTE_EVENT,
     BL_OBJ_TYPE_DISTRIBUTED_OBJECT_CHANGE,
     BL_OBJ_TYPE_ETHERNET_PHY_STATE,
+    BL_OBJ_TYPE_MACSEC_STATUS,
+    BL_OBJ_TYPE_10BASET1S_STATUS,
+    BL_OBJ_TYPE_10BASET1S_STATISTIC,
+    BL_OBJ_TYPE_TUNNEL_PROTOCOL_DECODER_EVENT,
+    BL_OBJ_TYPE_CAN_XL_CHANNEL_FRAME,
+    BL_OBJ_TYPE_CAN_XL_CHANNEL_ERRORFRAME,
+    BL_OBJ_TYPE_10BASET1S_CYCLESTATISTIC,
     BL_BUS_TYPE_INVALID,
     BL_BUS_TYPE_CAN,
     BL_BUS_TYPE_LIN,
@@ -270,6 +278,27 @@ const unsigned long long blfx_source_compat_cpp_constants[] = {
     BL_APPID_GEELY,
     BL_APPID_ESR,
     BL_APPID_VIGEM,
+    BL_APPID_X2E,
+    BL_APPID_CONTINENTAL,
+    BL_APPID_HYUNDAI_KIA,
+    BL_APPID_IAV,
+    BL_APPID_DAIMLERTRUCK,
+    BL_APPID_MINEBEAMITSUMI,
+    BL_APPID_MERCEDESBENZ,
+    BL_APPID_MONARCH_TRACTOR,
+    BL_APPID_TTTECH,
+    BL_APPID_DSA,
+    BL_APPID_ETAS,
+    BL_APPID_ACTBLUE_FRANCE,
+    BL_APPID_INSTA_AUTOMATION,
+    BL_APPID_FEVSYS,
+    BL_APPID_CARIAD,
+    BL_APPID_LG_ELECTRONICS,
+    BL_APPID_ZF,
+    BL_APPID_VITESCO,
+    BL_APPID_PMX_ENGINEERING_GMBH,
+    BL_APPID_HONDA,
+    BL_APPID_PREH,
     BL_COMPRESSION_NONE,
     BL_COMPRESSION_SPEED,
     BL_COMPRESSION_DEFAULT,
@@ -429,12 +458,16 @@ static_assert(std::is_same<decltype(&BLCreateFileEx2),
 static_assert(std::is_same<decltype(&BLCreateFileEx2W),
                            void* (BLFX_SC_STDCALL*)(const wchar_t*, unsigned int, const wchar_t*, const wchar_t*, IBLCallback*)>::value,
               "");
+static_assert(std::is_same<decltype(&BLCreateFileEx3W),
+                           void* (BLFX_SC_STDCALL*)(const wchar_t*, unsigned int, const wchar_t*, void*, const wchar_t*,
+                                                    IBLCallback*)>::value,
+              "");
 
 // The function list a 32-bit Windows blfx DLL's exports are made from
 // (generated from cmake/cabi_exports.cmake) against the functions the
 // header declares (read from the header's text by tests/CMakeLists.txt):
 // each name of either is a function, neither names one twice, they hold the
-// same names, and those are the 25 above (docs/format-notes.md §20).
+// same names, and those are the 26 above (docs/format-notes.md §20).
 #define BLFX_CABI_FUNCTION(name) static_assert(std::is_function<decltype(name)>::value, #name);
 #include "blfx_cabi_functions.inc"
 #undef BLFX_CABI_FUNCTION
@@ -498,7 +531,7 @@ static_assert(distinct(exported), "the function list names no function twice");
 static_assert(distinct(declared), "the header declares no function twice");
 static_assert(holds_all(exported, declared), "the function list names every function the header declares");
 static_assert(holds_all(declared, exported), "the function list names only functions the header declares");
-static_assert(sizeof(declared) / sizeof(declared[0]) == 25, "the header declares the 25 functions");
+static_assert(sizeof(declared) / sizeof(declared[0]) == 26, "the header declares the 26 functions");
 }  // namespace blfx_sc_function_list
 
 // The type names: macros (so const X qualifies the pointee) naming these
@@ -511,6 +544,12 @@ static_assert(sizeof(declared) / sizeof(declared[0]) == 25, "the header declares
 static_assert(std::is_same<BL_LPBYTE, unsigned char*>::value, "BL_LPBYTE");
 static_assert(std::is_same<BL_LPSTR, char*>::value, "BL_LPSTR");
 static_assert(std::is_same<BL_LPWSTR, wchar_t*>::value, "BL_LPWSTR");
+// BL_WCHAR, the test structure's text type, is wchar_t unless a program
+// defines it first.
+#if !defined(BL_WCHAR)
+#error "BL_WCHAR is a macro"
+#endif
+static_assert(std::is_same<BL_WCHAR, wchar_t>::value, "BL_WCHAR");
 static_assert(std::is_same<BL_PLONGLONG, std::int64_t*>::value, "BL_PLONGLONG");
 #if defined(_WIN32)
 static_assert(std::is_same<BL_PLONGLONG, long long*>::value, "BL_PLONGLONG");
@@ -538,6 +577,7 @@ void blfx_source_compat_cpp() {
   BLHANDLE ex2 = BLCreateFileEx2("a.blf", GENERIC_READ, nullptr, nullptr, &messages);
   BLHANDLE ex2_events = BLCreateFileEx2("a.blf", GENERIC_READ, "", "", &events);
   BLHANDLE ex2_wide = BLCreateFileEx2W(L"a.blf", GENERIC_WRITE, nullptr, nullptr, nullptr);
+  BLHANDLE ex3_wide = BLCreateFileEx3W(L"a.blf", GENERIC_READ, nullptr, nullptr, nullptr, &events);
   BL_LPBYTE bytes = nullptr;
   BL_LPSTR text = nullptr;
   BL_LPWSTR wide_text = nullptr;
@@ -552,6 +592,7 @@ void blfx_source_compat_cpp() {
   VBLVarObjectHeader var_header;
   VBLFileStatistics statistics;
   VBLFileStatisticsEx statistics_ex;
+  VBLFileStatisticsEx statistics_ex_zero = {};
   struct VBLObjectHeaderBase_t* base_tag = &base;
   struct VBLObjectHeader_t* header_tag = &header;
   struct VBLObjectHeader2_t* header2_tag = &header2;
@@ -621,6 +662,11 @@ void blfx_source_compat_cpp() {
   statistics_ex.mMeasurementStartTime = start;
   statistics_ex.mLastObjectTime = *start_p;
   statistics_ex.mReserved[0] = 0;
+  statistics_ex.mMeasurementStartTimeNs = 0;
+  statistics_ex.mTimezoneInfoValid = 0;
+  statistics_ex.mIsDST = 0;
+  statistics_ex.mUTCOffset = 0;
+  statistics_ex.mLastObjectTimeNs = 0;
   fd64.mHeader = header;
   fd64.mExtDataOffset = 76;
   if (BLHasExtFrameData(&fd64)) {
@@ -655,6 +701,7 @@ void blfx_source_compat_cpp() {
   ok += BLCloseHandle(ex2);
   ok += BLCloseHandle(ex2_events);
   ok += BLCloseHandle(ex2_wide);
+  ok += BLCloseHandle(ex3_wide);
   ok += messages.last ? 1 : 0;
   ok += events.connected ? 1 : 0;
   ok += BLCloseHandle(wide);
@@ -671,6 +718,7 @@ void blfx_source_compat_cpp() {
   (void)var_header_tag;
   (void)statistics_tag;
   (void)statistics_ex_tag;
+  (void)statistics_ex_zero;
   (void)ext;
   (void)flags;
   (void)fd_flags;
