@@ -300,6 +300,69 @@ if(BLFX_WITH_C_ABI)
   target_link_libraries(blfx_cabi_seek_callback_compile PRIVATE blfx::blfx)
   blfx_set_warnings(blfx_cabi_seek_callback_compile)
 
+  # A program that may define BL_WCHAR before it includes the header: a small
+  # project (cabi/wchar_probe) configured and built with this build's
+  # generator and compilers, one C or C++ source each, beside a control
+  # source with the same definitions and flags but without blfx's header.
+  # The driver alone decides and prints a token only it prints; the pass
+  # regex names that token (no WILL_FAIL, which would invert it):
+  # PROBE_COMPILED for a probe that must compile, WIDTH_CHECK_REFUSED for one
+  # the header's width check must refuse. A probe refused for any other
+  # reason (a BL_WCHAR that is no type, an error elsewhere) prints neither
+  # and fails its test (cabi/run_wchar_probe.cmake says how it is judged).
+  # On Linux the test structure's text is the 4-byte wchar_t: a BL_WCHAR of
+  # another width, or a 2-byte wchar_t (-fshort-wchar), is refused. On
+  # Windows a 2-byte BL_WCHAR is the text type (char16_t text assigned to
+  # the members compiles), any other width is refused. Fields: name,
+  # language, BL_WCHAR ('-': not defined), extra flags (comma-separated),
+  # <uchar.h> first, char16_t assignment, expected token. The two-flag rows
+  # are refused only through their second flag, so each flag must reach the
+  # compiler as its own option.
+  if(WIN32)
+    set(_blfx_wchar_probes
+      "c_char16_compiles|C|char16_t||ON|OFF|PROBE_COMPILED"
+      "cxx_char16_assign_compiles|CXX|char16_t||OFF|ON|PROBE_COMPILED"
+      "c_4byte_refused|C|uint32_t||OFF|OFF|WIDTH_CHECK_REFUSED"
+      "cxx_4byte_refused|CXX|uint32_t||OFF|OFF|WIDTH_CHECK_REFUSED"
+      "c_two_flags_refused|C|-|/DBLFX_PROBE_UNUSED=1,/DBL_WCHAR=uint32_t|OFF|OFF|WIDTH_CHECK_REFUSED")
+  else()
+    set(_blfx_wchar_probes
+      "c_default_compiles|C|-||OFF|OFF|PROBE_COMPILED"
+      "c_wchar_compiles|C|wchar_t||OFF|OFF|PROBE_COMPILED"
+      "cxx_wchar_compiles|CXX|wchar_t||OFF|OFF|PROBE_COMPILED"
+      "c_2byte_refused|C|uint16_t||OFF|OFF|WIDTH_CHECK_REFUSED"
+      "cxx_char16_refused|CXX|char16_t||OFF|OFF|WIDTH_CHECK_REFUSED"
+      "c_short_wchar_refused|C|-|-fshort-wchar|OFF|OFF|WIDTH_CHECK_REFUSED"
+      "c_short_wchar_uint16_refused|C|uint16_t|-fshort-wchar|OFF|OFF|WIDTH_CHECK_REFUSED"
+      "c_two_flags_refused|C|-|-Wall,-DBL_WCHAR=uint16_t|OFF|OFF|WIDTH_CHECK_REFUSED")
+  endif()
+  foreach(_probe IN LISTS _blfx_wchar_probes)
+    string(REPLACE "|" ";" _probe "${_probe}")
+    list(GET _probe 0 _name)
+    list(GET _probe 1 _language)
+    list(GET _probe 2 _wchar)
+    list(GET _probe 3 _flags)
+    list(GET _probe 4 _uchar)
+    list(GET _probe 5 _assign)
+    list(GET _probe 6 _regex)
+    add_test(NAME wchar_probe.${_name}
+      COMMAND ${CMAKE_COMMAND}
+              "-DPROBE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/cabi/wchar_probe"
+              "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/wchar_probe/${_name}"
+              "-DGENERATOR=${CMAKE_GENERATOR}"
+              "-DC_COMPILER=${CMAKE_C_COMPILER}"
+              "-DCXX_COMPILER=${CMAKE_CXX_COMPILER}"
+              "-DBUILD_TYPE=${CMAKE_BUILD_TYPE}"
+              "-DCONFIG=$<CONFIG>"
+              "-DSOURCE_INCLUDE_DIR=${PROJECT_SOURCE_DIR}/include"
+              "-DBINARY_INCLUDE_DIR=${BLFX_GENERATED_INCLUDE_DIR}"
+              "-DLANGUAGE=${_language}" "-DWCHAR=${_wchar}" "-DFLAGS=${_flags}"
+              "-DUCHAR=${_uchar}" "-DASSIGN_CHAR16=${_assign}"
+              -P ${CMAKE_CURRENT_SOURCE_DIR}/cabi/run_wchar_probe.cmake)
+    set_tests_properties(wchar_probe.${_name} PROPERTIES
+      LABELS heavy PASS_REGULAR_EXPRESSION "${_regex}")
+  endforeach()
+
   # The names a shared blfx exports the C functions under on Windows: each
   # by its plain name only (on 32-bit Windows through the module-definition
   # file, never as _Name@N). It loads the DLL this build made.

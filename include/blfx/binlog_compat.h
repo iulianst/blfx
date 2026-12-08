@@ -86,8 +86,32 @@
 #define BLHANDLE void*
 #define BL_LPBYTE uint8_t*
 #define BL_LPSTR char*
-#define BL_LPWSTR wchar_t*
 #define BL_PLONGLONG int64_t*
+
+/* BL_WCHAR is the character type of the test structure's texts
+ * (VBLTestStructure) and BL_LPWSTR points to it. A program may define it
+ * before it includes this header; undefined, it is wchar_t.
+ * - Linux: blfx's interface takes the texts as 4-byte wchar_t units, so
+ *   BL_LPWSTR and the texts stay wchar_t*, and the header fails to compile
+ *   unless both BL_WCHAR and wchar_t are 4 bytes (a 2-byte BL_WCHAR, or a
+ *   2-byte wchar_t as with -fshort-wchar): a program built for 2-byte
+ *   units would hand blfx a buffer half the size blfx reads.
+ * - Windows: a 2-byte BL_WCHAR (char16_t, say) is the texts' and
+ *   BL_LPWSTR's character type, with the same units and layout as
+ *   wchar_t; a BL_WCHAR of another width fails to compile here.
+ * The check is a typedef of a negative-size array, valid C99 and C++
+ * (docs/format-notes.md section 17). Cygwin (no _WIN32, a 2-byte wchar_t)
+ * is out of scope: it takes the Linux branch and fails to compile. */
+#ifndef BL_WCHAR
+#define BL_WCHAR wchar_t
+#endif
+#if defined(_WIN32)
+typedef char blfx_bl_wchar_width_check[sizeof(BL_WCHAR) == 2 ? 1 : -1];
+#define BL_LPWSTR BL_WCHAR*
+#else
+typedef char blfx_bl_wchar_width_check[sizeof(BL_WCHAR) == 4 && sizeof(wchar_t) == 4 ? 1 : -1];
+#define BL_LPWSTR wchar_t*
+#endif
 
 /* The handle every create function returns on failure: all bits set. */
 #ifdef __cplusplus
@@ -1063,7 +1087,8 @@ typedef struct VBLA429BusStatistic_t {
 
 /* Type 118, test structure (CAN_and_General section 3.34): three texts of
  * wide characters, the lengths counting characters (docs/format-notes.md
- * section 14). 88 bytes, 38..39 and 60..63 alignment gaps. */
+ * section 14); each text is a BL_LPWSTR (above). 88 bytes, 38..39 and
+ * 60..63 alignment gaps. */
 typedef struct VBLTestStructure_t {
   VBLObjectHeader mHeader;             /* +0 */
   uint32_t mExecutingObjectIdentity;   /* +32 */
@@ -1074,9 +1099,9 @@ typedef struct VBLTestStructure_t {
   uint32_t mExecutingObjectNameLength; /* +48 */
   uint32_t mNameLength;                /* +52 */
   uint32_t mTextLength;                /* +56 */
-  wchar_t* mExecutingObjectName;       /* +64 */
-  wchar_t* mName;                      /* +72 */
-  wchar_t* mText;                      /* +80 */
+  BL_LPWSTR mExecutingObjectName;      /* +64 */
+  BL_LPWSTR mName;                     /* +72 */
+  BL_LPWSTR mText;                     /* +80 */
 } VBLTestStructure;
 
 /* Type 125, data lost begin (CAN_and_General section 3.35). 40 bytes, 36..39

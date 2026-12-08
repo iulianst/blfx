@@ -3159,6 +3159,40 @@ char* and BL_LPWSTR wchar_t*. BL_PLONGLONG is the platform's int64_t*:
 long* on 64-bit Linux and long long* on Windows, so a long long* does not
 convert to it on Linux, in the reference interface as in blfx.
 
+**The test structure's text type.** The interface of the library writing
+5090200 adds BL_WCHAR, a macro defined as char16_t unless the includer
+defines it first, and makes BL_LPWSTR BL_WCHAR*, so the test structure's
+three text members point to 2-byte units on Linux and Windows alike (the
+interface of the library writing 5050600 has wchar_t* there, 4 bytes a
+unit on Linux); its Linux library takes and returns those texts in
+2-byte units (§14). blfx's Linux interface takes 4-byte wchar_t units
+there, as the library writing 5050600 does, so on Linux blfx's header
+keeps BL_LPWSTR and the texts wchar_t* and refuses to compile unless
+BL_WCHAR and wchar_t are both 4 bytes (a 2-byte BL_WCHAR, or a 2-byte
+wchar_t from -fshort-wchar, is refused): a program built for 2-byte units
+would otherwise hand blfx a buffer half the size blfx reads. When such a
+program assigns a pointer to 2-byte text to a text member without defining
+BL_WCHAR, a C compiler typically gives a warning (an error by default on
+GCC 14 and later).
+A program built against the interface of the library writing 5090200
+cannot be caught that way; it must be rebuilt against blfx's header
+(README, Differences from binlog). On Windows, where wchar_t is 2 bytes,
+a 2-byte BL_WCHAR is the texts' and BL_LPWSTR's character type, and any
+other width fails to compile. Undefined, BL_WCHAR is wchar_t on both. The
+check is a typedef of an array whose size is negative when the width
+differs (blfx_bl_wchar_width_check), since C99 has no static assertion;
+GCC and Clang name it in their error, MSVC gives only the header's line
+(error C2118, negative subscript), and g++ reports a narrowing of the -1
+on that line first. The probe tests judge a refusal by a control compile
+without the header (the BL_WCHAR given must be a complete type) and by
+the first error being the negative size on the check's line. Cygwin, which
+does not define _WIN32 and has a 2-byte wchar_t, is outside what the
+header supports: it takes the Linux branch and refuses to compile.
+
+A C++ program that defines BL_WCHAR as char16_t on Windows sees text members of type char16_t*, while blfx
+itself is compiled with wchar_t*: the same 2-byte units at the same
+offsets.
+
 **Header and statistics layouts.** The compiler-measured layouts, the same
 on 64-bit Windows and Linux and natural alignment throughout:
 
@@ -3263,8 +3297,9 @@ DWORD), a 64-bit one uint64_t (unsigned long on Linux x86-64, unsigned
 long long on Windows), a signed one short or int, a floating one double;
 text is plain char (char arrays, and char* pointing to non-const char),
 bytes are unsigned char (arrays and pointers), and the test structure's
-wide text is wchar_t*. Each pointer member carries the variable part its
-length member counts (§11). No structure has an anonymous member, a
+wide text is wchar_t* by default (BL_LPWSTR, above; on Windows a
+predefined BL_WCHAR makes it BL_WCHAR*). Each pointer member carries the
+variable part its length member counts (§11). No structure has an anonymous member, a
 union or a bit-field, and each has exactly the direct members listed
 here; the tests check every member's type and each structure's member
 count.

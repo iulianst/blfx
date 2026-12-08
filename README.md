@@ -228,6 +228,18 @@ own C functions).
   it. binlog was observed to make no callback call in any operation tried,
   failures included; its callbacks evidently serve the external
   logging-provider path, which blfx does not have (§19).
+- **The test structure's text type, `BL_WCHAR`.** On Windows a program
+  may define `BL_WCHAR` as a 2-byte type, such as `char16_t`, before it
+  includes the header (a C program includes `<uchar.h>` first, for
+  `char16_t`): the test structure's text members and `BL_LPWSTR` then use
+  it. Undefined, it is `wchar_t`. In C++ `char16_t` and `wchar_t`
+  are distinct types, so code written for binlog 5.9.2 that assigns a
+  `char16_t*` to a text member compiles against blfx's header only with
+  `BL_WCHAR` defined as `char16_t`, or with a cast (the same 2-byte units
+  and layout); C accepts either. A `BL_WCHAR` of another width fails to
+  compile. On Linux the text stays the 4-byte `wchar_t`, and the header
+  refuses to compile unless `BL_WCHAR` and `wchar_t` are both 4 bytes
+  (Differences from binlog, item 17).
 - **External logging providers** are not supported: a create function
   given a non-empty provider string fails, and the host string is ignored
   (§18).
@@ -326,6 +338,20 @@ section given.
     unit that is not a valid character fails the write. blfx reads either
     width; a file meant to hold 4-byte units is written with blfx's C++
     writer set to them (§14, §18).
+17. **Type 118's text in the C interface on Linux** is the 4-byte
+    `wchar_t`, as in binlog 5.5.6; binlog 5.9.2's header makes it a 2-byte
+    type. A program built against binlog 5.9.2's header passes 2-byte
+    text: linked to blfx, it would make blfx read 4 bytes per character
+    from a 2-byte buffer, past its end. Such a program must be rebuilt
+    against blfx's header, with its test-structure text changed to 4-byte
+    `wchar_t` text. blfx's header refuses to compile unless `BL_WCHAR`
+    and `wchar_t` are both 4 bytes, so a predefined 2-byte `BL_WCHAR`, or
+    a 2-byte `wchar_t` (`-fshort-wchar`), cannot reach it; assigning a
+    pointer to 2-byte text to a text member without it is, in C,
+    typically a warning (an error by default on GCC 14 and later). In the other direction, such a program reading type 118
+    through blfx gets 4-byte units it takes for 2-byte ones: wrong text,
+    not a read out of bounds, since blfx writes only within the stated
+    sizes. Files are unaffected: blfx writes 2-byte text (§14, §17).
 
 Two cautions that are not differences (§21): the C interface's
 `BLExtFrameDataPtr(p)` macro adds the CAN FD extension offset to the

@@ -540,6 +540,12 @@ static_assert(sizeof(declared) / sizeof(declared[0]) == 25, "the header declares
 static_assert(std::is_same<BL_LPBYTE, unsigned char*>::value, "BL_LPBYTE");
 static_assert(std::is_same<BL_LPSTR, char*>::value, "BL_LPSTR");
 static_assert(std::is_same<BL_LPWSTR, wchar_t*>::value, "BL_LPWSTR");
+// BL_WCHAR, the test structure's text type, is wchar_t unless a program
+// defines it first.
+#if !defined(BL_WCHAR)
+#error "BL_WCHAR is a macro"
+#endif
+static_assert(std::is_same<BL_WCHAR, wchar_t>::value, "BL_WCHAR");
 static_assert(std::is_same<BL_PLONGLONG, std::int64_t*>::value, "BL_PLONGLONG");
 #if defined(_WIN32)
 static_assert(std::is_same<BL_PLONGLONG, long long*>::value, "BL_PLONGLONG");

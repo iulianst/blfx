@@ -1,0 +1,43 @@
+# A program that may define BL_WCHAR before it includes blfx/binlog_compat.h:
+# one C or one C++ source (PROBE_LANGUAGE), compiled only, never linked or
+# run, and a control source in the same language with the same definitions,
+# includes and flags but without blfx's header. cabi/run_wchar_probe.cmake
+# configures and builds both and judges the result.
+cmake_minimum_required(VERSION 3.21)
+project(blfx_wchar_probe LANGUAGES C CXX)
+
+set(PROBE_LANGUAGE "C" CACHE STRING "C or CXX: the source to compile")
+set(PROBE_WCHAR "" CACHE STRING "The type BL_WCHAR is defined as; '-' leaves it undefined")
+set(PROBE_FLAGS "" CACHE STRING "Extra compiler options, comma-separated")
+option(PROBE_UCHAR "Include <uchar.h> first (C: for char16_t)" OFF)
+option(PROBE_ASSIGN_CHAR16 "C++: assign char16_t text to the test structure's members" OFF)
+set(BLFX_SOURCE_INCLUDE_DIR "" CACHE PATH "blfx's include directory")
+set(BLFX_BINARY_INCLUDE_DIR "" CACHE PATH "blfx's generated include directory (blfx/export.hpp)")
+
+if(PROBE_LANGUAGE STREQUAL "C")
+  set(_ext c)
+elseif(PROBE_LANGUAGE STREQUAL "CXX")
+  set(_ext cpp)
+else()
+  message(FATAL_ERROR "PROBE_LANGUAGE must be C or CXX, not '${PROBE_LANGUAGE}'")
+endif()
+if(PROBE_WCHAR STREQUAL "")
+  message(FATAL_ERROR "PROBE_WCHAR is empty")
+endif()
+add_library(blfx_wchar_control OBJECT control.${_ext})
+add_library(blfx_wchar_probe OBJECT probe.${_ext})
+foreach(_target blfx_wchar_control blfx_wchar_probe)
+  if(PROBE_LANGUAGE STREQUAL "C" AND NOT MSVC)
+    set_target_properties(${_target} PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+  elseif(PROBE_LANGUAGE STREQUAL "CXX")
+    set_target_properties(${_target} PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+  endif()
+  if(NOT PROBE_WCHAR STREQUAL "-")
+    target_compile_definitions(${_target} PRIVATE "BL_WCHAR=${PROBE_WCHAR}")
+  endif()
+  target_compile_definitions(${_target} PRIVATE $<$<BOOL:${PROBE_UCHAR}>:BLFX_PROBE_UCHAR>)
+  string(REPLACE "," ";" _flags "${PROBE_FLAGS}")
+  target_compile_options(${_target} PRIVATE ${_flags})
+endforeach()
+target_include_directories(blfx_wchar_probe PRIVATE ${BLFX_SOURCE_INCLUDE_DIR} ${BLFX_BINARY_INCLUDE_DIR})
+target_compile_definitions(blfx_wchar_probe PRIVATE $<$<BOOL:${PROBE_ASSIGN_CHAR16}>:BLFX_PROBE_ASSIGN_CHAR16>)
