@@ -7,8 +7,11 @@
 # MODE=force_cxx20 compiles the consumer as C++20 and only prints the output;
 # the test's pass regex judges it.
 # C_ABI is the blfx build's BLFX_WITH_C_ABI: the install must hold
-# blfx/binlog_compat.h exactly when it is ON, and the consumer then also
-# compiles a C and a C++ file that include it.
+# blfx/binlog_compat.h and blfx/blfx_ext.h exactly when it is ON, and the
+# consumer then also compiles a C and a C++ file that include both. In
+# MODE=build a probe calling blfx_set_sync_on_close without any blfx header
+# must link when C_ABI is ON and fail to link, naming that function, when it
+# is OFF (the library holds no C interface then).
 # INSTALLED_DIR is the parent's VCPKG_INSTALLED_DIR (empty without vcpkg): the
 # consumer uses the same installed packages, in classic mode (it has no
 # manifest), so a manifest-mode parent's packages are found too, and on
@@ -29,16 +32,16 @@ execute_process(
 if(NOT rc EQUAL 0)
   message(FATAL_ERROR "installing blfx failed (exit ${rc})")
 endif()
-set(_c_abi_header ${_prefix}/include/blfx/binlog_compat.h)
-if(C_ABI)
-  if(NOT EXISTS ${_c_abi_header})
-    message(FATAL_ERROR "BLFX_WITH_C_ABI is ON, but the install holds no blfx/binlog_compat.h")
+foreach(_name binlog_compat.h blfx_ext.h)
+  if(C_ABI AND NOT EXISTS ${_prefix}/include/blfx/${_name})
+    message(FATAL_ERROR "BLFX_WITH_C_ABI is ON, but the install holds no blfx/${_name}")
+  elseif(NOT C_ABI AND EXISTS ${_prefix}/include/blfx/${_name})
+    message(FATAL_ERROR "BLFX_WITH_C_ABI is OFF, but the install holds blfx/${_name}")
   endif()
+endforeach()
+if(C_ABI)
   set(_consumer_c_abi ON)
 else()
-  if(EXISTS ${_c_abi_header})
-    message(FATAL_ERROR "BLFX_WITH_C_ABI is OFF, but the install holds blfx/binlog_compat.h")
-  endif()
   set(_consumer_c_abi OFF)
 endif()
 
@@ -123,4 +126,25 @@ execute_process(COMMAND ${_build}/bin/blfx_consumer
 message(STATUS "consumer run (exit ${rc}):\n${out}\n${err}")
 if(NOT rc EQUAL 0)
   message(FATAL_ERROR "running the consumer failed (exit ${rc})")
+endif()
+
+if(MODE STREQUAL "build")
+  execute_process(COMMAND ${CMAKE_COMMAND} --build ${_build} --target blfx_consumer_ext_probe ${_config_args}
+    RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+  message(STATUS "C function probe build (exit ${rc}):\n${out}\n${err}")
+  if(C_ABI AND NOT rc EQUAL 0)
+    message(FATAL_ERROR "BLFX_WITH_C_ABI is ON, but a call to blfx_set_sync_on_close does not link")
+  elseif(NOT C_ABI)
+    if(rc EQUAL 0)
+      message(FATAL_ERROR "BLFX_WITH_C_ABI is OFF, but the library holds blfx_set_sync_on_close")
+    endif()
+    # The link must fail because that function is missing (GNU ld, lld and
+    # MSVC's wording; on 32-bit Windows the name is decorated), not for
+    # another reason.
+    string(REGEX MATCH "(undefined reference to|undefined symbol:|unresolved external symbol) [`'\"]?_?blfx_set_sync_on_close"
+           _missing "${out}${err}")
+    if(NOT _missing)
+      message(FATAL_ERROR "the probe failed to build, but not for want of blfx_set_sync_on_close")
+    endif()
+  endif()
 endif()

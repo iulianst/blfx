@@ -60,7 +60,8 @@ ctest --test-dir ../blfx-build/linux-gcc-debug
 
 Options that matter:
 
-- `BLFX_WITH_C_ABI` (ON): the binlog-style C interface and its header.
+- `BLFX_WITH_C_ABI` (ON): the binlog-style C interface and its two
+  headers, `blfx/binlog_compat.h` and `blfx/blfx_ext.h`.
 - `BLFX_BUILD_SHARED` (OFF): a shared library instead of a static one.
 - `BLFX_USE_VENDORED_ZLIB` (OFF): build zlib from the `vendors/zlib`
   submodule (`git submodule update --init vendors/zlib`) instead of
@@ -98,7 +99,8 @@ Options that matter:
 
 An installed blfx is used with `find_package(blfx CONFIG REQUIRED)` and the
 target `blfx::blfx`. The C++ API is in `blfx/blfx.hpp`, the C interface in
-`blfx/binlog_compat.h`.
+`blfx/binlog_compat.h` (binlog's functions) and `blfx/blfx_ext.h` (blfx's
+own C functions).
 
 ---
 
@@ -210,6 +212,16 @@ target `blfx::blfx`. The C++ API is in `blfx/blfx.hpp`, the C interface in
   That is a double free on the caller's side;
   blfx's own memory stays sound, but the newer structure is left pointing
   at released memory ([format notes](docs/format-notes.md) §18).
+- **blfx's own C functions** live in `blfx/blfx_ext.h` (which includes
+  `blfx/binlog_compat.h`), so the binlog-compatible header stays exactly
+  binlog's surface. `blfx_set_sync_on_close(handle, on)` turns the sync to
+  disk at `BLCloseHandle` off (`on` 0) or on (any other value) for a write
+  handle, as `writer::set_sync_on_close` does (C++ interface notes). It
+  returns 1, also for a handle whose writer has failed (the close still
+  applies the setting; 1 says nothing about the writer's health), and 0 for
+  a null, closed or never-issued handle and for a read handle (the handle a
+  seek's callback runs on is a read handle; other handles can be used from
+  the callback). Installed and built only with the C interface.
 - **The Ex2 callback is accepted but never called.** `BLCreateFileEx2` and
   `BLCreateFileEx2W` (C++ only) take a callback object; blfx keeps the
   pointer while the handle is open and never calls, deletes or releases

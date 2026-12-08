@@ -1,6 +1,7 @@
 # The functions of the binlog-compatible C interface, by name: the one list
-# the module-definition file of a 32-bit Windows blfx DLL and the
-# source-compatibility test are made from (docs/format-notes.md section 20).
+# the source-compatibility test is made from, and with BLFX_EXT_FUNCTIONS
+# below the module-definition file of a 32-bit Windows blfx DLL
+# (docs/format-notes.md section 20).
 set(BLFX_CABI_FUNCTIONS
   BLCreateFile
   BLCreateFileW
@@ -28,14 +29,29 @@ set(BLFX_CABI_FUNCTIONS
   BLGetCommentAttributeName
   BLGetCommentAttributeString)
 
+# blfx's own C functions (blfx/blfx_ext.h), kept apart from the list above,
+# which names exactly binlog_compat.h's functions. Exported the same way.
+set(BLFX_EXT_FUNCTIONS
+  blfx_set_sync_on_close)
+
 # blfx_write_cabi_def(<file>): a module-definition file exporting each
-# function under its plain name. MSVC exports an extern "C" __stdcall
+# function of both lists under its plain name. MSVC exports an extern "C" __stdcall
 # function as _Name@N on 32-bit Windows when it is marked dllexport; listed
 # here instead (with BLFX_C_API empty), it is exported as Name only.
 function(blfx_write_cabi_def file)
   set(content "EXPORTS\n")
-  foreach(name IN LISTS BLFX_CABI_FUNCTIONS)
+  foreach(name IN LISTS BLFX_CABI_FUNCTIONS BLFX_EXT_FUNCTIONS)
     string(APPEND content "  ${name}\n")
+  endforeach()
+  file(CONFIGURE OUTPUT "${file}" CONTENT "${content}" @ONLY)
+endfunction()
+
+# blfx_write_ext_function_list(<file>): BLFX_EXT_FUNCTIONS as a C++ include,
+# one BLFX_EXT_FUNCTION(Name) line each, for the export-name test.
+function(blfx_write_ext_function_list file)
+  set(content "")
+  foreach(name IN LISTS BLFX_EXT_FUNCTIONS)
+    string(APPEND content "BLFX_EXT_FUNCTION(${name})\n")
   endforeach()
   file(CONFIGURE OUTPUT "${file}" CONTENT "${content}" @ONLY)
 endfunction()

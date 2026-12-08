@@ -12,7 +12,7 @@ option(BLFX_CONSUMER_SYSTEM_ZLIB
 option(BLFX_CONSUMER_EXPECT_STATIC_ZLIB
   "Fail unless the system zlib found is a static library" OFF)
 option(BLFX_CONSUMER_C_ABI
-  "Also compile a C and a C++ file that include blfx/binlog_compat.h (blfx built with its C interface)" OFF)
+  "Also compile a C and a C++ file that include blfx/binlog_compat.h and blfx/blfx_ext.h (blfx built with its C interface)" OFF)
 set(BLFX_EXPECTED_VERSION "" CACHE STRING
   "X.Y.Z the installed blfx's version header must report (empty: not checked)")
 if(NOT BLFX_EXPECTED_VERSION STREQUAL "" AND NOT BLFX_EXPECTED_VERSION MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+$")
@@ -28,6 +28,10 @@ target_link_libraries(blfx_consumer PRIVATE blfx::blfx)
 if(NOT BLFX_EXPECTED_VERSION STREQUAL "")
   target_compile_definitions(blfx_consumer PRIVATE "BLFX_CONSUMER_EXPECTED_VERSION=\"${BLFX_EXPECTED_VERSION}\"")
 endif()
+# A call to blfx's own C function with no blfx header, built only on request
+# (run_consumer.cmake): it links exactly when blfx has its C interface.
+add_executable(blfx_consumer_ext_probe EXCLUDE_FROM_ALL ext_symbol_probe.cpp)
+target_link_libraries(blfx_consumer_ext_probe PRIVATE blfx::blfx)
 if(BLFX_CONSUMER_C_ABI)
   target_sources(blfx_consumer PRIVATE c_abi.c c_abi.cpp)
   target_compile_definitions(blfx_consumer PRIVATE BLFX_CONSUMER_C_ABI=1)

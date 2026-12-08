@@ -19,6 +19,7 @@
 #include "../api/writer_access.hpp"
 #include "../internal_error.hpp"
 #include "../types/wide.hpp"
+#include "entry_call.hpp"
 #include "handles.hpp"
 #include "memory_form.hpp"
 #include "read_state.hpp"
@@ -49,22 +50,16 @@
 namespace {
 
 using blfx::detail::cabi::handle_entry;
+using blfx::detail::cabi::handle_kind;
+using blfx::detail::cabi::reentered;
 using blfx::detail::cabi::registry;
+using blfx::detail::cabi::with_entry;
 
 // The access modes (the Windows generic access bits; docs/format-notes.md
 // §18). Exactly these three values open a file.
 constexpr std::uint32_t access_read = 0x80000000u;
 constexpr std::uint32_t access_write = 0x40000000u;
 constexpr std::uint32_t access_read_write = access_read | access_write;  // opens for reading
-
-enum class handle_kind { any, reader, writer };
-
-// Whether this thread is running a seek on `entry`, so that a call on it is
-// the seek's progress callback calling back in (handles.hpp): such a call
-// fails without taking the entry's mutex, which this thread holds.
-bool reentered(const handle_entry& entry) noexcept {
-  return entry.seeking.load() == std::this_thread::get_id();
-}
 
 // Names the calling thread as `entry`'s seeking thread for its lifetime
 // (taken under the entry's mutex): cleared on every way out of the seek, a
@@ -81,33 +76,6 @@ public:
 private:
   handle_entry& entry_;
 };
-
-// Runs `fn(entry)` on the open entry `handle` names, holding the entry's
-// mutex, and returns 1 when `fn` returns true. Returns 0, without calling
-// `fn`, when the handle names no entry, when the entry is closed, when it
-// is not of `kind` (a reader for handle_kind::reader, a writer for
-// handle_kind::writer), and, without locking, when this thread is running
-// a seek on the entry (a call from the seek's callback); 0 too when `fn`
-// returns false or anything throws. An entry that holds neither a reader
-// nor a writer counts as closed whatever its mark says (defence in depth:
-// a handle_kind::any call uses whichever of the two is set).
-template <class F>
-int with_entry(BLHANDLE handle, handle_kind kind, F&& fn) {
-  try {
-    const std::shared_ptr<handle_entry> entry = registry().find(handle);
-    if (!entry || reentered(*entry)) {
-      return 0;
-    }
-    const std::lock_guard<std::mutex> lock(entry->mutex);
-    if (entry->closed || (!entry->read && !entry->write) || (kind == handle_kind::reader && !entry->read) ||
-        (kind == handle_kind::writer && !entry->write)) {
-      return 0;
-    }
-    return fn(*entry) ? 1 : 0;
-  } catch (...) {
-    return 0;
-  }
-}
 
 // Drops a handle value's reservation unless the open got as far as
 // committing it.

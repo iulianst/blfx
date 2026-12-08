@@ -97,7 +97,8 @@ int check_zlib_binding() {
 #endif
 
 #if BLFX_CONSUMER_C_ABI
-// c_abi.c and c_abi.cpp: 0 when the installed blfx/binlog_compat.h gives the
+// c_abi.c and c_abi.cpp: 0 when the installed blfx/binlog_compat.h (and
+// blfx/blfx_ext.h's function, refusing a null handle) gives the
 // expected constants, macro results and sizes in C and in C++, and (from C)
 // a call into the C interface behaves.
 extern "C" int blfx_consumer_c_abi_c(void);

@@ -4020,9 +4020,13 @@ resolved, for all 25, the two Ex2 create functions included; the 64-bit
 Windows library gave the same result. MSVC exports a __stdcall function
 marked for export as _Name@N on this target, so a 32-bit blfx DLL exports
 the functions through a module-definition file, made at build time from
-one function list, that names each by its plain name, and does not mark
+the function lists, that names each by its plain name, and does not mark
 them for export: then Name alone resolves, as for the reference library.
-A static blfx and the other targets are unaffected.
+A static blfx and the other targets are unaffected. blfx's own C functions
+(blfx/blfx_ext.h: blfx_set_sync_on_close, which the reference library does
+not have) use the same calling convention and are exported the same way,
+from a second list in the same module-definition file, so they too
+resolve by their plain names only.
 
 **Doubles.** On this target a function that returns a double by value
 returns it on the x87 register stack, and loading a signalling NaN there
