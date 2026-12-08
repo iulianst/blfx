@@ -74,7 +74,27 @@ L12 the required check ci-ok. A ci-ok job is any job whose id folds to
     `RESULTS` whose value, runs of whitespace as one space, is exactly
     `${{ toJSON(needs) }}`; neither the ci-ok job's env nor the workflow's
     defines RESULTS (case-folded), and either must be a mapping if
-    present. The other required check, every job of pr-title.yml (or
+    present. Exactly one step of ci-ok has `id: release-hold` (the release
+    hold: on a release-please branch it fails while the repository has a
+    release-hold label); it holds only name, id, shell, env and run, its
+    shell is bash, its run is exactly `/usr/bin/python3 -I ci/release_hold.py`, and
+    its env is exactly HEAD_REF, REF_NAME, REPOSITORY and GH_TOKEN with
+    their pinned expressions (names as written in the line layer, folded
+    in the parsed one). ci-ok's steps are exactly the check, a checkout
+    and the release hold, in that order; the checkout holds only name,
+    uses and with, and with is exactly persist-credentials: false and
+    submodules: false (no ref, repository or path). What the steps inherit
+    is pinned too: the ci-ok job holds only name, needs, if, runs-on,
+    timeout-minutes, permissions, env and steps (no defaults, container,
+    ...); neither its env nor the workflow's defines any name (the
+    allow-list is empty: BASH_ENV, ENV, PATH, GH_*, *_PROXY would change
+    what the steps run); the workflow's defaults hold at most run.shell,
+    and only bash. The check step holds only name, id, env and run, its
+    env only RESULTS, and its run is exactly CI_OK_CHECK_RUN (lines with
+    trailing whitespace dropped); no ci-ok run names GITHUB_ENV,
+    GITHUB_PATH or GITHUB_OUTPUT (a command-file write would reach the
+    hold step); every actions/checkout of the file pins one commit. The
+    other required check, every job of pr-title.yml (or
     .yaml), has no `if:` other than the same-repository guard (an absent
     one is allowed: it never skips the job), and neither it nor any of its
     steps sets `continue-on-error`, and none of its steps has an `if:`.
@@ -965,6 +985,74 @@ def _results_in(c: _Ctx, where: str, holder: Map) -> None:
             c.add(line, "L12", f"{where} env is not a mapping: it may define {CI_OK_RESULTS}")
 
 
+# The check step's script, exactly (lines compared with trailing whitespace
+# and surrounding blank lines dropped; indentation is significant). Its env
+# holds RESULTS only and its keys are name, id, env and run: anything else
+# (a GITHUB_ENV or GITHUB_PATH write, another env name, a shell or
+# working-directory) could change what the release-hold step after it runs.
+CI_OK_CHECK_KEYS = ("name", "id", "env", "run")
+CI_OK_CHECK_RUN = """\
+set -euo pipefail
+python3 -I - <<'PY'
+import json, os, sys
+needs = json.loads(os.environ["RESULTS"])
+if not isinstance(needs, dict) or not needs:
+    print("::error::no needed job results")
+    sys.exit(1)
+bad = {}
+for k, v in needs.items():
+    r = v.get("result") if isinstance(v, dict) else None
+    print(f"{k}: {r if isinstance(v, dict) else 'not a job result object'}")
+    if r != "success":
+        bad[k] = r
+if bad:
+    print("::error::not successful: " + ", ".join(f"{k}={r}" for k, r in bad.items()))
+    sys.exit(1)
+PY
+"""
+# Runner command files: a write to one in any ci-ok run persists into the
+# later steps (env, PATH) or the job's outputs. Refused anywhere in a ci-ok
+# run body, any letter case (a second guard beside the pinned scripts).
+CI_OK_RUNNER_FILES = ("GITHUB_ENV", "GITHUB_PATH", "GITHUB_OUTPUT")
+
+
+def _script_lines(text: str) -> List[str]:
+    lines = [ln.rstrip() for ln in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")]
+    while lines and not lines[0]:
+        lines.pop(0)
+    while lines and not lines[-1]:
+        lines.pop()
+    return lines
+
+
+def _ci_ok_check_pinned(c: _Ctx, job_id: str, st: Map) -> None:
+    where = f"job '{job_id}': the {CI_OK_STEP_ID} step"
+    for key in st:
+        if key.casefold() not in CI_OK_CHECK_KEYS:
+            c.add(st.key_lines.get(key, st.line), "L12",
+                  f"{where} may hold only {', '.join(CI_OK_CHECK_KEYS)} (found {key})")
+    envs = _folded_get(st, "env")
+    if len(envs) == 1 and isinstance(envs[0][1], Map):
+        for k in envs[0][1]:
+            if k.casefold() != CI_OK_RESULTS.casefold():
+                c.add(envs[0][1].key_lines.get(k, st.line), "L12",
+                      f"{where}'s env may define only {CI_OK_RESULTS} (found {k})")
+    runs = [_s(v) for _, v in _folded_get(st, "run")]
+    if len(runs) != 1 or runs[0] is None or _script_lines(runs[0]) != _script_lines(CI_OK_CHECK_RUN):
+        c.add(st.line, "L12", f"{where} must run exactly the pinned results check (CI_OK_CHECK_RUN)")
+
+
+def _ci_ok_no_runner_files(c: _Ctx, job_id: str, job: Map) -> None:
+    for st in _steps(job):
+        for key, v in _folded_get(st, "run"):
+            text = (_s(v) or "").casefold()
+            for name in CI_OK_RUNNER_FILES:
+                if name.casefold() in text:
+                    c.add(st.key_lines.get(key, st.line), "L12",
+                          f"a run of job '{job_id}' names {name}: a {CI_OK} step may not write "
+                          "runner command files")
+
+
 def _ci_ok_steps(c: _Ctx, job_id: str, job: Map) -> None:
     """No step of ci-ok has an if:; exactly one step has id: check, and its
     env holds RESULTS: ${{ toJSON(needs) }}; neither the job's nor the
@@ -987,9 +1075,173 @@ def _ci_ok_steps(c: _Ctx, job_id: str, job: Map) -> None:
             c.add(st.key_lines.get(envs[0][0], st.line) if envs else st.line, "L12",
                   f"job '{job_id}': the {CI_OK_STEP_ID} step's env must hold "
                   f"{CI_OK_RESULTS}: {CI_OK_RESULTS_VALUE}")
+        _ci_ok_check_pinned(c, job_id, st)
+    _ci_ok_no_runner_files(c, job_id, job)
     _results_in(c, f"job '{job_id}'", job)
     if isinstance(c.doc, Map):
         _results_in(c, "the workflow", c.doc)
+    _ci_ok_hold_step(c, job_id, job)
+    _ci_ok_shape(c, job_id, job)
+    _ci_ok_inherited(c, job_id, job)
+
+
+# ci-ok's steps, in order: the results check, a checkout for the hold's
+# script (no credentials, no submodules, the run's own commit) and the hold.
+CI_OK_STEP_ORDER = ("check", "checkout", "release-hold")
+CI_OK_CHECKOUT_KEYS = ("name", "uses", "with")
+CI_OK_CHECKOUT_WITH = (("persist-credentials", "false"), ("submodules", "false"))
+# Keys a ci-ok job may hold: anything else (defaults, container, services,
+# strategy, environment, ...) changes what its steps inherit or where they
+# run.
+CI_OK_JOB_KEYS = ("name", "needs", "if", "runs-on", "timeout-minutes", "permissions", "env", "steps")
+# Env names the ci-ok job, or the workflow, may define (inherited by every
+# ci-ok step: BASH_ENV, ENV, PATH, GH_*, *_PROXY and the like would change
+# what the steps run or where gh connects). None today.
+CI_OK_INHERITED_ENV_ALLOWED: Tuple[str, ...] = ()
+
+
+def _is_checkout_uses(v: Optional[str]) -> bool:
+    return v is not None and v.strip().casefold().startswith("actions/checkout@")
+
+
+def _ci_ok_shape(c: _Ctx, job_id: str, job: Map) -> None:
+    """ci-ok's steps are exactly check, checkout, release-hold in that order;
+    the checkout holds only name, uses and with, and its with is exactly
+    persist-credentials: false and submodules: false (no ref, no repository,
+    no path: the hold runs the script of the commit under test)."""
+    steps = _steps(job)
+    kinds = []
+    for st in steps:
+        ids = [_s(v) for _, v in _folded_get(st, "id")]
+        uses = [_s(v) for _, v in _folded_get(st, "uses")]
+        if len(ids) == 1 and ids[0] is not None and ids[0].strip().casefold() in ("check", CI_OK_HOLD_ID):
+            kinds.append(ids[0].strip().casefold())
+        elif not ids and len(uses) == 1 and _is_checkout_uses(uses[0]):
+            kinds.append("checkout")
+        else:
+            kinds.append("other")
+    if tuple(kinds) != CI_OK_STEP_ORDER:
+        c.add(job.key_lines.get("steps", job.line), "L12",
+              f"job '{job_id}': the steps of {CI_OK} must be exactly {', '.join(CI_OK_STEP_ORDER)}, "
+              f"in that order (found {', '.join(kinds) or 'none'})")
+    # One checkout action for the whole file: ci-ok's may not pin another.
+    pins = sorted({_squash(_s(u) or "").casefold() for _, s_ in _all_steps(c.doc)
+                   for _, u in _folded_get(s_, "uses") if _is_checkout_uses(_s(u))})
+    for st, kind in zip(steps, kinds):
+        if kind != "checkout":
+            continue
+        where = f"job '{job_id}': the {CI_OK} checkout step"
+        if len(pins) > 1:
+            c.add(st.line, "L12", f"{where}: every actions/checkout in the file must pin the same commit "
+                                  f"(found {', '.join(pins)})")
+        for key in st:
+            if key.casefold() not in CI_OK_CHECKOUT_KEYS:
+                c.add(st.key_lines.get(key, st.line), "L12",
+                      f"{where} may hold only {', '.join(CI_OK_CHECKOUT_KEYS)} (found {key})")
+        withs = _folded_get(st, "with")
+        got = {}
+        if len(withs) == 1 and isinstance(withs[0][1], Map):
+            got = {k.casefold(): _s(v) for k, v in withs[0][1].items()}
+        want = dict(CI_OK_CHECKOUT_WITH)
+        if (set(got) != set(want)
+                or any(got[k] is None or got[k].strip().casefold() != v for k, v in want.items())):
+            c.add(st.key_lines.get(withs[0][0], st.line) if withs else st.line, "L12",
+                  f"{where}'s with must be exactly "
+                  + ", ".join(f"{k}: {v}" for k, v in CI_OK_CHECKOUT_WITH))
+
+
+def _env_allowed(c: _Ctx, where: str, holder: Map) -> None:
+    for key, env in _folded_get(holder, "env"):
+        if not isinstance(env, Map):
+            continue  # refused by _results_in
+        for k in env:
+            if k.casefold() == CI_OK_RESULTS.casefold():
+                continue  # refused by _results_in
+            if k.casefold() not in {a.casefold() for a in CI_OK_INHERITED_ENV_ALLOWED}:
+                c.add(env.key_lines.get(k, holder.key_lines.get(key, holder.line)), "L12",
+                      f"{where} env defines {k}: every {CI_OK} step would inherit it")
+
+
+def _ci_ok_inherited(c: _Ctx, job_id: str, job: Map) -> None:
+    """What every ci-ok step inherits: the job holds only CI_OK_JOB_KEYS (no
+    defaults, container, ...); neither the job's nor the workflow's env
+    defines a name outside CI_OK_INHERITED_ENV_ALLOWED; the workflow's
+    defaults hold at most run.shell, and only bash."""
+    for key in job:
+        if key.casefold() not in CI_OK_JOB_KEYS:
+            c.add(job.key_lines.get(key, job.line), "L12",
+                  f"job '{job_id}': the {CI_OK} job may hold only {', '.join(CI_OK_JOB_KEYS)} (found {key})")
+    _env_allowed(c, f"job '{job_id}'", job)
+    if not isinstance(c.doc, Map):
+        return
+    _env_allowed(c, "the workflow", c.doc)
+    for key, d in _folded_get(c.doc, "defaults"):
+        line = c.doc.key_lines.get(key, 1)
+        bad = "the workflow's defaults may hold only run.shell: bash (inherited by every ci-ok step)"
+        if not isinstance(d, Map):
+            c.add(line, "L12", bad)
+            continue
+        for dk, run in d.items():
+            if dk.casefold() != "run" or not isinstance(run, Map):
+                c.add(d.key_lines.get(dk, line), "L12", bad)
+                continue
+            for rk, rv in run.items():
+                if rk.casefold() != "shell" or _s(rv) is None or _squash(_s(rv)) != CI_OK_HOLD_SHELL:
+                    c.add(run.key_lines.get(rk, line), "L12", bad + f" (found run.{rk})")
+
+
+# ci-ok's release-hold step: on a release-please branch it fails while the
+# repository has a release-hold label. Pinned whole: its id, its keys, its
+# shell, its exact command and its exact env (a changed command such as
+# `... || true`, a dropped or literal env value, another shell or a
+# working-directory with another script would each let a held release pass).
+CI_OK_HOLD_ID = "release-hold"
+CI_OK_HOLD_KEYS = ("name", "id", "shell", "env", "run")
+CI_OK_HOLD_SHELL = "bash"
+CI_OK_HOLD_RUN = "/usr/bin/python3 -I ci/release_hold.py"
+CI_OK_HOLD_ENV = (("HEAD_REF", "${{ github.head_ref }}"),
+                  ("REF_NAME", "${{ github.ref_name }}"),
+                  ("REPOSITORY", "${{ github.repository }}"),
+                  ("GH_TOKEN", "${{ github.token }}"))
+
+
+def _ci_ok_hold_step(c: _Ctx, job_id: str, job: Map) -> None:
+    """Exactly one step of ci-ok has id: release-hold; it holds only the keys
+    name, id, shell, env and run; shell is bash, run is exactly the script
+    call and env exactly CI_OK_HOLD_ENV (runs of whitespace as one space).
+    Env names are case-sensitive in the line layer (a process sees them as
+    written); the parsed layer folds keys, so it compares them folded."""
+    holds = [st for st in _steps(job)
+             if any(_s(v) is not None and _s(v).strip().casefold() == CI_OK_HOLD_ID
+                    for _, v in _folded_get(st, "id"))]
+    if len(holds) != 1:
+        c.add(job.key_lines.get("steps", job.line), "L12",
+              f"job '{job_id}': exactly one step of {CI_OK} must have id: {CI_OK_HOLD_ID} "
+              f"(found {len(holds)})")
+        return
+    st = holds[0]
+    where = f"job '{job_id}': the {CI_OK_HOLD_ID} step"
+    for key in st:
+        if key.casefold() not in CI_OK_HOLD_KEYS:
+            c.add(st.key_lines.get(key, st.line), "L12",
+                  f"{where} may hold only {', '.join(CI_OK_HOLD_KEYS)} (found {key})")
+    shells = [_s(v) for _, v in _folded_get(st, "shell")]
+    if len(shells) != 1 or shells[0] is None or _squash(shells[0]) != CI_OK_HOLD_SHELL:
+        c.add(st.line, "L12", f"{where} must set shell: {CI_OK_HOLD_SHELL}")
+    runs = [_s(v) for _, v in _folded_get(st, "run")]
+    if len(runs) != 1 or runs[0] is None or _squash(runs[0]) != CI_OK_HOLD_RUN:
+        c.add(st.line, "L12", f"{where} must run exactly: {CI_OK_HOLD_RUN}")
+    envs = _folded_get(st, "env")
+    exact = bool(c.lines)
+    want = {(k if exact else k.casefold()): v for k, v in CI_OK_HOLD_ENV}
+    got = {}
+    if len(envs) == 1 and isinstance(envs[0][1], Map):
+        got = {k: _s(v) for k, v in envs[0][1].items()}
+    if (set(got) != set(want)
+            or any(got[k] is None or _squash(got[k]) != want[k] for k in want)):
+        c.add(st.key_lines.get(envs[0][0], st.line) if envs else st.line, "L12",
+              f"{where}'s env must be exactly "
+              + ", ".join(f"{k}: {v}" for k, v in CI_OK_HOLD_ENV))
 
 
 # The other required check: the pr-title job of pr-title.yml (every job of

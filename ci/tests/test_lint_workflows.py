@@ -407,8 +407,19 @@ class L10Fetching(unittest.TestCase):
 IN_CI = os.environ.get("GITHUB_ACTIONS") == "true"
 NO_YAML = "PyYAML is not importable in this Python; the parsed layer runs in CI"
 # ci-ok's one check step, fed the needed jobs' results only through env.
-CI_OK_CHECK_STEP = ("      - id: check\n        env:\n          RESULTS: ${{ toJSON(needs) }}\n"
-                    "        run: echo\n")
+CI_OK_CHECK_STEP = ("      - id: check\n        name: Every needed job succeeded\n        env:\n"
+                    "          RESULTS: ${{ toJSON(needs) }}\n        run: |\n"
+                    + textwrap.indent(lw.CI_OK_CHECK_RUN, " " * 10))
+# ci-ok's checkout, between the check and the hold, pinned whole.
+CI_OK_CHECKOUT_STEP = (f"      - name: Checkout\n        uses: actions/checkout@{SHA}\n        with:\n"
+                       "          persist-credentials: false\n          submodules: false\n")
+# ci-ok's release-hold step, pinned whole (id, keys, shell, run, env).
+CI_OK_HOLD_STEP = ("      - name: Release hold\n        id: release-hold\n        shell: bash\n"
+                   "        env:\n          HEAD_REF: ${{ github.head_ref }}\n"
+                   "          REF_NAME: ${{ github.ref_name }}\n"
+                   "          REPOSITORY: ${{ github.repository }}\n"
+                   "          GH_TOKEN: ${{ github.token }}\n"
+                   "        run: /usr/bin/python3 -I ci/release_hold.py\n")
 
 
 class L12Needs(unittest.TestCase):
@@ -421,7 +432,8 @@ class L12Needs(unittest.TestCase):
         for j in ["a", *extra]:
             jobs += f"  {j}:\n    runs-on: [self-hosted, Linux]\n    steps:\n      - run: echo\n"
         jobs += ("  ci-ok:\n    needs: [" + ", ".join(needs) + "]\n    if: always()\n"
-                 "    runs-on: [self-hosted, Linux]\n    steps:\n" + CI_OK_CHECK_STEP)
+                 "    runs-on: [self-hosted, Linux]\n    steps:\n" + CI_OK_CHECK_STEP + CI_OK_CHECKOUT_STEP
+                 + CI_OK_HOLD_STEP)
         return "on: push\njobs:\n" + jobs
 
     def l12(self, text):
@@ -565,6 +577,159 @@ def ci_ok_case(label):
         "two id: check steps": ("ci.yml", base + "      - id: check\n        run: echo\n", one_check),
         "no check step": ("ci.yml", edit(chk, "      - id: verify\n"), one_check),
     })
+    # ci-ok's release-hold step: present once, its keys, shell, run and env pinned.
+    hold_id = "        id: release-hold\n"
+    hold_run = "        run: /usr/bin/python3 -I ci/release_hold.py\n"
+    hold_shell = "        shell: bash\n"
+    one_hold = "exactly one step of ci-ok must have id: release-hold"
+    hold_keys = "the release-hold step may hold only"
+    hold_sh = "the release-hold step must set shell: bash"
+    hold_cmd = "the release-hold step must run exactly"
+    hold_env = "the release-hold step's env must be exactly"
+    cases.update({
+        "no release-hold step": ("ci.yml", edit(CI_OK_HOLD_STEP, ""), one_hold),
+        "release-hold step renamed": ("ci.yml", edit(hold_id, "        id: hold\n"), one_hold),
+        "two release-hold steps": ("ci.yml", base + CI_OK_HOLD_STEP, one_hold),
+        "if: on the release-hold step": ("ci.yml", edit(hold_id, hold_id + "        if: false\n"), has_if),
+        "release-hold if: on head ref": ("ci.yml", edit(hold_id, hold_id + "        if: github.head_ref != ''\n"),
+                                         has_if),
+        "release-hold continue-on-error": ("ci.yml", edit(hold_id, hold_id + "        continue-on-error: true\n"),
+                                           "sets continue-on-error"),
+        "release-hold || true": ("ci.yml", edit(hold_run, "        run: /usr/bin/python3 -I ci/release_hold.py || true\n"),
+                                 hold_cmd),
+        "release-hold other script": ("ci.yml", edit(hold_run, "        run: python3 -I ci/env_tripwire.py\n"),
+                                      hold_cmd),
+        "release-hold block run": ("ci.yml", edit(hold_run, "        run: |\n          /usr/bin/python3 -I ci/release_hold.py\n"
+                                                            "          exit 0\n"), hold_cmd),
+        "release-hold without run": ("ci.yml", edit(hold_run, ""), hold_cmd),
+        "release-hold working-directory": ("ci.yml", edit(hold_id, hold_id + "        working-directory: x\n"),
+                                           hold_keys),
+        "release-hold uses": ("ci.yml", edit(hold_id, hold_id + "        uses: ./x\n"), hold_keys),
+        "release-hold other shell": ("ci.yml", edit(hold_shell, "        shell: sh\n"), hold_sh),
+        "release-hold shell template": ("ci.yml", edit(hold_shell, "        shell: true {0}\n"), hold_sh),
+        "release-hold without shell": ("ci.yml", edit(hold_shell, ""), hold_sh),
+        "release-hold head ref literal": ("ci.yml", edit("HEAD_REF: ${{ github.head_ref }}", "HEAD_REF: main"),
+                                          hold_env),
+        "release-hold head ref of base": ("ci.yml", edit("HEAD_REF: ${{ github.head_ref }}",
+                                                         "HEAD_REF: ${{ github.base_ref }}"), hold_env),
+        "release-hold ref name dropped": ("ci.yml", edit("          REF_NAME: ${{ github.ref_name }}\n", ""),
+                                          hold_env),
+        "release-hold token dropped": ("ci.yml", edit("          GH_TOKEN: ${{ github.token }}\n", ""), hold_env),
+        "release-hold head ref lower case": ("ci.yml", edit("HEAD_REF:", "head_ref:"), hold_env),
+        "release-hold extra env": ("ci.yml", edit("          GH_TOKEN:", "          PATH: /tmp\n          GH_TOKEN:"),
+                                   hold_env),
+        "release-hold env as an expression": ("ci.yml", edit(
+            "        env:\n          HEAD_REF: ${{ github.head_ref }}\n          REF_NAME: ${{ github.ref_name }}\n"
+            "          REPOSITORY: ${{ github.repository }}\n          GH_TOKEN: ${{ github.token }}\n",
+            "        env: ${{ fromJSON(inputs.e) }}\n"), hold_env),
+    })
+    # ci-ok's step order and checkout, and what its steps inherit.
+    order = "the steps of ci-ok must be exactly check, checkout, release-hold, in that order"
+    co_with = "the ci-ok checkout step's with must be exactly"
+    co_keys = "the ci-ok checkout step may hold only"
+    job_keys = "the ci-ok job may hold only"
+    co_with_text = "        with:\n          persist-credentials: false\n          submodules: false\n"
+    co_uses = f"        uses: actions/checkout@{SHA}\n"
+    wf_defaults = "the workflow's defaults may hold only run.shell: bash"
+
+    def inherit(name):
+        # The parsed layer folds keys and names the key folded: match the part
+        # both layers share (L12CiOkJob checks the name in the line layer).
+        return "every ci-ok step would inherit it"
+    cases.update({
+        "release-hold step first": ("ci.yml", edit(CI_OK_CHECK_STEP + CI_OK_CHECKOUT_STEP + CI_OK_HOLD_STEP,
+                                                   CI_OK_HOLD_STEP + CI_OK_CHECK_STEP + CI_OK_CHECKOUT_STEP), order),
+        "checkout after the hold": ("ci.yml", edit(CI_OK_CHECKOUT_STEP + CI_OK_HOLD_STEP,
+                                                   CI_OK_HOLD_STEP + CI_OK_CHECKOUT_STEP), order),
+        "no checkout": ("ci.yml", edit(CI_OK_CHECKOUT_STEP, ""), order),
+        "two checkouts": ("ci.yml", edit(CI_OK_CHECKOUT_STEP, CI_OK_CHECKOUT_STEP * 2), order),
+        "extra step at the end": ("ci.yml", base + "      - run: echo\n", order),
+        "extra step before the hold": ("ci.yml", edit(CI_OK_HOLD_STEP, "      - run: cp x ci/release_hold.py\n"
+                                                      + CI_OK_HOLD_STEP), order),
+        "checkout with an id": ("ci.yml", edit(co_uses, co_uses + "        id: co\n"), order),
+        "checkout another action": ("ci.yml", edit(co_uses, "        uses: ./checkout\n"), order),
+        "checkout ref": ("ci.yml", edit(co_with_text, co_with_text + "          ref: main\n"), co_with),
+        "checkout repository": ("ci.yml", edit(co_with_text, co_with_text + "          repository: x/y\n"), co_with),
+        "checkout path": ("ci.yml", edit(co_with_text, co_with_text + "          path: sub\n"), co_with),
+        "checkout credentials kept": ("ci.yml", edit("          persist-credentials: false\n",
+                                                     "          persist-credentials: true\n"), co_with),
+        "checkout submodules": ("ci.yml", edit("          submodules: false\n", "          submodules: recursive\n"),
+                                co_with),
+        "checkout without with": ("ci.yml", edit(co_with_text, ""), co_with),
+        "checkout with an expression": ("ci.yml", edit(co_with_text, "        with: ${{ fromJSON(inputs.w) }}\n"),
+                                        co_with),
+        "checkout env": ("ci.yml", edit(co_uses, co_uses + "        env:\n          X: y\n"), co_keys),
+        "checkout if": ("ci.yml", edit(co_uses, co_uses + "        if: false\n"), has_if),
+        "job defaults shell": ("ci.yml", edit(ci_ok, ci_ok + "    defaults:\n      run:\n        shell: bash\n"),
+                               job_keys),
+        "job defaults working-directory": ("ci.yml", edit(ci_ok, ci_ok + "    defaults:\n      run:\n"
+                                                                         "        working-directory: x\n"), job_keys),
+        "job container": ("ci.yml", edit(ci_ok, ci_ok + "    container: ubuntu\n"), job_keys),
+        "job strategy": ("ci.yml", edit(ci_ok, ci_ok + "    strategy:\n      matrix:\n        x: [1]\n"), job_keys),
+        "job env PATH": ("ci.yml", edit(ci_ok, ci_ok + "    env:\n      PATH: /tmp\n"), inherit("PATH")),
+        "job env BASH_ENV": ("ci.yml", edit(ci_ok, ci_ok + "    env:\n      BASH_ENV: x\n"), inherit("BASH_ENV")),
+        "job env ENV": ("ci.yml", edit(ci_ok, ci_ok + "    env:\n      ENV: x\n"), inherit("ENV")),
+        "job env GH_HOST": ("ci.yml", edit(ci_ok, ci_ok + "    env:\n      GH_HOST: x\n"), inherit("GH_HOST")),
+        "job env https_proxy": ("ci.yml", edit(ci_ok, ci_ok + "    env:\n      https_proxy: x\n"),
+                                inherit("https_proxy")),
+        "job env other name": ("ci.yml", edit(ci_ok, ci_ok + "    env:\n      X: y\n"), inherit("X")),
+        "workflow env PATH": ("ci.yml", edit("on: push\n", "on: push\nenv:\n  PATH: /tmp\n"), inherit("PATH")),
+        "workflow env GH_TOKEN": ("ci.yml", edit("on: push\n", "on: push\nenv:\n  GH_TOKEN: x\n"),
+                                  inherit("GH_TOKEN")),
+        "workflow env HTTPS_PROXY": ("ci.yml", edit("on: push\n", "on: push\nenv:\n  HTTPS_PROXY: x\n"),
+                                     inherit("HTTPS_PROXY")),
+        "workflow defaults working-directory": ("ci.yml", edit("on: push\n", "on: push\ndefaults:\n  run:\n"
+                                                                             "    working-directory: x\n"), wf_defaults),
+        "workflow defaults other shell": ("ci.yml", edit("on: push\n", "on: push\ndefaults:\n  run:\n"
+                                                                       "    shell: sh\n"), wf_defaults),
+        "workflow defaults shell template": ("ci.yml", edit("on: push\n", "on: push\ndefaults:\n  run:\n"
+                                                                          "    shell: true {0}\n"), wf_defaults),
+        "workflow defaults run as an expression": ("ci.yml", edit("on: push\n", "on: push\ndefaults:\n"
+                                                                                "  run: ${{ fromJSON(x) }}\n"),
+                                                   wf_defaults),
+    })
+    # The check step pinned whole, and no runner command file in any ci-ok run.
+    chk_name = "      - id: check\n        name: Every needed job succeeded\n"
+    chk_run_first = "          set -euo pipefail\n"
+    chk_keys = "the check step may hold only"
+    chk_env = "the check step's env may define only RESULTS"
+    chk_cmd = "the check step must run exactly the pinned results check"
+    runner_file = "a ci-ok step may not write runner command files"
+    cases.update({
+        "check writes GITHUB_ENV": ("ci.yml", edit(chk_run_first, chk_run_first
+                                                   + "          echo HTTPS_PROXY=http://x >> \"$GITHUB_ENV\"\n"),
+                                    runner_file),
+        "check writes GITHUB_ENV, pin text": ("ci.yml", edit(chk_run_first, chk_run_first
+                                                             + "          echo PATH=/tmp >> \"$GITHUB_ENV\"\n"),
+                                              chk_cmd),
+        "check writes github_path": ("ci.yml", edit(chk_run_first, chk_run_first
+                                                    + "          echo /tmp >> \"${github_path:-$GITHUB_PATH}\"\n"),
+                                     runner_file),
+        "check writes GITHUB_OUTPUT": ("ci.yml", edit(chk_run_first, chk_run_first
+                                                      + "          echo x=1 >> $GITHUB_OUTPUT\n"), runner_file),
+        "check run passes always": ("ci.yml", edit("              sys.exit(1)\n          PY\n",
+                                                   "              sys.exit(0)\n          PY\n"), chk_cmd),
+        "check run re-indented": ("ci.yml", edit("                  bad[k] = r\n", "              bad[k] = r\n"),
+                                  chk_cmd),
+        "check run plain echo": ("ci.yml", edit("        run: |\n" + textwrap.indent(lw.CI_OK_CHECK_RUN, " " * 10),
+                                                "        run: echo\n"), chk_cmd),
+        "other step env beside RESULTS": ("ci.yml", edit("          RESULTS:", "          Y: z\n          RESULTS:"),
+                                          chk_env),
+        "check env extra name": ("ci.yml", edit("          RESULTS: ${{ toJSON(needs) }}\n",
+                                                "          RESULTS: ${{ toJSON(needs) }}\n          Y: z\n"), chk_env),
+        "check env HTTPS_PROXY": ("ci.yml", edit("          RESULTS: ${{ toJSON(needs) }}\n",
+                                                 "          HTTPS_PROXY: http://x\n          RESULTS: ${{ toJSON(needs) }}\n"),
+                                  chk_env),
+        "check shell": ("ci.yml", edit(chk_name, chk_name + "        shell: sh -c 'exit 0' {0}\n"), chk_keys),
+        "check working-directory": ("ci.yml", edit(chk_name, chk_name + "        working-directory: x\n"), chk_keys),
+        "release-hold through PATH": ("ci.yml", edit("        run: /usr/bin/python3 -I ci/release_hold.py\n",
+                                                     "        run: python3 -I ci/release_hold.py\n"), hold_cmd),
+        "checkout pinned elsewhere": ("ci.yml", edit(
+            "  a:\n    runs-on: [self-hosted, Linux]\n    steps:\n      - run: echo\n",
+            "  a:\n    runs-on: [self-hosted, Linux]\n    steps:\n      - run: echo\n"
+            "      - uses: actions/checkout@" + "0" * 40 + "\n        with:\n          persist-credentials: false\n"),
+            "every actions/checkout in the file must pin the same commit"),
+    })
     # The other required check, pr-title.yml's job.
     pr = pr_title_text()
     pr_if = f"    if: {SAME_REPO}\n"
@@ -611,10 +776,34 @@ CI_OK_REFUSED = ("spoof job", "spoof job, quoted upper-case name", "spoof job, e
                  "job env as an expression", "RESULTS at workflow env", "two id: check steps", "no check step",
                  "pr-title: if: always()", "pr-title: guard and more", "pr-title: if: false",
                  "pr-title: job continue-on-error", "pr-title: step continue-on-error", "pr-title: step if",
-                 "pr-title: step If", "pr-title.yaml: step if", "pr-title: renamed job, step if")
+                 "pr-title: step If", "pr-title.yaml: step if", "pr-title: renamed job, step if",
+                 "no release-hold step", "release-hold step renamed", "two release-hold steps",
+                 "if: on the release-hold step", "release-hold if: on head ref", "release-hold continue-on-error",
+                 "release-hold || true", "release-hold other script", "release-hold block run",
+                 "release-hold without run", "release-hold working-directory", "release-hold uses",
+                 "release-hold other shell", "release-hold shell template", "release-hold without shell",
+                 "release-hold head ref literal", "release-hold head ref of base", "release-hold ref name dropped",
+                 "release-hold token dropped", "release-hold extra env", "release-hold env as an expression",
+                 "release-hold step first", "checkout after the hold", "no checkout", "two checkouts",
+                 "extra step at the end", "extra step before the hold", "checkout with an id",
+                 "checkout another action", "checkout ref", "checkout repository", "checkout path",
+                 "checkout credentials kept", "checkout submodules", "checkout without with",
+                 "checkout with an expression", "checkout env", "checkout if", "job defaults shell",
+                 "job defaults working-directory", "job container", "job strategy", "job env PATH",
+                 "job env BASH_ENV", "job env ENV", "job env GH_HOST", "job env https_proxy", "job env other name",
+                 "workflow env PATH", "workflow env GH_TOKEN", "workflow env HTTPS_PROXY",
+                 "workflow defaults working-directory", "workflow defaults other shell",
+                 "workflow defaults shell template", "workflow defaults run as an expression",
+                 "check writes GITHUB_ENV", "check writes GITHUB_ENV, pin text", "check writes github_path",
+                 "check writes GITHUB_OUTPUT", "check run passes always", "check run re-indented",
+                 "check run plain echo", "check env extra name", "check env HTTPS_PROXY", "check shell",
+                 "check working-directory", "release-hold through PATH", "checkout pinned elsewhere",
+                 "other step env beside RESULTS")
 # Refused by the line layer only through its folded-key view; the parsed
-# layer refuses the duplicate key itself (L11).
-CI_OK_LINE_ONLY = ("two if keys", "pr-title: two if keys")
+# layer refuses the duplicate key itself (L11). An env name in another
+# letter case is refused by the line layer only (the parsed layer folds
+# keys); the script also fails when HEAD_REF or REF_NAME is missing.
+CI_OK_LINE_ONLY = ("two if keys", "pr-title: two if keys", "release-hold head ref lower case")
 
 
 def ci_ok_accepted():
@@ -631,9 +820,17 @@ def ci_ok_accepted():
             "  a:\n", "  a:\n    name: build (${{ matrix.os }})\n"),
         "no ci-ok in pr-title.yml": linux_steps("- run: echo\n"),
         "RESULTS spaced": base.replace("RESULTS: ${{ toJSON(needs) }}", "RESULTS: ${{   toJSON(needs)  }}"),
-        "other env beside RESULTS": base.replace(
-            "    if: always()\n", "    if: always()\n    env:\n      X: y\n").replace(
-            "          RESULTS:", "          Y: z\n          RESULTS:"),
+        "release-hold spaced and quoted": base.replace(
+            "        run: /usr/bin/python3 -I ci/release_hold.py\n", "        run: '  /usr/bin/python3  -I ci/release_hold.py '\n").replace(
+            "HEAD_REF: ${{ github.head_ref }}", "HEAD_REF: \"${{   github.head_ref }}\""),
+        "release-hold without a name": base.replace("      - name: Release hold\n        id: release-hold\n",
+                                                    "      - id: release-hold\n"),
+        "checkout spelled differently": base.replace(
+            "          persist-credentials: false\n          submodules: false\n",
+            "          Submodules: 'false'\n          persist-credentials: False\n"),
+        "workflow defaults run.shell bash": base.replace(
+            "on: push\n", "on: push\ndefaults:\n  run:\n    shell: bash\n"),
+        "workflow without defaults or env": base,
         "step if: on a needed job": base.replace(
             "  a:\n    runs-on: [self-hosted, Linux]\n    steps:\n      - run: echo\n",
             "  a:\n    runs-on: [self-hosted, Linux]\n    steps:\n      - run: echo\n        if: false\n"),
@@ -665,6 +862,14 @@ class L12CiOkJob(unittest.TestCase):
             name = "pr-title.yml" if "pr-title" in label else "ci.yml"
             with self.subTest(case=label):
                 self.assertEqual([str(f) for f in self.l12(name, text)], [])
+
+    def test_inherited_env_named(self):
+        for label, key in (("job env PATH", "PATH"), ("job env https_proxy", "https_proxy"),
+                           ("workflow env GH_TOKEN", "GH_TOKEN")):
+            name, text, _ = ci_ok_case(label)
+            with self.subTest(case=label):
+                found = [f.text for f in self.l12(name, text)]
+                self.assertTrue(any(f"env defines {key}:" in t for t in found), found)
 
     def test_may_be_ci_ok(self):
         for n in ("ci-ok", " CI-OK ", "${{ x }}", "ci-${{ x }}", "${{ x }}-ok", "c${{ x }}", "${{ x "):
@@ -992,6 +1197,34 @@ class RealFiles(unittest.TestCase):
         self.assertEqual(p.returncode, 1, p.stdout)
         self.assertIn("the workflow env defines RESULTS", p.stdout)
 
+    # The release hold in the real ci.yml: removed, skipped, made to pass, or
+    # fed a literal branch, the linter fails.
+    HOLD_STEP = ("      - name: Release hold\n        id: release-hold\n        shell: bash\n        env:\n"
+                 "          HEAD_REF: ${{ github.head_ref }}\n          REF_NAME: ${{ github.ref_name }}\n"
+                 "          REPOSITORY: ${{ github.repository }}\n          GH_TOKEN: ${{ github.token }}\n"
+                 "        run: /usr/bin/python3 -I ci/release_hold.py\n")
+
+    def test_release_hold_removed(self):
+        p = self.edited(self.HOLD_STEP, "")
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertIn("exactly one step of ci-ok must have id: release-hold", p.stdout)
+
+    def test_release_hold_skipped(self):
+        p = self.edited("        id: release-hold\n", "        id: release-hold\n        if: false\n")
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertIn("has an if:", p.stdout)
+
+    def test_release_hold_made_to_pass(self):
+        p = self.edited("        run: /usr/bin/python3 -I ci/release_hold.py\n",
+                        "        run: /usr/bin/python3 -I ci/release_hold.py || true\n")
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertIn("the release-hold step must run exactly", p.stdout)
+
+    def test_release_hold_literal_branch(self):
+        p = self.edited("          HEAD_REF: ${{ github.head_ref }}\n", "          HEAD_REF: main\n")
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertIn("the release-hold step's env must be exactly", p.stdout)
+
     def test_pr_title_step_skipped(self):
         p = self.edited("        id: pr-body\n", "        id: pr-body\n        if: false\n", "pr-title.yml")
         self.assertEqual(p.returncode, 1, p.stdout)
@@ -1083,7 +1316,9 @@ class JobShape(unittest.TestCase):
                     self.assertEqual(lw._list_values(job.get("runs-on")), ["self-hosted", shape[0]])
                     self.assertEqual(str(job.get("timeout-minutes")), shape[1])
                 perms = job.get("permissions")
-                self.assertEqual(dict(perms), {"contents": "read"})
+                # ci-ok's release-hold step lists the repository's labels.
+                want = {"contents": "read", "issues": "read"} if job_id == "ci-ok" else {"contents": "read"}
+                self.assertEqual(dict(perms), want)
                 cond = str(job.get("if"))
                 if job_id == "ci-ok":
                     self.assertEqual(cond, f"always() && ({SAME_REPO})")
@@ -1105,6 +1340,18 @@ class JobShape(unittest.TestCase):
         conc = doc.get("concurrency")
         self.assertIn("github.run_id", str(conc.get("group")))
         self.assertEqual(dict(doc.get("permissions")), {"contents": "read"})
+
+    def test_ci_ok_steps(self):
+        # The needed jobs' results first (a failure there skips the rest and
+        # fails the job), then a checkout for the script, then the hold.
+        _, jobs = self.jobs("ci.yml")
+        steps = lw._steps(jobs["ci-ok"])
+        self.assertEqual([lw._s(s.get("id")) for s in steps], ["check", None, "release-hold"])
+        self.assertTrue(is_checkout(steps[1]))
+        self.assertEqual(lw._s(steps[1]["with"].get("persist-credentials")), "false")
+        runs = [b for b in lw.run_blocks(REPO / ".github" / "workflows" / "ci.yml")
+                if b.job == "ci-ok" and b.step_id == "release-hold"]
+        self.assertEqual([b.script.strip() for b in runs], ["/usr/bin/python3 -I ci/release_hold.py"])
 
     def test_gate_runs_the_tripwire(self):
         _, jobs = self.jobs("ci.yml")
