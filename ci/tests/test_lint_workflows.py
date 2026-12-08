@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -17,6 +18,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import lint_workflows as lw  # noqa: E402
+from test_inline_steps import BASH  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 SCRIPT = REPO / "ci" / "lint_workflows.py"
@@ -1702,6 +1704,173 @@ class BuildJobs(unittest.TestCase):
                 self.assertTrue(lw.wrong_os_guard(lw._s(last.get("if")), run_of(last)))
 
 
+class L13FuzzUploads(unittest.TestCase):
+    """Nothing publishes fuzz data: not an artifact, not a cache entry, not a
+    Pages artifact, not a release asset (the repository is public). Every
+    fixture is a way the check could be dodged."""
+
+    TEMP = "${{ runner.temp }}"
+
+    def uses(self, action, path, name="x", key=None, caps=False):
+        u, w, p = ("Uses", "With", "Path") if caps else ("uses", "with", "path")
+        extra = f"    key: {key}\n" if key else ""
+        return f"- {u}: {action}@{SHA}\n  {w}:\n    name: {name}\n    {p}: {path}\n{extra}"
+
+    def job(self, steps, job_id="j"):
+        return wf(f"{job_id}:\n  runs-on: [self-hosted, Linux]\n  steps:\n"
+                  + textwrap.indent(textwrap.dedent(steps), "    "))
+
+    def refused(self, text, name="ci.yml"):
+        """Both layers must refuse: the line layer by L13, the parsed layer
+        as an L11 finding that names L13."""
+        text = textwrap.dedent(text)
+        self.assertIn("L13", [f.rule for f in lw.lint_text(name, text)])
+        if lw._yaml is not None:
+            self.assertTrue(any("(L13)" in f.text for f in lw.lint_parsed(name, text)))
+
+    def accepted(self, text, name="ci.yml"):
+        text = textwrap.dedent(text)
+        self.assertNotIn("L13", [f.rule for f in lw.lint_text(name, text)])
+        self.assertFalse(any("(L13)" in f.text for f in lw.lint_parsed(name, text)))
+
+    def test_upload_back_in_fuzz_job_refused(self):
+        self.refused(self.job(self.uses("actions/upload-artifact", self.TEMP + "/fuzz-artifacts/",
+                                        "fuzz-artifacts-${{ matrix.preset }}"), "fuzz"))
+
+    def test_any_upload_in_fuzz_job_refused(self):
+        self.refused(self.job(self.uses("actions/upload-artifact", "out/"), "fuzz"))
+
+    def test_renamed_job_with_temp_root_refused(self):
+        self.refused(self.job(self.uses("actions/upload-artifact", self.TEMP), "build-thing"))
+        self.refused(self.job(self.uses("actions/upload-artifact", self.TEMP + "/"), "j"))
+
+    def test_temp_forms_refused(self):
+        for root in ("$RUNNER_TEMP", "${RUNNER_TEMP}", "${{ env.RUNNER_TEMP }}", "${{runner.temp}}", "$env:RUNNER_TEMP"):
+            with self.subTest(root=root):
+                self.refused(self.job(self.uses("actions/upload-artifact", root)))
+
+    def test_glob_in_first_component_refused(self):
+        for path in (self.TEMP + "/f*-artifacts", self.TEMP + "/*", self.TEMP + "/?uzz", self.TEMP + "/[f]uzz"):
+            with self.subTest(path=path):
+                self.refused(self.job(self.uses("actions/upload-artifact", path)))
+
+    def test_capitalised_keys_refused(self):
+        self.refused(self.job(self.uses("actions/upload-artifact", self.TEMP + "/f*-artifacts", caps=True)))
+        self.refused(self.job(self.uses("Actions/Upload-Artifact", "build/crash-1", caps=True)))
+        self.refused(wf("j:\n  Runs-On: [self-hosted, Linux]\n  Steps:\n"
+                        "    - Uses: actions/upload-artifact@" + SHA + "\n"
+                        "      With:\n        Path: ${{ runner.temp }}\n"))
+
+    def test_cache_save_and_pages_refused(self):
+        self.refused(self.job(self.uses("actions/cache/save", self.TEMP, key="k")))
+        self.refused(self.job(self.uses("actions/cache", self.TEMP + "/crash-cache", key="k")))
+        self.refused(self.job(self.uses("actions/cache", "out/", key="fuzz-corpus-${{ github.sha }}")))
+        self.refused(self.job(self.uses("actions/upload-pages-artifact", self.TEMP + "/site-crash")))
+        self.refused(self.job(self.uses("actions/upload-pages-artifact", self.TEMP)))
+
+    def test_gh_publish_refused(self):
+        for cmd in ('gh release upload v1 "$RUNNER_TEMP/fuzz-artifacts/"*', "gh release upload v1 $RUNNER_TEMP/*",
+                    'gh gist create "$RUNNER_TEMP/x/crash-1"', "gh api -X POST x -F f=@$RUNNER_TEMP/corpus/a",
+                    'gh release upload v1 "${RUNNER_TEMP}"'):
+            with self.subTest(cmd=cmd):
+                self.refused(self.job(f"- run: {cmd}\n", "publish"))
+
+    def test_renamed_job_that_mentions_fuzz_refused(self):
+        self.refused(self.job("- run: echo fuzz\n" + self.uses("actions/upload-artifact", "out/"), "job1"))
+        self.refused(self.job("- run: echo fuzz\n- run: gh release upload v1 dist/x\n", "job1"))
+
+    def test_fuzz_words_refused_in_any_job(self):
+        for path in ("build/fuzz-corpus/", "crash-1234", "tests/fuzz/corpus/", "a/Corpora/b"):
+            with self.subTest(path=path):
+                self.refused(self.job(self.uses("actions/upload-artifact", path)))
+        self.refused(self.job(self.uses("actions/upload-artifact", "out/", name="fuzz-crash")))
+
+    def test_legitimate_uploads_accepted(self):
+        self.accepted(self.job(self.uses("actions/upload-artifact", self.TEMP + "/archive/dist/", "dist-linux")))
+        self.accepted(self.job(self.uses("actions/upload-artifact", self.TEMP + "/checksums/SHA256SUMS", "sums")))
+        self.accepted(self.job(self.uses("actions/cache", "~/.cache/ccache", key="ccache-${{ runner.os }}")))
+        self.accepted(self.job("- run: gh release upload v1 dist/* SHA256SUMS --clobber\n"
+                               "- run: rm -rf \"$RUNNER_TEMP/archive\"\n", "attach"))
+        self.accepted(self.job(self.uses("actions/upload-artifact", self.TEMP + "/attach/dist/*"), "attach"))
+
+    def test_real_workflows_accepted(self):
+        for f in sorted(WF.glob("*.yml")):
+            with self.subTest(file=f.name):
+                text = f.read_text(encoding="utf-8")
+                self.assertNotIn("L13", [x.rule for x in lw.lint_text(f.name, text)])
+                self.assertNotIn("L14", [x.rule for x in lw.lint_text(f.name, text)])
+                self.assertFalse(any("(L13)" in x.text or "(L14)" in x.text for x in lw.lint_parsed(f.name, text)))
+
+
+def yq(text):
+    return "'" + text.replace("'", "''") + "'"
+
+
+class L14FuzzRun(unittest.TestCase):
+    JOB = ("fuzz:\n  runs-on: [self-hosted, Linux]\n  steps:\n"
+           "    - id: fuzz\n      run: {run}\n    - run: {other}\n")
+
+    def rules(self, run, other="echo ok"):
+        return rules(wf(self.JOB.format(run=run, other=other)))
+
+    def test_pinned_command_accepted(self):
+        self.assertNotIn("L14", self.rules("bash ci/run_fuzz.sh"))
+
+    def test_other_fuzz_run_refused(self):
+        for run in ('\'"$b/bin/$t" -max_total_time=60 "$work" || rc=$?\'', "bash ci/run_fuzz.sh --x",
+                    "bash ci/run_fuzz2.sh", "|\n        bash ci/run_fuzz.sh\n        echo more"):
+            with self.subTest(run=run):
+                self.assertIn("L14", self.rules(run))
+
+    def test_binaries_in_other_steps_refused(self):
+        for other in ('\'"$RUNNER_TEMP/b/x/bin/fuzz_reader" -runs=1\'', "./build/bin/fuzz_reader",
+                      "'$b/bin/$t'"):
+            with self.subTest(other=other):
+                self.assertIn("L14", self.rules("bash ci/run_fuzz.sh", yq(other)))
+
+    def test_jobs_without_fuzz_not_pinned(self):
+        self.assertNotIn("L14", rules(linux_steps("- run: ./build/bin/tool\n")))
+
+    def job_rules(self, steps, job_id="fuzz", extra=""):
+        return rules(wf(f"{job_id}:\n  runs-on: [self-hosted, Linux]\n{extra}  steps:\n"
+                        + textwrap.indent(textwrap.dedent(steps), "    ")))
+
+    def test_missing_or_renamed_id_refused(self):
+        for steps in ("- run: bash ci/run_fuzz.sh\n",
+                      "- id: other\n  run: bash ci/run_fuzz.sh\n",
+                      "- id: fuzzy\n  run: bash ci/run_fuzz.sh\n",
+                      "- run: echo ok\n",
+                      "- id: fuzz\n  run: bash ci/run_fuzz.sh\n- id: Fuzz\n  run: bash ci/run_fuzz.sh\n"):
+            for job_id in ("fuzz", "j"):
+                with self.subTest(steps=steps, job_id=job_id):
+                    text = steps if job_id == "fuzz" else steps + "- run: echo fuzz\n"
+                    self.assertIn("L14", self.job_rules(text, job_id))
+
+    def test_a_job_running_the_script_without_an_id_refused(self):
+        self.assertIn("L14", self.job_rules("- run: bash ci/run_fuzz.sh\n", "j"))
+
+    def test_id_compared_case_folded(self):
+        for ident in ("FUZZ", "Fuzz"):
+            with self.subTest(ident=ident):
+                self.assertNotIn("L14", self.job_rules(f"- id: {ident}\n  run: bash ci/run_fuzz.sh\n"))
+        self.assertIn("L14", self.job_rules("- id: FUZZ\n  run: bash ci/other.sh\n"))
+
+    def test_needs_alone_does_not_make_a_fuzz_job(self):
+        self.assertNotIn("L14", self.job_rules("- run: echo ok\n", "ci-ok", "  needs: [gate, fuzz]\n"))
+
+    def test_ordinary_bin_paths_accepted(self):
+        for other in ("/usr/bin/python3 x.py", "cmake -DX=$RUNNER_TEMP/bin/ .", "'$b/bin/cmake' --build .",
+                      "/usr/bin/env bash -c true", "./build/bin/tool"):
+            with self.subTest(other=other):
+                self.assertNotIn("L14", self.rules("bash ci/run_fuzz.sh", yq(other)))
+
+    def test_fuzz_invocations_refused(self):
+        for other in ("$b/bin/$t -runs=1", '"$b"/bin/"$t" -runs=1', "${b}/bin/${t}", "build/bin/fuzz_cabi",
+                      "build\\bin\\Fuzz_Reader.exe", "$RUNNER_TEMP/b/p/bin/$FUZZ_TARGETS"):
+            with self.subTest(other=other):
+                self.assertIn("L14", self.rules("bash ci/run_fuzz.sh", yq(other)))
+
+
 class FuzzJob(unittest.TestCase):
     """The fuzz job: one leg per fuzz preset; the default leg runs every
     target CMake defines, the zlib-ng leg a subset of them, by name, one at
@@ -1758,28 +1927,100 @@ class FuzzJob(unittest.TestCase):
         self.assertEqual(p["inherits"], "linux-clang-fuzz")
         self.assertEqual(p["cacheVariables"], {"BLFX_USE_VENDORED_ZLIB_NG": "ON"})
 
+    SCRIPT = REPO / "ci" / "run_fuzz.sh"
+
+    def script(self):
+        return self.SCRIPT.read_text(encoding="utf-8")
+
+    def test_step_runs_the_script(self):
+        self.assertEqual(" ".join(run_of(self.fuzz_step).split()), "bash ci/run_fuzz.sh")
+
     def test_empty_target_list_fails(self):
-        run = run_of(self.fuzz_step)
+        run = self.script()
         self.assertIn('if [[ -z "${FUZZ_TARGETS//[[:space:]]/}" ]]; then', run)
         self.assertLess(run.index("FUZZ_TARGETS//[[:space:]]/"), run.index("for t in $FUZZ_TARGETS; do"))
 
-    def test_artifacts_named_per_leg(self):
-        # One fixed name with overwrite: true would let the second failing
-        # leg replace the first leg's reproducers.
-        up = [s for s in lw._steps(self.job) if (lw._s(s.get("uses")) or "").startswith("actions/upload-artifact@")]
-        self.assertEqual(len(up), 1)
-        self.assertEqual(lw._s(up[0]["with"].get("name")), "fuzz-artifacts-${{ matrix.preset }}")
+    def test_uploads_nothing(self):
+        # Crash inputs stay on the runner (the repository is public).
+        for st in lw._steps(self.job):
+            self.assertFalse((lw._s(st.get("uses")) or "").lower().startswith("actions/upload-artifact"))
+        text = (WF / "ci.yml").read_text(encoding="utf-8")
+        fuzz = text[text.index("\n  fuzz:\n"):text.index("\n  build-x86:\n")]
+        self.assertNotIn("upload-artifact", fuzz)
+        for word in ("GITHUB_STEP_SUMMARY", "GITHUB_OUTPUT"):
+            self.assertNotIn(word, fuzz + self.script())
+
+    def test_failure_still_fails_the_job(self):
+        run = self.script()
+        self.assertIn('if [ "$rc" -ne 0 ]; then', run)
+        self.assertRegex(run, r'if \[ -n "\$failed" \]; then\n\s+echo "::error::failed:\$failed"\n\s+exit 1')
+
+    def test_every_fuzzer_line_redirects_both_streams(self):
+        run_lines = [ln for ln in self.script().splitlines() if '"$b/bin/$t"' in ln]
+        self.assertEqual(len(run_lines), 1)
+        self.assertIn('> "$log" 2>&1 || rc=$?', run_lines[0])
+        self.assertRegex(self.script(), r'log="\$logs/\$t\.log"')
 
     def test_run_flags(self):
-        run = run_of(self.fuzz_step)
+        run = self.script()
         for flag in ("-max_total_time=60", "-rss_limit_mb=2048", "-timeout=25", '-artifact_prefix="$art/$t-"'):
             self.assertIn(flag, run)
         self.assertNotRegex(run, r"-(jobs|workers)=")
         self.assertIn('mkdir -p "$art"', run)
         self.assertIn("for t in $FUZZ_TARGETS; do", run)
-        # A fresh copy of the generated seeds for each target, nothing kept.
+        # Old crash files and logs go before a run; a fresh copy of the
+        # generated seeds for each target, nothing kept.
+        self.assertIn('rm -rf "$art" "$logs"', run)
         self.assertIn('rm -rf "$work"', run)
         self.assertIn('cp -R "$b/tests/fuzz/corpus/generated/$t/." "$work/"', run)
+
+    def run_script(self, targets, exit_codes):
+        """Run ci/run_fuzz.sh with fake fuzzers that print a secret to both
+        streams and exit with the given codes."""
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        b = tmp / "b" / "p"
+        (b / "bin").mkdir(parents=True)
+        for t, rc in zip(targets, exit_codes):
+            (b / "tests" / "fuzz" / "corpus" / "generated" / t).mkdir(parents=True)
+            (b / "tests" / "fuzz" / "corpus" / "generated" / t / "seed").write_text("s")
+            exe = b / "bin" / t
+            exe.write_text("#!/bin/sh\n"
+                           "for a in \"$@\"; do case \"$a\" in -artifact_prefix=*) p=${a#-artifact_prefix=};; esac; done\n"
+                           "echo 'Base64: SECRETINPUT'\necho 'ERROR: AddressSanitizer SECRETSTACK' >&2\n"
+                           f"[ {rc} -ne 0 ] && echo SECRETCRASH > \"${{p}}crash-1\"\nexit {rc}\n",
+                           encoding="utf-8", newline="\n")
+            exe.chmod(0o755)
+        (tmp / "fuzz-logs").mkdir()
+        (tmp / "fuzz-logs" / "old.log").write_text("old")
+        (tmp / "fuzz-artifacts").mkdir()
+        (tmp / "fuzz-artifacts" / "old-crash").write_text("old")
+        env = dict(os.environ, RUNNER_TEMP=tmp.as_posix(), PRESET="p", FUZZ_TARGETS=" ".join(targets))
+        r = subprocess.run([BASH, str(self.SCRIPT)], env=env, capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL)
+        return r, tmp
+
+    @unittest.skipIf(BASH is None, "no usable bash here")
+    def test_crash_output_never_reaches_the_job_log(self):
+        r, tmp = self.run_script(["fuzz_a", "fuzz_b"], [0, 77])
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        out = r.stdout + r.stderr
+        self.assertNotIn("SECRET", out)
+        self.assertNotIn("Base64", out)
+        self.assertIn("fuzz target fuzz_b exited with 77", out)
+        self.assertIn("fuzz target fuzz_a: exit 0", out)
+        # On the runner: the output and the crash input; stale files gone.
+        self.assertIn("SECRETINPUT", (tmp / "fuzz-logs" / "fuzz_b.log").read_text())
+        self.assertIn("SECRETSTACK", (tmp / "fuzz-logs" / "fuzz_b.log").read_text())
+        self.assertTrue((tmp / "fuzz-artifacts" / "fuzz_b-crash-1").exists())
+        self.assertFalse((tmp / "fuzz-logs" / "old.log").exists())
+        self.assertFalse((tmp / "fuzz-artifacts" / "old-crash").exists())
+
+    @unittest.skipIf(BASH is None, "no usable bash here")
+    def test_green_run_exits_zero_quietly(self):
+        r, _ = self.run_script(["fuzz_a"], [0])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("SECRET", r.stdout + r.stderr)
 
     def test_symbolised(self):
         self.assertEqual(lw._s(self.fuzz_step["env"].get("ASAN_SYMBOLIZER_PATH")), SYMBOLIZER)
