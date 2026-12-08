@@ -146,7 +146,7 @@ class Patterns(unittest.TestCase):
 
     def test_workflow_step_names_are_clean(self):
         # The fuzz job's own step names and commands appear in its log.
-        for name in ("nightly-fuzz.yml",):
+        for name in ("nightly-fuzz.yml", "fuzz-minimise.yml"):
             text = (ns.REPO / ".github" / "workflows" / name).read_text(encoding="utf-8")
             import lint_workflows as lw
             doc = lw.parse_yaml(text)

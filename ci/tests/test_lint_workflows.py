@@ -2638,6 +2638,41 @@ def xtrace_refused(test, name, old):
     test.assertIn("L16", [f.rule for f in lw.lint_text(name, new)])
 
 
+class MinimiseWorkflow(unittest.TestCase):
+    def setUp(self):
+        self.doc, self.jobs = load(MINIMISE)
+
+    def test_shape(self):
+        on = self.doc["on"]
+        self.assertEqual(sorted(on), ["schedule"])
+        self.assertEqual([lw._s(x.get("cron")) for x in on["schedule"]], ["17 11 * * 3", "17 12 * * 3"])
+        conc = self.doc["concurrency"]
+        self.assertEqual(lw._s(conc.get("group")), "fuzz-minimise")
+        self.assertEqual(lw._s(conc.get("cancel-in-progress")), "false")
+        self.assertEqual(sorted(self.jobs), ["gate", "minimise", "scan"])
+        job = self.jobs["minimise"]
+        self.assertEqual(str(job["timeout-minutes"]), "120")
+        self.assertEqual(dict(job["env"]), {"TZ": "Europe/Bucharest"})
+        steps = lw._steps(job)
+        self.assertEqual([lw._s(s.get("id")) for s in steps], [None, "tripwire", "fuzz"])
+        self.assertEqual(run_of(steps[2]).strip(), "exec python3 -I ci/fuzz_minimise.py")
+        scan = self.jobs["scan"]
+        self.assertEqual(lw._list_values(scan["needs"]), ["minimise"])
+        self.assertEqual(lw._s(scan["if"]), "always()")
+        self.assertEqual(dict(scan["permissions"]), {"actions": "read", "contents": "read"})
+        self.assertEqual(run_of(lw._steps(scan)[-1]).strip(), "/usr/bin/python3 -I ci/nightly_scan.py minimise")
+
+    def test_timeout_dropped_is_refused(self):
+        src = (WF / MINIMISE).read_text(encoding="utf-8").replace("\r\n", "\n")
+        old = "    timeout-minutes: 120\n"
+        self.assertEqual(src.count(old), 1)
+        found = [f for f in lw.lint_text(MINIMISE, src.replace(old, "")) if f.rule == "L15"]
+        self.assertTrue(found)
+
+    def test_xtrace_in_the_real_job_is_refused(self):
+        xtrace_refused(self, MINIMISE, "        run: exec python3 -I ci/fuzz_minimise.py\n")
+
+
 # --- review probes, re-applied to the real nightly files ----------------------
 
 # (name, file, old, new, rule): each a one-change edit of a real file that
@@ -2688,9 +2723,18 @@ PROBES = [
      "        run: \"$RUNNER_TEMP/b/p/bin/$T\"\n", "L14"),
     ("shopt -os xtrace", NIGHTLY, COUNT_RUN,
      "        run: |\n          shopt -os xtrace\n          python3 -I ci/nightly_count.py report\n", "L16"),
+    ("minimise: a dispatch trigger", MINIMISE, "    - cron: '17 12 * * 3'\n",
+     "    - cron: '17 12 * * 3'\n  workflow_dispatch:\n", "L15"),
+    ("minimise: continue-on-error", MINIMISE, "        id: fuzz\n", "        id: fuzz\n        continue-on-error: true\n",
+     "L15"),
+    ("minimise: scan permissions", MINIMISE, "      actions: read\n", "      actions: write\n", "L15"),
+    ("minimise: an extra step", MINIMISE, "        run: exec python3 -I ci/fuzz_minimise.py\n",
+     "        run: exec python3 -I ci/fuzz_minimise.py\n      - name: More\n        run: echo\n", "L15"),
+    ("minimise: set -x", MINIMISE, "        run: exec python3 -I ci/fuzz_minimise.py\n",
+     "        run: |\n          set -x\n          exec python3 -I ci/fuzz_minimise.py\n", "L16"),
 ]
 # Other spellings of the file name are the same workflow (L15 keys on it).
-RENAMED = [("Nightly-Fuzz.yml", NIGHTLY), ("nightly-fuzz.yaml", NIGHTLY)]
+RENAMED = [("Nightly-Fuzz.yml", NIGHTLY), ("nightly-fuzz.yaml", NIGHTLY), ("FUZZ-MINIMISE.YAML", MINIMISE)]
 
 
 def real(name):
@@ -2699,7 +2743,7 @@ def real(name):
 
 class ReviewProbes(unittest.TestCase):
     def test_the_real_files_are_clean(self):
-        for name in (NIGHTLY,):
+        for name in (NIGHTLY, MINIMISE):
             with self.subTest(name=name):
                 self.assertEqual(lw.lint_text(name, real(name)), [])
 
