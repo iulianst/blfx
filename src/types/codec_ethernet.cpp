@@ -1,4 +1,5 @@
-// The objects of the Ethernet document (§3.1 to §3.9): decode and encode by
+// The objects of the Ethernet document (§3.1 to §3.9, and §3.10 to §3.13 of
+// the 2026 edition): decode and encode by
 // the layout rows of layouts/ethernet.inc through the shared codecs
 // (codec_fixed.hpp; docs/format-notes.md §11, §12.2).
 #include "codec_fixed.hpp"
@@ -24,6 +25,14 @@ BLFX_FIXED_BINDING(ethernet_phy_state, ethernet_phy_state, s.channel, s.flags, s
                    s.hardware_channel);
 BLFX_FIXED_BINDING(ethernet_statistic, ethernet_statistic, s.channel, s.rcv_ok_hw, s.xmit_ok_hw, s.rcv_error_hw,
                    s.xmit_error_hw, s.rcv_bytes_hw, s.xmit_bytes_hw, s.rcv_no_buffer_hw, s.sqi, s.hardware_channel);
+BLFX_FIXED_BINDING(macsec_status, macsec_status, s.channel, s.flags, s.link_status, s.addr, s.port, s.an,
+                   s.hardware_channel);
+BLFX_FIXED_BINDING(ten_base_t1s_status, ten_base_t1s_status, s.channel, s.status_field, s.hardware_channel);
+BLFX_FIXED_BINDING(ten_base_t1s_statistic, ten_base_t1s_statistic, s.channel, s.remote_jabber_count,
+                   s.corrupted_transmit_count, s.hardware_channel);
+BLFX_FIXED_BINDING(ten_base_t1s_cycle_statistic, ten_base_t1s_cycle_statistic, s.channel, s.cycle_counter,
+                   s.observed_empty_cycles, s.observed_cycles, s.curr_shortest_cycle_time, s.curr_longest_cycle_time,
+                   s.flags, s.hardware_channel);
 
 BLFX_VARIABLE_BINDING(ethernet_frame, ethernet_frame, ethernet_frame_parts,
                       (s.source_address, s.channel, s.destination_address, s.dir, s.ether_type, s.tpid, s.tci,
@@ -46,6 +55,11 @@ BLFX_VARIABLE_BINDING(ethernet_error_ex, ethernet_error_ex, ethernet_error_ex_pa
 static_assert(rows_ok<ethernet_status>, "the layout rows of ethernet_status do not match its members");
 static_assert(rows_ok<ethernet_phy_state>, "the layout rows of ethernet_phy_state do not match its members");
 static_assert(rows_ok<ethernet_statistic>, "the layout rows of ethernet_statistic do not match its members");
+static_assert(rows_ok<macsec_status>, "the layout rows of macsec_status do not match its members");
+static_assert(rows_ok<ten_base_t1s_status>, "the layout rows of ten_base_t1s_status do not match its members");
+static_assert(rows_ok<ten_base_t1s_statistic>, "the layout rows of ten_base_t1s_statistic do not match its members");
+static_assert(rows_ok<ten_base_t1s_cycle_statistic>,
+              "the layout rows of ten_base_t1s_cycle_statistic do not match its members");
 static_assert(variable_rows_ok<ethernet_frame>, "the layout rows of ethernet_frame do not match its members");
 static_assert(variable_rows_ok<ethernet_rx_error>, "the layout rows of ethernet_rx_error do not match its members");
 static_assert(variable_rows_ok<ethernet_frame_ex>, "the layout rows of ethernet_frame_ex do not match its members");
@@ -124,6 +138,10 @@ static_assert(fixed_values_hook_ok<ethernet_error_ex>,
 BLFX_FIXED_CODEC(ethernet_status)        // type 103 (Ethernet §3.2; 48- and 56-byte objects)
 BLFX_FIXED_CODEC(ethernet_phy_state)     // type 133 (§3.3)
 BLFX_FIXED_CODEC(ethernet_statistic)     // type 114 (§3.4)
+BLFX_FIXED_CODEC(macsec_status)          // type 134 (§3.10, 2026 edition)
+BLFX_FIXED_CODEC(ten_base_t1s_status)    // type 136 (§3.11, 2026 edition)
+BLFX_FIXED_CODEC(ten_base_t1s_statistic)  // type 137 (§3.12, 2026 edition; 2-byte hardware channel)
+BLFX_FIXED_CODEC(ten_base_t1s_cycle_statistic)  // type 141 (§3.13, 2026 edition)
 BLFX_VARIABLE_CODEC(ethernet_frame)      // type 71 (§3.1)
 BLFX_VARIABLE_CODEC(ethernet_rx_error)   // type 102 (§3.5; unlisted member at 46)
 BLFX_VARIABLE_CODEC(ethernet_frame_ex)   // types 120, 121 (§3.6, §3.7)

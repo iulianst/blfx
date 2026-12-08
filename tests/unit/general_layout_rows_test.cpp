@@ -204,6 +204,16 @@ TEST(GeneralLayoutRows, MatchMeasuredLayouts) {
               "type 126");
   expect_rows(L::water_mark_event, {{"mHeader", 0, 32, bytes, 0, 0}, {"mQueueState", 32, 4, u32, 32, 32}},
               "type 127");
+  // The 2026 edition's objects (CAN_and_General §3.41, §3.42), as measured.
+  expect_rows(L::tunnel_protocol_decoder_event,
+              {{"mHeader", 0, 32, bytes, 0, 0},
+               {"mDecoderType", 32, 4, u32, 32, 32},
+               {"mEventType", 36, 4, u32, 36, 36},
+               {"mDeviceId", 40, 4, u32, 40, 40},
+               {"mStreamId", 44, 4, u32, 44, 44},
+               {"mInterfaceId", 48, 4, u32, 48, 48}},
+              "type 138");
+  expect_rows(L::video_sync, {{"mHeader", 0, 32, bytes, 0, 0}, {"mFrameNumber", 32, 8, u64, 32, 32}}, "type 108");
 }
 
 

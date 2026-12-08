@@ -171,6 +171,14 @@ static_assert(std::uint64_t{BL_OBJ_TYPE_WATER_MARK_EVENT} == number(object_type:
 static_assert(std::uint64_t{BL_OBJ_TYPE_TRIGGER_CONDITION} == number(object_type::trigger_condition));
 static_assert(std::uint64_t{BL_OBJ_TYPE_CAN_SETTING_CHANGED} == number(object_type::can_settings_changed));
 static_assert(std::uint64_t{BL_OBJ_TYPE_ETHERNET_PHY_STATE} == number(object_type::ethernet_phy_state));
+static_assert(std::uint64_t{BL_OBJ_TYPE_VIDEOSYNC} == number(object_type::video_sync));
+static_assert(std::uint64_t{BL_OBJ_TYPE_MACSEC_STATUS} == number(object_type::macsec_status));
+static_assert(std::uint64_t{BL_OBJ_TYPE_10BASET1S_STATUS} == number(object_type::ten_base_t1s_status));
+static_assert(std::uint64_t{BL_OBJ_TYPE_10BASET1S_STATISTIC} == number(object_type::ten_base_t1s_statistic));
+static_assert(std::uint64_t{BL_OBJ_TYPE_TUNNEL_PROTOCOL_DECODER_EVENT} ==
+              number(object_type::tunnel_protocol_decoder_event));
+static_assert(std::uint64_t{BL_OBJ_TYPE_10BASET1S_CYCLESTATISTIC} ==
+              number(object_type::ten_base_t1s_cycle_statistic));
 
 
 // ---------------------------------------------------------------------------
@@ -516,6 +524,19 @@ constexpr field water_mark_event_fields[] = {
 };
 static_assert(rows_match(layouts::water_mark_event, water_mark_event_fields));
 
+constexpr field tunnel_protocol_decoder_event_fields[] = {
+    BLFX_FIELD(VBLTunnelProtocolDecoderEvent, mHeader),   BLFX_FIELD(VBLTunnelProtocolDecoderEvent, mDecoderType),
+    BLFX_FIELD(VBLTunnelProtocolDecoderEvent, mEventType), BLFX_FIELD(VBLTunnelProtocolDecoderEvent, mDeviceId),
+    BLFX_FIELD(VBLTunnelProtocolDecoderEvent, mStreamId), BLFX_FIELD(VBLTunnelProtocolDecoderEvent, mInterfaceId),
+};
+static_assert(rows_match(layouts::tunnel_protocol_decoder_event, tunnel_protocol_decoder_event_fields));
+
+constexpr field video_sync_fields[] = {
+    BLFX_FIELD(VBLVideoSync, mHeader),
+    BLFX_FIELD(VBLVideoSync, mFrameNumber),
+};
+static_assert(rows_match(layouts::video_sync, video_sync_fields));
+
 // The variable-length objects: the rows' 64-bit offsets are the structure's
 // (the disk offsets are the 32-bit structure's), and each part's pointer.
 constexpr field environment_variable_fields[] = {
@@ -661,6 +682,44 @@ constexpr field ethernet_statistic_fields[] = {
     BLFX_FIELD(VBLEthernetStatistic, mHardwareChannel),
 };
 static_assert(rows_match(layouts::ethernet_statistic, ethernet_statistic_fields));
+
+constexpr field macsec_status_fields[] = {
+    BLFX_FIELD(VBLMacsecStatus, mHeader),     BLFX_FIELD(VBLMacsecStatus, mChannel),
+    BLFX_FIELD(VBLMacsecStatus, mFlags),      BLFX_FIELD(VBLMacsecStatus, mLinkStatus),
+    BLFX_FIELD(VBLMacsecStatus, mAddr),       BLFX_FIELD(VBLMacsecStatus, mPort),
+    BLFX_FIELD(VBLMacsecStatus, mAN),         BLFX_FIELD(VBLMacsecStatus, mHardwareChannel),
+};
+static_assert(rows_match(layouts::macsec_status, macsec_status_fields));
+
+constexpr field ten_base_t1s_status_fields[] = {
+    BLFX_FIELD(VBL10BaseT1SStatus, mHeader),
+    BLFX_FIELD(VBL10BaseT1SStatus, mChannel),
+    BLFX_FIELD(VBL10BaseT1SStatus, mStatusField),
+    BLFX_FIELD(VBL10BaseT1SStatus, mHardwareChannel),
+};
+static_assert(rows_match(layouts::ten_base_t1s_status, ten_base_t1s_status_fields));
+
+constexpr field ten_base_t1s_statistic_fields[] = {
+    BLFX_FIELD(VBL10BaseT1SStatistic, mHeader),
+    BLFX_FIELD(VBL10BaseT1SStatistic, mChannel),
+    BLFX_FIELD(VBL10BaseT1SStatistic, mRemoteJabberCount),
+    BLFX_FIELD(VBL10BaseT1SStatistic, mCorruptedTransmitCount),
+    BLFX_FIELD(VBL10BaseT1SStatistic, mHardwareChannel),
+};
+static_assert(rows_match(layouts::ten_base_t1s_statistic, ten_base_t1s_statistic_fields));
+
+constexpr field ten_base_t1s_cycle_statistic_fields[] = {
+    BLFX_FIELD(VBL10BaseT1SCycleStatistic, mHeader),
+    BLFX_FIELD(VBL10BaseT1SCycleStatistic, mChannel),
+    BLFX_FIELD(VBL10BaseT1SCycleStatistic, mCycleCounter),
+    BLFX_FIELD(VBL10BaseT1SCycleStatistic, mObservedEmptyCycles),
+    BLFX_FIELD(VBL10BaseT1SCycleStatistic, mObservedCycles),
+    BLFX_FIELD(VBL10BaseT1SCycleStatistic, mCurrShortestCycleTime),
+    BLFX_FIELD(VBL10BaseT1SCycleStatistic, mCurrLongestCycleTime),
+    BLFX_FIELD(VBL10BaseT1SCycleStatistic, mFlags),
+    BLFX_FIELD(VBL10BaseT1SCycleStatistic, mHardwareChannel),
+};
+static_assert(rows_match(layouts::ten_base_t1s_cycle_statistic, ten_base_t1s_cycle_statistic_fields));
 
 constexpr field ethernet_frame_fields[] = {
     BLFX_FIELD(VBLEthernetFrame, mHeader),        BLFX_FIELD(VBLEthernetFrame, mSourceAddress),

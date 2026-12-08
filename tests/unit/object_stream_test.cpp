@@ -279,14 +279,18 @@ TEST(InnerPadding, UnpaddedTypes) {
   for (const std::uint32_t t : {1u, 2u, 3u, 4u, 5u, 31u, 44u, 73u, 86u, 101u, 104u}) {
     types.push_back(t);
   }
+  // Fixed-size types of the 2026 editions (CAN_and_General, Ethernet).
+  for (const std::uint32_t t : {108u, 134u, 136u, 137u, 138u, 141u}) {
+    types.push_back(t);
+  }
   // No-layout and undocumented types other than 90.
-  for (const std::uint32_t t : {26u, 27u, 28u, 29u, 30u, 45u, 51u, 52u, 53u, 55u, 56u, 91u, 99u, 100u, 108u, 116u,
-                                124u, 130u, 131u, 132u}) {
+  for (const std::uint32_t t : {26u, 27u, 28u, 29u, 30u, 45u, 51u, 52u, 53u, 55u, 56u, 91u, 99u, 100u, 116u, 124u,
+                                130u, 131u, 132u}) {
     types.push_back(t);
   }
   for (const std::uint32_t type : types) {
     ASSERT_FALSE(listed_padded(type));
-    for (const std::uint32_t osz : {57u, 49u, 50u, 51u}) {
+    for (const std::uint32_t osz : {57u, 49u, 50u, 51u, 41u}) {
       SCOPED_TRACE(testing::Message() << "type " << type << " osz " << osz);
       const auto obj = typed_header_object(type, osz, type + 1);
       const auto next = can();

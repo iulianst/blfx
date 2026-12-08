@@ -43,7 +43,7 @@ template <class... Ts>
 constexpr std::size_t count_of(type_list<Ts...>) {
   return sizeof...(Ts);
 }
-static_assert(count_of(typed_structs{}) == 103);
+static_assert(count_of(typed_structs{}) == 109);
 
 // 2. Every blfx typed struct is detected as encoding in one call.
 template <class... Ts>

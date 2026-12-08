@@ -111,6 +111,41 @@ TEST(EthernetLayoutRows, FixedMatchMeasuredLayouts) {
                {"mSQI", 96, 2, i16, 96, 96},
                {"mHardwareChannel", 98, 2, u16, 98, 98}},
               "type 114");
+  // The 2026 edition's objects (Ethernet §3.10 to §3.13), as measured.
+  expect_rows(L::macsec_status,
+              {{"mHeader", 0, 32, bytes, 0, 0},
+               {"mChannel", 32, 2, u16, 32, 32},
+               {"mFlags", 34, 2, u16, 34, 34},
+               {"mLinkStatus", 36, 1, u8, 36, 36},
+               {"mAddr", 37, 6, bytes, 37, 37},
+               {"mPort", 44, 2, u16, 44, 44},
+               {"mAN", 46, 1, u8, 46, 46},
+               {"mHardwareChannel", 47, 1, u8, 47, 47}},
+              "type 134");
+  expect_rows(L::ten_base_t1s_status,
+              {{"mHeader", 0, 32, bytes, 0, 0},
+               {"mChannel", 32, 2, u16, 32, 32},
+               {"mStatusField", 34, 2, u16, 34, 34},
+               {"mHardwareChannel", 36, 1, u8, 36, 36}},
+              "type 136");
+  expect_rows(L::ten_base_t1s_statistic,
+              {{"mHeader", 0, 32, bytes, 0, 0},
+               {"mChannel", 32, 2, u16, 32, 32},
+               {"mRemoteJabberCount", 36, 4, u32, 36, 36},
+               {"mCorruptedTransmitCount", 40, 4, u32, 40, 40},
+               {"mHardwareChannel", 44, 2, u16, 44, 44}},
+              "type 137");
+  expect_rows(L::ten_base_t1s_cycle_statistic,
+              {{"mHeader", 0, 32, bytes, 0, 0},
+               {"mChannel", 32, 2, u16, 32, 32},
+               {"mCycleCounter", 40, 8, u64, 40, 40},
+               {"mObservedEmptyCycles", 48, 2, u16, 48, 48},
+               {"mObservedCycles", 50, 2, u16, 50, 50},
+               {"mCurrShortestCycleTime", 52, 4, u32, 52, 52},
+               {"mCurrLongestCycleTime", 56, 4, u32, 56, 56},
+               {"mFlags", 60, 4, u32, 60, 60},
+               {"mHardwareChannel", 64, 2, u16, 64, 64}},
+              "type 141");
 }
 
 // The variable-length objects: disk offsets are the 32-bit structure's; a

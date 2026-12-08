@@ -434,3 +434,19 @@ BLFX_LAYOUT_STRUCT(VBLDataLostEnd, 56, 8,
 BLFX_LAYOUT_STRUCT(VBLWaterMarkEvent, 40, 8,
   BLFX_LAYOUT_MEMBER(VBLWaterMarkEvent, mHeader, 0, 32, VBLObjectHeader)
   BLFX_LAYOUT_MEMBER(VBLWaterMarkEvent, mQueueState, 32, 4, unsigned int))
+
+/* The 2026 edition's objects (CAN_and_General sections 3.41 and 3.42): sizes,
+ * alignments, offsets and widths measured on the 2026 reference interface;
+ * the member types are blfx's, chosen from the measured widths (unsigned,
+ * as the document prints them), not probed. */
+BLFX_LAYOUT_STRUCT(VBLTunnelProtocolDecoderEvent, 56, 8,
+  BLFX_LAYOUT_MEMBER(VBLTunnelProtocolDecoderEvent, mHeader, 0, 32, VBLObjectHeader)
+  BLFX_LAYOUT_MEMBER(VBLTunnelProtocolDecoderEvent, mDecoderType, 32, 4, unsigned int)
+  BLFX_LAYOUT_MEMBER(VBLTunnelProtocolDecoderEvent, mEventType, 36, 4, unsigned int)
+  BLFX_LAYOUT_MEMBER(VBLTunnelProtocolDecoderEvent, mDeviceId, 40, 4, unsigned int)
+  BLFX_LAYOUT_MEMBER(VBLTunnelProtocolDecoderEvent, mStreamId, 44, 4, unsigned int)
+  BLFX_LAYOUT_MEMBER(VBLTunnelProtocolDecoderEvent, mInterfaceId, 48, 4, unsigned int))
+
+BLFX_LAYOUT_STRUCT(VBLVideoSync, 40, 8,
+  BLFX_LAYOUT_MEMBER(VBLVideoSync, mHeader, 0, 32, VBLObjectHeader)
+  BLFX_LAYOUT_MEMBER(VBLVideoSync, mFrameNumber, 32, 8, uint64_t))

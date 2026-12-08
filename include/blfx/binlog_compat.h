@@ -620,7 +620,7 @@ typedef struct VBLFileStatisticsEx_t {
 #undef BLFX_ANON
 
 /* ------------------------------------------------------------------------ */
-/* CAN and general object structures (CAN_and_General sections 3.2 to 3.37; */
+/* CAN and general object structures (CAN_and_General sections 3.2 to 3.42; */
 /* docs/format-notes.md sections 12.1, 12.7, 13 and 17)                     */
 /* ------------------------------------------------------------------------ */
 
@@ -1159,8 +1159,26 @@ typedef struct VBLWaterMarkEvent_t {
   uint32_t mQueueState;    /* +32, BL_WM_QS_STATUS_* */
 } VBLWaterMarkEvent;
 
+/* Type 138, tunnel protocol decoder event (CAN_and_General section 3.41,
+ * 2026 edition). 56 bytes, 52..55 tail padding. */
+typedef struct VBLTunnelProtocolDecoderEvent_t {
+  VBLObjectHeader mHeader; /* +0 */
+  uint32_t mDecoderType;   /* +32 */
+  uint32_t mEventType;     /* +36 */
+  uint32_t mDeviceId;      /* +40 */
+  uint32_t mStreamId;      /* +44 */
+  uint32_t mInterfaceId;   /* +48 */
+} VBLTunnelProtocolDecoderEvent;
+
+/* Type 108, video sync (CAN_and_General section 3.42, 2026 edition): a video
+ * frame number for the time stamp in the header. 40 bytes. */
+typedef struct VBLVideoSync_t {
+  VBLObjectHeader mHeader; /* +0 */
+  uint64_t mFrameNumber;   /* +32 */
+} VBLVideoSync;
+
 /* ------------------------------------------------------------------------ */
-/* Ethernet object structures (Ethernet sections 3.1 to 3.9;               */
+/* Ethernet object structures (Ethernet sections 3.1 to 3.13;              */
 /* docs/format-notes.md sections 12.2 and 17)                               */
 /* ------------------------------------------------------------------------ */
 
@@ -1281,6 +1299,53 @@ typedef struct VBLEthernetErrorEx_t {
 /* Type 123, Ethernet error forwarded (Ethernet section 3.9): the same
  * structure type as type 122's. */
 typedef VBLEthernetErrorEx VBLEthernetErrorForwarded;
+
+/* Type 134, MACsec status (Ethernet section 3.10, 2026 edition). 48 bytes,
+ * 43 an alignment gap. */
+typedef struct VBLMacsecStatus_t {
+  VBLObjectHeader mHeader;  /* +0 */
+  uint16_t mChannel;        /* +32 */
+  uint16_t mFlags;          /* +34 */
+  uint8_t mLinkStatus;      /* +36 */
+  uint8_t mAddr[6];         /* +37 */
+  uint16_t mPort;           /* +44 */
+  uint8_t mAN;              /* +46 */
+  uint8_t mHardwareChannel; /* +47 */
+} VBLMacsecStatus;
+
+/* Type 136, 10BASE-T1S status (Ethernet section 3.11, 2026 edition). 40
+ * bytes, 37..39 tail padding. */
+typedef struct VBL10BaseT1SStatus_t {
+  VBLObjectHeader mHeader;  /* +0 */
+  uint16_t mChannel;        /* +32 */
+  uint16_t mStatusField;    /* +34 */
+  uint8_t mHardwareChannel; /* +36 */
+} VBL10BaseT1SStatus;
+
+/* Type 137, 10BASE-T1S statistic (Ethernet section 3.12, 2026 edition); the
+ * hardware channel is 2 bytes wide (docs/format-notes.md section 12.2). 48
+ * bytes, 34..35 an alignment gap, 46..47 tail padding. */
+typedef struct VBL10BaseT1SStatistic_t {
+  VBLObjectHeader mHeader;          /* +0 */
+  uint16_t mChannel;                /* +32 */
+  uint32_t mRemoteJabberCount;      /* +36 */
+  uint32_t mCorruptedTransmitCount; /* +40 */
+  uint16_t mHardwareChannel;        /* +44 */
+} VBL10BaseT1SStatistic;
+
+/* Type 141, 10BASE-T1S cycle statistic (Ethernet section 3.13, 2026
+ * edition). 72 bytes, 34..39 an alignment gap, 66..71 tail padding. */
+typedef struct VBL10BaseT1SCycleStatistic_t {
+  VBLObjectHeader mHeader;         /* +0 */
+  uint16_t mChannel;               /* +32 */
+  uint64_t mCycleCounter;          /* +40 */
+  uint16_t mObservedEmptyCycles;   /* +48 */
+  uint16_t mObservedCycles;        /* +50 */
+  uint32_t mCurrShortestCycleTime; /* +52 */
+  uint32_t mCurrLongestCycleTime;  /* +56 */
+  uint32_t mFlags;                 /* +60 */
+  uint16_t mHardwareChannel;       /* +64 */
+} VBL10BaseT1SCycleStatistic;
 
 /* ------------------------------------------------------------------------ */
 /* FlexRay object structures (FlexRay sections 3.4 to 3.11;                 */

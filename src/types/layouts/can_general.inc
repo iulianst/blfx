@@ -587,6 +587,24 @@ inline constexpr variable_part_row test_structure_parts[] = {
     {"mText", 56, 4, 1, 80, 68},
 };
 
+// Type 138, VBLTunnelProtocolDecoderEvent (CAN_and_General §3.41, 2026
+// edition): 56 bytes, 52..55 tail padding.
+inline constexpr member_row tunnel_protocol_decoder_event[] = {
+    {"mHeader", 0, 32, mk::bytes, 0, 0},
+    {"mDecoderType", 32, 4, mk::u32, 32, 32},
+    {"mEventType", 36, 4, mk::u32, 36, 36},
+    {"mDeviceId", 40, 4, mk::u32, 40, 40},
+    {"mStreamId", 44, 4, mk::u32, 44, 44},
+    {"mInterfaceId", 48, 4, mk::u32, 48, 48},
+};
+
+// Type 108, VBLVideoSync (CAN_and_General §3.42, 2026 edition): 40 bytes, no
+// gap.
+inline constexpr member_row video_sync[] = {
+    {"mHeader", 0, 32, mk::bytes, 0, 0},
+    {"mFrameNumber", 32, 8, mk::u64, 32, 32},
+};
+
 }  // namespace blfx::detail::layouts
 
 #endif

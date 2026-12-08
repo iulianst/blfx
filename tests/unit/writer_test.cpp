@@ -730,6 +730,33 @@ TEST(Writer, Type10AllowedWithOption) {
   EXPECT_EQ(out.events[1].bytes, after);
 }
 
+// The fixed-size types of the 2026 editions (108, 134, 136, 137, 138, 141)
+// are unpadded: written as an object_view of the odd size 41, each is
+// followed directly by the next object, and both read back (format-notes
+// §7).
+TEST(Writer, Fixed2026TypesUnpaddedAtOddSize) {
+  for (const std::uint32_t type : {108u, 134u, 136u, 137u, 138u, 141u}) {
+    SCOPED_TRACE(type);
+    writer_options o;
+    o.compression_level = 0;
+    auto s = make_sink_writer(o);
+    const auto odd = make_object(type, 41, 1);
+    const auto after = make_object(86, 56, 2);
+    ASSERT_TRUE(write_bytes(*s, odd).has_value());
+    ASSERT_TRUE(write_bytes(*s, after).has_value());
+    ASSERT_TRUE(s->close().has_value());
+    const auto walked = walk_file(s.bytes());
+    ASSERT_TRUE(walked.clean) << walked.problem;
+    EXPECT_EQ(walked.stream, concat({odd, after}));
+    const auto out = blfx::test::read_all(s.bytes());
+    ASSERT_TRUE(out.ended);
+    ASSERT_EQ(out.objects(), 2u);
+    EXPECT_EQ(out.events[0].bytes, odd);
+    EXPECT_EQ(out.events[0].flags, blfx::object_flags::none);
+    EXPECT_EQ(out.events[1].bytes, after);
+  }
+}
+
 // A struct whose encoding is exactly `image`, whatever it holds.
 struct raw_encoding {
   const std::vector<std::byte>* image = nullptr;

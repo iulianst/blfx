@@ -77,14 +77,15 @@ target_compile_definitions(blfx_unit_tests PRIVATE
   BLFX_TEST_PROJECT_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
   BLFX_TEST_PROJECT_VERSION_MINOR=${PROJECT_VERSION_MINOR}
   BLFX_TEST_PROJECT_VERSION_PATCH=${PROJECT_VERSION_PATCH})
-# The general, LIN, fixed-size MOST and variable-length MOST object tests
-# instantiate the shared checks for thirteen, nineteen, fifteen and eleven
-# types, each with a blfx::visit()
+# The general, Ethernet, LIN, fixed-size MOST and variable-length MOST
+# object tests instantiate the shared checks for fifteen, seven, nineteen,
+# fifteen and eleven types, each with a blfx::visit()
 # over every typed struct, and the encode_with test its checks for every
 # typed struct: more sections than a default MSVC object file holds.
 if(MSVC)
-  set_source_files_properties(unit/objects_general_test.cpp unit/objects_lin_test.cpp unit/objects_most_test.cpp
-    unit/objects_most_var_test.cpp unit/encode_with_test.cpp PROPERTIES COMPILE_OPTIONS /bigobj)
+  set_source_files_properties(unit/objects_general_test.cpp unit/objects_ethernet_test.cpp unit/objects_lin_test.cpp
+    unit/objects_most_test.cpp unit/objects_most_var_test.cpp unit/encode_with_test.cpp PROPERTIES COMPILE_OPTIONS
+    /bigobj)
 endif()
 
 if("undefined" IN_LIST BLFX_SANITIZE)

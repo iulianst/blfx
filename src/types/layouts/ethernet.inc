@@ -4,8 +4,9 @@
 // reserved_<offset>): disk offset, size, kind, 64-bit offset, 32-bit Windows
 // offset (docs/format-notes.md §11, §12.2).
 //
-// The fixed-size objects (types 103, 114, 133) are their 64-bit structures on
-// disk, and the 32-bit structures have the same offsets (no pointers). For
+// The fixed-size objects (types 103, 114, 133, 134, 136, 137, 141) are their
+// 64-bit structures on disk, and the 32-bit structures have the same offsets
+// (no pointers). For
 // the variable-length objects (71, 102, 120 to 123) the disk offset of each
 // row is the 32-bit Windows structure's: the fixed part on disk is that
 // whole structure (type 71) or its prefix up to the pointer member (102, 120
@@ -55,6 +56,53 @@ inline constexpr member_row ethernet_phy_state[] = {
     {"mPhyState", 36, 1, mk::u8, 36, 36},
     {"mPhyEvent", 37, 1, mk::u8, 37, 37},
     {"mHardwareChannel", 38, 1, mk::u8, 38, 38},
+};
+
+// Type 134, VBLMacsecStatus (Ethernet §3.10, 2026 edition): 48 bytes; 43 an
+// alignment gap.
+inline constexpr member_row macsec_status[] = {
+    {"mHeader", 0, 32, mk::bytes, 0, 0},
+    {"mChannel", 32, 2, mk::u16, 32, 32},
+    {"mFlags", 34, 2, mk::u16, 34, 34},
+    {"mLinkStatus", 36, 1, mk::u8, 36, 36},
+    {"mAddr", 37, 6, mk::bytes, 37, 37},
+    {"mPort", 44, 2, mk::u16, 44, 44},
+    {"mAN", 46, 1, mk::u8, 46, 46},
+    {"mHardwareChannel", 47, 1, mk::u8, 47, 47},
+};
+
+// Type 136, VBL10BaseT1SStatus (Ethernet §3.11, 2026 edition): 40 bytes,
+// 37..39 tail padding.
+inline constexpr member_row ten_base_t1s_status[] = {
+    {"mHeader", 0, 32, mk::bytes, 0, 0},
+    {"mChannel", 32, 2, mk::u16, 32, 32},
+    {"mStatusField", 34, 2, mk::u16, 34, 34},
+    {"mHardwareChannel", 36, 1, mk::u8, 36, 36},
+};
+
+// Type 137, VBL10BaseT1SStatistic (Ethernet §3.12, 2026 edition): 48 bytes;
+// 34..35 an alignment gap, 46..47 tail padding. The hardware channel is 2
+// bytes wide as measured (the document says uint8_t; format-notes §12.2).
+inline constexpr member_row ten_base_t1s_statistic[] = {
+    {"mHeader", 0, 32, mk::bytes, 0, 0},
+    {"mChannel", 32, 2, mk::u16, 32, 32},
+    {"mRemoteJabberCount", 36, 4, mk::u32, 36, 36},
+    {"mCorruptedTransmitCount", 40, 4, mk::u32, 40, 40},
+    {"mHardwareChannel", 44, 2, mk::u16, 44, 44},
+};
+
+// Type 141, VBL10BaseT1SCycleStatistic (Ethernet §3.13, 2026 edition): 72
+// bytes; 34..39 an alignment gap, 66..71 tail padding.
+inline constexpr member_row ten_base_t1s_cycle_statistic[] = {
+    {"mHeader", 0, 32, mk::bytes, 0, 0},
+    {"mChannel", 32, 2, mk::u16, 32, 32},
+    {"mCycleCounter", 40, 8, mk::u64, 40, 40},
+    {"mObservedEmptyCycles", 48, 2, mk::u16, 48, 48},
+    {"mObservedCycles", 50, 2, mk::u16, 50, 50},
+    {"mCurrShortestCycleTime", 52, 4, mk::u32, 52, 52},
+    {"mCurrLongestCycleTime", 56, 4, mk::u32, 56, 56},
+    {"mFlags", 60, 4, mk::u32, 60, 60},
+    {"mHardwareChannel", 64, 2, mk::u16, 64, 64},
 };
 
 // Type 114, VBLEthernetStatistic (Ethernet §3.4): 104 bytes; 34..39 an

@@ -1,8 +1,8 @@
 // Typed structs for the general, AFDX, A429 and test objects of the
 // CAN_and_General document (docs/format-notes.md §12).
 //
-// The fixed-size general, AFDX and A429 objects (types 46, 94, 98, 106, 107,
-// 109 to 113 and 125 to 127) follow the rules of the fixed-size CAN objects
+// The fixed-size general, AFDX and A429 objects (types 46, 94, 98, 106 to
+// 113, 125 to 127 and 138) follow the rules of the fixed-size CAN objects
 // (blfx/objects/can.hpp): the object's header and its members in the
 // measured order and width, named after the document's members (an unlisted
 // member as reserved_<offset>); a member present only when the object holds
@@ -403,6 +403,45 @@ struct water_mark_event {
   object_flags anomalies = object_flags::none;
 
   BLFX_API static result<water_mark_event> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
+};
+
+// Type 138 (CAN_and_General §3.41, 2026 edition); layout: format-notes
+// §12.1. The document calls the two type members internal identifiers.
+// Bytes 52..55 are tail padding (trailing).
+struct tunnel_protocol_decoder_event {
+  static constexpr object_type type = object_type::tunnel_protocol_decoder_event;
+  static constexpr std::uint32_t disk_fixed_size = 56;
+
+  object_header header;
+  std::optional<std::uint32_t> decoder_type;  // +32
+  std::optional<std::uint32_t> event_type;    // +36
+  std::optional<std::uint32_t> device_id;     // +40
+  std::optional<std::uint32_t> stream_id;     // +44
+  std::optional<std::uint32_t> interface_id;  // +48
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  BLFX_API static result<tunnel_protocol_decoder_event> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
+};
+
+// Type 108 (CAN_and_General §3.42, 2026 edition); layout: format-notes
+// §12.1. It matches a video frame number to the timestamp in its header.
+struct video_sync {
+  static constexpr object_type type = object_type::video_sync;
+  static constexpr std::uint32_t disk_fixed_size = 40;
+
+  object_header header;
+  std::optional<std::uint64_t> frame_number;  // +32
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  BLFX_API static result<video_sync> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
   BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;

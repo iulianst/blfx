@@ -745,13 +745,20 @@ TEST(OracleInputs, NewTypesOnlyForALibraryThatKnowsThem) {
   added.bytes = blfx::test::make_object(139, 64);
   added.memory_size = 64;
   std::size_t every_type = 0;
+  std::size_t new_in_every_type = 0;  // the typed structs of 2026 types
   for (auto& f : files) {
     if (f.name == "every_type") {
       every_type = f.objects.size();
+      for (const auto& o : f.objects) {
+        const auto type = static_cast<std::uint32_t>(blfx::test::read_le(o.bytes, 12, 4));
+        new_in_every_type += oracle::added_in_2026(type) ? 1u : 0u;
+      }
       f.objects.push_back(added);
     }
   }
   ASSERT_GT(every_type, 0u);
+  // Types 108, 134, 136, 137, 138 and 141 have typed structs.
+  EXPECT_EQ(new_in_every_type, 6u);
   for (const auto& x : every_expectation()) {
     SCOPED_TRACE(x.knows_new_types);
     const auto written = oracle::written_objects(files, x);
@@ -760,9 +767,9 @@ TEST(OracleInputs, NewTypesOnlyForALibraryThatKnowsThem) {
       seen += o.name == "added_139" ? 1u : 0u;
     }
     EXPECT_EQ(seen, x.knows_new_types ? 1u : 0u);
-    // The every-type objects (with the added one where kept), then the
-    // three objects of the type-118 file.
-    EXPECT_EQ(written.size(), every_type + seen + 3);
+    // The every-type objects (those of 2026 types and the added one only
+    // where kept), then the three objects of the type-118 file.
+    EXPECT_EQ(written.size(), every_type - (x.knows_new_types ? 0u : new_in_every_type) + seen + 3);
   }
 }
 
