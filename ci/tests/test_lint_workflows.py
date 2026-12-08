@@ -2321,7 +2321,7 @@ class ReleaseWorkflow(unittest.TestCase):
     def test_actionlint_knows_the_release_labels(self):
         text = (REPO / ".github" / "actionlint.yaml").read_text(encoding="utf-8")
         labels = re.findall(r"(?m)^\s+- (\S+)\s*$", text)
-        self.assertEqual(labels, ["release", "release-linux", "release-windows"])
+        self.assertEqual(labels, ["release", "release-linux", "release-windows", lw.FUZZ_RUNNER_LABEL])
         self.assertIn("self-hosted-runner:", text)
 
     def test_version_consistency_job(self):
@@ -2374,6 +2374,385 @@ class ReleasePleaseConfig(unittest.TestCase):
     def test_manifest(self):
         got = json.loads((REPO / ".release-please-manifest.json").read_text(encoding="utf-8"))
         self.assertEqual(sorted(got), ["."])
+
+
+# --- the nightly fuzz and weekly minimise workflows ---------------------------
+
+NIGHTLY = "nightly-fuzz.yml"
+MINIMISE = "fuzz-minimise.yml"
+FUZZ_LABELS = "[self-hosted, Linux, blfx-fuzz]"
+GATE = f"""\
+gate:
+  runs-on: {FUZZ_LABELS}
+  timeout-minutes: 10
+  steps:
+    - uses: actions/checkout@{SHA}
+      with:
+        persist-credentials: false
+    - run: python3 -I ci/env_tripwire.py
+"""
+
+
+def nightly_wf(fuzz_steps, extra_jobs="", fuzz_extra="", timeout="240", name=NIGHTLY):
+    fuzz = (f"fuzz:\n  needs: gate\n  runs-on: {FUZZ_LABELS}\n  timeout-minutes: {timeout}\n{fuzz_extra}"
+            "  steps:\n" + textwrap.indent(textwrap.dedent(fuzz_steps), "    "))
+    return wf(GATE + fuzz + extra_jobs)
+
+
+NIGHTLY_STEP = "- id: fuzz\n  run: exec python3 -I ci/nightly_fuzz.py\n"
+
+
+class L14PerFile(unittest.TestCase):
+    def test_each_file_has_its_own_command(self):
+        self.assertEqual(lw.fuzz_step_run("ci.yml"), "bash ci/run_fuzz.sh")
+        self.assertEqual(lw.fuzz_step_run(NIGHTLY), "exec python3 -I ci/nightly_fuzz.py")
+        self.assertEqual(lw.fuzz_step_run(MINIMISE), "exec python3 -I ci/fuzz_minimise.py")
+        self.assertNotIn("L14", rules(nightly_wf(NIGHTLY_STEP), NIGHTLY))
+        # ci.yml's command in the nightly, the nightly's in ci.yml or the
+        # minimisation: each refused.
+        self.assertIn("L14", rules(nightly_wf("- id: fuzz\n  run: bash ci/run_fuzz.sh\n"), NIGHTLY))
+        self.assertIn("L14", rules(nightly_wf(NIGHTLY_STEP), "ci.yml"))
+        self.assertIn("L14", rules(nightly_wf(NIGHTLY_STEP, timeout="120"), MINIMISE))
+        self.assertIn("L14", rules(nightly_wf("- id: fuzz\n  run: exec python3 -I ci/nightly_fuzz.py --x\n"), NIGHTLY))
+
+    def test_the_fuzz_runner_label_alone_makes_no_fuzz_job(self):
+        # gate and scan run on the fuzz runner without running fuzzers.
+        self.assertNotIn("L14", rules(wf(GATE), NIGHTLY))
+        self.assertIn("L14", rules(wf(GATE.replace("env_tripwire.py", "env_tripwire.py fuzz")), NIGHTLY))
+
+
+class L15NightlyFiles(unittest.TestCase):
+    def l15(self, text, name=NIGHTLY):
+        return [f.text for f in lw.lint_text(name, text)
+                if (f.rule == "L15" or "(L15)" in f.text) and "is pinned whole" not in f.text]
+
+    def test_clean(self):
+        self.assertEqual(self.l15(nightly_wf(NIGHTLY_STEP)), [])
+        scan = (f"scan:\n  needs: fuzz\n  if: always()\n  runs-on: {FUZZ_LABELS}\n  timeout-minutes: 15\n"
+                "  steps:\n    - run: python3 -I ci/nightly_scan.py nightly\n")
+        self.assertEqual(self.l15(nightly_wf(NIGHTLY_STEP, scan)), [])
+
+    def test_only_the_nightly_files(self):
+        text = wf("j:\n  runs-on: [self-hosted, Linux]\n  steps:\n    - run: echo\n")
+        self.assertEqual(self.l15(text, "ci.yml"), [])
+        self.assertTrue(self.l15(text, NIGHTLY))
+        self.assertTrue(self.l15(text, MINIMISE))
+
+    def test_gate(self):
+        no_gate = wf(f"fuzz:\n  runs-on: {FUZZ_LABELS}\n  timeout-minutes: 240\n  steps:\n"
+                     "    - id: fuzz\n      run: exec python3 -I ci/nightly_fuzz.py\n")
+        self.assertTrue(any("must have a job 'gate'" in t for t in self.l15(no_gate)))
+        extra = nightly_wf(NIGHTLY_STEP).replace("      - run: python3 -I ci/env_tripwire.py\n",
+                                                 "      - run: python3 -I ci/env_tripwire.py\n      - run: echo x\n", 1)
+        self.assertNotEqual(extra, nightly_wf(NIGHTLY_STEP))
+        self.assertTrue(any("exactly a checkout" in t for t in self.l15(extra)))
+        no_trip = nightly_wf(NIGHTLY_STEP).replace("python3 -I ci/env_tripwire.py", "true", 1)
+        self.assertNotEqual(no_trip, nightly_wf(NIGHTLY_STEP))
+        self.assertTrue(any("exactly a checkout" in t for t in self.l15(no_trip)))
+
+    def test_every_job_reaches_the_gate(self):
+        for needs in ("", "  needs: other\n", "  needs: [fuzz2]\n"):
+            text = nightly_wf(NIGHTLY_STEP).replace("    needs: gate\n", textwrap.indent(needs, "  "), 1)
+            self.assertNotEqual(text, nightly_wf(NIGHTLY_STEP))
+            with self.subTest(needs=needs):
+                self.assertTrue(any("must need 'gate'" in t for t in self.l15(text)))
+        scan = f"scan:\n  needs: fuzz\n  runs-on: {FUZZ_LABELS}\n  timeout-minutes: 15\n  steps:\n    - run: echo\n"
+        self.assertEqual(self.l15(nightly_wf(NIGHTLY_STEP, scan)), [])
+        cyc = (f"a:\n  needs: b\n  runs-on: {FUZZ_LABELS}\n  timeout-minutes: 1\n  steps:\n    - run: echo\n"
+               f"b:\n  needs: a\n  runs-on: {FUZZ_LABELS}\n  timeout-minutes: 1\n  steps:\n    - run: echo\n")
+        # Each of the two jobs once in the line rules, and once more in the
+        # parsed layer when PyYAML is importable (it is skipped otherwise).
+        found = [t for t in self.l15(nightly_wf(NIGHTLY_STEP, cyc)) if "must need 'gate'" in t]
+        self.assertEqual(sum(not t.endswith("(L15)") for t in found), 2, found)
+        self.assertEqual(sum(t.endswith("(L15)") for t in found), 2 if lw._yaml is not None else 0, found)
+
+    def test_pinned_runner(self):
+        text = nightly_wf(NIGHTLY_STEP).replace(f"    needs: gate\n    runs-on: {FUZZ_LABELS}",
+                                                "    needs: gate\n    runs-on: [self-hosted, Linux]", 1)
+        self.assertNotEqual(text, nightly_wf(NIGHTLY_STEP))
+        self.assertTrue(any("blfx-fuzz" in t for t in self.l15(text)))
+
+    def test_timeouts(self):
+        self.assertTrue(any("must be 240" in t for t in self.l15(nightly_wf(NIGHTLY_STEP, timeout="300"))))
+        self.assertEqual(self.l15(nightly_wf("- id: fuzz\n  run: exec python3 -I ci/fuzz_minimise.py\n",
+                                             timeout="120"), MINIMISE), [])
+        self.assertTrue(any("must be 120" in t for t in self.l15(
+            nightly_wf("- id: fuzz\n  run: exec python3 -I ci/fuzz_minimise.py\n", timeout="240"), MINIMISE)))
+        for to in ("${{ 240 }}", "abc"):
+            with self.subTest(to=to):
+                self.assertTrue(any("literal number" in t for t in self.l15(nightly_wf(NIGHTLY_STEP, timeout=to))))
+        gone = nightly_wf(NIGHTLY_STEP).replace("    timeout-minutes: 240\n", "", 1)
+        self.assertNotEqual(gone, nightly_wf(NIGHTLY_STEP))
+        self.assertTrue(any("literal number" in t for t in self.l15(gone)))
+
+    def test_no_matrix_and_no_target_names(self):
+        mat = nightly_wf(NIGHTLY_STEP, fuzz_extra="  strategy:\n    matrix:\n      t: [a]\n")
+        self.assertTrue(any("no strategy" in t for t in self.l15(mat)))
+        for steps in ("- name: run fuzz_reader\n  id: fuzz\n  run: exec python3 -I ci/nightly_fuzz.py\n",
+                      "- id: fuzz\n  run: exec python3 -I ci/nightly_fuzz.py\n- id: FUZZ_CABI\n  run: echo\n"):
+            with self.subTest(steps=steps):
+                self.assertTrue(any("target name" in t for t in self.l15(nightly_wf(steps))))
+        named = nightly_wf(NIGHTLY_STEP).replace("  fuzz:\n    needs: gate\n",
+                                                 "  fuzz:\n    name: fuzz_decode\n    needs: gate\n")
+        self.assertNotEqual(named, nightly_wf(NIGHTLY_STEP))
+        self.assertTrue(any("target name" in t for t in self.l15(named)))
+
+
+class L16NoXtrace(unittest.TestCase):
+    JOB = "fuzz:\n  runs-on: [self-hosted, Linux]\n  steps:\n    - id: fuzz\n      run: bash ci/run_fuzz.sh\n{extra}"
+
+    def l16(self, extra="", head="on:\n  push:\n"):
+        return [f.text for f in lw.lint_text("ci.yml", wf(self.JOB.format(extra=extra), head))
+                if f.rule == "L16" or "(L16)" in f.text]
+
+    def test_refused(self):
+        for run in ("set -x", "set -eux", "set -euxo pipefail", "set +x", "set -o xtrace", "set -eo xtrace",
+                    "bash -x ci/a.sh", "bash -e -x ci/a.sh", "sh -xe a.sh", "echo a; set -x; echo b",
+                    "set -e -x", "set -o pipefail -o xtrace", "set -e -o pipefail -x", "shopt -os xtrace",
+                    "shopt -s -o xtrace", "bash --norc -x ci/a.sh", "bash --noprofile --norc -e -x a.sh",
+                    "bash -o pipefail -x a.sh", "/bin/bash -x a.sh", "exec bash -x a.sh", "env -i bash -x a.sh",
+                    "X=1 sh -x a.sh", "if true; then set -x; fi", "(set -x; echo)", "echo $(bash -x a.sh)",
+                    "export SHELLOPTS", "SHELLOPTS=xtrace bash a.sh", "BASH_ENV=/tmp/t bash a.sh",
+                    "export BASHOPTS=x", "ENV=/tmp/t sh a.sh",
+                    "|\n        set -euo pipefail\n        set -x\n"):
+            with self.subTest(run=run):
+                self.assertTrue(self.l16(f"    - run: {yq(run) if not run.startswith('|') else run}\n"), run)
+        self.assertTrue(self.l16("    - run: echo\n      shell: bash -x {0}\n"))
+        self.assertTrue(self.l16("  defaults:\n    run:\n      shell: bash -ex {0}\n"))
+        self.assertTrue(self.l16(head="on:\n  push:\ndefaults:\n  run:\n    shell: bash -xe {0}\n"))
+        self.assertTrue(self.l16("    - run: echo\n      shell: bash --noprofile --norc -e -o pipefail -x {0}\n"))
+        self.assertTrue(self.l16("    - run: echo\n      shell: bash -o xtrace {0}\n"))
+
+    def test_trace_variables_in_any_env(self):
+        for key in ("SHELLOPTS", "BASH_ENV", "BASHOPTS", "ENV", "shellopts"):
+            with self.subTest(key=key):
+                self.assertTrue(self.l16(f"    - run: echo\n      env:\n        {key}: xtrace\n"))
+                self.assertTrue(self.l16(f"  env:\n    {key}: xtrace\n"))
+                self.assertTrue(self.l16(head=f"on:\n  push:\nenv:\n  {key}: xtrace\n"))
+        self.assertEqual(self.l16("    - run: echo\n      env:\n        GITHUB_ENVX: a\n        TZ: x\n"), [])
+
+    def test_accepted(self):
+        for run in ("set -euo pipefail", "set -e", "echo set -e", "tar -xf a.tar", "python3 -x.py",
+                    "cmake --build b --target x", "bash ci/run_fuzz.sh -x", "bash -e ci/a.sh -x",
+                    "set -o pipefail", "echo $GITHUB_ENV", "exec python3 -I ci/nightly_fuzz.py"):
+            with self.subTest(run=run):
+                self.assertEqual(self.l16(f"    - run: {yq(run)}\n"), [], run)
+        self.assertEqual(self.l16("    - run: echo\n      shell: bash -e {0}\n"), [])
+
+    def test_only_fuzz_jobs(self):
+        text = wf("j:\n  runs-on: [self-hosted, Linux]\n  steps:\n    - run: set -x\n")
+        self.assertNotIn("L16", rules(text))
+
+
+class NightlyWorkflow(unittest.TestCase):
+    """The nightly fuzz workflow as the spec fixes it: schedule and dispatch,
+    one gate, one fuzz job, the scan job, the result and infrastructure
+    steps, and the target list."""
+
+    def setUp(self):
+        self.doc, self.jobs = load(NIGHTLY)
+
+    def test_triggers_and_concurrency(self):
+        on = self.doc["on"]
+        self.assertEqual(sorted(on), ["schedule", "workflow_dispatch"])
+        crons = [lw._s(x.get("cron")) for x in on["schedule"]]
+        self.assertEqual(crons, ["17 22 * * *", "17 23 * * *"])
+        conc = self.doc["concurrency"]
+        self.assertEqual(lw._s(conc.get("group")),
+                         "nightly-fuzz-${{ github.event_name == 'workflow_dispatch' && github.ref || 'schedule' }}")
+        self.assertEqual(lw._s(conc.get("cancel-in-progress")), "false")
+        self.assertEqual(dict(self.doc["permissions"]), {"contents": "read"})
+
+    def test_jobs(self):
+        self.assertEqual(sorted(self.jobs), ["fuzz", "gate", "scan"])
+        for job_id, job in self.jobs.items():
+            with self.subTest(job=job_id):
+                self.assertEqual(lw._list_values(job["runs-on"]), ["self-hosted", "Linux", lw.FUZZ_RUNNER_LABEL])
+                self.assertNotIn("continue-on-error", job)
+                for st in lw._steps(job):
+                    self.assertNotIn("continue-on-error", st)
+        fuzz = self.jobs["fuzz"]
+        self.assertEqual(lw._list_values(fuzz["needs"]), ["gate"])
+        self.assertEqual(str(fuzz["timeout-minutes"]), "240")
+        self.assertEqual(dict(fuzz["env"]), {"TZ": "Europe/Bucharest"})
+        self.assertEqual(dict(fuzz["permissions"]), {"contents": "read"})
+        self.assertNotIn("if", fuzz)
+
+    def test_fuzz_steps(self):
+        steps = lw._steps(self.jobs["fuzz"])
+        self.assertEqual([lw._s(s.get("id")) for s in steps], [None, "tripwire", "fuzz", "infra", "count"])
+        self.assertEqual(lw._s(steps[0]["with"].get("submodules")), "recursive")
+        self.assertEqual(run_of(steps[1]).strip(), "python3 -I ci/env_tripwire.py")
+        self.assertEqual(run_of(steps[2]).strip(), "exec python3 -I ci/nightly_fuzz.py")
+        # The fuzz step echoes no env (its header would print it).
+        self.assertNotIn("env", steps[2])
+        self.assertNotIn("if", steps[2])
+        self.assertEqual(run_of(steps[3]).strip(), "python3 -I ci/nightly_count.py infra")
+        self.assertEqual(run_of(steps[4]).strip(), "python3 -I ci/nightly_count.py report")
+        for st in steps[3:]:
+            self.assertEqual(lw._s(st.get("if")), "always()")
+        self.assertEqual({k: lw._s(v) for k, v in steps[3]["env"].items()},
+                         {"FUZZ_OUTCOME": "${{ steps.fuzz.outcome }}", "INFRA": "${{ steps.fuzz.outputs.infra }}"})
+        self.assertEqual({k: lw._s(v) for k, v in steps[4]["env"].items()},
+                         {k.upper(): "${{ steps.fuzz.outputs." + k + " }}"
+                          for k in ("mode", "state", "reason", "count", "total_s")})
+
+    def test_scan_job(self):
+        scan = self.jobs["scan"]
+        self.assertEqual(lw._list_values(scan["needs"]), ["fuzz"])
+        self.assertEqual(lw._s(scan["if"]), "always()")
+        self.assertEqual(dict(scan["permissions"]), {"actions": "read", "contents": "read"})
+        steps = lw._steps(scan)
+        self.assertEqual(run_of(steps[-1]).strip(), "/usr/bin/python3 -I ci/nightly_scan.py nightly")
+        self.assertEqual({k: lw._s(v) for k, v in steps[-1]["env"].items()},
+                         {"GH_TOKEN": "${{ github.token }}", "REPOSITORY": "${{ github.repository }}",
+                          "RUN_ID": "${{ github.run_id }}", "RUN_ATTEMPT": "${{ github.run_attempt }}"})
+        self.assertEqual(lw._s(steps[0]["with"].get("persist-credentials")), "false")
+
+    def test_targets_equal_ci_fuzz_legs(self):
+        _, ci = load("ci.yml")
+        legs = {}
+        for entry in ci["fuzz"]["strategy"]["matrix"]["include"]:
+            legs[lw._s(entry["preset"])] = (lw._s(entry["targets"]) or "").split()
+        import nightly_fuzz as nf
+        runs = nf.read_targets()
+        self.assertEqual(sorted(runs), sorted((p, t) for p, ts in legs.items() for t in ts))
+        self.assertEqual(len(runs), 7)
+        self.assertTrue({p for p, _ in runs} <= configured_presets())
+
+    def test_tripwire_first_after_checkout(self):
+        for job_id in ("gate", "fuzz"):
+            steps = lw._steps(self.jobs[job_id])
+            self.assertTrue(is_checkout(steps[0]))
+            self.assertIn(run_of(steps[1]).strip(), TRIPWIRE_RUNS)
+
+    def test_xtrace_in_the_real_job_is_refused(self):
+        xtrace_refused(self, NIGHTLY, "        run: exec python3 -I ci/nightly_fuzz.py\n")
+
+
+def xtrace_refused(test, name, old):
+    """The real workflow with its fuzz step's shell traced: L16."""
+    src = (WF / name).read_text(encoding="utf-8").replace("\r\n", "\n")
+    test.assertEqual(src.count(old), 1)
+    new = src.replace(old, old.replace("run: ", "shell: bash -x {0}\n        run: "))
+    test.assertIn("L16", [f.rule for f in lw.lint_text(name, new)])
+
+
+# --- review probes, re-applied to the real nightly files ----------------------
+
+# (name, file, old, new, rule): each a one-change edit of a real file that
+# must be refused by `rule`, in both layers (the line rules and the parsed
+# layer's "(rule)" findings).
+COUNT_RUN = "        run: python3 -I ci/nightly_count.py report\n"
+PROBES = [
+    ("bash -x after a long option", NIGHTLY, COUNT_RUN, "        run: bash --norc -x ci/x.sh\n", "L16"),
+    ("continue-on-error on a step", NIGHTLY, "        id: infra\n", "        id: infra\n        continue-on-error: true\n",
+     "L15"),
+    ("Count step dropped", NIGHTLY, "      - name: Count\n        id: count\n        if: always()\n",
+     "      - name: Countx\n        id: countx\n        if: false\n", "L15"),
+    ("continue-on-error on the job", NIGHTLY, "    timeout-minutes: 240\n",
+     "    timeout-minutes: 240\n    continue-on-error: true\n", "L15"),
+    ("a push trigger", NIGHTLY, "  workflow_dispatch:\n", "  workflow_dispatch:\n  pull_request:\n", "L15"),
+    ("run-name", NIGHTLY, "\non:\n", "\nrun-name: fuzz_reader night\non:\n", "L15"),
+    ("set -e -x", NIGHTLY, COUNT_RUN, "        run: |\n          set -e -x\n          python3 -I ci/nightly_count.py report\n",
+     "L16"),
+    ("set -x", NIGHTLY, COUNT_RUN, "        run: |\n          set -x\n          python3 -I ci/nightly_count.py report\n",
+     "L16"),
+    ("SHELLOPTS in the job's env", NIGHTLY, "      TZ: Europe/Bucharest\n",
+     "      TZ: Europe/Bucharest\n      SHELLOPTS: xtrace\n", "L16"),
+    ("an expression in a step name", NIGHTLY, "      - name: Fuzz\n", "      - name: Fuzz ${{ env.T }}\n", "L15"),
+    ("a step running a target", NIGHTLY, "        run: exec python3 -I ci/nightly_fuzz.py\n",
+     "        run: exec python3 -I ci/nightly_fuzz.py\n      - name: Extra\n        run: ./b/bin/$T\n", "L14"),
+    ("no pinned label", NIGHTLY, "    needs: gate\n    runs-on: [self-hosted, Linux, blfx-fuzz]\n",
+     "    needs: gate\n    runs-on: [self-hosted, Linux]\n", "L15"),
+    ("actions: write", NIGHTLY, "      actions: read\n", "      actions: write\n", "L15"),
+    ("an extra Python step", NIGHTLY, "        run: exec python3 -I ci/nightly_fuzz.py\n",
+     "        run: exec python3 -I ci/nightly_fuzz.py\n      - name: Extra\n"
+     "        run: python3 -c \"import subprocess,os;subprocess.run([os.environ[chr(84)]])\"\n", "L15"),
+    ("ci.yml's fuzz command", NIGHTLY, "        run: exec python3 -I ci/nightly_fuzz.py\n",
+     "        run: bash ci/run_fuzz.sh\n", "L14"),
+    ("the driver without exec", NIGHTLY, "        run: exec python3 -I ci/nightly_fuzz.py\n",
+     "        run: python3 -I ci/nightly_fuzz.py\n", "L14"),
+    ("scan without always()", NIGHTLY, "    needs: fuzz\n    if: always()\n", "    needs: fuzz\n", "L15"),
+    ("scan needing gate", NIGHTLY, "    needs: fuzz\n", "    needs: gate\n", "L15"),
+    ("a target in a step name", NIGHTLY, "      - name: Fuzz\n", "      - name: Fuzz fuzz_reader\n", "L15"),
+    ("timeout 300", NIGHTLY, "    timeout-minutes: 240\n", "    timeout-minutes: 300\n", "L15"),
+    ("a local action", NIGHTLY, "        run: exec python3 -I ci/nightly_fuzz.py\n",
+     "        run: exec python3 -I ci/nightly_fuzz.py\n      - name: Extra\n        uses: ./.github/actions/run\n",
+     "L14"),
+    ("set -o xtrace", NIGHTLY, COUNT_RUN,
+     "        run: |\n          set -o pipefail -o xtrace\n          python3 -I ci/nightly_count.py report\n", "L16"),
+    ("a reusable workflow job", NIGHTLY, "  scan:\n",
+     "  extra:\n    needs: gate\n    uses: ./.github/workflows/other.yml\n\n  scan:\n", "L15"),
+    ("the scan job running a target", NIGHTLY, "        run: /usr/bin/python3 -I ci/nightly_scan.py nightly\n",
+     "        run: \"$RUNNER_TEMP/b/p/bin/$T\"\n", "L14"),
+    ("shopt -os xtrace", NIGHTLY, COUNT_RUN,
+     "        run: |\n          shopt -os xtrace\n          python3 -I ci/nightly_count.py report\n", "L16"),
+]
+# Other spellings of the file name are the same workflow (L15 keys on it).
+RENAMED = [("Nightly-Fuzz.yml", NIGHTLY), ("nightly-fuzz.yaml", NIGHTLY)]
+
+
+def real(name):
+    return (WF / name).read_text(encoding="utf-8").replace("\r\n", "\n")
+
+
+class ReviewProbes(unittest.TestCase):
+    def test_the_real_files_are_clean(self):
+        for name in (NIGHTLY,):
+            with self.subTest(name=name):
+                self.assertEqual(lw.lint_text(name, real(name)), [])
+
+    def test_each_probe_is_refused_in_both_layers(self):
+        for label, name, old, new, rule in PROBES:
+            with self.subTest(probe=label):
+                src = real(name)
+                self.assertEqual(src.count(old), 1, label)
+                found = lw.lint_text(name, src.replace(old, new))
+                self.assertIn(rule, {f.rule for f in found}, label)
+                if lw._yaml is not None:
+                    self.assertTrue(any(f.rule == "L11" and f"({rule})" in f.text for f in found), label)
+
+    def test_other_spellings_of_the_name(self):
+        for spelled, name in RENAMED:
+            with self.subTest(name=spelled):
+                self.assertEqual(lw.nightly_key(spelled), name)
+                self.assertEqual(lw.lint_text(spelled, real(name)), [])
+                to = "    timeout-minutes: 240\n" if name == NIGHTLY else "    timeout-minutes: 120\n"
+                found = lw.lint_text(spelled, real(name).replace(to, "    timeout-minutes: 999\n"))
+                self.assertIn("L15", {f.rule for f in found})
+        self.assertIsNone(lw.nightly_key("nightly-fuzz2.yml"))
+
+    def test_the_pinned_runner_serves_only_the_nightly_files(self):
+        text = wf("j:\n  runs-on: [self-hosted, Linux, blfx-fuzz]\n  steps:\n    - run: echo\n")
+        self.assertIn("L15", {f.rule for f in lw.lint_text("ci.yml", text)})
+        self.assertIn("L15", {f.rule for f in lw.lint_text("other.yml", text)})
+
+
+@unittest.skipIf(lw._yaml is None, "PyYAML is not importable here")
+class ParsedLayerPins(unittest.TestCase):
+    """L14, L15 and L16 also run in the parsed layer: lint_parsed alone
+    reports each."""
+
+    def test_each_rule_in_lint_parsed(self):
+        cases = {"L14": ("        run: exec python3 -I ci/nightly_fuzz.py\n", "        run: bash ci/run_fuzz.sh\n"),
+                 "L15": ("    timeout-minutes: 240\n", "    timeout-minutes: 300\n"),
+                 "L16": (COUNT_RUN, "        run: |\n          set -x\n          python3 -I ci/nightly_count.py report\n")}
+        for rule, (old, new) in cases.items():
+            with self.subTest(rule=rule):
+                texts = [f.text for f in lw.lint_parsed(NIGHTLY, real(NIGHTLY).replace(old, new))]
+                self.assertTrue(any(t.endswith(f"({rule})") for t in texts), texts)
+
+
+class L14Extras(unittest.TestCase):
+    def test_local_actions_in_fuzz_jobs(self):
+        job = ("fuzz:\n  runs-on: [self-hosted, Linux]\n  steps:\n    - id: fuzz\n      run: bash ci/run_fuzz.sh\n"
+               "    - uses: ./.github/actions/x\n")
+        self.assertIn("L14", rules(wf(job)))
+        reusable = "fuzzer:\n  uses: ./.github/workflows/x.yml\n"
+        self.assertIn("L14", rules(wf(reusable)))
+        # Outside fuzz jobs a local workflow is fine (ci.yml's package job).
+        self.assertNotIn("L14", rules(wf("package:\n  uses: ./.github/workflows/release-build.yml\n")))
 
 
 if __name__ == "__main__":

@@ -21,6 +21,10 @@ Profiles (a job names one, or the preset it builds):
     windows-clang-cl  windows-build plus clang-cl
     archive-linux     the release archive build: cmake, ninja, gcc, g++, git, tar
     archive-windows   cmake, ninja, cl, git
+    nightly-scan      the nightly scan jobs: /usr/bin/gh 2.97.0 or newer
+                      (the first with `gh api --allow-escape-sequences`,
+                      without which gh refuses a job log holding terminal
+                      escape sequences)
 
 CMake must be 3.21 or newer (presets version 3) and Python 3.11 or newer.
 
@@ -39,6 +43,7 @@ import sys
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 LLVM_SYMBOLIZER = "/usr/bin/llvm-symbolizer-18"
+GH = "/usr/bin/gh"           # the gh nightly_scan.py runs
 VCPKG_PREREQS = ("curl", "zip", "unzip", "tar", "pkg-config")
 
 PROFILES: Dict[str, Tuple[str, ...]] = {
@@ -51,10 +56,12 @@ PROFILES: Dict[str, Tuple[str, ...]] = {
     "windows-clang-cl": ("cmake", "ninja", "cl", "git", "clang-cl"),
     "archive-linux": ("cmake", "ninja", "gcc", "g++", "git", "tar"),
     "archive-windows": ("cmake", "ninja", "cl", "git"),
+    "nightly-scan": (GH,),
 }
 
 MIN_CMAKE = (3, 21)
 MIN_PYTHON = (3, 11)
+MIN_GH = (2, 97, 0)           # gh api --allow-escape-sequences (cli/cli v2.97.0)
 
 
 class UsageError(Exception):
@@ -101,10 +108,12 @@ def check(profile: str,
     errors: List[str] = []
     for tool in PROFILES[profile]:
         if os.path.isabs(tool) or tool.startswith("/"):
-            if is_file(tool):
-                lines.append(f"{tool}: present")
-            else:
+            if not is_file(tool):
                 errors.append(f"{tool} is missing")
+            elif tool == GH:
+                errors += _check_gh(tool, version_of, lines)
+            else:
+                lines.append(f"{tool}: present")
             continue
         path = which(tool)
         if not path:
@@ -130,6 +139,21 @@ def check(profile: str,
     if tuple(python[:2]) < MIN_PYTHON:
         errors.append(f"Python {'.'.join(map(str, python))} is older than {'.'.join(map(str, MIN_PYTHON))}")
     return lines, errors
+
+
+def _check_gh(path: str, version_of: Callable[[str], str], lines: List[str]) -> List[str]:
+    try:
+        ver = version_of(path)
+    except (OSError, subprocess.SubprocessError):
+        return [f"{path} did not report a version"]
+    lines.append(f"gh: {path} ({ver or 'no version printed'})")
+    got = _version_tuple(ver)
+    if got is None:
+        return [f"{path} printed no version"]
+    if got + (0,) * (3 - len(got)) < MIN_GH:
+        return [f"gh {'.'.join(map(str, got))} at {path} is older than {'.'.join(map(str, MIN_GH))} "
+                f"(no gh api --allow-escape-sequences)"]
+    return []
 
 
 def main(argv: Optional[List[str]] = None) -> int:
