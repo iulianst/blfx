@@ -60,7 +60,8 @@ ctest --test-dir ../blfx-build/linux-gcc-debug
 
 Options that matter:
 
-- `BLFX_WITH_C_ABI` (ON): the binlog-style C interface and its header.
+- `BLFX_WITH_C_ABI` (ON): the binlog-style C interface and its two
+  headers, `blfx/binlog_compat.h` and `blfx/blfx_ext.h`.
 - `BLFX_BUILD_SHARED` (OFF): a shared library instead of a static one.
 - `BLFX_USE_VENDORED_ZLIB` (OFF): build zlib from the `vendors/zlib`
   submodule (`git submodule update --init vendors/zlib`) instead of
@@ -98,12 +99,26 @@ Options that matter:
 
 An installed blfx is used with `find_package(blfx CONFIG REQUIRED)` and the
 target `blfx::blfx`. The C++ API is in `blfx/blfx.hpp`, the C interface in
-`blfx/binlog_compat.h`.
+`blfx/binlog_compat.h` (binlog's functions) and `blfx/blfx_ext.h` (blfx's
+own C functions).
 
 ---
 
 ## C++ interface notes
 
+- **Sync at close.** `writer::close` has the operating system write the
+  file to disk (`fsync` on POSIX, `FlushFileBuffers` on Windows) before it
+  returns. `writer::set_sync_on_close(false)` skips that sync for blfx's
+  own file sinks: the file `writer::create(path)` opens, and a sink from
+  `create_file_sink` given to `writer::create`. Every byte still reaches
+  the file, but when `close` returns the file may not be on disk yet (a
+  crash or power loss can lose it), and an error the operating system meets
+  writing it back later (a full disk, an I/O error) is not reported by
+  `close`. Any other sink, including a caller's own wrapper around a
+  `create_file_sink` sink, is flushed with its `flush` at close either way,
+  and `flush(flush_mode::file)` always syncs. blfx recognises its own file
+  sinks without RTTI, so a caller's sink built with `-fno-rtti` (or `/GR-`)
+  is safe to pass.
 - **Typed writes encode in place.** `writer::write` of a typed struct
   encodes it straight into the current log container when it fits there,
   else into a buffer the writer keeps; a typed write allocates only for an
@@ -197,6 +212,16 @@ target `blfx::blfx`. The C++ API is in `blfx/blfx.hpp`, the C interface in
   That is a double free on the caller's side;
   blfx's own memory stays sound, but the newer structure is left pointing
   at released memory ([format notes](docs/format-notes.md) §18).
+- **blfx's own C functions** live in `blfx/blfx_ext.h` (which includes
+  `blfx/binlog_compat.h`), so the binlog-compatible header stays exactly
+  binlog's surface. `blfx_set_sync_on_close(handle, on)` turns the sync to
+  disk at `BLCloseHandle` off (`on` 0) or on (any other value) for a write
+  handle, as `writer::set_sync_on_close` does (C++ interface notes). It
+  returns 1, also for a handle whose writer has failed (the close still
+  applies the setting; 1 says nothing about the writer's health), and 0 for
+  a null, closed or never-issued handle and for a read handle (the handle a
+  seek's callback runs on is a read handle; other handles can be used from
+  the callback). Installed and built only with the C interface.
 - **The Ex2 callback is accepted but never called.** `BLCreateFileEx2` and
   `BLCreateFileEx2W` (C++ only) take a callback object; blfx keeps the
   pointer while the handle is open and never calls, deletes or releases

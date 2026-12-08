@@ -12,7 +12,7 @@ if(NOT BLFX_CXX_STANDARD STREQUAL "20" AND NOT BLFX_CXX_STANDARD STREQUAL "23")
 endif()
 
 option(BLFX_BUILD_SHARED "Build blfx as a shared library" OFF)
-option(BLFX_WITH_C_ABI "Build the binlog-style C interface" ON)
+option(BLFX_WITH_C_ABI "Build the binlog-style C interface (blfx/binlog_compat.h, blfx/blfx_ext.h)" ON)
 option(BLFX_USE_VENDORED_ZLIB "Build zlib from vendors/zlib instead of find_package(ZLIB)" OFF)
 option(BLFX_USE_VENDORED_ZLIB_NG "Build zlib-ng (native API) from vendors/zlib-ng instead of zlib" OFF)
 option(BLFX_BUILD_FUZZERS "Build the fuzz targets (Clang, libFuzzer)" OFF)
@@ -213,6 +213,7 @@ target_sources(blfx PRIVATE
   src/format/seek_index.cpp
   src/format/tail.cpp
   src/format/zlib_codec.cpp
+  src/io/file_sink_registry.cpp
   src/io/memory_sink.cpp
   src/io/memory_source.cpp
   src/types/codec_can.cpp
@@ -237,8 +238,10 @@ else()
   target_sources(blfx PRIVATE src/io/file_source_posix.cpp)
 endif()
 if(BLFX_WITH_C_ABI)
-  target_sources(blfx PRIVATE src/cabi/binlog_api.cpp src/cabi/compat_checks.cpp src/cabi/handles.cpp
-    src/cabi/memory_form.cpp src/cabi/read_state.cpp)
+  # binlog_api.cpp: the binlog-compatible functions (blfx/binlog_compat.h);
+  # ext_api.cpp: blfx's own C functions on the same handles (blfx/blfx_ext.h).
+  target_sources(blfx PRIVATE src/cabi/binlog_api.cpp src/cabi/ext_api.cpp src/cabi/compat_checks.cpp
+    src/cabi/handles.cpp src/cabi/memory_form.cpp src/cabi/read_state.cpp)
   if(WIN32)
     # blfx/binlog_compat.h includes <windows.h> and leaves these two to its
     # includer; blfx's own sources set them for themselves only.
@@ -246,8 +249,9 @@ if(BLFX_WITH_C_ABI)
   endif()
   if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 4 AND BLFX_BUILD_SHARED)
     # A 32-bit Windows DLL exports the C functions under their plain names
-    # through a module-definition file made from the one function list
-    # (BLFX_C_API is empty there; docs/format-notes.md section 20).
+    # through a module-definition file made from the two function lists
+    # (cmake/cabi_exports.cmake: binlog's names and blfx's own; BLFX_C_API is
+    # empty there; docs/format-notes.md section 20).
     blfx_write_cabi_def(${PROJECT_BINARY_DIR}/blfx_cabi.def)
     target_sources(blfx PRIVATE ${PROJECT_BINARY_DIR}/blfx_cabi.def)
   endif()
@@ -316,8 +320,8 @@ if(BLFX_INSTALL)
   if(BLFX_WITH_C_ABI)
     set(_blfx_c_abi_header_rule "")
   else()
-    # No C interface is built, so its header is not installed.
-    set(_blfx_c_abi_header_rule PATTERN "binlog_compat.h" EXCLUDE)
+    # No C interface is built, so its headers are not installed.
+    set(_blfx_c_abi_header_rule PATTERN "binlog_compat.h" EXCLUDE PATTERN "blfx_ext.h" EXCLUDE)
   endif()
   install(DIRECTORY include/blfx DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
     FILES_MATCHING PATTERN "*.hpp" PATTERN "*.h" ${_blfx_c_abi_header_rule})

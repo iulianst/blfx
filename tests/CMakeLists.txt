@@ -144,6 +144,59 @@ if(NOT BLFX_BUILD_SHARED)
   target_include_directories(blfx_hostile_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 endif()
 
+# writer::set_sync_on_close and the registry of create_file_sink() sinks;
+# their CTest names start with "sync_on_close.". The tests of blfx's internal
+# seams (the count of operating-system syncs, the registry) need a static
+# blfx.
+blfx_add_test_executable(blfx_sync_on_close_tests TEST_PREFIX "sync_on_close."
+  unit/writer_sync_on_close_test.cpp)
+target_link_libraries(blfx_sync_on_close_tests PRIVATE blfx_test_support)
+
+# A caller's sink compiled without RTTI (no_rtti_sink.cpp, -fno-rtti or
+# /GR-), which the writer must take without looking at its type: its own
+# executable, so only that file is built without RTTI. UndefinedBehavior-
+# Sanitizer's vptr check reads type information from the object it checks
+# and reports every call an instrumented blfx makes on such a sink. With
+# every check fatal (-fno-sanitize-recover=all) no suppression of the
+# runtime stopped that report (tried with GCC 13 and Clang 18: by type name,
+# by source file, and vptr_check:* alone), so with that sanitizer it is not
+# built; the AddressSanitizer-only builds (win-msvc-asan) and every
+# unsanitized build run it.
+if(NOT "undefined" IN_LIST BLFX_SANITIZE)
+  add_executable(blfx_sync_on_close_no_rtti_tests unit/writer_no_rtti_sink_test.cpp unit/no_rtti_sink.cpp)
+  target_link_libraries(blfx_sync_on_close_no_rtti_tests PRIVATE blfx::blfx blfx_test_support GTest::gtest
+    GTest::gtest_main)
+  blfx_set_warnings(blfx_sync_on_close_no_rtti_tests)
+  blfx_enable_sanitizers(blfx_sync_on_close_no_rtti_tests)
+  if(MSVC)
+    set_property(SOURCE unit/no_rtti_sink.cpp APPEND PROPERTY COMPILE_OPTIONS /GR-)
+  else()
+    set_property(SOURCE unit/no_rtti_sink.cpp APPEND PROPERTY COMPILE_OPTIONS -fno-rtti)
+  endif()
+  gtest_discover_tests(blfx_sync_on_close_no_rtti_tests DISCOVERY_TIMEOUT 60 TEST_PREFIX "sync_on_close.")
+else()
+  blfx_add_skipped_test(sync_on_close.no_rtti
+    "UndefinedBehaviorSanitizer's vptr check reports any object without RTTI")
+endif()
+
+if(NOT BLFX_BUILD_SHARED)
+  target_compile_definitions(blfx_sync_on_close_tests PRIVATE BLFX_TEST_INTERNAL=1)
+  target_include_directories(blfx_sync_on_close_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+else()
+  target_compile_definitions(blfx_sync_on_close_tests PRIVATE BLFX_TEST_INTERNAL=0)
+endif()
+
+# Static destruction: a writer and a create_file_sink() sink with static
+# storage duration, made in main() after the file-sink registry's first use,
+# are destroyed at exit after anything static made in main(); the registry
+# must still be there (it is never destroyed). The program's exit status is
+# the test.
+add_executable(blfx_static_teardown_test unit/static_teardown_main.cpp)
+target_link_libraries(blfx_static_teardown_test PRIVATE blfx::blfx)
+blfx_set_warnings(blfx_static_teardown_test)
+blfx_enable_sanitizers(blfx_static_teardown_test)
+add_test(NAME sync_on_close.static_teardown COMMAND blfx_static_teardown_test)
+
 # Round trips through the reader and the writer (public API).
 blfx_add_test_executable(blfx_roundtrip_tests roundtrip/writer_roundtrip_test.cpp)
 target_link_libraries(blfx_roundtrip_tests PRIVATE blfx_test_support)
@@ -159,7 +212,7 @@ if(BLFX_WITH_C_ABI)
   blfx_add_test_executable(blfx_cabi_tests cabi/constants_test.cpp cabi/macro_results_test.cpp
     cabi/header_layout_test.cpp cabi/handles_test.cpp cabi/file_calls_test.cpp cabi/statistics_test.cpp
     cabi/write_test.cpp cabi/read_test.cpp cabi/read_pointer_test.cpp cabi/peek_timestamp_test.cpp
-    cabi/free_test.cpp cabi/seek_test.cpp cabi/attributes_test.cpp cabi/ex2_test.cpp)
+    cabi/free_test.cpp cabi/seek_test.cpp cabi/attributes_test.cpp cabi/ex2_test.cpp cabi/ext_test.cpp)
   target_link_libraries(blfx_cabi_tests PRIVATE blfx_test_support)
   target_compile_definitions(blfx_cabi_tests PRIVATE BLFX_TEST_COUNTING_NEW=0)
   if(WIN32)
@@ -171,7 +224,21 @@ if(BLFX_WITH_C_ABI)
     target_sources(blfx_cabi_tests PRIVATE cabi/handles_internal_test.cpp cabi/write_internal_test.cpp
       cabi/read_internal_test.cpp cabi/x86_arith_test.cpp)
     target_include_directories(blfx_cabi_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    # ext_test.cpp's sync counts read blfx's internal count of syncs.
+    set_property(SOURCE cabi/ext_test.cpp APPEND PROPERTY COMPILE_DEFINITIONS BLFX_TEST_INTERNAL=1)
+  else()
+    set_property(SOURCE cabi/ext_test.cpp APPEND PROPERTY COMPILE_DEFINITIONS BLFX_TEST_INTERNAL=0)
   endif()
+
+  # blfx/blfx_ext.h (blfx's own C functions) as the only include of a C file:
+  # compiled, never linked or run, as source_compat.c (C99 with -pedantic
+  # on GCC and Clang). A build that fails here is the test failing.
+  add_library(blfx_ext_compile OBJECT cabi/ext_compile_test.c)
+  target_link_libraries(blfx_ext_compile PRIVATE blfx::blfx)
+  if(NOT MSVC)
+    set_target_properties(blfx_ext_compile PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+  endif()
+  blfx_set_warnings(blfx_ext_compile)
 
   # Source compatibility: a C and a C++ file written as a binlog user writes
   # them, compiled (never linked or run) with no NOMINMAX or
@@ -233,6 +300,7 @@ if(BLFX_WITH_C_ABI)
   # file, never as _Name@N). It loads the DLL this build made.
   if(WIN32 AND BLFX_BUILD_SHARED)
     blfx_add_test_executable(blfx_cabi_export_tests cabi/export_names_test.cpp)
+    blfx_write_ext_function_list(${CMAKE_CURRENT_BINARY_DIR}/generated/blfx_ext_functions.inc)
     target_compile_definitions(blfx_cabi_export_tests PRIVATE
       "BLFX_TEST_DLL_PATH=\"$<TARGET_FILE:blfx>\"" NOMINMAX WIN32_LEAN_AND_MEAN)
     target_include_directories(blfx_cabi_export_tests PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
@@ -301,9 +369,19 @@ if(NOT BLFX_BUILD_SHARED AND "${BLFX_SANITIZE}" STREQUAL "")
       target_compile_definitions(blfx_alloc_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     endif()
   endif()
+  # create_file_sink() makes the file-sink registry before opening the file:
+  # a fresh process (nothing has made the registry yet), its exit status the
+  # test.
+  add_executable(blfx_registry_first_use_test alloc/registry_first_use_main.cpp support/counting_new.cpp)
+  target_include_directories(blfx_registry_first_use_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/support)
+  target_link_libraries(blfx_registry_first_use_test PRIVATE blfx::blfx)
+  blfx_set_warnings(blfx_registry_first_use_test)
+  add_test(NAME sync_on_close.registry_first_use COMMAND blfx_registry_first_use_test)
 else()
   blfx_add_skipped_test(blfx_alloc_tests
     "the allocation tests need a static blfx without sanitizers")
+  blfx_add_skipped_test(sync_on_close.registry_first_use
+    "the registry's first-use test needs a static blfx without sanitizers")
 endif()
 
 # View lifetime death tests: a span read after the next call (or kept by a

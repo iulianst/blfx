@@ -20,6 +20,7 @@
 #include <memory>
 #include <span>
 #include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -51,8 +52,31 @@ struct sink_state {
   // For closing_test_sink (closing_test_sink.hpp) only:
   int closes = 0;                // close() calls that released the "file"
   bool fail_close = false;       // that close() returns an error
-  int calls_after_close = 0;     // write, write_at, flush and truncate calls after it
+  bool throw_close = false;      // that close() throws std::runtime_error (after releasing)
+  int calls_after_close = 0;     // write, write_at, flush, flush_for_close and truncate calls after it
+  int skipped_syncs = 0;         // flush_for_close(false) calls before it
   bool destroyed = false;        // the sink object was destroyed
+
+  // The sink's calls in order, one letter each: w write, a write_at, f flush
+  // (flush_for_close(true) included), t truncate; closing_test_sink adds n
+  // for flush_for_close(false) and c for close. A fixed ring of the last 64:
+  // recording allocates nothing.
+  char call_ring[64] = {};
+  int calls = 0;
+  void note(char c) noexcept {
+    call_ring[calls % 64] = c;
+    ++calls;
+  }
+  // The last `n` calls (at most 64), oldest first.
+  std::string last_calls(int n) const {
+    n = n < calls ? n : calls;
+    n = n < 64 ? n : 64;
+    std::string out;
+    for (int i = calls - n; i < calls; ++i) {
+      out += call_ring[i % 64];
+    }
+    return out;
+  }
 };
 
 class failing_sink : public blfx::byte_sink {
@@ -60,6 +84,7 @@ public:
   explicit failing_sink(std::shared_ptr<sink_state> s) : s_(std::move(s)) {}
 
   blfx::result<void> write(std::span<const std::byte> data) override {
+    s_->note('w');
     const int call = s_->writes++;
     s_->bytes.resize(static_cast<std::size_t>(s_->size));
     if (call == s_->fail_write) {
@@ -75,6 +100,7 @@ public:
     return {};
   }
   blfx::result<void> write_at(std::uint64_t offset, std::span<const std::byte> data) override {
+    s_->note('a');
     ++s_->rewrites;
     if (s_->throw_write_at) {
       throw std::runtime_error("failing_sink: write_at threw");
@@ -91,6 +117,7 @@ public:
     return {};
   }
   blfx::result<void> flush() override {
+    s_->note('f');
     ++s_->flushes;
     if (s_->fail_flush) {
       return io_error("failing_sink: flush failed");
@@ -98,6 +125,7 @@ public:
     return {};
   }
   blfx::result<void> truncate(std::uint64_t n) override {
+    s_->note('t');
     ++s_->truncates;
     if (s_->fail_truncate) {
       return io_error("failing_sink: truncate failed");

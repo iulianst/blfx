@@ -4,11 +4,13 @@
 
 #include "../result_util.hpp"
 #include "closing_sink.hpp"
+#include "file_sink_registry.hpp"
 
 #include <cerrno>
 #include <cstring>
 #include <memory>
 #include <string>
+#include <type_traits>
 #include <utility>
 
 #include <fcntl.h>
@@ -110,7 +112,20 @@ private:
 
 class file_sink final : public detail::closing_sink {
 public:
-  explicit file_sink(descriptor fd, std::uint64_t size) noexcept : fd_(std::move(fd)), size_(size) {}
+  explicit file_sink(descriptor fd, std::uint64_t size) noexcept : fd_(std::move(fd)), size_(size) {
+    detail::run_file_sink_constructed_hook();
+  }
+  // Its registry entry lives in it, so it never moves (file_sink_registry.hpp).
+  file_sink(const file_sink&) = delete;
+  file_sink& operator=(const file_sink&) = delete;
+  file_sink(file_sink&&) = delete;
+  file_sink& operator=(file_sink&&) = delete;
+  // A registered sink leaves the registry before its storage is freed.
+  ~file_sink() override { hook_.unregister(); }
+
+  // Puts the sink in the registry (create_file_sink() only, once the sink
+  // is made); cannot fail.
+  void enrol(detail::file_sink_registry& registry) noexcept { registry.insert(hook_, *this); }
 
   result<void> write(std::span<const std::byte> data) override {
     if (fd_.get() < 0) {
@@ -139,6 +154,7 @@ public:
     if (fd_.get() < 0) {
       return closed_error();
     }
+    detail::count_file_sink_sync();
     // Retried when a signal interrupts it, as ftruncate is below.
     while (::fsync(fd_.get()) != 0) {
       if (errno != EINTR) {
@@ -146,6 +162,13 @@ public:
       }
     }
     return {};
+  }
+
+  result<void> flush_for_close(bool durable) override {
+    if (fd_.get() < 0) {
+      return closed_error();
+    }
+    return durable ? flush() : result<void>{};
   }
 
   result<void> truncate(std::uint64_t new_size) override {
@@ -209,7 +232,11 @@ private:
 
   descriptor fd_;
   std::uint64_t size_;
+  detail::file_sink_hook hook_;
 };
+
+static_assert(!std::is_copy_constructible_v<file_sink> && !std::is_copy_assignable_v<file_sink> &&
+              !std::is_move_constructible_v<file_sink> && !std::is_move_assignable_v<file_sink>);
 
 int open_retrying(const char* path, int flags, mode_t mode) {
   int fd = -1;
@@ -261,21 +288,37 @@ result<std::unique_ptr<byte_source>> open_file_source(const std::filesystem::pat
   return std::unique_ptr<byte_source>(std::make_unique<file_source>(std::move(file.fd), file.size));
 }
 
-result<std::unique_ptr<detail::closing_sink>> detail::create_closing_file_sink(const std::filesystem::path& path) {
+namespace {
+
+result<std::unique_ptr<file_sink>> make_file_sink(const std::filesystem::path& path) {
   // O_TRUNC acts only on a regular file, the only kind accepted afterwards.
   auto opened = open_regular(path, O_WRONLY | O_CREAT | O_TRUNC, "cannot create the file");
   if (!opened.has_value()) {
     return detail::fail(std::move(opened).error());
   }
   opened_file& file = opened.value();
-  return std::unique_ptr<detail::closing_sink>(std::make_unique<file_sink>(std::move(file.fd), file.size));
+  return std::make_unique<file_sink>(std::move(file.fd), file.size);
 }
 
-result<std::unique_ptr<byte_sink>> create_file_sink(const std::filesystem::path& path) {
-  auto sink = detail::create_closing_file_sink(path);
+}  // namespace
+
+result<std::unique_ptr<detail::closing_sink>> detail::create_closing_file_sink(const std::filesystem::path& path) {
+  auto sink = make_file_sink(path);
   if (!sink.has_value()) {
     return detail::fail(std::move(sink).error());
   }
+  return std::unique_ptr<detail::closing_sink>(std::move(sink).value());
+}
+
+result<std::unique_ptr<byte_sink>> create_file_sink(const std::filesystem::path& path) {
+  // The registry is made (its only allocation) before the file is opened
+  // and emptied, so registering the sink below cannot fail.
+  detail::file_sink_registry& registry = detail::file_sink_registry::get();
+  auto sink = make_file_sink(path);
+  if (!sink.has_value()) {
+    return detail::fail(std::move(sink).error());
+  }
+  sink.value()->enrol(registry);
   return std::unique_ptr<byte_sink>(std::move(sink).value());
 }
 

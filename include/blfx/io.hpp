@@ -69,7 +69,11 @@ public:
 BLFX_API result<std::unique_ptr<byte_source>> open_file_source(const std::filesystem::path&);
 // A source over `bytes`, which it owns.
 BLFX_API std::unique_ptr<byte_source> make_memory_source(std::vector<std::byte> bytes);
-// Creates (or empties) a file for writing.
+// Creates (or empties) a file for writing. Given straight to
+// writer::create, the sink is one of blfx's own file sinks: close() syncs it
+// to disk unless writer::set_sync_on_close(false) was called. Wrapped in a
+// caller's own sink, it is that caller's sink: close() calls the wrapper's
+// flush(), so it stays synced when the wrapper forwards flush().
 BLFX_API result<std::unique_ptr<byte_sink>> create_file_sink(const std::filesystem::path&);
 
 // A sink that keeps everything written in memory. write() and write_at()

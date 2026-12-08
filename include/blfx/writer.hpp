@@ -271,6 +271,22 @@ public:
   // Comment attributes are not written in this release: errc::not_supported.
   result<void> set_comment_attribute(std::u16string_view name, std::u16string_view value);
 
+  // Whether close() has the operating system write the file to disk (fsync
+  // on POSIX, FlushFileBuffers on Windows) before it returns: on by default.
+  // It applies to blfx's own file sinks only: the file create(path) opens,
+  // and a sink create_file_sink() made given to create(sink). Off, close()
+  // still writes every byte to the file but does not wait for the disk: the
+  // file may not be on disk yet when close() returns (a crash or power loss
+  // can lose it), and an error the operating system meets writing it back
+  // later (a full disk, an I/O error) is not reported by close(). Any other
+  // sink, a caller's own wrapper around a create_file_sink() sink included,
+  // is flushed with its flush() at close() either way. flush(flush_mode::file)
+  // always syncs. Takes effect at close(): accepted any time before it, on a
+  // failed writer too (whose close() still applies it); errc::invalid_state
+  // for a closed, closing or moved-from writer, and while the writer is busy
+  // writing an object (see the top of this file).
+  result<void> set_sync_on_close(bool on);
+
   // flush_mode bits; other bits are ignored. errc::invalid_state for a
   // closed, closing or moved-from writer, and while the writer is busy
   // writing an object (see the top of this file); a failed writer's error.
@@ -290,11 +306,13 @@ public:
   // not at the same time as a call that changes the writer.
   file_info statistics() const;
 
-  // Writes the current container, rewrites the header, flushes the sink and
-  // closes a file the writer opened. Returns the first I/O error the writer
-  // met, else the first error of the header rewrite, the flush or the file's
-  // closing, with every later failure of these steps (and a failed truncate)
-  // named in its message; else success. A second call does nothing and
+  // Writes the current container, rewrites the header, flushes the sink (for
+  // blfx's own file sinks, with the operating system's sync unless
+  // set_sync_on_close(false) was called) and closes a file the writer
+  // opened. Returns the first I/O error the writer met, else the first
+  // error of the header rewrite, the flush or the file's closing, with
+  // every later failure of these steps (and a failed truncate) named in its
+  // message; else success. A second call does nothing and
   // returns the first call's result. errc::invalid_state, closing nothing,
   // for a moved-from writer and while the writer is busy writing an object
   // (see the top of this file).
