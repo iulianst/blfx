@@ -7,10 +7,12 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -19,6 +21,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import lint_workflows as lw  # noqa: E402
 from test_inline_steps import BASH  # noqa: E402
+
+# ci/run_fuzz.sh runs on the Linux runners only (setsid, /proc).
+RUNS_SCRIPT = unittest.skipUnless(BASH is not None and os.name == "posix" and shutil.which("setsid"),
+                                  "ci/run_fuzz.sh needs a POSIX bash with setsid")
 
 REPO = Path(__file__).resolve().parents[2]
 SCRIPT = REPO / "ci" / "lint_workflows.py"
@@ -1825,11 +1831,12 @@ class L14FuzzRun(unittest.TestCase):
         return rules(wf(self.JOB.format(run=run, other=other)))
 
     def test_pinned_command_accepted(self):
-        self.assertNotIn("L14", self.rules("bash ci/run_fuzz.sh"))
+        self.assertNotIn("L14", self.rules("exec bash ci/run_fuzz.sh"))
 
     def test_other_fuzz_run_refused(self):
-        for run in ('\'"$b/bin/$t" -max_total_time=60 "$work" || rc=$?\'', "bash ci/run_fuzz.sh --x",
-                    "bash ci/run_fuzz2.sh", "|\n        bash ci/run_fuzz.sh\n        echo more"):
+        for run in ('\'"$b/bin/$t" -max_total_time=60 "$work" || rc=$?\'', "exec bash ci/run_fuzz.sh --x",
+                    "bash ci/run_fuzz.sh", "exec  bash ci/run_fuzz.sh x",
+                    "bash ci/run_fuzz2.sh", "|\n        exec bash ci/run_fuzz.sh\n        echo more"):
             with self.subTest(run=run):
                 self.assertIn("L14", self.rules(run))
 
@@ -1837,7 +1844,7 @@ class L14FuzzRun(unittest.TestCase):
         for other in ('\'"$RUNNER_TEMP/b/x/bin/fuzz_reader" -runs=1\'', "./build/bin/fuzz_reader",
                       "'$b/bin/$t'"):
             with self.subTest(other=other):
-                self.assertIn("L14", self.rules("bash ci/run_fuzz.sh", yq(other)))
+                self.assertIn("L14", self.rules("exec bash ci/run_fuzz.sh", yq(other)))
 
     def test_jobs_without_fuzz_not_pinned(self):
         self.assertNotIn("L14", rules(linux_steps("- run: ./build/bin/tool\n")))
@@ -1847,23 +1854,23 @@ class L14FuzzRun(unittest.TestCase):
                         + textwrap.indent(textwrap.dedent(steps), "    ")))
 
     def test_missing_or_renamed_id_refused(self):
-        for steps in ("- run: bash ci/run_fuzz.sh\n",
-                      "- id: other\n  run: bash ci/run_fuzz.sh\n",
-                      "- id: fuzzy\n  run: bash ci/run_fuzz.sh\n",
+        for steps in ("- run: exec bash ci/run_fuzz.sh\n",
+                      "- id: other\n  run: exec bash ci/run_fuzz.sh\n",
+                      "- id: fuzzy\n  run: exec bash ci/run_fuzz.sh\n",
                       "- run: echo ok\n",
-                      "- id: fuzz\n  run: bash ci/run_fuzz.sh\n- id: Fuzz\n  run: bash ci/run_fuzz.sh\n"):
+                      "- id: fuzz\n  run: exec bash ci/run_fuzz.sh\n- id: Fuzz\n  run: exec bash ci/run_fuzz.sh\n"):
             for job_id in ("fuzz", "j"):
                 with self.subTest(steps=steps, job_id=job_id):
                     text = steps if job_id == "fuzz" else steps + "- run: echo fuzz\n"
                     self.assertIn("L14", self.job_rules(text, job_id))
 
     def test_a_job_running_the_script_without_an_id_refused(self):
-        self.assertIn("L14", self.job_rules("- run: bash ci/run_fuzz.sh\n", "j"))
+        self.assertIn("L14", self.job_rules("- run: exec bash ci/run_fuzz.sh\n", "j"))
 
     def test_id_compared_case_folded(self):
         for ident in ("FUZZ", "Fuzz"):
             with self.subTest(ident=ident):
-                self.assertNotIn("L14", self.job_rules(f"- id: {ident}\n  run: bash ci/run_fuzz.sh\n"))
+                self.assertNotIn("L14", self.job_rules(f"- id: {ident}\n  run: exec bash ci/run_fuzz.sh\n"))
         self.assertIn("L14", self.job_rules("- id: FUZZ\n  run: bash ci/other.sh\n"))
 
     def test_needs_alone_does_not_make_a_fuzz_job(self):
@@ -1873,13 +1880,13 @@ class L14FuzzRun(unittest.TestCase):
         for other in ("/usr/bin/python3 x.py", "cmake -DX=$RUNNER_TEMP/bin/ .", "'$b/bin/cmake' --build .",
                       "/usr/bin/env bash -c true", "./build/bin/tool"):
             with self.subTest(other=other):
-                self.assertNotIn("L14", self.rules("bash ci/run_fuzz.sh", yq(other)))
+                self.assertNotIn("L14", self.rules("exec bash ci/run_fuzz.sh", yq(other)))
 
     def test_fuzz_invocations_refused(self):
         for other in ("$b/bin/$t -runs=1", '"$b"/bin/"$t" -runs=1', "${b}/bin/${t}", "build/bin/fuzz_cabi",
                       "build\\bin\\Fuzz_Reader.exe", "$RUNNER_TEMP/b/p/bin/$FUZZ_TARGETS"):
             with self.subTest(other=other):
-                self.assertIn("L14", self.rules("bash ci/run_fuzz.sh", yq(other)))
+                self.assertIn("L14", self.rules("exec bash ci/run_fuzz.sh", yq(other)))
 
 
 class FuzzJob(unittest.TestCase):
@@ -1944,7 +1951,15 @@ class FuzzJob(unittest.TestCase):
         return self.SCRIPT.read_text(encoding="utf-8")
 
     def test_step_runs_the_script(self):
-        self.assertEqual(" ".join(run_of(self.fuzz_step).split()), "bash ci/run_fuzz.sh")
+        self.assertEqual(" ".join(run_of(self.fuzz_step).split()), "exec bash ci/run_fuzz.sh")
+
+    def test_targets_run_under_a_neutral_name_in_their_own_group(self):
+        run = self.script()
+        self.assertIn('exe="$neutral/target"', run)
+        self.assertIn('ln -f "$b/bin/$t" "$exe" 2>/dev/null || cp -f "$b/bin/$t" "$exe"', run)
+        self.assertIn("trap stop INT TERM HUP", run)
+        self.assertIn('kill -KILL -- "-$child"', run)
+        self.assertIn("unset DEBUGINFOD_URLS", run)
 
     def test_empty_target_list_fails(self):
         run = self.script()
@@ -1969,9 +1984,11 @@ class FuzzJob(unittest.TestCase):
         self.assertRegex(run, r'if \[ -n "\$failed" \]; then\n\s+echo "::error::failed:\$failed"\n\s+exit 1')
 
     def test_every_fuzzer_line_redirects_both_streams(self):
-        run_lines = [ln for ln in self.script().splitlines() if '"$b/bin/$t"' in ln]
+        run_lines = [ln for ln in self.script().splitlines() if '"$exe" -' in ln]
         self.assertEqual(len(run_lines), 1)
-        self.assertIn('> "$log" 2>&1 || rc=$?', run_lines[0])
+        self.assertTrue(run_lines[0].strip().startswith('setsid "$exe" '), run_lines[0])
+        self.assertTrue(run_lines[0].endswith(' > "$log" 2>&1 &'), run_lines[0])
+        self.assertNotIn('"$b/bin/$t" -', self.script())
         self.assertRegex(self.script(), r'log="\$logs/\$t\.log"')
 
     def test_run_flags(self):
@@ -1987,9 +2004,10 @@ class FuzzJob(unittest.TestCase):
         self.assertIn('rm -rf "$work"', run)
         self.assertIn('cp -R "$b/tests/fuzz/corpus/generated/$t/." "$work/"', run)
 
-    def run_script(self, targets, exit_codes):
+    def run_script(self, targets, exit_codes, sleep=False, signal_to_send=None):
         """Run ci/run_fuzz.sh with fake fuzzers that print a secret to both
-        streams and exit with the given codes."""
+        streams and exit with the given codes (with `sleep`, each records
+        its pid, its sleeper's pid and its process name, then waits)."""
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp, True)
         b = tmp / "b" / "p"
@@ -2001,7 +2019,9 @@ class FuzzJob(unittest.TestCase):
             exe.write_text("#!/bin/sh\n"
                            "for a in \"$@\"; do case \"$a\" in -artifact_prefix=*) p=${a#-artifact_prefix=};; esac; done\n"
                            "echo 'Base64: SECRETINPUT'\necho 'ERROR: AddressSanitizer SECRETSTACK' >&2\n"
-                           f"[ {rc} -ne 0 ] && echo SECRETCRASH > \"${{p}}crash-1\"\nexit {rc}\n",
+                           f"cat /proc/$$/comm > {tmp.as_posix()}/comm.{t} 2>/dev/null || true\n"
+                           + (f"sleep 120 & echo \"$$ $!\" > {tmp.as_posix()}/pid.{t}; wait\n" if sleep else "")
+                           + f"[ {rc} -ne 0 ] && echo SECRETCRASH > \"${{p}}crash-1\"\nexit {rc}\n",
                            encoding="utf-8", newline="\n")
             exe.chmod(0o755)
         (tmp / "fuzz-logs").mkdir()
@@ -2009,11 +2029,50 @@ class FuzzJob(unittest.TestCase):
         (tmp / "fuzz-artifacts").mkdir()
         (tmp / "fuzz-artifacts" / "old-crash").write_text("old")
         env = dict(os.environ, RUNNER_TEMP=tmp.as_posix(), PRESET="p", FUZZ_TARGETS=" ".join(targets))
-        r = subprocess.run([BASH, str(self.SCRIPT)], env=env, capture_output=True, text=True,
-                           stdin=subprocess.DEVNULL)
-        return r, tmp
+        if signal_to_send is None:
+            r = subprocess.run([BASH, str(self.SCRIPT)], env=env, capture_output=True, text=True,
+                               stdin=subprocess.DEVNULL)
+            return r, tmp
+        p = subprocess.Popen([BASH, str(self.SCRIPT)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             text=True, stdin=subprocess.DEVNULL)
+        try:
+            deadline = time.monotonic() + 60
+            while not list(tmp.glob("pid.*")) and time.monotonic() < deadline:
+                time.sleep(0.1)
+            time.sleep(0.3)
+            p.send_signal(signal_to_send)
+            out, err = p.communicate(timeout=60)
+        finally:
+            if p.poll() is None:
+                p.kill()
+        return subprocess.CompletedProcess(p.args, p.returncode, out, err), tmp
 
-    @unittest.skipIf(BASH is None, "no usable bash here")
+    @RUNS_SCRIPT
+    def test_targets_run_under_the_neutral_name(self):
+        r, tmp = self.run_script(["fuzz_reader_long_name", "fuzz_b"], [0, 0])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        for t in ("fuzz_reader_long_name", "fuzz_b"):
+            self.assertEqual((tmp / f"comm.{t}").read_text().strip(), "target")
+        self.assertFalse((tmp / "t" / "target").exists())
+
+    @RUNS_SCRIPT
+    def test_each_signal_stops_the_run_and_its_target(self):
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(signal=sig):
+                r, tmp = self.run_script(["fuzz_a", "fuzz_b"], [0, 0], sleep=True, signal_to_send=sig)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertEqual(r.stdout.splitlines()[-1],
+                                 "::error::fuzz: stopped by a signal; nothing more was started")
+                self.assertNotIn("SECRET", r.stdout + r.stderr)
+                self.assertEqual([p.name for p in tmp.glob("pid.*")], ["pid.fuzz_a"])
+                pids = [int(x) for x in (tmp / "pid.fuzz_a").read_text().split()]
+                time.sleep(0.5)
+                for pid in pids:
+                    alive = Path(f"/proc/{pid}").exists() and "Z" not in proc_state(pid)
+                    self.assertFalse(alive, f"a process survived the stop ({pid})")
+                self.assertFalse((tmp / "t" / "target").exists())
+
+    @RUNS_SCRIPT
     def test_crash_output_never_reaches_the_job_log(self):
         r, tmp = self.run_script(["fuzz_a", "fuzz_b"], [0, 77])
         self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -2029,7 +2088,7 @@ class FuzzJob(unittest.TestCase):
         self.assertFalse((tmp / "fuzz-logs" / "old.log").exists())
         self.assertFalse((tmp / "fuzz-artifacts" / "old-crash").exists())
 
-    @unittest.skipIf(BASH is None, "no usable bash here")
+    @RUNS_SCRIPT
     def test_green_run_exits_zero_quietly(self):
         r, _ = self.run_script(["fuzz_a"], [0])
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -2048,6 +2107,13 @@ class FuzzJob(unittest.TestCase):
                 with self.subTest(step=lw._s(st.get("name"))):
                     self.assertEqual(lw._s(st["env"].get("PRESET")), "${{ matrix.preset }}")
         self.assertEqual(str(self.job.get("timeout-minutes")), "30")
+
+
+def proc_state(pid):
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+    except OSError:
+        return "gone"
 
 
 class TsanJob(unittest.TestCase):
@@ -2404,13 +2470,13 @@ NIGHTLY_STEP = "- id: fuzz\n  run: exec python3 -I ci/nightly_fuzz.py\n"
 
 class L14PerFile(unittest.TestCase):
     def test_each_file_has_its_own_command(self):
-        self.assertEqual(lw.fuzz_step_run("ci.yml"), "bash ci/run_fuzz.sh")
+        self.assertEqual(lw.fuzz_step_run("ci.yml"), "exec bash ci/run_fuzz.sh")
         self.assertEqual(lw.fuzz_step_run(NIGHTLY), "exec python3 -I ci/nightly_fuzz.py")
         self.assertEqual(lw.fuzz_step_run(MINIMISE), "exec python3 -I ci/fuzz_minimise.py")
         self.assertNotIn("L14", rules(nightly_wf(NIGHTLY_STEP), NIGHTLY))
         # ci.yml's command in the nightly, the nightly's in ci.yml or the
         # minimisation: each refused.
-        self.assertIn("L14", rules(nightly_wf("- id: fuzz\n  run: bash ci/run_fuzz.sh\n"), NIGHTLY))
+        self.assertIn("L14", rules(nightly_wf("- id: fuzz\n  run: exec bash ci/run_fuzz.sh\n"), NIGHTLY))
         self.assertIn("L14", rules(nightly_wf(NIGHTLY_STEP), "ci.yml"))
         self.assertIn("L14", rules(nightly_wf(NIGHTLY_STEP, timeout="120"), MINIMISE))
         self.assertIn("L14", rules(nightly_wf("- id: fuzz\n  run: exec python3 -I ci/nightly_fuzz.py --x\n"), NIGHTLY))
@@ -2499,7 +2565,7 @@ class L15NightlyFiles(unittest.TestCase):
 
 
 class L16NoXtrace(unittest.TestCase):
-    JOB = "fuzz:\n  runs-on: [self-hosted, Linux]\n  steps:\n    - id: fuzz\n      run: bash ci/run_fuzz.sh\n{extra}"
+    JOB = "fuzz:\n  runs-on: [self-hosted, Linux]\n  steps:\n    - id: fuzz\n      run: exec bash ci/run_fuzz.sh\n{extra}"
 
     def l16(self, extra="", head="on:\n  push:\n"):
         return [f.text for f in lw.lint_text("ci.yml", wf(self.JOB.format(extra=extra), head))
@@ -2533,7 +2599,7 @@ class L16NoXtrace(unittest.TestCase):
 
     def test_accepted(self):
         for run in ("set -euo pipefail", "set -e", "echo set -e", "tar -xf a.tar", "python3 -x.py",
-                    "cmake --build b --target x", "bash ci/run_fuzz.sh -x", "bash -e ci/a.sh -x",
+                    "cmake --build b --target x", "exec bash ci/run_fuzz.sh -x", "bash -e ci/a.sh -x",
                     "set -o pipefail", "echo $GITHUB_ENV", "exec python3 -I ci/nightly_fuzz.py"):
             with self.subTest(run=run):
                 self.assertEqual(self.l16(f"    - run: {yq(run)}\n"), [], run)
@@ -2705,7 +2771,7 @@ PROBES = [
      "        run: exec python3 -I ci/nightly_fuzz.py\n      - name: Extra\n"
      "        run: python3 -c \"import subprocess,os;subprocess.run([os.environ[chr(84)]])\"\n", "L15"),
     ("ci.yml's fuzz command", NIGHTLY, "        run: exec python3 -I ci/nightly_fuzz.py\n",
-     "        run: bash ci/run_fuzz.sh\n", "L14"),
+     "        run: exec bash ci/run_fuzz.sh\n", "L14"),
     ("the driver without exec", NIGHTLY, "        run: exec python3 -I ci/nightly_fuzz.py\n",
      "        run: python3 -I ci/nightly_fuzz.py\n", "L14"),
     ("scan without always()", NIGHTLY, "    needs: fuzz\n    if: always()\n", "    needs: fuzz\n", "L15"),
@@ -2779,7 +2845,7 @@ class ParsedLayerPins(unittest.TestCase):
     reports each."""
 
     def test_each_rule_in_lint_parsed(self):
-        cases = {"L14": ("        run: exec python3 -I ci/nightly_fuzz.py\n", "        run: bash ci/run_fuzz.sh\n"),
+        cases = {"L14": ("        run: exec python3 -I ci/nightly_fuzz.py\n", "        run: exec bash ci/run_fuzz.sh\n"),
                  "L15": ("    timeout-minutes: 240\n", "    timeout-minutes: 300\n"),
                  "L16": (COUNT_RUN, "        run: |\n          set -x\n          python3 -I ci/nightly_count.py report\n")}
         for rule, (old, new) in cases.items():
@@ -2790,7 +2856,7 @@ class ParsedLayerPins(unittest.TestCase):
 
 class L14Extras(unittest.TestCase):
     def test_local_actions_in_fuzz_jobs(self):
-        job = ("fuzz:\n  runs-on: [self-hosted, Linux]\n  steps:\n    - id: fuzz\n      run: bash ci/run_fuzz.sh\n"
+        job = ("fuzz:\n  runs-on: [self-hosted, Linux]\n  steps:\n    - id: fuzz\n      run: exec bash ci/run_fuzz.sh\n"
                "    - uses: ./.github/actions/x\n")
         self.assertIn("L14", rules(wf(job)))
         reusable = "fuzzer:\n  uses: ./.github/workflows/x.yml\n"

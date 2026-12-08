@@ -399,7 +399,7 @@ jobs:
         env:
           PRESET: ${{ matrix.preset }}
           ASAN_SYMBOLIZER_PATH: /usr/bin/llvm-symbolizer-18
-        run: bash ci/run_fuzz.sh
+        run: exec bash ci/run_fuzz.sh
 
   tsan:
     # The tests under ThreadSanitizer (gcc, the vendored zlib built with it

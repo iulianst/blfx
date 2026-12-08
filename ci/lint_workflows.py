@@ -106,7 +106,7 @@ L13 nothing publishes fuzz data: no upload-artifact, upload-pages-artifact,
     are compared case-folded;
 L14 in a job that mentions fuzz (other than in `needs` and `runs-on`)
     exactly one step has the id `fuzz` (compared case-folded) and runs
-    exactly the file's fuzz command (`bash ci/run_fuzz.sh`; in
+    exactly the file's fuzz command (`exec bash ci/run_fuzz.sh`; in
     nightly-fuzz.yml `exec python3 -I ci/nightly_fuzz.py`, in
     fuzz-minimise.yml `exec python3 -I ci/fuzz_minimise.py`; those two file
     names in any letter case and with .yml or .yaml), no other step runs a
@@ -1322,16 +1322,17 @@ def _check_pr_title(c: _Ctx, jobs: List[Tuple[str, Map]]) -> None:
 #   - anywhere, when a path starts at the runner's temp directory itself or
 #     globs its first component (the whole of $RUNNER_TEMP, or f*-artifacts).
 # L14 pins how the fuzz job runs a fuzzer: the one step that does is
-# `bash ci/run_fuzz.sh` (a test reads that script and checks that every
-# fuzzer's stdout and stderr go to a file), and no other run of such a job
-# executes anything out of a bin/ directory.
+# `exec bash ci/run_fuzz.sh` (a test reads that script and checks that every
+# fuzzer's stdout and stderr go to a file; exec'd, so a cancel signals the
+# script, which stops its target), and no other run of such a job executes
+# anything out of a bin/ directory.
 _FUZZ_WORD_RE = re.compile(r"(?i)fuzz|crash|corpus|corpora")
 _PUBLISH_USES = ("actions/upload-artifact", "actions/upload-pages-artifact", "actions/cache",
                  "actions/cache/save")
 _TEMP_RE = re.compile(r"(?i)(?:\$\{\{\s*(?:runner\.temp|env\.runner_temp)\s*\}\}|\$\{RUNNER_TEMP\}|"
                       r"\$RUNNER_TEMP|%RUNNER_TEMP%|\$env:RUNNER_TEMP)")
 _GH_PUBLISH_RE = re.compile(r"(?i)(?<![A-Za-z0-9_-])gh(?:\.exe)?\s+(?:release\s+upload|gist|api)(?![A-Za-z0-9_-])")
-FUZZ_STEP_RUN = "bash ci/run_fuzz.sh"
+FUZZ_STEP_RUN = "exec bash ci/run_fuzz.sh"
 # The fuzz step's command in each workflow that has one (FUZZ_STEP_RUN in
 # any other file). The nightly drivers are exec'd: a cancel or the job's
 # timeout signals the driver itself, which stops its children.
