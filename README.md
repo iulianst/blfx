@@ -319,9 +319,10 @@ section given.
    that fit in the stated size; binlog returned success with counts of 0
    (§18).
 7. **Comment attributes.** `BLGetNumCommentAttributes` returns the real
-   count (binlog returned 0 for a file holding two), and an unknown
-   attribute name leaves the caller's size unchanged (binlog set it to a
-   value with no meaning) (§18).
+   count (binlog returned 0 for a file holding two), and an attribute call
+   given no buffer sets the caller's size to the bytes needed for a known
+   name or index, where binlog left the size as it was (for an unknown one
+   both leave it) (§18).
 8. **Unknown container compression methods** are refused as corrupt, not
    read as stored data (§5).
 9. **Objects shorter than 32 bytes have no timestamp.** For such an object

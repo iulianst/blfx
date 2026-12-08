@@ -4,8 +4,10 @@
 // platform's wchar_t (2 bytes on Windows, 4 on Linux) converted by the one
 // converter whatever width the file holds. Sizes are bytes and count the
 // terminator. A size too small: 0, nothing written, the needed size
-// returned; an index past the end: 0 and size 0; an unknown name: 0, the
-// size unchanged. Expected sizes and texts are worked by hand here.
+// returned; an index past the end, and an unknown name: 0 and size 0, the
+// buffer untouched, or the size as it was with no buffer, as the reference
+// library does. Expected sizes and texts
+// are worked by hand here.
 #include "cabi_files.hpp"
 #include "tail_file.hpp"
 
@@ -141,7 +143,8 @@ TEST(CabiAttr, TooSmallBuffer) {
 }
 
 // An index past the last attribute (2 and above, with two attributes):
-// 0, the size set to 0, nothing written; a file with none: index 0 too.
+// 0, the size set to 0, nothing written; with no buffer, 0 and the size as
+// it was (as the reference library); a file with none: index 0 too.
 TEST(CabiAttr, IndexPastEnd) {
   scratch_dir dir;
   handle h(dir, "t.blf", blfx::test::tail_file().bytes());
@@ -152,6 +155,9 @@ TEST(CabiAttr, IndexPastEnd) {
     EXPECT_EQ(BLGetCommentAttributeName(h.get(), index, b.data(), &size), 0);
     EXPECT_EQ(size, 0u);
     EXPECT_TRUE(untouched(b));
+    size = 64 * wchar_size;
+    EXPECT_EQ(BLGetCommentAttributeName(h.get(), index, nullptr, &size), 0);
+    EXPECT_EQ(size, 64 * wchar_size);
   }
   blfx::test::tail_file_options o;
   o.with_final = false;
@@ -164,17 +170,26 @@ TEST(CabiAttr, IndexPastEnd) {
 }
 
 // A name no attribute has ("ZZ", "N", "N1X", the empty name, and the value
-// "X1" taken as a name): 0, the size unchanged, nothing written.
+// "X1" taken as a name): 0 with the size set to 0 and nothing written, at
+// every buffer size the reference library was observed with (0, 1, 2, 16
+// and 64 units); with no buffer, 0 and the size as it was (as the
+// reference library).
 TEST(CabiAttr, UnknownName) {
   scratch_dir dir;
   handle h(dir, "t.blf", blfx::test::tail_file().bytes());
   for (const wchar_t* name : {L"ZZ", L"N", L"N1X", L"", L"X1"}) {
     SCOPED_TRACE(std::wstring(name).size());
-    auto b = filled(16);
-    std::uint32_t size = 16 * wchar_size;
-    EXPECT_EQ(BLGetCommentAttributeString(h.get(), name, b.data(), &size), 0);
-    EXPECT_EQ(size, 16 * wchar_size);
-    EXPECT_TRUE(untouched(b));
+    for (const std::uint32_t units : {0u, 1u, 2u, 16u, 64u}) {
+      SCOPED_TRACE(units);
+      auto b = filled(64);
+      std::uint32_t size = units * wchar_size;
+      EXPECT_EQ(BLGetCommentAttributeString(h.get(), name, b.data(), &size), 0);
+      EXPECT_EQ(size, 0u);
+      EXPECT_TRUE(untouched(b));
+    }
+    std::uint32_t size = 64 * wchar_size;
+    EXPECT_EQ(BLGetCommentAttributeString(h.get(), name, nullptr, &size), 0);
+    EXPECT_EQ(size, 64 * wchar_size);
   }
 }
 
@@ -220,7 +235,7 @@ TEST(CabiAttr, BothWidthsConverted) {
 // keeps its index, and gives an empty name: its name call returns 1 with
 // the terminator alone, the size set to one wchar_t; a size below that, or
 // no buffer, returns 0 with that size and writes nothing. No name finds
-// it, the empty name included (0, the size unchanged).
+// it, the empty name included (0, size 0).
 TEST(CabiAttr, DuplicateAndMalformed) {
   scratch_dir dir;
   const auto first = blfx::test::attribute_object(blfx::test::utf16_bytes(std::u16string(u"K\0A\0", 4)));
@@ -256,7 +271,7 @@ TEST(CabiAttr, DuplicateAndMalformed) {
     auto t = filled(4);
     size = 4 * wchar_size;
     EXPECT_EQ(BLGetCommentAttributeString(h.get(), name, t.data(), &size), 0);
-    EXPECT_EQ(size, 4 * wchar_size);
+    EXPECT_EQ(size, 0u);
     EXPECT_TRUE(untouched(t));
   }
   size = 4 * wchar_size;
@@ -269,7 +284,7 @@ TEST(CabiAttr, DuplicateAndMalformed) {
 // end (0 with size 0); then each name's value, probed the same way. A
 // malformed attribute between two valid ones ("N0" = "V0", malformed,
 // "N2" = "V2") gives an empty name and does not end the enumeration, which
-// reaches "N2"; the empty name finds no value (0, the size unchanged). The
+// reaches "N2"; the empty name finds no value (0, size 0). The
 // loop is bounded, so a call that kept answering "too small" ends it.
 TEST(CabiAttr, MalformedDoesNotStopEnumeration) {
   scratch_dir dir;

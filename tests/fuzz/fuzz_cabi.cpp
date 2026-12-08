@@ -50,8 +50,8 @@
 //   the text the reader's kept tail holds is written with its terminator,
 //   nothing after it, and the size set to those bytes; with a smaller size
 //   or no buffer, nothing written, 0 returned and the size set to the bytes
-//   needed; an index past the last attribute returns 0 with the size 0; an
-//   unknown name returns 0 with the size unchanged;
+//   needed; an index past the last attribute, and an unknown name, return
+//   0 with the size 0, or with the size unchanged when no buffer is given;
 // - the close succeeds and leaves no block and no read record behind. The
 //   session holds the handle's entry, so a block the close did not free is
 //   still owned by it and the leak checker would not report it: only the
@@ -538,13 +538,15 @@ private:
   // One attribute call, `call(buffer or null, size pointer)`, at each size
   // of the table and with no buffer. `text`: the text it must give; with
   // none, the call must return 0 and write nothing, and the size must then
-  // hold `size_after_none`, or stay as it was when that holds no value.
+  // hold `size_after_none` when a buffer is given, and stay as it was with
+  // no buffer or when that holds no value.
   template <class Call>
   void text_call(Call call, const std::optional<std::wstring>& text, std::optional<std::uint32_t> size_after_none) {
     const std::uint64_t needed = text ? (text->size() + 1) * sizeof(wchar_t) : 0;
-    // The last entry is the call with no buffer.
+    // The last entry is the call with no buffer; its stated size is never
+    // 0, so a call that sets the size to 0 there shows.
     const std::array<std::uint64_t, 9> sizes = {0,           1,           needed - 1, needed, needed + 1,
-                                                needed + 3, needed + 64, 4096,       needed};
+                                                needed + 3, needed + 64, 4096,       needed + 1};
     for (std::size_t k = 0; k < sizes.size(); ++k) {
       const std::uint64_t stated = sizes[k];
       if (stated > max_size) {
@@ -564,7 +566,7 @@ private:
       std::memcpy(&size_now, size.data(), 4);
       if (!text) {
         check(r == 0 && buf.same_as(buf_before));
-        check(size_after_none ? size_now == *size_after_none : size.same_as(size_before));
+        check(size_after_none && !no_buffer ? size_now == *size_after_none : size.same_as(size_before));
         continue;
       }
       check(size_now == needed);
@@ -640,7 +642,7 @@ private:
       const auto call = [&](wchar_t* out, std::uint32_t* bytes) {
         return BLGetCommentAttributeString(h_, name.c_str(), out, bytes);
       };
-      text_call(call, value, std::nullopt);
+      text_call(call, value, 0u);
     }
     // No name: 0, nothing changed.
     guarded size(4);

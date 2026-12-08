@@ -4117,12 +4117,23 @@ order the attributes were set, which is the order the file holds them
 (§15); a buffer too small returned 0 with the size set to the bytes
 needed, the terminator included (6 for a two-character name on 64-bit
 Windows); an index past the last attribute returned 0 with the size set
-to 0; a value came back with its byte size, the terminator included; an
-unknown name returned 0 and changed the size to a small value (16 on
-64-bit Windows, 32 on Linux). The library manual says that for an unknown
-index or name the call returns false and the name or value buffer is "set
-to 0" (manual §2.26, §2.27); what the library writes into the caller's
-buffer there was not observed.
+to 0; a value came back with its byte size, the terminator included. A
+later experiment (both versions, Linux x86-64 and 64-bit Windows, a file
+with two attributes, every buffer pre-filled and compared whole after the
+call) settled the unknown cases: an index past the last attribute (2 and
+1000) and an unknown name returned 0, set the size to 0 and changed no
+byte of the buffer, at stated sizes of 0, 1, 2, 16 and 64 units; a known
+value into a buffer too small returned 0 with the size needed and changed
+no byte; a null buffer with a non-zero size returned 0 and left the size
+as it was, for known and unknown names and indexes alike. An earlier
+reading that an unknown name set the size to a small value (16 on 64-bit
+Windows, 32 on Linux) was that experiment's own stated size, printed in a
+way that could show the value from before the call. The manual says that
+for an unknown index or name the call returns false and the name or value
+buffer is "set to 0" (manual §2.26, §2.27); the library writes nothing to
+it. The calls take and return wchar_t units: 4 bytes on Linux for both
+versions (the library writing 5090200 stores 2-byte text in its files,
+§14, but exchanges 4-byte units through these calls), 2 on Windows.
 
 blfx gives the names in file order and the values by exact name, both in
 the platform's wchar_t (2 bytes on Windows, 4 on Linux), converted from
@@ -4132,9 +4143,12 @@ passed is at least the size needed and a buffer is given, the text and
 its terminator are written and the size is set to the bytes written; when
 it is smaller, or no buffer is given, nothing is written, the call
 returns 0 and the size is set to the bytes needed. An index past the last
-attribute returns 0 and sets the size to 0. An unknown name returns 0 and
-leaves the size as it was (a harmless difference: the reference library's
-value there carries no meaning). Of two attributes with the same name, the
+attribute, and an unknown name, return 0 and set the size to 0, writing
+nothing to the buffer; with no buffer they return 0 and leave the size as
+it was. Both as the reference library does. With no buffer and a known
+name or index, blfx sets the size to the bytes needed (a size probe
+callers can rely on) where the reference library left it as it was: a
+deliberate difference. Of two attributes with the same name, the
 first in file order gives the value. Names are compared after the
 conversion, so each invalid unit compares as the U+FFFD it becomes: a name
 given with U+FFFD in it finds an attribute whose name held an invalid
