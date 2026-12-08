@@ -150,7 +150,7 @@ typedef struct _SYSTEMTIME {
 #define BL_OBJ_SIGNATURE                        0x4A424F4C
 
 /* Object type numbers (the u32 at +12 of every object; docs/format-notes.md section 10).
-   Type 124 has two names. */
+   Types 108 and 124 have two names each. */
 #define BL_OBJ_TYPE_UNKNOWN                     0x0
 #define BL_OBJ_TYPE_CAN_MESSAGE                 0x1
 #define BL_OBJ_TYPE_CAN_ERROR                   0x2
@@ -260,6 +260,7 @@ typedef struct _SYSTEMTIME {
 #define BL_OBJ_TYPE_AFDX_STATUS                 0x6A
 #define BL_OBJ_TYPE_AFDX_BUS_STATISTIC          0x6B
 #define BL_OBJ_TYPE_reserved_4                  0x6C
+#define BL_OBJ_TYPE_VIDEOSYNC                   0x6C
 #define BL_OBJ_TYPE_AFDX_ERROR_EVENT            0x6D
 #define BL_OBJ_TYPE_A429_ERROR                  0x6E
 #define BL_OBJ_TYPE_A429_STATUS                 0x6F
@@ -286,6 +287,13 @@ typedef struct _SYSTEMTIME {
 #define BL_OBJ_TYPE_ATTRIBUTE_EVENT             0x83
 #define BL_OBJ_TYPE_DISTRIBUTED_OBJECT_CHANGE   0x84
 #define BL_OBJ_TYPE_ETHERNET_PHY_STATE          0x85
+#define BL_OBJ_TYPE_MACSEC_STATUS               0x86
+#define BL_OBJ_TYPE_10BASET1S_STATUS            0x88
+#define BL_OBJ_TYPE_10BASET1S_STATISTIC         0x89
+#define BL_OBJ_TYPE_TUNNEL_PROTOCOL_DECODER_EVENT 0x8A
+#define BL_OBJ_TYPE_CAN_XL_CHANNEL_FRAME        0x8B
+#define BL_OBJ_TYPE_CAN_XL_CHANNEL_ERRORFRAME   0x8C
+#define BL_OBJ_TYPE_10BASET1S_CYCLESTATISTIC    0x8D
 
 /* Bus types. */
 #define BL_BUS_TYPE_INVALID                     0x0
@@ -404,6 +412,27 @@ typedef struct _SYSTEMTIME {
 #define BL_APPID_GEELY                          0xD0
 #define BL_APPID_ESR                            0xD1
 #define BL_APPID_VIGEM                          0xD2
+#define BL_APPID_X2E                            0xD3
+#define BL_APPID_CONTINENTAL                    0xD4
+#define BL_APPID_HYUNDAI_KIA                    0xD5
+#define BL_APPID_IAV                            0xD6
+#define BL_APPID_DAIMLERTRUCK                   0xD7
+#define BL_APPID_MINEBEAMITSUMI                 0xD8
+#define BL_APPID_MERCEDESBENZ                   0xD9
+#define BL_APPID_MONARCH_TRACTOR                0xDA
+#define BL_APPID_TTTECH                         0xDB
+#define BL_APPID_DSA                            0xDC
+#define BL_APPID_ETAS                           0xDD
+#define BL_APPID_ACTBLUE_FRANCE                 0xDE
+#define BL_APPID_INSTA_AUTOMATION               0xDF
+#define BL_APPID_FEVSYS                         0xE0
+#define BL_APPID_CARIAD                         0xE1
+#define BL_APPID_LG_ELECTRONICS                 0xE2
+#define BL_APPID_ZF                             0xE3
+#define BL_APPID_VITESCO                        0xE4
+#define BL_APPID_PMX_ENGINEERING_GMBH           0xE5
+#define BL_APPID_HONDA                          0xE6
+#define BL_APPID_PREH                           0xE7
 
 /* Compression levels of BLSetWriteOptions. */
 #define BL_COMPRESSION_NONE                     0x0

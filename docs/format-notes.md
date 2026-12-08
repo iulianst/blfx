@@ -3106,6 +3106,24 @@ names corrected, BL_SYSVAR_TYPE_DOUBLE, ...DOUBLEARRAY and ...BYTEARRAY,
 and only its example code keeps the 2021 spellings); the header uses the
 interface's spelling only.
 
+**Constants added by the library writing 5090200.** The names and values
+of every macro of the reference interfaces of the libraries writing
+5050600 and 5090200 (§22) were listed and compared, with the same result
+on Linux x86-64 and 64-bit Windows. The later one has 29 integer constants
+the earlier one does not: eight object types, BL_OBJ_TYPE_VIDEOSYNC
+108, BL_OBJ_TYPE_MACSEC_STATUS 134, BL_OBJ_TYPE_10BASET1S_STATUS 136,
+BL_OBJ_TYPE_10BASET1S_STATISTIC 137,
+BL_OBJ_TYPE_TUNNEL_PROTOCOL_DECODER_EVENT 138,
+BL_OBJ_TYPE_CAN_XL_CHANNEL_FRAME 139, BL_OBJ_TYPE_CAN_XL_CHANNEL_ERRORFRAME
+140 and BL_OBJ_TYPE_10BASET1S_CYCLESTATISTIC 141 (the types the 2026
+editions add, §22), and 21 application IDs, BL_APPID_X2E 211 to
+BL_APPID_PREH 231, one per value. blfx's header defines all 29 with those
+values. Its library version constants stay those of the library writing
+5050600 (5, 5, 6, 0), as the writer's default version field does (§2).
+Type 108 has two names in blfx's header: BL_OBJ_TYPE_VIDEOSYNC and
+BL_OBJ_TYPE_reserved_4, to which the interface of the library writing
+5050600 gives the value 108.
+
 **Types.** A second set of local probes compiled small programs against
 the reference interface's header and printed type identities (C++
 type traits, C _Generic and sizeof), never its text. They fixed the types
@@ -4267,9 +4285,13 @@ error frame (§3.40), the tunnel protocol decoder event (§3.41) and the
 video sync event (§3.42); Ethernet adds the MACsec status (§3.10) and the
 10BASE-T1S status, statistic and cycle statistic (§3.11 to §3.13). blfx
 has no typed form for any of them: their objects are read and written as
-opaque objects, header and bytes as found. Where the documents' tables
-differ from the structures measured in the reference interface of the
-library writing 5090200 (the one writing 5050600 has none of them):
+opaque objects, header and bytes as found. The C header names the type
+numbers of all but the sync status event, as the interface of the library
+writing 5090200 does (§17); neither the documents nor that interface give
+the sync status event a number.
+Where the documents' tables differ from the structures measured in the
+reference interface of the library writing 5090200 (the one writing
+5050600 has none of them):
 
 - CAN XL channel frame (§3.39): the table leaves the width of the frame
   length blank; it is 4 bytes, at +4 of the static part. Its CRC delimiter
