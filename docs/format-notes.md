@@ -1063,6 +1063,14 @@ Remarks:
   structures as for every W row (version-3 header, the size on disk; read
   back through it, R), while the earlier version (5.5.6) knows none of
   them and writes them as unknown numbers.
+- The sync status event (VBLSyncStatusEvent, CAN_and_General §3.38,
+  available from CANoe/CANalyzer 18.0 by the document) has no row. The
+  document names its constant, BL_OBJ_TYPE_SYNC_STATUS_EVENT, but gives it
+  no value, and neither version of the reference interface defines that
+  constant or the event's structure. An object of whatever number such an
+  event is written with is read and written as an opaque object, header
+  and bytes as found. No log known to hold such an event was available;
+  no number is known.
 - For the C rows the header and the object size were equally the
   caller's (the size of the structure the program wrote, echoed by the
   library); where an L mark is added, real logs confirm the size (§11).
