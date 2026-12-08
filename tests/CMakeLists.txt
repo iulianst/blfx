@@ -63,6 +63,7 @@ blfx_add_test_executable(blfx_unit_tests
   unit/timestamp_test.cpp
   unit/typed_write_hostile_test.cpp
   unit/sink_reentry_test.cpp
+  unit/sink_alias_test.cpp
   unit/encode_with_test.cpp
   unit/writer_test.cpp)
 target_link_libraries(blfx_unit_tests PRIVATE blfx_test_support)

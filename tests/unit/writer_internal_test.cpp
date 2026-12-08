@@ -21,6 +21,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -445,4 +446,25 @@ TEST(Writer, LegacyBufferNotRegrownByASinkCallback) {
     EXPECT_EQ(out.events[0].bytes, object) << level;
     EXPECT_EQ(read_le(files[1], 0x20, 4), 1u) << level;
   }
+}
+
+// The writer writes an object from its fallback buffer without copying it
+// only when the object lies wholly inside that buffer (lies_within): a span
+// that starts inside and ends past it, or starts before it and ends inside,
+// is a caller's span and is copied. Spans of one array stand for the
+// buffer and the object.
+TEST(Writer, FallbackTestNeedsTheWholeSpanInside) {
+  std::array<std::byte, 64> a{};
+  const std::span<const std::byte> all{a};
+  const auto buffer = all.subspan(16, 32);                               // [16, 48)
+  EXPECT_TRUE(blfx::detail::lies_within(buffer, buffer));                // exactly
+  EXPECT_TRUE(blfx::detail::lies_within(all.subspan(20, 8), buffer));    // inside
+  EXPECT_TRUE(blfx::detail::lies_within(all.subspan(47, 1), buffer));    // its last byte
+  EXPECT_FALSE(blfx::detail::lies_within(all.subspan(40, 16), buffer));  // starts inside, ends past
+  EXPECT_FALSE(blfx::detail::lies_within(all.subspan(47, 2), buffer));   // one byte past
+  EXPECT_FALSE(blfx::detail::lies_within(all.subspan(8, 16), buffer));   // starts before, ends inside
+  EXPECT_FALSE(blfx::detail::lies_within(all.subspan(15, 2), buffer));   // one byte before
+  EXPECT_FALSE(blfx::detail::lies_within(all.subspan(8, 48), buffer));   // covers it
+  EXPECT_FALSE(blfx::detail::lies_within(all.subspan(0, 8), buffer));    // wholly before
+  EXPECT_FALSE(blfx::detail::lies_within(all.subspan(56, 8), buffer));   // wholly after
 }

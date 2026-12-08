@@ -108,6 +108,13 @@ target `blfx::blfx`. The C++ API is in `blfx/blfx.hpp`, the C interface in
   encodes it straight into the current log container when it fits there,
   else into a buffer the writer keeps; a typed write allocates only for an
   object larger than every one before it.
+- **`writer::write(object_view)` reads the object before the sink runs.**
+  The object may lie in memory the sink changes or frees when it is
+  written to, such as a `memory_sink`'s own `bytes()`: an object that does
+  not fit the current log container has the part past it copied into a
+  buffer the writer keeps before the container is written, so such a write
+  allocates only for an object larger than every earlier object that did
+  not fit.
 - **A caller's own encodable type** (any type with `encoded_size` and
   `encode_to`, as `blfx/writer.hpp` names them) is held to this contract:
   - the span given to `encode_to` is exactly the encoded size, zeroed

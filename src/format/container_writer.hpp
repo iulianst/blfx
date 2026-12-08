@@ -100,6 +100,9 @@ public:
 
   [[nodiscard]] bool full() const noexcept { return held_ == container_payload_size; }
   [[nodiscard]] std::size_t held() const noexcept { return held_; }
+  // The payload bytes the current container can still take: put() copies
+  // that many bytes before it writes the container.
+  [[nodiscard]] std::size_t room() const noexcept { return container_payload_size - held_; }
   // The file offset just after the last container (and its pad) written
   // whole.
   [[nodiscard]] std::uint64_t good_end() const noexcept { return good_end_; }

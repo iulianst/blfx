@@ -205,7 +205,14 @@ public:
   // moved-from writer, and while the writer is busy writing an object (see
   // the top of this file); a failed writer's error (its first I/O error),
   // writing nothing. The writer keeps no pointer to the object
-  // after the call.
+  // after the call. The object's bytes may lie anywhere, even in memory the
+  // sink changes or frees when it is written to (a memory_sink's own
+  // bytes()): every byte of the object is read before the sink is first
+  // called. An object that does not fit the room left in the current
+  // container is copied, from that room on, into a buffer the writer keeps
+  // first, so write() allocates only when such an object is larger than
+  // every earlier object that did not fit (std::bad_alloc then leaves the
+  // writer as it was).
   result<void> write(object_view object);
 
   // Encodes a typed struct with this writer's wide character width and CAN FD

@@ -8,6 +8,7 @@
 #include <blfx/endian.hpp>
 
 #include <array>
+#include <cstring>
 #include <limits>
 #include <string>
 #include <utility>
@@ -58,7 +59,7 @@ result<void> check_object(std::span<const std::byte> object, bool allow_containe
   return object_error(object.size(), classify_object(object, allow_container_objects));
 }
 
-object_writer::object_writer(container_writer containers) noexcept : containers_(std::move(containers)) {}
+object_writer::object_writer(container_writer containers) : containers_(std::move(containers)) {}
 
 result<object_writer> object_writer::make(std::uint64_t first_offset) {
   auto containers = container_writer::make(first_offset);
@@ -94,7 +95,36 @@ result<void> object_writer::put_settled(byte_sink& sink, std::span<const std::by
   }
 }
 
-result<void> object_writer::write(byte_sink& sink, std::span<const std::byte> object, int level) {
+// Inlined into both writes that copy an object (GCC and Clang may
+// otherwise keep it out of line, a call on every write(object_view)).
+#if defined(__GNUC__) || defined(__clang__)
+#define BLFX_PLACE_REST_INLINE [[gnu::always_inline]] inline
+#elif defined(_MSC_VER)
+#define BLFX_PLACE_REST_INLINE __forceinline
+#else
+#define BLFX_PLACE_REST_INLINE inline
+#endif
+
+BLFX_PLACE_REST_INLINE result<void> object_writer::place_rest(byte_sink& sink, std::uint32_t size, std::uint32_t type,
+                                                              const last_object& last, int level) {
+  pending_.count += 1;
+  pending_.last = last;
+  pending_end_ = containers_.stream_placed();
+
+  const std::uint32_t pad = inner_pad(type, size);  // 0 to 3
+  auto r = put_settled(sink, std::span<const std::byte>{pad_zeros}.first(pad), level);
+  if (!r) {
+    return r;
+  }
+  if (containers_.full()) {
+    r = end_container(sink);
+  }
+  return r;
+}
+
+#undef BLFX_PLACE_REST_INLINE
+
+result<void> object_writer::write_owned(byte_sink& sink, std::span<const std::byte> object, int level) {
   // The object's bytes. A container they fill exactly is not written yet:
   // the object must be counted first, so that the container write that
   // holds its last byte commits it. Only this put can write two containers
@@ -105,29 +135,55 @@ result<void> object_writer::write(byte_sink& sink, std::span<const std::byte> ob
   if (!r) {
     return r;
   }
-  // check_object() has made sure the size field is the span's size.
+  // check_object() has made sure the size field is the span's size. The
+  // header is read after the put, before any later sink call (see the
+  // declaration for why the bytes are still as they were).
   const auto size = static_cast<std::uint32_t>(object.size());
   const std::uint32_t type = load_le<std::uint32_t>(object, 12).value_or(0);
-  pending_.count += 1;
-  pending_.last = last_object_from_bytes(object);
-  pending_end_ = containers_.stream_placed();
+  return place_rest(sink, size, type, last_object_from_bytes(object), level);
+}
 
-  const std::uint32_t pad = inner_pad(type, size);  // 0 to 3
-  r = put_settled(sink, std::span<const std::byte>{pad_zeros}.first(pad), level);
+result<void> object_writer::write_copied(byte_sink& sink, std::span<const std::byte> object, int level) {
+  // The put would end the current container (once or more) while it still
+  // has bytes of the object to copy, and the sink write that ends it may
+  // change or free the memory the object lies in. So everything this write
+  // reads from the object is read now: the part past the room left is
+  // copied into tail_, the header fields read, then the part that fits is
+  // placed (no sink call: it fits) and the rest placed from tail_.
+  const std::size_t room = containers_.room();
+  if (object.size() <= room || tail_.size() < object.size() - room) {
+    internal_error("an object was copied that fits the container, or without its copy reserved");
+  }
+  const std::size_t tail = object.size() - room;
+  std::memcpy(tail_.data(), object.data() + room, tail);
+  const auto size = static_cast<std::uint32_t>(object.size());  // check_object(): the size field
+  const std::uint32_t type = load_le<std::uint32_t>(object, 12).value_or(0);
+  const last_object last = last_object_from_bytes(object);
+
+  auto r = put_settled(sink, object.first(room), level);
   if (!r) {
     return r;
   }
-  if (containers_.full()) {
-    r = end_container(sink);
+  r = put_settled(sink, std::span<const std::byte>{tail_.data(), tail}, level);
+  if (!r) {
+    return r;
   }
-  return r;
+  return place_rest(sink, size, type, last, level);
+}
+
+// Grown from empty: the old contents are never needed, so they are not
+// copied over.
+void object_writer::grow_tail(std::size_t n) {
+  tail_.clear();
+  tail_.resize(n);
 }
 
 result<void> object_writer::commit_slot(byte_sink& sink, const payload_slot& slot, int level) {
   // The object is already in the container's payload: taking it writes
   // nothing (and never a container: the slot lay inside the room left).
-  // Then the rest is write()'s after its put (kept apart from write(), on
-  // the hot path of both): the count, the pad, a container it fills.
+  // Then the rest is write_owned()'s after its put (kept apart from
+  // write_owned(), on the hot path of both): the count, the pad, a
+  // container it fills.
   containers_.commit(slot, level);
   const std::span<const std::byte> object = slot.bytes();
   const auto size = static_cast<std::uint32_t>(object.size());  // check_object(): the size field
