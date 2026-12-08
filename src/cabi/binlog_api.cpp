@@ -104,8 +104,8 @@ private:
 // value is taken (so a used-up counter changes no file), the registry's
 // room for it reserved and the entry made (so a failed allocation there
 // changes no file either). Registering the opened reader or writer then
-// cannot fail. The handle keeps `callback` (an Ex2 create's; null otherwise)
-// and never calls it (docs/format-notes.md §19).
+// cannot fail. The handle keeps `callback` (an Ex2 or Ex3W create's; null
+// otherwise) and never calls it (docs/format-notes.md §19).
 BLHANDLE open_handle(const std::filesystem::path& path, std::uint32_t access, IBLCallback* callback) {
   const bool reading = access == access_read || access == access_read_write;
   const auto value = registry().take_value();
@@ -470,6 +470,15 @@ BLHANDLE BLFX_CALL BLCreateFileEx2(const char* fileName, uint32_t access, const 
 BLHANDLE BLFX_CALL BLCreateFileEx2W(const wchar_t* fileName, uint32_t access, const wchar_t* provider,
                                     const wchar_t* host, IBLCallback* callback) {
   (void)host;  // not used
+  return create<wchar_t>(fileName, access, provider, path_from_wide, callback);
+}
+
+// As BLCreateFileEx2W. providerInfo belongs to an external provider, which
+// blfx does not have: it is never read, whatever it points to.
+BLHANDLE BLFX_CALL BLCreateFileEx3W(const wchar_t* fileName, uint32_t access, const wchar_t* provider,
+                                    void* providerInfo, const wchar_t* host, IBLCallback* callback) {
+  (void)providerInfo;  // never dereferenced
+  (void)host;          // not used
   return create<wchar_t>(fileName, access, provider, path_from_wide, callback);
 }
 

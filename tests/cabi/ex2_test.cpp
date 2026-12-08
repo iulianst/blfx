@@ -4,6 +4,8 @@
 // extended interface passed without a cast), and the callback is never
 // called: not while writing, flushing, reading or closing, not on a refused
 // write, a damaged file, a missing file or a refused create.
+// BLCreateFileEx3W, which takes a provider-info pointer as well, behaves as
+// BLCreateFileEx2W (tests at the end).
 #include "blf_builder.hpp"
 #include "cabi_files.hpp"
 #include "seek_file.hpp"
@@ -337,3 +339,114 @@ TEST(CabiEx2, RecordingCallbackNeverCalled) {
 }
 
 }  // namespace
+
+// ---------------------------------------------------------------------------
+// BLCreateFileEx3W (C++ only; BINLOG manual §2.8): BLCreateFileEx2W with a
+// provider-info pointer between the provider and the host. blfx never reads
+// through that pointer (an invalid, non-null one opens the file normally;
+// the sanitizer legs report any read through it), refuses any non-empty
+// provider string as the Ex functions do, ignores the host, and keeps the
+// callback without calling it (docs/format-notes.md §19).
+TEST(CabiEx3, BehavesAsEx2W) {
+  message_recorder basic;
+  event_recorder extended;
+  IBLCallback* const callbacks[] = {nullptr, &basic, &extended};
+  void* const infos[] = {nullptr, reinterpret_cast<void*>(std::uintptr_t{1})};
+  int round = 0;
+  for (IBLCallback* const callback : callbacks) {
+    for (void* const info : infos) {
+      SCOPED_TRACE(round++);
+      scratch_dir dir;
+      blfx::test::write_empty_blf(dir / "e.blf");
+      const std::wstring existing_w = wide(dir / "e.blf");
+      const auto before = file_bytes(dir / "e.blf");
+
+      // Opened for reading with no provider, an empty one and a host.
+      for (BLHANDLE h : {BLCreateFileEx3W(existing_w.c_str(), read_mode, nullptr, info, nullptr, callback),
+                         BLCreateFileEx3W(existing_w.c_str(), read_mode, L"", info, L"somehost", callback),
+                         BLCreateFileEx3W(existing_w.c_str(), read_mode, nullptr, info, L"somehost", callback)}) {
+        ASSERT_NE(h, BLINVALID_HANDLE_VALUE);
+        uint32_t count = 7;
+        EXPECT_EQ(BLGetNumCommentAttributes(h, &count), 1);
+        EXPECT_EQ(count, 0u);
+        EXPECT_EQ(BLSetApplication(h, 1, 1, 1, 1), 0);
+        EXPECT_EQ(BLCloseHandle(h), 1);
+      }
+      EXPECT_EQ(file_bytes(dir / "e.blf"), before);
+
+      // A write handle, with and without a host: the same file as through
+      // BLCreateFileEx.
+      BLHANDLE ex = BLCreateFileEx(narrow(dir / "ex.blf").c_str(), write_mode, nullptr, nullptr);
+      ASSERT_NE(ex, BLINVALID_HANDLE_VALUE);
+      ASSERT_TRUE(write_fixed_content(ex));
+      BLHANDLE ex3 = BLCreateFileEx3W(wide(dir / "ex3.blf").c_str(), write_mode, nullptr, info, nullptr, callback);
+      ASSERT_NE(ex3, BLINVALID_HANDLE_VALUE);
+      ASSERT_TRUE(write_fixed_content(ex3));
+      BLHANDLE ex3h = BLCreateFileEx3W(wide(dir / "ex3h.blf").c_str(), write_mode, L"", info, L"somehost", callback);
+      ASSERT_NE(ex3h, BLINVALID_HANDLE_VALUE);
+      ASSERT_TRUE(write_fixed_content(ex3h));
+      const auto made = file_bytes(dir / "ex.blf");
+      EXPECT_GT(made.size(), 144u);
+      EXPECT_EQ(file_bytes(dir / "ex3.blf"), made);
+      EXPECT_EQ(file_bytes(dir / "ex3h.blf"), made);
+
+      // Provider strings refused for writing and reading, nothing created:
+      // a GUID and a library name, an empty GUID part, no separator.
+      const std::wstring fresh_w = wide(dir / "fresh.blf");
+      for (const wchar_t* provider : {L"{00000000-0000-0000-0000-000000000000}|x.dll", L"|x", L"garbage"}) {
+        EXPECT_EQ(BLCreateFileEx3W(fresh_w.c_str(), write_mode, provider, info, nullptr, callback),
+                  BLINVALID_HANDLE_VALUE);
+        EXPECT_EQ(BLCreateFileEx3W(fresh_w.c_str(), write_mode, provider, info, L"somehost", callback),
+                  BLINVALID_HANDLE_VALUE);
+        EXPECT_EQ(BLCreateFileEx3W(existing_w.c_str(), read_mode, provider, info, nullptr, callback),
+                  BLINVALID_HANDLE_VALUE);
+      }
+      // Other refusals of the Ex functions: no name, a bad access mode, a
+      // missing file for reading.
+      EXPECT_EQ(BLCreateFileEx3W(nullptr, write_mode, nullptr, info, nullptr, callback), BLINVALID_HANDLE_VALUE);
+      EXPECT_EQ(BLCreateFileEx3W(fresh_w.c_str(), 0x20000000u, nullptr, info, nullptr, callback),
+                BLINVALID_HANDLE_VALUE);
+      EXPECT_EQ(BLCreateFileEx3W(wide(dir / "missing.blf").c_str(), read_mode, nullptr, info, nullptr, callback),
+                BLINVALID_HANDLE_VALUE);
+      EXPECT_FALSE(std::filesystem::exists(dir / "fresh.blf"));
+      EXPECT_FALSE(std::filesystem::exists(dir / "missing.blf"));
+      EXPECT_EQ(file_bytes(dir / "e.blf"), before);
+    }
+  }
+  EXPECT_EQ(basic.messages, 0);
+  EXPECT_EQ(extended.messages, 0);
+  EXPECT_EQ(extended.events, 0);
+}
+
+// Writing, flushing, reading, a seek and closing through Ex3W handles made
+// with a recording callback of each interface: no call reaches either.
+TEST(CabiEx3, CallbackNeverCalled) {
+  message_recorder basic;
+  event_recorder extended;
+  scratch_dir dir;
+  const std::wstring written = wide(dir / "w.blf");
+  for (IBLCallback* const callback : {static_cast<IBLCallback*>(&basic), static_cast<IBLCallback*>(&extended)}) {
+    BLHANDLE w = BLCreateFileEx3W(written.c_str(), write_mode, nullptr, nullptr, L"somehost", callback);
+    ASSERT_NE(w, BLINVALID_HANDLE_VALUE);
+    for (std::uint32_t i = 0; i < 2000; ++i) {
+      auto m = can_message(std::uint64_t{1000000} * (i + 1), i & 0x7FFu);
+      ASSERT_EQ(BLWriteObject(w, base_of(m)), 1);
+      if (i == 1000) {
+        EXPECT_EQ(BLFlushFileBuffers(w, BL_FLUSH_STREAM | BL_FLUSH_FILE), 1);
+      }
+    }
+    auto bad = can_message(1, 1);
+    bad.mHeader.mBase.mSignature = 0x4A424F4Du;
+    EXPECT_EQ(BLWriteObject(w, base_of(bad)), 0);
+    EXPECT_EQ(BLCloseHandle(w), 1);
+
+    BLHANDLE r = BLCreateFileEx3W(written.c_str(), read_mode, L"", nullptr, nullptr, callback);
+    ASSERT_NE(r, BLINVALID_HANDLE_VALUE);
+    EXPECT_EQ(BLSeekTime(r, 1000000000u, nullptr, nullptr, 0), 1);
+    EXPECT_GT(read_all(r), 0);
+    EXPECT_EQ(BLCloseHandle(r), 1);
+  }
+  EXPECT_EQ(basic.messages, 0);
+  EXPECT_EQ(extended.messages, 0);
+  EXPECT_EQ(extended.events, 0);
+}

@@ -16,10 +16,10 @@
  * attributes); BLFreeObject returns 0 when it released nothing, which is
  * not an error; and BLCloseHandle returns 0 when the writer's close failed
  * or was interrupted, the handle being closed all the same (an
- * interrupted close may still have finished the file). Two create
- * functions, BLCreateFileEx2 and BLCreateFileEx2W, are declared in C++
- * only, since they take a C++ callback interface (docs/format-notes.md
- * section 19). Their parameter
+ * interrupted close may still have finished the file). Three create
+ * functions, BLCreateFileEx2, BLCreateFileEx2W and BLCreateFileEx3W, are
+ * declared in C++ only, since they take a C++ callback interface
+ * (docs/format-notes.md section 19). Their parameter
  * types, constness included, and the macros' result types are those of the
  * reference interface (docs/format-notes.md section 17).
  *
@@ -2434,6 +2434,12 @@ BLFX_C_API BLHANDLE BLFX_CALL BLCreateFileEx2(const char* fileName, uint32_t acc
 BLFX_C_API BLHANDLE BLFX_CALL BLCreateFileEx2W(const wchar_t* fileName, uint32_t access,
                                                const wchar_t* provider, const wchar_t* host,
                                                IBLCallback* callback);
+/* As BLCreateFileEx2W, with a provider-info pointer after the provider
+ * (BINLOG manual section 2.8). blfx never reads through providerInfo: any
+ * value, null or not, opens the file as BLCreateFileEx2W does. */
+BLFX_C_API BLHANDLE BLFX_CALL BLCreateFileEx3W(const wchar_t* fileName, uint32_t access,
+                                               const wchar_t* provider, void* providerInfo,
+                                               const wchar_t* host, IBLCallback* callback);
 }
 #endif
 

@@ -222,10 +222,12 @@ own C functions).
   a null, closed or never-issued handle and for a read handle (the handle a
   seek's callback runs on is a read handle; other handles can be used from
   the callback). Installed and built only with the C interface.
-- **The Ex2 callback is accepted but never called.** `BLCreateFileEx2` and
-  `BLCreateFileEx2W` (C++ only) take a callback object; blfx keeps the
-  pointer while the handle is open and never calls, deletes or releases
-  it. binlog was observed to make no callback call in any operation tried,
+- **The Ex2 callback is accepted but never called.** `BLCreateFileEx2`,
+  `BLCreateFileEx2W` and `BLCreateFileEx3W` (C++ only, as in binlog
+  5.9.2; Vector's library manual, §2.8) take a callback object; blfx
+  keeps the pointer while the handle is open and never calls, deletes or
+  releases it. `BLCreateFileEx3W`'s provider-info pointer is never read.
+  binlog was observed to make no callback call in any operation tried,
   failures included; its callbacks evidently serve the external
   logging-provider path, which blfx does not have (§19).
 - **The test structure's text type, `BL_WCHAR`.** On Windows a program

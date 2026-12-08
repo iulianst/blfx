@@ -5,7 +5,8 @@
 // through the real BLCloseHandle), an entry holding neither a reader nor a
 // writer, and the flush flags' effect on the containers and on a failed
 // writer, reached through a C handle's own writer (the C interface has no
-// object write yet); and an Ex2 create's callback, kept with its handle.
+// object write yet); and an Ex2 or Ex3W create's callback, kept with its
+// handle.
 #include "cabi/handles.hpp"
 
 #include "blf_builder.hpp"
@@ -336,8 +337,8 @@ TEST(CabiFile, FlushFlagsCloseTheContainer) {
   }
 }
 
-// An Ex2 create's callback is kept with the handle for as long as it is
-// open (docs/format-notes.md §19); every other create keeps none.
+// An Ex2 or Ex3W create's callback is kept with the handle for as long as it
+// is open (docs/format-notes.md §19); every other create keeps none.
 TEST(CabiEx2, CallbackKeptWithTheHandle) {
   struct quiet : IBLCallback2 {
     void OutputMessage(BLMessageType, BLMessageLevel, const char*) override {}
@@ -348,17 +349,20 @@ TEST(CabiEx2, CallbackKeptWithTheHandle) {
   const auto name = blfx::test::narrow(dir / "e.blf");
   BLHANDLE ex2 = BLCreateFileEx2(name.c_str(), 0x80000000u, nullptr, nullptr, &callback);
   BLHANDLE ex2w = BLCreateFileEx2W(blfx::test::wide(dir / "w.blf").c_str(), 0x40000000u, nullptr, nullptr, &callback);
+  BLHANDLE ex3w = BLCreateFileEx3W(blfx::test::wide(dir / "e.blf").c_str(), 0x80000000u, nullptr,
+                                   reinterpret_cast<void*>(std::uintptr_t{1}), L"somehost", &callback);
   BLHANDLE none = BLCreateFileEx2(name.c_str(), 0x80000000u, nullptr, nullptr, nullptr);
   BLHANDLE ex = BLCreateFileEx(name.c_str(), 0x80000000u, nullptr, nullptr);
-  for (BLHANDLE h : {ex2, ex2w, none, ex}) {
+  for (BLHANDLE h : {ex2, ex2w, ex3w, none, ex}) {
     ASSERT_NE(h, BLINVALID_HANDLE_VALUE);
   }
   IBLCallback* const expected = &callback;
   EXPECT_EQ(blfx::detail::cabi::registry().find(ex2)->callback, expected);
   EXPECT_EQ(blfx::detail::cabi::registry().find(ex2w)->callback, expected);
+  EXPECT_EQ(blfx::detail::cabi::registry().find(ex3w)->callback, expected);
   EXPECT_EQ(blfx::detail::cabi::registry().find(none)->callback, nullptr);
   EXPECT_EQ(blfx::detail::cabi::registry().find(ex)->callback, nullptr);
-  for (BLHANDLE h : {ex2, ex2w, none, ex}) {
+  for (BLHANDLE h : {ex2, ex2w, ex3w, none, ex}) {
     EXPECT_EQ(BLCloseHandle(h), 1);
   }
 }

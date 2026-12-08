@@ -4169,6 +4169,27 @@ and blfx never calls it and never releases it. Reporting blfx's own errors
 through it would be behaviour no program written for the reference library
 has seen.
 
+**BLCreateFileEx3W.** The library writing 5090200 (§22) adds a third
+create function with this callback, BLCreateFileEx3W (manual §2.8): a wide
+file name, the access mode, the provider string, a provider-info pointer
+(void*, not const), the host and the callback, returning a handle.
+Observed through that library's API on Linux x86-64 and 64-bit Windows:
+with every optional argument null it opened a normal file for writing and
+for reading; a non-null provider-info pointer, the provider string null,
+changed nothing visible; a provider string naming a provider that does not
+exist failed the create, for reading and for writing, as the Ex functions'
+does (§18). Yes/no compile probes against that library's interface showed
+that it is declared for C++ only, like the two Ex2 functions: compiled as
+C (C99 with GCC, Clang and clang-cl; C11 and C17 with MSVC) the name is
+not declared, compiled as C++ it is. blfx declares it beside the
+Ex2 functions with that parameter list and behaves as BLCreateFileEx2W: a
+non-empty provider string fails the create, the host is ignored, the
+callback is kept and never called, and the provider-info pointer is never
+read, whatever it holds. No 32-bit build of that library exists; blfx
+exports the function on 32-bit Windows by its plain name like the others
+(§20), its 24 argument bytes from its parameter list, unverified against
+a reference.
+
 ## 20. 32-bit Windows (experimental)
 
 blfx builds for 32-bit Windows (x86, MSVC) as an experimental target: the
@@ -4253,7 +4274,9 @@ A static blfx and the other targets are unaffected. blfx's own C functions
 (blfx/blfx_ext.h: blfx_set_sync_on_close, which the reference library does
 not have) use the same calling convention and are exported the same way,
 from a second list in the same module-definition file, so they too
-resolve by their plain names only.
+resolve by their plain names only. BLCreateFileEx3W, which the library
+writing 5050600 does not have (§19), is exported the same way from the
+first list.
 
 **Doubles.** On this target a function that returns a double by value
 returns it on the x87 register stack, and loading a signalling NaN there
@@ -4363,10 +4386,11 @@ reference interface of the library writing 5090200 (the one writing
   diagnostics events; its revision list dates 1.7 "2023-13-12", and dates
   1.12 2025-04-12, earlier than 1.11's 2025-10-21. Editorial only.
 
-**Manual functions blfx's C interface does not have.** The manual
-describes four functions that blfx does not provide: BLCreateFileEx3W
-(manual §2.8), BLSetMeasurementStartTime2 (§2.20), BLWriteMetadata (§2.29)
-and BLEnumMetadata (§2.30). Observed against the manual:
+**Manual functions the interface of the library writing 5050600 lacks.**
+The manual describes four: BLCreateFileEx3W (manual §2.8), which blfx
+provides (§19), and BLSetMeasurementStartTime2 (§2.20), BLWriteMetadata
+(§2.29) and BLEnumMetadata (§2.30), which blfx does not provide. Observed
+against the manual:
 
 - BLCreateFileEx3W, which only the library writing 5090200 has: the manual
   says that under Linux its provider string, host and callback are

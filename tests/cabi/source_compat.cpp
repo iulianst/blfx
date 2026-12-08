@@ -458,12 +458,16 @@ static_assert(std::is_same<decltype(&BLCreateFileEx2),
 static_assert(std::is_same<decltype(&BLCreateFileEx2W),
                            void* (BLFX_SC_STDCALL*)(const wchar_t*, unsigned int, const wchar_t*, const wchar_t*, IBLCallback*)>::value,
               "");
+static_assert(std::is_same<decltype(&BLCreateFileEx3W),
+                           void* (BLFX_SC_STDCALL*)(const wchar_t*, unsigned int, const wchar_t*, void*, const wchar_t*,
+                                                    IBLCallback*)>::value,
+              "");
 
 // The function list a 32-bit Windows blfx DLL's exports are made from
 // (generated from cmake/cabi_exports.cmake) against the functions the
 // header declares (read from the header's text by tests/CMakeLists.txt):
 // each name of either is a function, neither names one twice, they hold the
-// same names, and those are the 25 above (docs/format-notes.md §20).
+// same names, and those are the 26 above (docs/format-notes.md §20).
 #define BLFX_CABI_FUNCTION(name) static_assert(std::is_function<decltype(name)>::value, #name);
 #include "blfx_cabi_functions.inc"
 #undef BLFX_CABI_FUNCTION
@@ -527,7 +531,7 @@ static_assert(distinct(exported), "the function list names no function twice");
 static_assert(distinct(declared), "the header declares no function twice");
 static_assert(holds_all(exported, declared), "the function list names every function the header declares");
 static_assert(holds_all(declared, exported), "the function list names only functions the header declares");
-static_assert(sizeof(declared) / sizeof(declared[0]) == 25, "the header declares the 25 functions");
+static_assert(sizeof(declared) / sizeof(declared[0]) == 26, "the header declares the 26 functions");
 }  // namespace blfx_sc_function_list
 
 // The type names: macros (so const X qualifies the pointee) naming these
@@ -573,6 +577,7 @@ void blfx_source_compat_cpp() {
   BLHANDLE ex2 = BLCreateFileEx2("a.blf", GENERIC_READ, nullptr, nullptr, &messages);
   BLHANDLE ex2_events = BLCreateFileEx2("a.blf", GENERIC_READ, "", "", &events);
   BLHANDLE ex2_wide = BLCreateFileEx2W(L"a.blf", GENERIC_WRITE, nullptr, nullptr, nullptr);
+  BLHANDLE ex3_wide = BLCreateFileEx3W(L"a.blf", GENERIC_READ, nullptr, nullptr, nullptr, &events);
   BL_LPBYTE bytes = nullptr;
   BL_LPSTR text = nullptr;
   BL_LPWSTR wide_text = nullptr;
@@ -690,6 +695,7 @@ void blfx_source_compat_cpp() {
   ok += BLCloseHandle(ex2);
   ok += BLCloseHandle(ex2_events);
   ok += BLCloseHandle(ex2_wide);
+  ok += BLCloseHandle(ex3_wide);
   ok += messages.last ? 1 : 0;
   ok += events.connected ? 1 : 0;
   ok += BLCloseHandle(wide);
