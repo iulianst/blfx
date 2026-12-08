@@ -126,6 +126,47 @@ TEST(CabiFree, AllEmptyPartsReturns1) {
   }
 }
 
+// A CAN XL frame (139) or error frame (140) with no data reads back with a
+// null data pointer, as binlog 5.9.2 reads it (format-notes §12.1, §18);
+// every other type's empty part names the shared empty-part address (type
+// 6 here). The free of such a read returns 1, as for an empty part of
+// another type, and releases nothing.
+TEST(CabiFree, CanXlEmptyDataReadsAsNull) {
+  scratch_dir dir;
+  for (const std::uint32_t type : {139u, 140u}) {
+    SCOPED_TRACE(type);
+    const std::uint32_t fixed = type == 139 ? 136 : 144;
+    auto o = case_object(type, fixed, 3);
+    blfx::test::put_field(o, 20, fixed - 32, 2);
+    blfx::test::put_field(o, type == 139 ? 52 : 60, 0, 2);
+    read_handle h(dir, "xl" + std::to_string(type) + ".blf", around_padded(o, 0));
+    guarded_buffer b(fixed + 8);
+    read_into(h.get(), b);
+    EXPECT_EQ(slot_at(b, fixed), nullptr);
+    EXPECT_EQ(BLFreeObject(h.get(), b.object()), 1);
+    EXPECT_EQ(BLFreeObject(h.get(), b.object()), 1);
+    expect_next_is(h.get(), id_s);
+  }
+  read_handle h(dir, "env0.blf", env_file(0, 0));
+  guarded_buffer b(win32 ? 48 : 56);
+  read_into(h.get(), b);
+  EXPECT_NE(slot_at(b, 40), nullptr);
+  EXPECT_NE(slot_at(b, win32 ? 44 : 48), nullptr);
+}
+
+// A null CAN XL data slot counts as released only in a buffer the handle
+// read into: a zeroed type-139 structure of the caller's own, never read
+// into, frees nothing (0).
+TEST(CabiFree, CanXlNullDataNotReadHereReturns0) {
+  scratch_dir dir;
+  read_handle h(dir, "xlown.blf", env_file(0, 0));
+  VBLCANXLChannelFrame own;
+  std::memset(&own, 0, sizeof own);
+  own.mHeader.mBase.mObjectType = 139;
+  ASSERT_EQ(own.mDynamic.mData, nullptr);
+  EXPECT_EQ(BLFreeObject(h.get(), &own.mHeader.mBase), 0);
+}
+
 // A type-6 object with texts of 3 and 4 bytes read with a buffer of
 // exactly 24 bytes (no slot fits: none is filled, no block is made), then
 // freed through that 24-byte buffer: the read record limits the free to

@@ -159,6 +159,8 @@ inline constexpr std::array rows{
   fixed(136, "VBL10BaseT1SStatus", 40, "C"),
   fixed(137, "VBL10BaseT1SStatistic", 48, "C"),
   fixed(138, "VBLTunnelProtocolDecoderEvent", 56, "C"),
+  variable(139, "VBLCANXLChannelFrame", 3, 136, 144, 144, U, 1, "C, W, R"),
+  variable(140, "VBLCANXLChannelErrorFrame", 3, 144, 152, 152, U, 1, "C, W, R"),
   fixed(141, "VBL10BaseT1SCycleStatistic", 72, "C"),
 };
 // clang-format on

@@ -903,6 +903,88 @@ typedef struct VBLTriggerCondition_t {
   } mDynamic;                         /* +48, 16 bytes */
 } VBLTriggerCondition;
 
+/* The bit timing of one CAN XL phase (CAN_and_General sections 3.39 and
+ * 3.40, 2026 edition). 16 bytes, no gap. */
+typedef struct VBLCANXLBitTimingData_t {
+  uint64_t mBitTimingConfiguration;  /* +0, TSEG1, TSEG2, SJW */
+  uint64_t mHardwareChannelSettings; /* +8, prescaler, quartz MHz */
+} VBLCANXLBitTimingData;
+
+/* Type 139, CAN XL channel frame (CAN_and_General section 3.39, 2026
+ * edition), with the version-3 header: a static part and a dynamic part
+ * holding mDataLength data bytes. Each part is a member of a structure type
+ * of its own, tagged as the reference interface tags it (in C++ the tags
+ * are members of the outer structure). 144 bytes, also on 32-bit Windows
+ * (unverified: a 4-byte pointer, then 4 bytes of tail padding); gaps in the
+ * static part at 35, 42..43, 49, 59 and 65..67. */
+typedef struct VBLCANXLChannelFrame_t {
+  VBLVarObjectHeader mHeader;             /* +0 */
+  struct VBLCANXLBitTimingDataStatic_t {
+    uint8_t mChannel;                     /* +32 */
+    uint8_t mTxCount;                     /* +33 */
+    uint8_t mDir;                         /* +34 */
+    uint32_t mFrameLength;                /* +36 */
+    uint16_t mBitCount;                   /* +40 */
+    uint32_t mID;                         /* +44 */
+    uint8_t mSDT;                         /* +48 */
+    uint16_t mDLC;                        /* +50 */
+    uint16_t mDataLength;                 /* +52 */
+    uint16_t mSBC;                        /* +54 */
+    uint16_t mPCRC;                       /* +56 */
+    uint8_t mVCID;                        /* +58 */
+    uint32_t mAF;                         /* +60 */
+    uint8_t mStuffCount;                  /* +64 */
+    uint32_t mFCRC;                       /* +68 */
+    uint32_t mTimeOffsetBrsNs;            /* +72 */
+    uint32_t mTimeOffsetCrcDelNs;         /* +76 */
+    uint32_t mFlags;                      /* +80 */
+    uint32_t mReserved;                   /* +84 */
+    VBLCANXLBitTimingData mArbitrationData; /* +88 */
+    VBLCANXLBitTimingData mFDPhaseData;   /* +104 */
+    VBLCANXLBitTimingData mXLPhaseData;   /* +120 */
+  } mStatic;                              /* +32, 104 bytes */
+  struct VBLCANXLBitTimingDataDynamic_t {
+    char* mData;                          /* +136 */
+  } mDynamic;                             /* +136, 8 bytes */
+} VBLCANXLChannelFrame;
+
+/* Type 140, CAN XL channel error frame (CAN_and_General section 3.40, 2026
+ * edition), with the version-3 header, as type 139. 152 bytes, also on
+ * 32-bit Windows (unverified); gaps in the static part at 33..35, 67,
+ * 78..79 and 92..95. */
+typedef struct VBLCANXLChannelErrorFrame_t {
+  VBLVarObjectHeader mHeader;             /* +0 */
+  struct VBLCANXLChannelErrorFrameStatic_t {
+    uint8_t mChannel;                     /* +32 */
+    uint32_t mValidityFlags;              /* +36 */
+    uint16_t mErrorCode;                  /* +40 */
+    uint16_t mErrorPosition;              /* +42 */
+    uint32_t mMessageFlags;               /* +44 */
+    uint32_t mFrameLength;                /* +48 */
+    uint32_t mID;                         /* +52 */
+    uint8_t mADS;                         /* +56 */
+    uint8_t mSDT;                         /* +57 */
+    uint16_t mDLC;                        /* +58 */
+    uint16_t mDataLength;                 /* +60 */
+    uint16_t mSBC;                        /* +62 */
+    uint16_t mPCRC;                       /* +64 */
+    uint8_t mVCID;                        /* +66 */
+    uint32_t mAF;                         /* +68 */
+    uint32_t mFCRC;                       /* +72 */
+    uint8_t mFCP;                         /* +76 */
+    uint8_t mDAS;                         /* +77 */
+    uint32_t mTimeOffsetArb2DataNs;       /* +80 */
+    uint32_t mTimeOffsetData2ArbNs;       /* +84 */
+    uint32_t mReserved;                   /* +88 */
+    VBLCANXLBitTimingData mArbitrationData; /* +96 */
+    VBLCANXLBitTimingData mFDPhaseData;   /* +112 */
+    VBLCANXLBitTimingData mXLPhaseData;   /* +128 */
+  } mStatic;                              /* +32, 112 bytes */
+  struct VBLCANXLChannelErrorFrameDynamic_t {
+    char* mData;                          /* +144 */
+  } mDynamic;                             /* +144, 8 bytes */
+} VBLCANXLChannelErrorFrame;
+
 /* Type 5, application trigger (CAN_and_General section 3.20); the two
  * trigger times are 8 bytes wide (docs/format-notes.md section 12.1). 56
  * bytes. */

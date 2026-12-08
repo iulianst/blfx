@@ -33,7 +33,8 @@ constexpr std::uint64_t number(object_type t) noexcept {
 
 // The object headers: the base header the stream frames by, the version-1
 // header of a CAN message, the version-2 header of a MOST object and the
-// version-3 header of a trigger condition (type 128).
+// version-3 header of a trigger condition (type 128; types 139 and 140
+// share it).
 static_assert(sizeof(VBLObjectHeaderBase) == object_base_header_size);
 static_assert(sizeof(VBLObjectHeader) == layouts::can_message[0].size);
 static_assert(sizeof(VBLVarObjectHeader) == layouts::trigger_condition[0].size);
@@ -179,6 +180,9 @@ static_assert(std::uint64_t{BL_OBJ_TYPE_TUNNEL_PROTOCOL_DECODER_EVENT} ==
               number(object_type::tunnel_protocol_decoder_event));
 static_assert(std::uint64_t{BL_OBJ_TYPE_10BASET1S_CYCLESTATISTIC} ==
               number(object_type::ten_base_t1s_cycle_statistic));
+static_assert(std::uint64_t{BL_OBJ_TYPE_CAN_XL_CHANNEL_FRAME} == number(object_type::can_xl_channel_frame));
+static_assert(std::uint64_t{BL_OBJ_TYPE_CAN_XL_CHANNEL_ERRORFRAME} ==
+              number(object_type::can_xl_channel_error_frame));
 
 
 // ---------------------------------------------------------------------------
@@ -628,6 +632,79 @@ static_assert(rows_match(layouts::trigger_condition, trigger_condition_fields));
 constexpr std::size_t trigger_condition_pointers[] = {offsetof(VBLTriggerCondition, mDynamic.mTriggerBlockName),
                                                       offsetof(VBLTriggerCondition, mDynamic.mTriggerCondition)};
 static_assert(parts_match(layouts::trigger_condition_parts, trigger_condition_pointers));
+
+// Types 139 and 140: flat rows as for type 128; each bit timing block is one
+// row, its two members checked against the block's own rows.
+constexpr field can_xl_bit_timing_data_fields[] = {
+    BLFX_FIELD(VBLCANXLBitTimingData, mBitTimingConfiguration),
+    BLFX_FIELD(VBLCANXLBitTimingData, mHardwareChannelSettings),
+};
+static_assert(rows_match(layouts::can_xl_bit_timing_data, can_xl_bit_timing_data_fields));
+static_assert(sizeof(VBLCANXLBitTimingData) == 16);
+
+constexpr field can_xl_channel_frame_fields[] = {
+    BLFX_FIELD(VBLCANXLChannelFrame, mHeader),
+    BLFX_FIELD(VBLCANXLChannelFrame, mStatic.mChannel),
+    BLFX_FIELD(VBLCANXLChannelFrame, mStatic.mTxCount),
+    BLFX_FIELD(VBLCANXLChannelFrame, mStatic.mDir),
+    BLFX_FIELD(VBLCANXLChannelFrame, mStatic.mFrameLength),
+    BLFX_FIELD(VBLCANXLChannelFrame, mStatic.mBitCount),
+    BLFX_FIELD(VBLCANXLChannelFrame, mStatic.mID),
+    BLFX_FIELD(VBLCANXLChannelFrame, mStatic.mSDT),
+    BLFX_FIELD(VBLCANXLChannelFrame, mStatic.mDLC),
+    BLFX_FIELD(VBLCANXLChannelFrame, mStatic.mDataLength),
+    BLFX_FIELD(VBLCANXLChannelFrame, mStatic.mSBC),
+    BLFX_FIELD(VBLCANXLChannelFrame, mStatic.mPCRC),
+    BLFX_FIELD(VBLCANXLChannelFrame, mStatic.mVCID),
+    BLFX_FIELD(VBLCANXLChannelFrame, mStatic.mAF),
+    BLFX_FIELD(VBLCANXLChannelFrame, mStatic.mStuffCount),
+    BLFX_FIELD(VBLCANXLChannelFrame, mStatic.mFCRC),
+    BLFX_FIELD(VBLCANXLChannelFrame, mStatic.mTimeOffsetBrsNs),
+    BLFX_FIELD(VBLCANXLChannelFrame, mStatic.mTimeOffsetCrcDelNs),
+    BLFX_FIELD(VBLCANXLChannelFrame, mStatic.mFlags),
+    BLFX_FIELD(VBLCANXLChannelFrame, mStatic.mReserved),
+    BLFX_FIELD(VBLCANXLChannelFrame, mStatic.mArbitrationData),
+    BLFX_FIELD(VBLCANXLChannelFrame, mStatic.mFDPhaseData),
+    BLFX_FIELD(VBLCANXLChannelFrame, mStatic.mXLPhaseData),
+    BLFX_FIELD(VBLCANXLChannelFrame, mDynamic.mData),
+};
+static_assert(rows_match(layouts::can_xl_channel_frame, can_xl_channel_frame_fields));
+constexpr std::size_t can_xl_channel_frame_pointers[] = {offsetof(VBLCANXLChannelFrame, mDynamic.mData)};
+static_assert(parts_match(layouts::can_xl_channel_frame_parts, can_xl_channel_frame_pointers));
+static_assert(sizeof(VBLCANXLChannelFrame) == 144);
+
+constexpr field can_xl_channel_error_frame_fields[] = {
+    BLFX_FIELD(VBLCANXLChannelErrorFrame, mHeader),
+    BLFX_FIELD(VBLCANXLChannelErrorFrame, mStatic.mChannel),
+    BLFX_FIELD(VBLCANXLChannelErrorFrame, mStatic.mValidityFlags),
+    BLFX_FIELD(VBLCANXLChannelErrorFrame, mStatic.mErrorCode),
+    BLFX_FIELD(VBLCANXLChannelErrorFrame, mStatic.mErrorPosition),
+    BLFX_FIELD(VBLCANXLChannelErrorFrame, mStatic.mMessageFlags),
+    BLFX_FIELD(VBLCANXLChannelErrorFrame, mStatic.mFrameLength),
+    BLFX_FIELD(VBLCANXLChannelErrorFrame, mStatic.mID),
+    BLFX_FIELD(VBLCANXLChannelErrorFrame, mStatic.mADS),
+    BLFX_FIELD(VBLCANXLChannelErrorFrame, mStatic.mSDT),
+    BLFX_FIELD(VBLCANXLChannelErrorFrame, mStatic.mDLC),
+    BLFX_FIELD(VBLCANXLChannelErrorFrame, mStatic.mDataLength),
+    BLFX_FIELD(VBLCANXLChannelErrorFrame, mStatic.mSBC),
+    BLFX_FIELD(VBLCANXLChannelErrorFrame, mStatic.mPCRC),
+    BLFX_FIELD(VBLCANXLChannelErrorFrame, mStatic.mVCID),
+    BLFX_FIELD(VBLCANXLChannelErrorFrame, mStatic.mAF),
+    BLFX_FIELD(VBLCANXLChannelErrorFrame, mStatic.mFCRC),
+    BLFX_FIELD(VBLCANXLChannelErrorFrame, mStatic.mFCP),
+    BLFX_FIELD(VBLCANXLChannelErrorFrame, mStatic.mDAS),
+    BLFX_FIELD(VBLCANXLChannelErrorFrame, mStatic.mTimeOffsetArb2DataNs),
+    BLFX_FIELD(VBLCANXLChannelErrorFrame, mStatic.mTimeOffsetData2ArbNs),
+    BLFX_FIELD(VBLCANXLChannelErrorFrame, mStatic.mReserved),
+    BLFX_FIELD(VBLCANXLChannelErrorFrame, mStatic.mArbitrationData),
+    BLFX_FIELD(VBLCANXLChannelErrorFrame, mStatic.mFDPhaseData),
+    BLFX_FIELD(VBLCANXLChannelErrorFrame, mStatic.mXLPhaseData),
+    BLFX_FIELD(VBLCANXLChannelErrorFrame, mDynamic.mData),
+};
+static_assert(rows_match(layouts::can_xl_channel_error_frame, can_xl_channel_error_frame_fields));
+constexpr std::size_t can_xl_channel_error_frame_pointers[] = {offsetof(VBLCANXLChannelErrorFrame, mDynamic.mData)};
+static_assert(parts_match(layouts::can_xl_channel_error_frame_parts, can_xl_channel_error_frame_pointers));
+static_assert(sizeof(VBLCANXLChannelErrorFrame) == 152);
 
 constexpr field test_structure_fields[] = {
     BLFX_FIELD(VBLTestStructure, mHeader),

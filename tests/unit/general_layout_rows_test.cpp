@@ -333,6 +333,72 @@ TEST(GeneralVarLayoutRows, MatchMeasuredLayouts) {
                {{"mTriggerBlockName", 36, 4, 48, 44}, {"mTriggerCondition", 40, 4, 56, 48}}, "type 128");
 }
 
+// Types 139 and 140 (CAN_and_General §3.39, §3.40): the static part at 32
+// as the fixed part on disk (136 / 144 bytes), each bit timing block one
+// 16-byte row, the data pointer past the fixed part at the same offset in
+// every structure; the block's own rows two u64.
+TEST(GeneralVarLayoutRows, CanXlMatchesMeasuredLayout) {
+  expect_rows(L::can_xl_bit_timing_data,
+              {{"mBitTimingConfiguration", 0, 8, u64, 0, 0}, {"mHardwareChannelSettings", 8, 8, u64, 8, 8}},
+              "bit timing");
+  expect_rows(L::can_xl_channel_frame,
+              {{"mHeader", 0, 32, bytes, 0, 0},
+               {"mChannel", 32, 1, u8, 32, 32},
+               {"mTxCount", 33, 1, u8, 33, 33},
+               {"mDir", 34, 1, u8, 34, 34},
+               {"mFrameLength", 36, 4, u32, 36, 36},
+               {"mBitCount", 40, 2, u16, 40, 40},
+               {"mID", 44, 4, u32, 44, 44},
+               {"mSDT", 48, 1, u8, 48, 48},
+               {"mDLC", 50, 2, u16, 50, 50},
+               {"mDataLength", 52, 2, u16, 52, 52},
+               {"mSBC", 54, 2, u16, 54, 54},
+               {"mPCRC", 56, 2, u16, 56, 56},
+               {"mVCID", 58, 1, u8, 58, 58},
+               {"mAF", 60, 4, u32, 60, 60},
+               {"mStuffCount", 64, 1, u8, 64, 64},
+               {"mFCRC", 68, 4, u32, 68, 68},
+               {"mTimeOffsetBrsNs", 72, 4, u32, 72, 72},
+               {"mTimeOffsetCrcDelNs", 76, 4, u32, 76, 76},
+               {"mFlags", 80, 4, u32, 80, 80},
+               {"mReserved", 84, 4, u32, 84, 84},
+               {"mArbitrationData", 88, 16, bytes, 88, 88},
+               {"mFDPhaseData", 104, 16, bytes, 104, 104},
+               {"mXLPhaseData", 120, 16, bytes, 120, 120},
+               {"mData", 136, 4, pointer, 136, 136}},
+              "type 139");
+  expect_parts(L::can_xl_channel_frame_parts, {{"mData", 52, 2, 136, 136}}, "type 139");
+  expect_rows(L::can_xl_channel_error_frame,
+              {{"mHeader", 0, 32, bytes, 0, 0},
+               {"mChannel", 32, 1, u8, 32, 32},
+               {"mValidityFlags", 36, 4, u32, 36, 36},
+               {"mErrorCode", 40, 2, u16, 40, 40},
+               {"mErrorPosition", 42, 2, u16, 42, 42},
+               {"mMessageFlags", 44, 4, u32, 44, 44},
+               {"mFrameLength", 48, 4, u32, 48, 48},
+               {"mID", 52, 4, u32, 52, 52},
+               {"mADS", 56, 1, u8, 56, 56},
+               {"mSDT", 57, 1, u8, 57, 57},
+               {"mDLC", 58, 2, u16, 58, 58},
+               {"mDataLength", 60, 2, u16, 60, 60},
+               {"mSBC", 62, 2, u16, 62, 62},
+               {"mPCRC", 64, 2, u16, 64, 64},
+               {"mVCID", 66, 1, u8, 66, 66},
+               {"mAF", 68, 4, u32, 68, 68},
+               {"mFCRC", 72, 4, u32, 72, 72},
+               {"mFCP", 76, 1, u8, 76, 76},
+               {"mDAS", 77, 1, u8, 77, 77},
+               {"mTimeOffsetArb2DataNs", 80, 4, u32, 80, 80},
+               {"mTimeOffsetData2ArbNs", 84, 4, u32, 84, 84},
+               {"mReserved", 88, 4, u32, 88, 88},
+               {"mArbitrationData", 96, 16, bytes, 96, 96},
+               {"mFDPhaseData", 112, 16, bytes, 112, 112},
+               {"mXLPhaseData", 128, 16, bytes, 128, 128},
+               {"mData", 144, 4, pointer, 144, 144}},
+              "type 140");
+  expect_parts(L::can_xl_channel_error_frame_parts, {{"mData", 60, 2, 144, 144}}, "type 140");
+}
+
 // Type 118: the 32-bit structure up to its first pointer (60 bytes) on disk;
 // its lengths count wide characters, and the part rows' unit is still 1.
 TEST(GeneralVarLayoutRows, TestStructureMatchesMeasuredLayout) {

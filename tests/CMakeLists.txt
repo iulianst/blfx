@@ -50,6 +50,7 @@ blfx_add_test_executable(blfx_unit_tests
   unit/io_test.cpp
   unit/object_type_test.cpp
   unit/objects_can_test.cpp
+  unit/objects_can_xl_test.cpp
   unit/objects_canfd64_test.cpp
   unit/objects_ethernet_test.cpp
   unit/objects_flexray_test.cpp
@@ -132,7 +133,7 @@ endif()
 
 blfx_add_test_executable(blfx_hostile_tests hostile/io_hostile_test.cpp hostile/writer_hostile_test.cpp
   hostile/objects_general_var_hostile_test.cpp hostile/wide_hostile_test.cpp
-  hostile/canfd64_hostile_test.cpp hostile/ethernet_hostile_test.cpp hostile/most_var_hostile_test.cpp
+  hostile/canfd64_hostile_test.cpp hostile/can_xl_hostile_test.cpp hostile/ethernet_hostile_test.cpp hostile/most_var_hostile_test.cpp
   hostile/tail_hostile_test.cpp hostile/seek_hostile_test.cpp)
 target_link_libraries(blfx_hostile_tests PRIVATE blfx_test_support)
 if(BLFX_WITH_C_ABI)

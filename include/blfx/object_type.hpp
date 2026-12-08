@@ -144,6 +144,8 @@ enum class object_type : std::uint32_t {
   ten_base_t1s_status = 136,
   ten_base_t1s_statistic = 137,
   tunnel_protocol_decoder_event = 138,
+  can_xl_channel_frame = 139,
+  can_xl_channel_error_frame = 140,
   ten_base_t1s_cycle_statistic = 141
 };
 

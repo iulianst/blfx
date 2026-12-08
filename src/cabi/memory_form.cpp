@@ -66,21 +66,26 @@ constexpr memory_layout entry(std::uint32_t number, std::span<const member_row> 
   }
   m.wide_text = number == 118;
   m.struct_length_30 = number >= 120 && number <= 123;
-  m.static_size_12 = number == 128;
   if (row < type_rows_data::rows.size()) {
     m.mem64_size = type_rows_data::rows[row].mem64_size;
     m.mem32_size = type_rows_data::rows[row].mem32_size;
+    if (type_rows_data::rows[row].header_version == 3 && type_rows_data::rows[row].disk_fixed_size >= 32) {
+      m.static_size = static_cast<std::uint16_t>(type_rows_data::rows[row].disk_fixed_size - 32);
+    }
   }
   // The types whose read returns the size on disk in the size field, as the
   // reference library's read did (format-notes §18); every other converted
   // type returns the structure's size plus its parts' bytes in memory.
   m.size_field_is_disk_size = number == 71 || number == 78 || number == 83 || number == 92 || number == 102 ||
-                              (number >= 120 && number <= 123) || number == 128;
+                              (number >= 120 && number <= 123) || number == 128 || number == 139 || number == 140;
+  // The types whose empty part reads as a null pointer, as the 2026
+  // reference library's read leaves it (format-notes §12.1, §18).
+  m.empty_part_null = number == 139 || number == 140;
   return m;
 }
 
 // Every variable-length type the C interface converts, sorted by number:
-// the padded family, 102, 118 to 123 and 128 (format-notes §11), and type
+// the padded family, 102, 118 to 123, 128, 139 and 140 (format-notes §11), and type
 // 32 by position (format-notes §12.7).
 constexpr std::array layouts_by_number{
     entry(6, L::environment_variable, L::environment_variable_parts),
@@ -114,6 +119,8 @@ constexpr std::array layouts_by_number{
     entry(122, L::ethernet_error_ex, L::ethernet_error_ex_parts),
     entry(123, L::ethernet_error_ex, L::ethernet_error_ex_parts),
     entry(128, L::trigger_condition, L::trigger_condition_parts),
+    entry(139, L::can_xl_channel_frame, L::can_xl_channel_frame_parts),
+    entry(140, L::can_xl_channel_error_frame, L::can_xl_channel_error_frame_parts),
 };
 
 // A member's width in a structure whose pointers are `pointer` bytes (a
@@ -201,8 +208,8 @@ constexpr bool layout_sound(const memory_layout& m) {
   }
   // The fixed-offset writes of the disk form lie within its fixed part:
   // the structure length at +32..+33 (types 120 to 123) and the header's
-  // +20..+21 (type 128).
-  if ((m.struct_length_30 && m.start < 34) || (m.static_size_12 && m.start < 22)) {
+  // +20..+21 (the version-3 types).
+  if ((m.struct_length_30 && m.start < 34) || (m.static_size != 0 && m.start < 22)) {
     return false;
   }
   return true;
@@ -474,8 +481,8 @@ bool fill_disk_form(const disk_plan& plan, const memory_layout& layout, const un
   if (layout.struct_length_30) {
     put_le(out, 32, 30, 2);
   }
-  if (layout.static_size_12) {
-    put_le(out, 20, 12, 2);
+  if (layout.static_size != 0) {
+    put_le(out, 20, layout.static_size, 2);
   }
   for (std::size_t j = 0; j < part_count; ++j) {
     const variable_part_row& p = layout.parts[j];
@@ -722,7 +729,7 @@ void write_memory_form(const memory_layout& layout, const memory_plan& plan, std
       }
       part = block + plan.block_offset[j];
     } else if (plan.mem_bytes[j] == 0) {
-      part = empty_part_sentinel();
+      part = layout.empty_part_null ? nullptr : empty_part_sentinel();
     } else {
       internal_error("a non-empty part whose slot fits is not in the block");
     }

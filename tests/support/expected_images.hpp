@@ -104,6 +104,36 @@ struct trigger_condition_image {
   static std::vector<var_member> members() { return {{32, 4}, {36, 4, 0}, {40, 4, 1}}; }
 };
 
+// The CAN XL objects (CAN_and_General §3.39, §3.40, 2026 edition): the
+// version-3 header with the static part's size at +20, the static part as
+// the fixed part, one data part; each bit timing block one 16-byte member.
+
+struct can_xl_channel_frame_image {
+  static constexpr std::uint32_t number = 139;
+  static constexpr std::size_t start = 136;
+  static constexpr std::size_t part_count = 1;
+  static constexpr std::size_t gap_bytes = 8;  // 35, 42..43, 49, 59, 65..67
+  static constexpr std::uint16_t header_version = 3;
+  static constexpr std::uint16_t word20 = 104;  // the static part's size
+  static std::vector<var_member> members() {
+    return {{32, 1}, {33, 1}, {34, 1}, {36, 4}, {40, 2}, {44, 4}, {48, 1},  {50, 2},   {52, 2, 0}, {54, 2}, {56, 2},
+            {58, 1}, {60, 4}, {64, 1}, {68, 4}, {72, 4}, {76, 4}, {80, 4}, {84, 4}, {88, 16}, {104, 16}, {120, 16}};
+  }
+};
+
+struct can_xl_channel_error_frame_image {
+  static constexpr std::uint32_t number = 140;
+  static constexpr std::size_t start = 144;
+  static constexpr std::size_t part_count = 1;
+  static constexpr std::size_t gap_bytes = 10;  // 33..35, 67, 78..79, 92..95
+  static constexpr std::uint16_t header_version = 3;
+  static constexpr std::uint16_t word20 = 112;  // the static part's size
+  static std::vector<var_member> members() {
+    return {{32, 1}, {36, 4},    {40, 2}, {42, 2}, {44, 4}, {48, 4}, {52, 4}, {56, 1},  {57, 1},   {58, 2},   {60, 2, 0}, {62, 2},
+            {64, 2}, {66, 1},    {68, 4}, {72, 4}, {76, 1}, {77, 1}, {80, 4}, {84, 4},  {88, 4},   {96, 16},  {112, 16},  {128, 16}};
+  }
+};
+
 // ---------------------------------------------------------------------------
 // The test structure (CAN_and_General §3.34; format-notes §12.1, §14): its
 // lengths count 2-byte units.
@@ -353,6 +383,12 @@ inline std::vector<std::byte> afdx_frame_bytes(std::uint32_t number = afdx_frame
 
 inline std::vector<std::byte> trigger_condition_bytes(std::uint32_t number = trigger_condition_image::number) {
   return image_of<trigger_condition_image>(number);
+}
+
+inline std::vector<std::byte> can_xl_channel_frame_bytes() { return image_of<can_xl_channel_frame_image>(139); }
+
+inline std::vector<std::byte> can_xl_channel_error_frame_bytes() {
+  return image_of<can_xl_channel_error_frame_image>(140);
 }
 
 inline std::vector<std::byte> test_structure_bytes(std::uint32_t number = test_structure_image::number) {

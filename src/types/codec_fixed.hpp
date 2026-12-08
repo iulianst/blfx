@@ -28,6 +28,7 @@
 #include "../result_util.hpp"
 #include "codec_common.hpp"
 #include "layout.hpp"
+#include "type_rows.inc"
 #include "wide.hpp"
 
 #include <blfx/endian.hpp>
@@ -966,6 +967,18 @@ inline bool overlaps(std::span<const std::byte> a, std::span<const std::byte> b)
 
 // The encode every variable-length struct shares, with the plan
 // plan_variable() made.
+// A version-3 struct's static size, which emit_variable() writes at +20, is
+// its type row's fixed part less the 32-byte header: the value the C
+// interface writes from the row (src/cabi/memory_form.cpp). Each codec of a
+// version-3 type asserts it, so the row and the struct cannot drift apart.
+template <class S>
+constexpr bool static_size_matches_row() {
+  const std::size_t i = type_rows_data::index_of(static_cast<std::uint32_t>(S::type));
+  return i < type_rows_data::rows.size() && type_rows_data::rows[i].header_version == 3 &&
+         type_rows_data::rows[i].disk_fixed_size == S::disk_fixed_size &&
+         std::uint32_t{S::static_part_size} + 32 == type_rows_data::rows[i].disk_fixed_size;
+}
+
 template <class S>
 result<void> emit_variable(const S& s, const variable_plan<S>& v, std::span<std::byte> out) {
   auto room = check_output(out, v.size);

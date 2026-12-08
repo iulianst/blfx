@@ -93,18 +93,25 @@ struct memory_layout {
   std::array<std::size_t, max_parts> length_rows{};  // per part, the index in `members` of its length member
   bool wide_text = false;         // type 118: parts are wchar_t text, lengths count units
   bool struct_length_30 = false;  // types 120 to 123: +32 is written as 30 (format-notes §12.2)
-  bool static_size_12 = false;    // type 128: the header's +20 is written as 12 (format-notes §12.1)
+  // A version-3 type (128, 139, 140): the header's +20 is written as the
+  // static part's size, the type row's fixed part less the 32-byte header
+  // (12, 104, 112; format-notes §9, §12.1); 0 for every other type.
+  std::uint16_t static_size = 0;
   std::uint32_t mem64_size = 0;   // the structure's size on 64-bit targets (the type row's)
   std::uint32_t mem32_size = 0;   // and on 32-bit Windows
   // The size field a read returns: the object's size on disk (types 71, 78,
-  // 83, 92, 102, 120 to 123 and 128), else the structure's size plus the
+  // 83, 92, 102, 120 to 123, 128, 139 and 140), else the structure's size plus the
   // parts' bytes in memory (format-notes §18).
   bool size_field_is_disk_size = false;
+  // An empty part's pointer slot on a read: null (types 139 and 140, as the
+  // 2026 reference library reads them), else the empty-part address
+  // (format-notes §18).
+  bool empty_part_null = false;
 };
 
 // The largest structure of a converted type, in bytes (checked at compile
 // time against every entry).
-inline constexpr std::size_t max_memory_size = 128;
+inline constexpr std::size_t max_memory_size = 152;
 
 // The layout of variable-length type `number`; null for every other type
 // (fixed-size, opaque and CAN FD 64 types are written as the caller's bytes).
@@ -263,7 +270,8 @@ void fill_block(const memory_layout& layout, const checked_object& checked, cons
 // memory offsets (the length members as the plan counted them, the size
 // field the plan's), every gap zero; each pointer slot that lies wholly
 // within `size` naming its part in `block`, or the empty-part sentinel for
-// an empty part; the bytes of a slot that `size` cuts zero.
+// an empty part (null for a layout with empty_part_null); the bytes of a
+// slot that `size` cuts zero.
 void write_memory_form(const memory_layout& layout, const memory_plan& plan, std::span<const std::byte> object,
                        const std::byte* block, unsigned char* out, std::size_t size) noexcept;
 

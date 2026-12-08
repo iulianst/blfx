@@ -413,6 +413,40 @@ inline expected_form test_structure_form(int width) {
   return e;
 }
 
+// Types 139 and 140 (CAN_and_General §3.39, §3.40): the static part's
+// members as on disk, its alignment gaps zero, the data's slot at 136 /
+// 144, 144 / 152 bytes on every target (32-bit Windows: 4 bytes of tail
+// padding after the slot), size field the size on disk, 141 / 149.
+inline expected_form can_xl_form(std::uint32_t type) {
+  const auto o = blfx::test::uchars(blfx::test::can_xl_reference(type));
+  expected_form e;
+  std::vector<unsigned char> data;
+  for (unsigned char i = 0; i < 5; ++i) {
+    data.push_back(static_cast<unsigned char>(0xD0 + i));
+  }
+  if (type == 139) {
+    e.image.assign(144, 0);
+    keep(e.image, o, 0, 35);  // gaps 35, 42..43, 49, 59, 65..67
+    keep(e.image, o, 36, 42);
+    keep(e.image, o, 44, 49);
+    keep(e.image, o, 50, 59);
+    keep(e.image, o, 60, 65);
+    keep(e.image, o, 68, 136);
+    put_u32(e.image, 8, 141);
+    e.slots = {{136, data}};
+  } else {
+    e.image.assign(152, 0);
+    keep(e.image, o, 0, 33);  // gaps 33..35, 67, 78..79, 92..95
+    keep(e.image, o, 36, 67);
+    keep(e.image, o, 68, 78);
+    keep(e.image, o, 80, 92);
+    keep(e.image, o, 96, 144);
+    put_u32(e.image, 8, 149);
+    e.slots = {{144, data}};
+  }
+  return e;
+}
+
 // Checks a buffer of `size` bytes after a read that returned 1: each slot
 // lying wholly within `size` names, outside the buffer, a part holding its
 // content; every other byte below `size` is the image's (a slot `size` cuts
@@ -479,6 +513,12 @@ inline std::vector<reference_case> reference_cases() {
     v.push_back({"test_structure_" + std::to_string(width), blfx::test::test_structure_reference(width),
                  test_structure_form(width), win32 ? 72u : 88u, 60, wide_block, {0, 0, 0, wide_two}});
   }
+  // 139 at 143 and 140 at 151: 64-bit, the slot is cut; 32-bit Windows, its
+  // 4 bytes fit.
+  v.push_back({"can_xl_frame", blfx::test::can_xl_reference(139), can_xl_form(139), 144, 136, 5,
+               {0, 0, 0, win32 ? 5u : 0u}});
+  v.push_back({"can_xl_error_frame", blfx::test::can_xl_reference(140), can_xl_form(140), 152, 144, 5,
+               {0, 0, 0, win32 ? 5u : 0u}});
   return v;
 }
 
@@ -611,6 +651,17 @@ inline std::vector<refusal> refusals() {
   v.push_back({"c_test_structure_name_huge", with(blfx::test::test_structure_reference(2), 48, 0xFFFFFFFFu, 4)});
   for (const std::uint64_t n : {9u, 100u, 0xFFFFFFFFu}) {
     v.push_back({"c_app_text_" + std::to_string(n), with(blfx::test::app_text_reference(), 40, n, 4)});
+  }
+  // Types 139 and 140 (unpadded): one byte short of the fixed part, and a
+  // data length one past the object and at its largest value.
+  for (const std::uint32_t type : {139u, 140u}) {
+    const std::uint32_t fixed = type == 139 ? 136 : 144;
+    const std::size_t length_at = type == 139 ? 52 : 60;
+    const std::string name = type == 139 ? "can_xl_frame" : "can_xl_error_frame";
+    v.push_back({"a_" + name + "_" + std::to_string(fixed - 1), with(case_object(type, fixed - 1, 3), length_at, 0, 2)});
+    for (const std::uint64_t n : {6u, 0xFFFFu}) {
+      v.push_back({"c_" + name + "_" + std::to_string(n), with(blfx::test::can_xl_reference(type), length_at, n, 2)});
+    }
   }
   v.push_back({"d_frame_ex_32_size_16", case_object(120, 32), 0, 16});
   {

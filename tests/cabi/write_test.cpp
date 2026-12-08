@@ -163,7 +163,7 @@ S structure_of(std::uint32_t number, const std::vector<std::size_t>& pointers, c
   }
   const std::uint32_t not_the_size = static_cast<std::uint32_t>(sizeof s) + 1000u;
   std::memcpy(b + 8, &not_the_size, 4);
-  if (number == 128) {
+  if (number == 128 || number == 139 || number == 140) {  // the version-3 types' static size
     b[20] = 0x5A;
     b[21] = 0x5A;
   }
@@ -250,6 +250,74 @@ TEST(CabiWrite, TriggerConditionMatchesImage) {
   expect_image<VBLTriggerCondition, img::trigger_condition_image>(
       128, {BLFX_PTR(VBLTriggerCondition, mDynamic.mTriggerBlockName),
             BLFX_PTR(VBLTriggerCondition, mDynamic.mTriggerCondition)});
+}
+
+// Types 139 and 140 (CAN_and_General §3.39, §3.40): the static size at +20
+// written as 104 / 112 whatever the caller put there (0x5A5A here), the
+// static part's gaps (0xEE in the caller's structure) as zero.
+TEST(CabiWrite, CanXlFrameMatchesImage) {
+  expect_image<VBLCANXLChannelFrame, img::can_xl_channel_frame_image>(
+      139, {BLFX_PTR(VBLCANXLChannelFrame, mDynamic.mData)});
+}
+
+TEST(CabiWrite, CanXlErrorFrameMatchesImage) {
+  expect_image<VBLCANXLChannelErrorFrame, img::can_xl_channel_error_frame_image>(
+      140, {BLFX_PTR(VBLCANXLChannelErrorFrame, mDynamic.mData)});
+}
+
+// The static size the caller holds at +20 (0, 12 and 0xFFFF) is never
+// written: the file holds 104 / 112.
+TEST(CabiWrite, CanXlStaticSizeAlwaysFromTheType) {
+  for (const std::uint16_t held : {std::uint16_t{0}, std::uint16_t{12}, std::uint16_t{0xFFFF}}) {
+    SCOPED_TRACE(held);
+    scratch_dir dir;
+    write_file f(dir);
+    std::vector<std::vector<wchar_t>> wide;
+    const part_bytes parts = blfx_variable_checks::default_parts<img::can_xl_channel_frame_image>();
+    auto frame = structure_of<VBLCANXLChannelFrame, img::can_xl_channel_frame_image>(
+        139, {BLFX_PTR(VBLCANXLChannelFrame, mDynamic.mData)}, parts, wide);
+    std::memcpy(reinterpret_cast<unsigned char*>(&frame) + 20, &held, 2);
+    EXPECT_EQ(f.write(frame), 1);
+    auto error = structure_of<VBLCANXLChannelErrorFrame, img::can_xl_channel_error_frame_image>(
+        140, {BLFX_PTR(VBLCANXLChannelErrorFrame, mDynamic.mData)}, parts, wide);
+    std::memcpy(reinterpret_cast<unsigned char*>(&error) + 20, &held, 2);
+    EXPECT_EQ(f.write(error), 1);
+    const auto objects = f.close();
+    ASSERT_EQ(objects.size(), 2u);
+    EXPECT_EQ(blfx::test::le(objects[0], 20, 2), 104u);
+    EXPECT_EQ(blfx::test::le(objects[1], 20, 2), 112u);
+    EXPECT_EQ(objects[0], img::can_xl_channel_frame_bytes());
+    EXPECT_EQ(objects[1], img::can_xl_channel_error_frame_bytes());
+  }
+}
+
+// A null data pointer with a data length above 0 is refused and nothing is
+// written; with a length of 0 the fixed part alone is written.
+TEST(CabiWrite, CanXlNullDataNonZeroLength) {
+  scratch_dir dir;
+  write_file f(dir);
+  std::vector<std::vector<wchar_t>> wide;
+  const part_bytes parts = blfx_variable_checks::default_parts<img::can_xl_channel_frame_image>();
+  auto frame = structure_of<VBLCANXLChannelFrame, img::can_xl_channel_frame_image>(
+      139, {BLFX_PTR(VBLCANXLChannelFrame, mDynamic.mData)}, parts, wide);
+  frame.mDynamic.mData = nullptr;
+  EXPECT_EQ(f.write(frame), 0);
+  auto error = structure_of<VBLCANXLChannelErrorFrame, img::can_xl_channel_error_frame_image>(
+      140, {BLFX_PTR(VBLCANXLChannelErrorFrame, mDynamic.mData)}, parts, wide);
+  error.mDynamic.mData = nullptr;
+  EXPECT_EQ(f.write(error), 0);
+  f.write_sentinel();
+  frame.mStatic.mDataLength = 0;
+  EXPECT_EQ(f.write(frame), 1);
+  error.mStatic.mDataLength = 0;
+  EXPECT_EQ(f.write(error), 1);
+  const auto objects = f.close();
+  ASSERT_EQ(objects.size(), 3u);
+  EXPECT_EQ(objects[0], sentinel_bytes());
+  EXPECT_EQ(objects[1].size(), 136u);  // the fixed part alone
+  EXPECT_EQ(objects[2].size(), 144u);
+  EXPECT_EQ(blfx::test::le(objects[1], 52, 2), 0u);
+  EXPECT_EQ(blfx::test::le(objects[2], 60, 2), 0u);
 }
 
 // 3, 5 and 7 characters of the BMP: the same units at the disk width 2.

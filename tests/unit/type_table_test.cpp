@@ -158,6 +158,9 @@ const std::vector<hand_row> hand = {
   {object_type::ten_base_t1s_status, 136, "VBL10BaseT1SStatus", 1, 32, 40, 40, 40, '-', 'F', 0, "C"},
   {object_type::ten_base_t1s_statistic, 137, "VBL10BaseT1SStatistic", 1, 32, 48, 48, 48, '-', 'F', 0, "C"},
   {object_type::tunnel_protocol_decoder_event, 138, "VBLTunnelProtocolDecoderEvent", 1, 32, 56, 56, 56, '-', 'F', 0, "C"},
+  {object_type::can_xl_channel_frame, 139, "VBLCANXLChannelFrame", 3, 32, 136, 144, 144, '-', 'V', 1, "C, W, R"},
+  {object_type::can_xl_channel_error_frame, 140, "VBLCANXLChannelErrorFrame", 3, 32, 144, 152, 152, '-', 'V', 1,
+   "C, W, R"},
   {object_type::ten_base_t1s_cycle_statistic, 141, "VBL10BaseT1SCycleStatistic", 1, 32, 72, 72, 72, '-', 'F', 0, "C"},
 };
 // clang-format on
@@ -207,11 +210,11 @@ TEST(TypeTable, EveryRowMatchesHandTable) {
   }
 }
 
-// Numbers without a row: none of the documents' gaps, nor 135, 139, 140 or
-// anything past 141.
+// Numbers without a row: none of the documents' gaps, nor 135 or anything
+// past 141.
 TEST(TypeTable, NoRowForOtherNumbers) {
   for (std::uint32_t n : {0u, 26u, 27u, 28u, 51u, 52u, 53u, 55u, 56u, 91u, 99u, 116u, 117u, 124u, 130u, 131u, 132u,
-                          135u, 139u, 140u, 142u, 200u, 0xFFFFFFFFu}) {
+                          135u, 142u, 200u, 0xFFFFFFFFu}) {
     SCOPED_TRACE(n);
     EXPECT_EQ(blfx::detail::find_type(n), nullptr);
   }

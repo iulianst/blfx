@@ -84,7 +84,9 @@ enum class object_flags : std::uint32_t {
   // 9, a MOST register data length (type 35) above 16, a MOST packet or
   // message above its stated length: 1014 bytes for types 33 and 85, 1524
   // for 77 and the first data of 79 to 81, 1506 for 78, 51 for 76 and 17
-  // for 84). The object is decoded as it is (CAN FD 64: with its first 64
+  // for 84, CAN XL data (types 139, 140) above 2048 bytes, a CAN XL frame's
+  // (type 139) DLC above 2047 for a CAN XL frame or above 15 for a CAN, CAN
+  // FD or remote frame). The object is decoded as it is (CAN FD 64: with its first 64
   // data bytes; CAN message, FlexRay, LIN and MOST: the array or part whole,
   // the count as found), and such a struct is still written, except a CAN
   // FD 64 one holding more than 64 data bytes (docs/format-notes.md §12.1,
@@ -110,7 +112,21 @@ enum class object_flags : std::uint32_t {
   // at the end of the 64-byte data array (fixed part + 64). The gap is still
   // decoded (the struct's data_gap); encoding writes zeros there or drops it
   // (docs/format-notes.md §13). Set in a typed struct's anomalies.
-  data_gap_dropped = 1u << 10
+  data_gap_dropped = 1u << 10,
+  // A CAN XL channel frame (type 139) whose data length does not match its
+  // DLC and frame kind (CAN_and_General §3.39; docs/format-notes.md §12.1).
+  // The kind is read from its flags: a remote frame (bit 4) when that bit
+  // is set, whatever the others, else a CAN XL frame (bit 22), else a CAN
+  // FD frame (bit 12), else a CAN frame. Flagged: a remote frame whose
+  // data length is not 0, or that also has the CAN FD or CAN XL bit set; a
+  // CAN XL frame whose data length is not DLC + 1 (computed without
+  // wrapping: DLC 0xFFFF asks for 65536); a CAN or CAN FD frame with a DLC
+  // of at most 15 whose data length is not the one the DLC table of §3.39
+  // gives in its column (a DLC above 15 has no table length and is flagged
+  // exceeds_documented_max only). Checked only when the flags, the DLC and
+  // the data length are all present. The object is decoded as it is. Set in
+  // a typed struct's anomalies.
+  frame_inconsistent = 1u << 11
 };
 
 constexpr object_flags operator|(object_flags a, object_flags b) noexcept {

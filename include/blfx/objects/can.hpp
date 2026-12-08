@@ -1,6 +1,7 @@
 // Typed structs for the CAN and CAN FD objects of the CAN_and_General document
 // (docs/format-notes.md §12, §13): the fixed-size CAN objects first, then the
-// CAN FD 64 objects (types 101 and 104), which have rules of their own.
+// CAN FD 64 objects (types 101 and 104), which have rules of their own, then
+// the variable-length CAN XL objects (types 139 and 140).
 //
 // The fixed-size CAN objects (types 1 to 5, 31, 44, 73, 74, 86 and 129): each
 // struct holds the object's header and its members in the measured order and
@@ -499,6 +500,125 @@ struct can_fd_error_frame64 {
   object_flags anomalies = object_flags::none;
 
   BLFX_API static result<can_fd_error_frame64> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
+};
+
+// The CAN XL objects (types 139 and 140; CAN_and_General §3.39, §3.40, 2026
+// edition; docs/format-notes.md §11, §12.1). Each has the version-3 header,
+// whose field at +20 (header.client_index_or_static_size) is the size of the
+// static part: decoded as found, never used to find the data, always
+// written as static_part_size. On disk the fixed part is the static part
+// (disk_fixed_size bytes with the header), then mDataLength data bytes,
+// then any trailing bytes. They follow the variable-length rules of the
+// general objects (objects/general.hpp, type 128): a member is present
+// only when the object holds all its bytes, an object shorter than its
+// fixed part has no data and is flagged fixed_part_short, and encoding
+// writes the whole fixed part (gaps zero), mDataLength from `data` (a span
+// of more than 65535 bytes is errc::invalid_object), the data, then
+// `trailing`. A decode flags exceeds_documented_max when the data holds
+// more than 2048 bytes (the documents' maximum); such a struct is still
+// written.
+
+// The bit timing of one CAN XL phase (struct VBLCANXLBitTimingData): the
+// configuration (bits 0..15 TSEG1, 16..31 TSEG2, 32..47 SJW) and the
+// hardware channel settings (bits 0..15 prescaler, 16..31 quartz frequency
+// in MHz), kept as found.
+struct can_xl_bit_timing_data {
+  std::uint64_t bit_timing_configuration = 0;   // +0
+  std::uint64_t hardware_channel_settings = 0;  // +8
+
+  friend constexpr bool operator==(const can_xl_bit_timing_data&, const can_xl_bit_timing_data&) = default;
+};
+
+// Type 139 (CAN_and_General §3.39). A decode also checks the frame's own
+// relations and flags each it finds broken (frame_inconsistent or
+// exceeds_documented_max; object.hpp lists them); only when the flags, the
+// DLC and the data length are all present.
+struct can_xl_channel_frame {
+  static constexpr object_type type = object_type::can_xl_channel_frame;
+  static constexpr std::uint32_t disk_fixed_size = 136;
+  static constexpr std::uint16_t static_part_size = 104;
+  static constexpr std::uint32_t documented_max_data = 2048;
+  static constexpr std::uint32_t documented_max_xl_dlc = 2047;  // data length DLC + 1 at most 2048
+  static constexpr std::uint32_t documented_max_dlc = 15;       // CAN, CAN FD and remote frames
+  static constexpr std::uint32_t flag_remote = 1u << 4;         // mFlags bit 4, CAN remote frame
+  static constexpr std::uint32_t flag_fdf = 1u << 12;           // mFlags bit 12, CAN FD frame
+  static constexpr std::uint32_t flag_xlf = 1u << 22;           // mFlags bit 22, CAN XL frame
+
+  object_header header;
+  std::optional<std::uint8_t> channel;                   // +32
+  std::optional<std::uint8_t> tx_count;                  // +33: bits 0..3 attempts needed, 4..7 maximum
+  std::optional<std::uint8_t> dir;                       // +34: 0 Rx, 1 Tx
+  std::optional<std::uint32_t> frame_length;             // +36, ns
+  std::optional<std::uint16_t> bit_count;                // +40
+  std::optional<std::uint32_t> id;                       // +44
+  std::optional<std::uint8_t> sdt;                       // +48
+  std::optional<std::uint16_t> dlc;                      // +50
+  std::optional<std::uint16_t> data_length;              // +52; written from `data`
+  std::optional<std::uint16_t> sbc;                      // +54
+  std::optional<std::uint16_t> pcrc;                     // +56
+  std::optional<std::uint8_t> vcid;                      // +58
+  std::optional<std::uint32_t> af;                       // +60
+  std::optional<std::uint8_t> stuff_count;               // +64
+  std::optional<std::uint32_t> fcrc;                     // +68
+  std::optional<std::uint32_t> time_offset_brs_ns;       // +72
+  std::optional<std::uint32_t> time_offset_crc_del_ns;   // +76
+  std::optional<std::uint32_t> flags;                    // +80
+  std::optional<std::uint32_t> reserved;                 // +84
+  std::optional<can_xl_bit_timing_data> arbitration_data;  // +88
+  std::optional<can_xl_bit_timing_data> fd_phase_data;     // +104
+  std::optional<can_xl_bit_timing_data> xl_phase_data;     // +120
+  std::optional<std::span<const std::byte>> data;
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  BLFX_API static result<can_xl_channel_frame> decode(object_view view);
+  BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
+};
+
+// Type 140 (CAN_and_General §3.40). Its data length depends on where the
+// error occurred, so no relation between it and the DLC is checked; its
+// CAN XL bit is mMessageFlags bit 6.
+struct can_xl_channel_error_frame {
+  static constexpr object_type type = object_type::can_xl_channel_error_frame;
+  static constexpr std::uint32_t disk_fixed_size = 144;
+  static constexpr std::uint16_t static_part_size = 112;
+  static constexpr std::uint32_t documented_max_data = 2048;
+
+  object_header header;
+  std::optional<std::uint8_t> channel;                     // +32
+  std::optional<std::uint32_t> validity_flags;             // +36
+  std::optional<std::uint16_t> error_code;                 // +40
+  std::optional<std::uint16_t> error_position;             // +42
+  std::optional<std::uint32_t> message_flags;              // +44
+  std::optional<std::uint32_t> frame_length;               // +48, ns
+  std::optional<std::uint32_t> id;                         // +52
+  std::optional<std::uint8_t> ads;                         // +56
+  std::optional<std::uint8_t> sdt;                         // +57
+  std::optional<std::uint16_t> dlc;                        // +58
+  std::optional<std::uint16_t> data_length;                // +60; written from `data`
+  std::optional<std::uint16_t> sbc;                        // +62
+  std::optional<std::uint16_t> pcrc;                       // +64
+  std::optional<std::uint8_t> vcid;                        // +66
+  std::optional<std::uint32_t> af;                         // +68
+  std::optional<std::uint32_t> fcrc;                       // +72
+  std::optional<std::uint8_t> fcp;                         // +76
+  std::optional<std::uint8_t> das;                         // +77
+  std::optional<std::uint32_t> time_offset_arb2data_ns;    // +80
+  std::optional<std::uint32_t> time_offset_data2arb_ns;    // +84
+  std::optional<std::uint32_t> reserved;                   // +88
+  std::optional<can_xl_bit_timing_data> arbitration_data;  // +96
+  std::optional<can_xl_bit_timing_data> fd_phase_data;     // +112
+  std::optional<can_xl_bit_timing_data> xl_phase_data;     // +128
+  std::optional<std::span<const std::byte>> data;
+  std::span<const std::byte> trailing;
+  object_flags anomalies = object_flags::none;
+
+  BLFX_API static result<can_xl_channel_error_frame> decode(object_view view);
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
   BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;

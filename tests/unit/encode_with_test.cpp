@@ -43,7 +43,7 @@ template <class... Ts>
 constexpr std::size_t count_of(type_list<Ts...>) {
   return sizeof...(Ts);
 }
-static_assert(count_of(typed_structs{}) == 109);
+static_assert(count_of(typed_structs{}) == 111);
 
 // 2. Every blfx typed struct is detected as encoding in one call.
 template <class... Ts>
@@ -156,6 +156,8 @@ std::vector<std::vector<std::byte>> candidate_objects() {
   v.push_back(img::global_marker_bytes());
   v.push_back(img::afdx_frame_bytes());
   v.push_back(img::trigger_condition_bytes());
+  v.push_back(img::can_xl_channel_frame_bytes());
+  v.push_back(img::can_xl_channel_error_frame_bytes());
   v.push_back(img::test_structure_bytes());
   v.push_back(img::ethernet_frame_bytes());
   v.push_back(img::ethernet_rx_error_bytes());

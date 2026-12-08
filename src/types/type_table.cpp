@@ -1,8 +1,8 @@
 // The object type table (docs/format-notes.md §7, §9, §10, §11).
 //
 // Header: version 1 and 32 bytes, except the MOST objects that carry
-// version 2 (40 bytes) and type 128 with version 3 (CAN_and_General §3.1.4
-// to §3.1.6). Disk fixed size: a fixed-size object's whole size, which is
+// version 2 (40 bytes) and types 128, 139 and 140 with version 3
+// (CAN_and_General §3.1.4 to §3.1.6). Disk fixed size: a fixed-size object's whole size, which is
 // its 64-bit structure with tail padding; for a variable-length object the
 // offset where the variable parts start, which is the 32-bit structure, or
 // that structure up to its first pointer member (format-notes §11). The

@@ -450,3 +450,71 @@ BLFX_LAYOUT_STRUCT(VBLTunnelProtocolDecoderEvent, 56, 8,
 BLFX_LAYOUT_STRUCT(VBLVideoSync, 40, 8,
   BLFX_LAYOUT_MEMBER(VBLVideoSync, mHeader, 0, 32, VBLObjectHeader)
   BLFX_LAYOUT_MEMBER(VBLVideoSync, mFrameNumber, 32, 8, uint64_t))
+
+/* The 2026 edition's CAN XL objects (CAN_and_General sections 3.39 and
+ * 3.40): sizes, alignments, offsets and widths measured on the 2026
+ * reference interface (64-bit targets); 32-bit Windows by natural alignment,
+ * unverified (no 32-bit library of that version); the member types are
+ * blfx's, chosen from the measured widths, and the data pointer's char* from
+ * the document's BL_LPSTR, not probed. */
+BLFX_LAYOUT_STRUCT(VBLCANXLBitTimingData, 16, 8,
+  BLFX_LAYOUT_MEMBER(VBLCANXLBitTimingData, mBitTimingConfiguration, 0, 8, uint64_t)
+  BLFX_LAYOUT_MEMBER(VBLCANXLBitTimingData, mHardwareChannelSettings, 8, 8, uint64_t))
+
+BLFX_LAYOUT_STRUCT(VBLCANXLChannelFrame, 144, 8,
+  BLFX_LAYOUT_MEMBER(VBLCANXLChannelFrame, mHeader, 0, 32, VBLVarObjectHeader)
+  BLFX_LAYOUT_NESTED(VBLCANXLChannelFrame, mStatic, 32, 104)
+  BLFX_LAYOUT_MEMBER(VBLCANXLChannelFrame, mStatic.mChannel, 32, 1, unsigned char)
+  BLFX_LAYOUT_MEMBER(VBLCANXLChannelFrame, mStatic.mTxCount, 33, 1, unsigned char)
+  BLFX_LAYOUT_MEMBER(VBLCANXLChannelFrame, mStatic.mDir, 34, 1, unsigned char)
+  BLFX_LAYOUT_MEMBER(VBLCANXLChannelFrame, mStatic.mFrameLength, 36, 4, unsigned int)
+  BLFX_LAYOUT_MEMBER(VBLCANXLChannelFrame, mStatic.mBitCount, 40, 2, unsigned short)
+  BLFX_LAYOUT_MEMBER(VBLCANXLChannelFrame, mStatic.mID, 44, 4, unsigned int)
+  BLFX_LAYOUT_MEMBER(VBLCANXLChannelFrame, mStatic.mSDT, 48, 1, unsigned char)
+  BLFX_LAYOUT_MEMBER(VBLCANXLChannelFrame, mStatic.mDLC, 50, 2, unsigned short)
+  BLFX_LAYOUT_MEMBER(VBLCANXLChannelFrame, mStatic.mDataLength, 52, 2, unsigned short)
+  BLFX_LAYOUT_MEMBER(VBLCANXLChannelFrame, mStatic.mSBC, 54, 2, unsigned short)
+  BLFX_LAYOUT_MEMBER(VBLCANXLChannelFrame, mStatic.mPCRC, 56, 2, unsigned short)
+  BLFX_LAYOUT_MEMBER(VBLCANXLChannelFrame, mStatic.mVCID, 58, 1, unsigned char)
+  BLFX_LAYOUT_MEMBER(VBLCANXLChannelFrame, mStatic.mAF, 60, 4, unsigned int)
+  BLFX_LAYOUT_MEMBER(VBLCANXLChannelFrame, mStatic.mStuffCount, 64, 1, unsigned char)
+  BLFX_LAYOUT_MEMBER(VBLCANXLChannelFrame, mStatic.mFCRC, 68, 4, unsigned int)
+  BLFX_LAYOUT_MEMBER(VBLCANXLChannelFrame, mStatic.mTimeOffsetBrsNs, 72, 4, unsigned int)
+  BLFX_LAYOUT_MEMBER(VBLCANXLChannelFrame, mStatic.mTimeOffsetCrcDelNs, 76, 4, unsigned int)
+  BLFX_LAYOUT_MEMBER(VBLCANXLChannelFrame, mStatic.mFlags, 80, 4, unsigned int)
+  BLFX_LAYOUT_MEMBER(VBLCANXLChannelFrame, mStatic.mReserved, 84, 4, unsigned int)
+  BLFX_LAYOUT_MEMBER(VBLCANXLChannelFrame, mStatic.mArbitrationData, 88, 16, VBLCANXLBitTimingData)
+  BLFX_LAYOUT_MEMBER(VBLCANXLChannelFrame, mStatic.mFDPhaseData, 104, 16, VBLCANXLBitTimingData)
+  BLFX_LAYOUT_MEMBER(VBLCANXLChannelFrame, mStatic.mXLPhaseData, 120, 16, VBLCANXLBitTimingData)
+  BLFX_LAYOUT_NESTED(VBLCANXLChannelFrame, mDynamic, 136, BLFX_LAYOUT_W32(8, 4))
+  BLFX_LAYOUT_MEMBER(VBLCANXLChannelFrame, mDynamic.mData, 136, BLFX_LAYOUT_W32(8, 4), char*))
+
+BLFX_LAYOUT_STRUCT(VBLCANXLChannelErrorFrame, 152, 8,
+  BLFX_LAYOUT_MEMBER(VBLCANXLChannelErrorFrame, mHeader, 0, 32, VBLVarObjectHeader)
+  BLFX_LAYOUT_NESTED(VBLCANXLChannelErrorFrame, mStatic, 32, 112)
+  BLFX_LAYOUT_MEMBER(VBLCANXLChannelErrorFrame, mStatic.mChannel, 32, 1, unsigned char)
+  BLFX_LAYOUT_MEMBER(VBLCANXLChannelErrorFrame, mStatic.mValidityFlags, 36, 4, unsigned int)
+  BLFX_LAYOUT_MEMBER(VBLCANXLChannelErrorFrame, mStatic.mErrorCode, 40, 2, unsigned short)
+  BLFX_LAYOUT_MEMBER(VBLCANXLChannelErrorFrame, mStatic.mErrorPosition, 42, 2, unsigned short)
+  BLFX_LAYOUT_MEMBER(VBLCANXLChannelErrorFrame, mStatic.mMessageFlags, 44, 4, unsigned int)
+  BLFX_LAYOUT_MEMBER(VBLCANXLChannelErrorFrame, mStatic.mFrameLength, 48, 4, unsigned int)
+  BLFX_LAYOUT_MEMBER(VBLCANXLChannelErrorFrame, mStatic.mID, 52, 4, unsigned int)
+  BLFX_LAYOUT_MEMBER(VBLCANXLChannelErrorFrame, mStatic.mADS, 56, 1, unsigned char)
+  BLFX_LAYOUT_MEMBER(VBLCANXLChannelErrorFrame, mStatic.mSDT, 57, 1, unsigned char)
+  BLFX_LAYOUT_MEMBER(VBLCANXLChannelErrorFrame, mStatic.mDLC, 58, 2, unsigned short)
+  BLFX_LAYOUT_MEMBER(VBLCANXLChannelErrorFrame, mStatic.mDataLength, 60, 2, unsigned short)
+  BLFX_LAYOUT_MEMBER(VBLCANXLChannelErrorFrame, mStatic.mSBC, 62, 2, unsigned short)
+  BLFX_LAYOUT_MEMBER(VBLCANXLChannelErrorFrame, mStatic.mPCRC, 64, 2, unsigned short)
+  BLFX_LAYOUT_MEMBER(VBLCANXLChannelErrorFrame, mStatic.mVCID, 66, 1, unsigned char)
+  BLFX_LAYOUT_MEMBER(VBLCANXLChannelErrorFrame, mStatic.mAF, 68, 4, unsigned int)
+  BLFX_LAYOUT_MEMBER(VBLCANXLChannelErrorFrame, mStatic.mFCRC, 72, 4, unsigned int)
+  BLFX_LAYOUT_MEMBER(VBLCANXLChannelErrorFrame, mStatic.mFCP, 76, 1, unsigned char)
+  BLFX_LAYOUT_MEMBER(VBLCANXLChannelErrorFrame, mStatic.mDAS, 77, 1, unsigned char)
+  BLFX_LAYOUT_MEMBER(VBLCANXLChannelErrorFrame, mStatic.mTimeOffsetArb2DataNs, 80, 4, unsigned int)
+  BLFX_LAYOUT_MEMBER(VBLCANXLChannelErrorFrame, mStatic.mTimeOffsetData2ArbNs, 84, 4, unsigned int)
+  BLFX_LAYOUT_MEMBER(VBLCANXLChannelErrorFrame, mStatic.mReserved, 88, 4, unsigned int)
+  BLFX_LAYOUT_MEMBER(VBLCANXLChannelErrorFrame, mStatic.mArbitrationData, 96, 16, VBLCANXLBitTimingData)
+  BLFX_LAYOUT_MEMBER(VBLCANXLChannelErrorFrame, mStatic.mFDPhaseData, 112, 16, VBLCANXLBitTimingData)
+  BLFX_LAYOUT_MEMBER(VBLCANXLChannelErrorFrame, mStatic.mXLPhaseData, 128, 16, VBLCANXLBitTimingData)
+  BLFX_LAYOUT_NESTED(VBLCANXLChannelErrorFrame, mDynamic, 144, BLFX_LAYOUT_W32(8, 4))
+  BLFX_LAYOUT_MEMBER(VBLCANXLChannelErrorFrame, mDynamic.mData, 144, BLFX_LAYOUT_W32(8, 4), char*))
