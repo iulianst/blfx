@@ -30,8 +30,8 @@ image make_image(const std::array<unsigned, N>& prefix) {
   return out;
 }
 
-// Every field of the header at its offset; 0x58..0x8F stay zero.
-const image expected_image = make_image(std::array<unsigned, 0x58>{
+// Every field of the header at its offset; 0x60..0x8F stay zero.
+const image expected_image = make_image(std::array<unsigned, 0x60>{
     0x4C, 0x4F, 0x47, 0x47,  // 0x00 "LOGG"
     0x90, 0x00, 0x00, 0x00,  // 0x04 header length 144
     0xE8, 0x10, 0x4D, 0x00,  // 0x08 version field 5050600
@@ -42,7 +42,7 @@ const image expected_image = make_image(std::array<unsigned, 0x58>{
     0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01,  // 0x10 file length
     0x18, 0x17, 0x16, 0x15, 0x14, 0x13, 0x12, 0x11,  // 0x18 uncompressed size
     0x24, 0x23, 0x22, 0x21,                          // 0x20 object count
-    0x25, 0x00, 0x00, 0x00,                          // 0x24 application build, zeros
+    0x25, 0xFD, 0xC4, 0xFF,                          // 0x24 build, 0x25 time zone flags, 0x26 offset -60
     // 0x28 measurement start 2021-03-09 (day of week 2) 13:14:15.678
     0xE5, 0x07, 0x03, 0x00, 0x02, 0x00, 0x09, 0x00, 0x0D, 0x00, 0x0E, 0x00, 0x0F, 0x00, 0xA6, 0x02,
     // 0x38 last object time 2022-11-27 (day of week 0) 22:58:59.999
@@ -50,6 +50,8 @@ const image expected_image = make_image(std::array<unsigned, 0x58>{
     0x38, 0x37, 0x36, 0x35, 0x34, 0x33, 0x32, 0x31,  // 0x48 tail offset
     0x44, 0x43, 0x42, 0x41,                          // 0x50 tail length
     0x54, 0x53, 0x52, 0x51,                          // 0x54 final length
+    0x15, 0xCD, 0x5B, 0x07,                          // 0x58 start ns 123456789
+    0x55, 0xF8, 0x06, 0x00,                          // 0x5C last object time ns 456789
 });
 
 raw_header expected_fields() {
@@ -69,6 +71,10 @@ raw_header expected_fields() {
   h.tail_offset = 0x3132333435363738;
   h.tail_length = 0x41424344;
   h.final_length = 0x51525354;
+  h.time_zone_flags = 0xFD;
+  h.utc_offset_minutes = -60;
+  h.measurement_start_ns = 123456789;
+  h.last_object_time_ns = 456789;
   return h;
 }
 
@@ -99,6 +105,10 @@ void expect_fields_eq(const raw_header& a, const raw_header& b) {
   EXPECT_EQ(a.tail_offset, b.tail_offset);
   EXPECT_EQ(a.tail_length, b.tail_length);
   EXPECT_EQ(a.final_length, b.final_length);
+  EXPECT_EQ(a.time_zone_flags, b.time_zone_flags);
+  EXPECT_EQ(a.utc_offset_minutes, b.utc_offset_minutes);
+  EXPECT_EQ(a.measurement_start_ns, b.measurement_start_ns);
+  EXPECT_EQ(a.last_object_time_ns, b.last_object_time_ns);
 }
 
 void expect_bytes_eq(const image& got, const image& want) {
@@ -120,15 +130,12 @@ TEST(FileHeader, ParseReadsEveryField) {
   expect_fields_eq(parsed.value(), expected_fields());
 }
 
-// Bytes 0x25..0x27 and 0x58..0x8F are not read, and a header longer than 144
+// Bytes 0x60..0x8F are not read, and a header longer than 144
 // bytes is accepted while it ends inside the file (whether a container
 // follows it is checked where containers are read).
 TEST(FileHeader, ParseIgnoresUnusedBytesAndAcceptsLongerHeader) {
   image bytes = expected_image;
-  for (std::size_t i = 0x25; i < 0x28; ++i) {
-    bytes[i] = std::byte{0xFF};
-  }
-  for (std::size_t i = 0x58; i < bytes.size(); ++i) {
+  for (std::size_t i = 0x60; i < bytes.size(); ++i) {
     bytes[i] = std::byte{0xFF};
   }
   bytes[4] = std::byte{0xA0};  // header length 160
@@ -179,5 +186,28 @@ TEST(FileHeader, WritesHeaderLength144WhateverParsed) {
     odd.header_length = length;
     expect_bytes_eq(serialise_file_header(odd), expected_image);
     expect_bytes_eq(provisional_header(odd), want_provisional);
+  }
+}
+
+// The time zone the header gives (docs/format-notes.md §2): present only with
+// bit 0 of 0x25, then 0x26's offset and bit 1 as daylight saving; bits 2 to 7
+// ignored.
+TEST(FileHeader, TimeZoneOf) {
+  raw_header h;
+  h.utc_offset_minutes = -60;
+  for (const unsigned flags : {0x00u, 0x02u, 0xFEu, 0xFCu}) {
+    h.time_zone_flags = static_cast<std::uint8_t>(flags);
+    EXPECT_FALSE(blfx::detail::time_zone_of(h).has_value()) << flags;
+  }
+  const struct {
+    unsigned flags;
+    bool dst;
+  } present[] = {{0x01, false}, {0x03, true}, {0xFD, false}, {0xFF, true}};
+  for (const auto& p : present) {
+    h.time_zone_flags = static_cast<std::uint8_t>(p.flags);
+    const auto tz = blfx::detail::time_zone_of(h);
+    ASSERT_TRUE(tz.has_value()) << p.flags;
+    EXPECT_EQ(tz->utc_offset_minutes, -60);
+    EXPECT_EQ(tz->daylight_saving, p.dst) << p.flags;
   }
 }

@@ -254,6 +254,12 @@ struct statistics_values {
   std::uint64_t file_size = 0, uncompressed_size = 0;
   std::uint32_t object_count = 0, objects_read = 0;
   blfx::system_time start{}, last{};
+  // +64..+75 (docs/format-notes.md §18): the header's 0x58 and 0x5C as held,
+  // and the time zone the reader derived (time_zone_of): valid 1, daylight
+  // saving and offset only when valid, else all three 0.
+  std::uint32_t start_ns = 0, last_ns = 0;
+  std::uint8_t time_zone_valid = 0, daylight_saving = 0;
+  std::int16_t utc_offset = 0;
 };
 
 statistics_values values_of(const blfx::file_info& fi) noexcept {
@@ -270,6 +276,13 @@ statistics_values values_of(const blfx::file_info& fi) noexcept {
   v.objects_read = static_cast<std::uint32_t>(fi.objects_read < most ? fi.objects_read : most);
   v.start = fi.measurement_start;
   v.last = fi.last_object_time;
+  v.start_ns = fi.measurement_start_ns;
+  v.last_ns = fi.last_object_time_ns;
+  if (fi.time_zone) {
+    v.time_zone_valid = 1;
+    v.daylight_saving = fi.time_zone->daylight_saving ? 1 : 0;
+    v.utc_offset = fi.time_zone->utc_offset_minutes;
+  }
   return v;
 }
 
@@ -326,8 +339,13 @@ int fill_statistics(BLHANDLE handle, void* out, std::uint32_t own_size) {
     if (own_size > 32) {
       put_time<32>(bytes, limit, v.start);
       put_time<48>(bytes, limit, v.last);
-      const unsigned char reserved[72] = {};
-      put<64, sizeof reserved>(bytes, limit, reserved);
+      put<64, sizeof v.start_ns>(bytes, limit, &v.start_ns);
+      put<68, sizeof v.time_zone_valid>(bytes, limit, &v.time_zone_valid);
+      put<69, sizeof v.daylight_saving>(bytes, limit, &v.daylight_saving);
+      put<70, sizeof v.utc_offset>(bytes, limit, &v.utc_offset);
+      put<72, sizeof v.last_ns>(bytes, limit, &v.last_ns);
+      const unsigned char reserved[60] = {};
+      put<76, sizeof reserved>(bytes, limit, reserved);
     }
     return true;
   });

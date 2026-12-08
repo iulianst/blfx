@@ -242,6 +242,19 @@ own C functions).
   compile. On Linux the text stays the 4-byte `wchar_t`, and the header
   refuses to compile unless `BL_WCHAR` and `wchar_t` are both 4 bytes
   (Differences from binlog, item 17).
+- **The extended statistics structure has both binlog versions' members.**
+  From +64, `VBLFileStatisticsEx` holds binlog 5.5.6's `mReserved[18]`
+  and binlog 5.9.2's start-time-2 members (`mMeasurementStartTimeNs`,
+  `mTimezoneInfoValid`, `mIsDST`, `mUTCOffset`, `mLastObjectTimeNs`) in
+  one anonymous union, so source written for either compiles; 5.9.2's
+  trailing reserved array is `blfx_reserved_tail` (Vector's library
+  manual, §3.4). `{0}` and `{}` zero all of it. Code written for 5.9.2
+  that indexes `mReserved` reads 12 bytes earlier, over the five members. A
+  positional initializer written for 5.5.6 that reaches the array draws
+  `-Wmissing-braces`. Writing one spelling and reading the other is
+  outside ISO C++ (C allows it), though GCC, Clang and MSVC support it.
+  blfx fills the five members from the file header as binlog 5.9.2 does;
+  files blfx writes hold zeros there (§17, §18).
 - **External logging providers** are not supported: a create function
   given a non-empty provider string fails, and the host string is ignored
   (§18).

@@ -109,13 +109,17 @@ little-endian. A time is eight 16-bit fields: year, month, day of week
 | 0x10 | 8 | file length in bytes |
 | 0x18 | 8 | uncompressed size: 144 plus, for every container, 32 plus the container's uncompressed payload length; the padding after a container is not counted |
 | 0x20 | 4 | number of objects the caller wrote (containers and the writer's own closing objects not counted) |
-| 0x24 | 1 | application build number; 0x25..0x27 are zero |
+| 0x24 | 1 | application build number |
+| 0x25 | 1 | time zone flags: bit 0 the time zone is valid, bit 1 daylight saving (start time 2, below) |
+| 0x26 | 2 | UTC offset in minutes, signed, east positive (start time 2) |
 | 0x28 | 16 | measurement start time |
 | 0x38 | 16 | last object time (§3) |
 | 0x48 | 8 | file offset of the tail container (§15) |
 | 0x50 | 4 | length of the tail container, its padding included |
 | 0x54 | 4 | length of the final container, its padding included |
-| 0x58 | 56 | zero |
+| 0x58 | 4 | nanoseconds of the start time below its millisecond (start time 2) |
+| 0x5C | 4 | nanoseconds of the last object time below its millisecond (start time 2) |
+| 0x60 | 48 | zero |
 
 Established by: files were written through the documented API with known
 inputs (no objects up to many thousands, every compression level, start
@@ -128,10 +132,30 @@ every closed file. 0x18 matched the sum above in every file; a file in which
 only its one data container (object size 230) was followed by pad bytes, two
 of them, had 0x10 two bytes larger than 0x18. 0x48 + 0x50 + 0x54 equalled
 the file length in every closed file. The bytes 0x25..0x27 and 0x58..0x8F
-were zero in every file written. The library version number 5050600 is the
-value the observed library wrote. A structure-only check of real
+were zero in every file the library writing 5050600 wrote, and in every
+file the library writing 5090200 wrote without its start-time-2 call
+(below). The library version number 5050600 is the value the observed
+library wrote. A structure-only check of real
 measurement logs agreed: 0x10 equal to the file length, 0x18 not below it,
 0x48 + 0x50 + 0x54 equal to the file length, and the zero bytes zero.
+
+**Start time 2.** The library writing 5090200 has a second start-time call,
+BLSetMeasurementStartTime2 (manual §2.20), which takes a nanosecond count,
+a time-zone-valid flag, a UTC offset in minutes and a daylight-saving flag
+besides the start time. Observed on Linux x86-64 and 64-bit Windows (the
+same bytes on both): bit 0 of 0x25 held the valid flag, and bit 1 the
+daylight-saving flag only when the time zone was valid (valid 0 with
+daylight saving 1 gave 0x25 = 0); 0x26..0x27 held the offset as a signed
+16-bit value only when valid (120 gave 78 00, -60 c4 ff, 330 4a 01; with
+the flag 0 always 0); 0x58 held the nanosecond count as given (123456789,
+999999, 1000000 and 2500000000 were all stored as is); 0x5C held the
+nanoseconds below the millisecond of the last object time. The nanoseconds
+were also added to the start time in the last object time at 0x38: with
+123456789 and an object at 1 ms, a start of .678 gave .802 at 0x38 and
+456789 at 0x5C. The library writing 5050600 read such a file normally.
+For (123456789, valid, 120, daylight saving) the bytes 0x24..0x27 were
+`00 03 78 00` (application build 0). Bits 2 to 7 of 0x25 were never seen
+set.
 
 **What blfx reads.** The signature must be "LOGG" and the file must hold
 144 bytes, else the file is not a BLF file. The header length must be at
@@ -140,9 +164,16 @@ least 144 and must not reach past the file's end, else the header is bad
 read one garbage object, and changed to 128, read no object). The file length, uncompressed size and
 object count are reported but never trusted: files whose writer did not
 close them hold zeros there (below). The start and last object times are
-reported as the file holds them, invalid values included. 0x25..0x27 and
-0x58..0x8F are not read. blfx always writes header length 144; a longer
-length read from a file is reported but never written back.
+reported as the file holds them, invalid values included. 0x25, 0x26,
+0x58 and 0x5C are reported as the file holds them (blfx::file_info's
+time_zone_flags, utc_offset_minutes, measurement_start_ns and
+last_object_time_ns), not validated, and the time zone is derived from
+them once, for the C++ and the C interface alike: it is present when bit 0
+of 0x25 is set, with 0x26's offset and bit 1 of 0x25 as daylight saving;
+bits 2 to 7 of 0x25 are ignored. 0x60..0x8F are not read. blfx writes no
+start time 2: its files hold zeros at 0x25..0x27 and 0x58..0x5F. blfx
+always writes header length 144; a longer length read from a file is
+reported but never written back.
 
 **Provisional header.** The observed library writes nothing to the file
 until it writes its first container (after the first object the file was
@@ -3203,11 +3234,36 @@ on 64-bit Windows and Linux and natural alignment throughout:
 | VBLObjectHeader2 (version 2) | 40 / 8 | mBase 0, mObjectFlags 16, mTimeStampStatus 20, mReserved1 21, mObjectVersion 22, mObjectTimeStamp 24, mOriginalTimeStamp 32 |
 | VBLVarObjectHeader (version 3) | 32 / 8 | mBase 0, mObjectFlags 16, mObjectStaticSize 20, mObjectVersion 22, mObjectTimeStamp 24 |
 | VBLFileStatistics | 32 / 8 | mStatisticsSize 0 (u32), mApplicationID 4, mApplicationMajor 5, mApplicationMinor 6, mApplicationBuild 7 (u8 each), mFileSize 8, mUncompressedFileSize 16 (u64 each), mObjectCount 24, mObjectsRead 28 (u32 each) |
-| VBLFileStatisticsEx | 136 / 8 | the same 32 bytes, then mMeasurementStartTime 32, mLastObjectTime 48 (system time each), mReserved 64 (18 x u32) |
+| VBLFileStatisticsEx | 136 / 8 | the same 32 bytes, then mMeasurementStartTime 32, mLastObjectTime 48 (system time each), and from 64 an anonymous union of mReserved (18 x u32) and an anonymous structure: mMeasurementStartTimeNs 64 (u32), mTimezoneInfoValid 68, mIsDST 69 (u8 each), mUTCOffset 70 (i16), mLastObjectTimeNs 72 (u32), blfx_reserved_tail 76 (15 x u32) |
 
 The statistics structures have no table in the documents; their member
 names come from the identifier list and their offsets from the same
 measurement.
+
+**The extended statistics structure's two spellings.** The interface of the
+library writing 5050600 names the 72 bytes from +64 mReserved, 18 u32; the
+interface of the library writing 5090200 names five members there
+(mMeasurementStartTimeNs, mTimezoneInfoValid, mIsDST, mUTCOffset,
+mLastObjectTimeNs, at the offsets above; the library manual's §3.4 lists
+them too) followed by 15 reserved u32 it also calls mReserved, with the
+structure's size and alignment unchanged (measured, Linux x86-64 and 64-bit
+Windows alike). blfx's header holds both spellings in one anonymous union
+whose first member is the 18-element mReserved, so source written for
+either version compiles, and an initializer of {0} (C) or {} (C++) zeroes
+all 72 bytes. Code written for the later version that indexes its
+mReserved reads 12 bytes earlier under blfx's header: its elements 0 to 2
+overlay the five members, the rest are zero. The trailing array is named
+blfx_reserved_tail, since one structure cannot hold two members named
+mReserved. C99 has no anonymous union or structure and C++ no anonymous
+structure: the header marks both with __extension__ for GCC and Clang
+(clang-cl included) and turns MSVC's warning 4201 off around them, so the
+header stays warning-free under -Wpedantic and /W4, in C99 and C++.
+A positional initializer written for the earlier interface that reaches
+the array (braces around 18 values) now initializes the union's first
+member and draws -Wmissing-braces. The library writes the structure
+through byte copies only; a caller who writes one spelling and reads the
+other reads the same bytes, which C allows and ISO C++ does not, though
+GCC, Clang and MSVC support it.
 
 **Function-like macros.** The reference macros' bodies were not taken
 over. A local program evaluated each one on 0, every single-bit input of
@@ -3299,10 +3355,11 @@ text is plain char (char arrays, and char* pointing to non-const char),
 bytes are unsigned char (arrays and pointers), and the test structure's
 wide text is wchar_t* by default (BL_LPWSTR, above; on Windows a
 predefined BL_WCHAR makes it BL_WCHAR*). Each pointer member carries the
-variable part its length member counts (§11). No structure has an anonymous member, a
-union or a bit-field, and each has exactly the direct members listed
-here; the tests check every member's type and each structure's member
-count.
+variable part its length member counts (§11). No object structure has an
+anonymous member, a union or a bit-field, and each has exactly the direct
+members listed here; the tests check every member's type and each
+structure's member count. (The extended statistics structure, above, is
+the one structure with an anonymous union.)
 
 Where a document prints a structure or member name differently from the
 interface, the interface's spelling is used and the document's is not
@@ -4077,8 +4134,13 @@ size the caller sets. Observed: the basic call fills, after that size, the
 application id, major, minor and build (+4 to +7), the file size (+8), the
 uncompressed size (+16), the object count (+24) and the objects read so
 far (+28); the extended call fills the same 32 bytes, then the measurement
-start time (+32), the last object time (+48) and 72 zero bytes (+64 to
-+135). Both work on a write handle too, although the library manual asks
+start time (+32) and the last object time (+48). From +64 the library
+writing 5050600 wrote 72 zero bytes. The library writing 5090200 filled
++64 with the header's 0x58 (u32), +68 with bit 0 of 0x25, +69 with bit 1
+of 0x25, +70 with 0x26 (i16) and +72 with 0x5C (u32) (what it wrote from
++76 was not recorded); for a file whose start-time-2 call had (123456789 ns, valid, 120 minutes,
+daylight saving) and an object at 1 ms, +64..+75 were
+`15 cd 5b 07 01 01 78 00 55 f8 06 00` (§2). Both work on a write handle too, although the library manual asks
 for a handle opened for reading (manual §2.21, §2.22); blfx follows the
 observation. Objects read counts objects returned to the caller, the
 library's own tail objects not included. With
@@ -4089,7 +4151,16 @@ blfx's rule: a stated size below 4 fails the call and writes nothing;
 otherwise the call fills every member that lies wholly within the smaller
 of the stated size and its own structure size (32 for the basic call, 136
 for the extended one) and returns 1. A member the limit cuts is not written
-at all; the 72 reserved bytes count as one member. The size field is never
+at all; from +64 the members are the later interface's five and its 60
+reserved bytes, one member (so a stated size of 70 gets +64 to +69 and
+nothing from +70). +64 and +72 are the header's 0x58 and 0x5C as the file
+holds them; +68 is 1 when the derived time zone (§2) is present, else 0;
++69 is its daylight-saving flag and +70 its offset when it is present, else
+0 (as the library writing 5090200 writes them: daylight saving and offset
+only with a valid time zone); +76 to +135 are zero. A file blfx wrote
+holds zeros at 0x25..0x27 and 0x58..0x5F, so it reports zeros there. What
+the library writing 5090200 reports for a file whose 0x25 has bits 2 to 7
+set, or bit 1 without bit 0, was not observed. The size field is never
 written (its value after the call was not observed). So a basic call whose
 size field claims 136 writes no byte past 32, and a caller who states a
 smaller size gets the members that fit in it (a deliberate difference from

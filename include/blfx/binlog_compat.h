@@ -8,8 +8,11 @@
  * measured on test inputs; every declaration and macro body here is blfx's
  * own (docs/format-notes.md section 17).
  *
- * The header is valid C99 and C++. The functions have C linkage and return 1
- * on success and 0 on failure, with these exceptions (docs/format-notes.md
+ * The header is valid C99 and C++ for GCC, Clang and MSVC; the statistics
+ * structure's anonymous union and structure (VBLFileStatisticsEx) are
+ * marked as an extension for GCC and Clang and have MSVC's warning 4201
+ * turned off around them. The functions have C linkage and return 1 on
+ * success and 0 on failure, with these exceptions (docs/format-notes.md
  * section 18): the create functions return a handle, or
  * BLINVALID_HANDLE_VALUE on failure; BLReadObject always returns 0;
  * BLSetCommentAttributeString always returns 0 (blfx writes no comment
@@ -572,7 +575,21 @@ typedef struct VBLFileStatistics_t {
 } VBLFileStatistics;
 
 /* Filled by BLGetFileStatisticsEx: the same 32 bytes, the two times, and 72
- * reserved bytes. 136 bytes, alignment 8. */
+ * bytes from +64 under two spellings (docs/format-notes.md sections 17 and
+ * 18): binlog 5.5.6's mReserved[18], and binlog 5.9.2's start-time
+ * nanoseconds, time zone, last-object-time nanoseconds and 60 reserved
+ * bytes (blfx_reserved_tail; binlog 5.9.2 names that array mReserved). The
+ * array is the union's first member, so {0} zeroes all 72 bytes. 136 bytes,
+ * alignment 8. */
+#if defined(__GNUC__) || defined(__clang__)
+#define BLFX_ANON __extension__
+#else
+#define BLFX_ANON
+#endif
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4201) /* nameless struct/union */
+#endif
 typedef struct VBLFileStatisticsEx_t {
   uint32_t mStatisticsSize;          /* +0 */
   uint8_t mApplicationID;            /* +4 */
@@ -585,8 +602,22 @@ typedef struct VBLFileStatisticsEx_t {
   uint32_t mObjectsRead;             /* +28 */
   SYSTEMTIME mMeasurementStartTime;  /* +32 */
   SYSTEMTIME mLastObjectTime;        /* +48 */
-  uint32_t mReserved[18];            /* +64 */
+  BLFX_ANON union {
+    uint32_t mReserved[18]; /* +64, binlog 5.5.6's spelling of the 72 bytes */
+    BLFX_ANON struct {
+      uint32_t mMeasurementStartTimeNs; /* +64, header 0x58 */
+      uint8_t mTimezoneInfoValid;       /* +68, header 0x25 bit 0 */
+      uint8_t mIsDST;                   /* +69, header 0x25 bit 1 when bit 0 is set */
+      int16_t mUTCOffset;               /* +70, header 0x26 when bit 0 is set: minutes east of UTC */
+      uint32_t mLastObjectTimeNs;       /* +72, header 0x5C */
+      uint32_t blfx_reserved_tail[15];  /* +76, zero */
+    };
+  };
 } VBLFileStatisticsEx;
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif
+#undef BLFX_ANON
 
 /* ------------------------------------------------------------------------ */
 /* CAN and general object structures (CAN_and_General sections 3.2 to 3.37; */

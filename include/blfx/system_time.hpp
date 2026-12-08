@@ -15,6 +15,13 @@ struct system_time {
   std::uint16_t year, month, day_of_week, day, hour, minute, second, millisecond;
 };
 
+// A start time's time zone (the BINLOG manual §2.20; header 0x25, 0x26;
+// docs/format-notes.md §2).
+struct time_zone_info {
+  std::int16_t utc_offset_minutes = 0;  // east of Greenwich positive, daylight saving included
+  bool daylight_saving = false;
+};
+
 }  // namespace blfx
 
 #endif

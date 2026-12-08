@@ -491,6 +491,7 @@ void blfx_source_compat_c(void) {
   VBLVarObjectHeader var_header;
   VBLFileStatistics statistics;
   VBLFileStatisticsEx statistics_ex;
+  VBLFileStatisticsEx statistics_ex_zero = {0};
   struct VBLObjectHeaderBase_t* base_tag = &base;
   struct VBLObjectHeader_t* header_tag = &header;
   struct VBLObjectHeader2_t* header2_tag = &header2;
@@ -560,6 +561,11 @@ void blfx_source_compat_c(void) {
   statistics_ex.mMeasurementStartTime = start;
   statistics_ex.mLastObjectTime = *start_p;
   statistics_ex.mReserved[0] = 0;
+  statistics_ex.mMeasurementStartTimeNs = 0;
+  statistics_ex.mTimezoneInfoValid = 0;
+  statistics_ex.mIsDST = 0;
+  statistics_ex.mUTCOffset = 0;
+  statistics_ex.mLastObjectTimeNs = 0;
   fd64.mHeader = header;
   fd64.mExtDataOffset = 76;
   if (BLHasExtFrameData(&fd64)) {
@@ -657,6 +663,7 @@ void blfx_source_compat_c(void) {
   (void)var_header_tag;
   (void)statistics_tag;
   (void)statistics_ex_tag;
+  (void)statistics_ex_zero;
   (void)ext;
   (void)flags;
   (void)fd_flags;

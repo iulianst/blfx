@@ -32,9 +32,9 @@ struct member {
   std::size_t offset, size;
 };
 constexpr member basic_members[] = {{4, 1}, {5, 1}, {6, 1}, {7, 1}, {8, 8}, {16, 8}, {24, 4}, {28, 4}};
-constexpr member ex_members[] = {{4, 1},  {5, 1},   {6, 1},   {7, 1},  {8, 8},
-                                 {16, 8}, {24, 4},  {28, 4},  {32, 16}, {48, 16},
-                                 {64, 72}};
+constexpr member ex_members[] = {{4, 1},  {5, 1},  {6, 1},  {7, 1},  {8, 8},  {16, 8}, {24, 4},
+                                 {28, 4}, {32, 16}, {48, 16}, {64, 4}, {68, 1}, {69, 1}, {70, 2},
+                                 {72, 4}, {76, 60}};
 
 void put_le(std::vector<unsigned char>& b, std::size_t offset, std::uint64_t v, std::size_t size) {
   for (std::size_t i = 0; i < size; ++i) {
@@ -48,13 +48,21 @@ void put_le(std::vector<unsigned char>& b, std::size_t offset, std::uint64_t v, 
 // 0x1112131415161718 (0x18), object count 0x21222324 (0x20), start time
 // 2020-01-02 (Thursday) 04:05:06.007 (0x28) and last object time 2021-12-31
 // (Friday) 23:59:58.999 (0x38); one stored container with three objects.
-void write_read_file(const std::filesystem::path& p) {
+// The start-time-2 bytes as binlog 5.9.2 wrote them for a start of
+// 123456789 ns, time zone valid, daylight saving, UTC+120 minutes and an
+// object 1 ms later (docs/format-notes.md §2): 0x25 `tz_flags` (default
+// 0x03), 0x26 `utc_offset` (two bytes, default 0x0078), 0x58 123456789 and
+// 0x5C 456789.
+void write_read_file(const std::filesystem::path& p, std::uint8_t tz_flags = 0x03,
+                     std::uint16_t utc_offset = 0x0078) {
   blfx::test::blf_builder b;
   b.put_u32(0x0C, 7u | (6u << 8) | (8u << 16) | (9u << 24));
   b.put_u64(0x10, 0x0102030405060708ull);
   b.put_u64(0x18, 0x1112131415161718ull);
   b.put_u32(0x20, 0x21222324u);
-  b.put_u32(0x24, 10u);
+  b.put_u32(0x24, 10u | (std::uint32_t{tz_flags} << 8) | (std::uint32_t{utc_offset} << 16));
+  b.put_u32(0x58, 123456789u);
+  b.put_u32(0x5C, 456789u);
   const std::uint16_t start[8] = {2020, 1, 4, 2, 4, 5, 6, 7};
   const std::uint16_t last[8] = {2021, 12, 5, 31, 23, 59, 58, 999};
   for (std::uint64_t i = 0; i < 8; ++i) {
@@ -87,13 +95,17 @@ std::vector<unsigned char> read_file_image() {
     put_le(b, 32 + 2 * i, start[i], 2);
     put_le(b, 48 + 2 * i, last[i], 2);
   }
+  // +64..+75 as binlog 5.9.2 reported them for those header bytes
+  // (docs/format-notes.md §18): 15 cd 5b 07 01 01 78 00 55 f8 06 00.
+  const unsigned char start_time_2[12] = {0x15, 0xcd, 0x5b, 0x07, 0x01, 0x01, 0x78, 0x00, 0x55, 0xf8, 0x06, 0x00};
+  std::memcpy(b.data() + 64, start_time_2, sizeof start_time_2);
   return b;
 }
 
 class read_handle {
 public:
-  read_handle() {
-    write_read_file(dir_ / "r.blf");
+  explicit read_handle(std::uint8_t tz_flags = 0x03, std::uint16_t utc_offset = 0x0078) {
+    write_read_file(dir_ / "r.blf", tz_flags, utc_offset);
     h_ = BLCreateFile(narrow(dir_ / "r.blf").c_str(), read_mode);
   }
   read_handle(const read_handle&) = delete;
@@ -174,6 +186,49 @@ TEST(CabiStats, ExactSizeHeapBuffers) {
     EXPECT_EQ(BLGetFileStatisticsEx(r.get(), ex.get()), 1);
     EXPECT_EQ(ex->mLastObjectTime.wMilliseconds, 999);
   }
+  // Exact-size blocks cutting the start-time-2 members: 70 bytes (the
+  // offset at +70 cut), 64 (all of them cut), 72 and 76.
+  for (const std::uint32_t stated : {64u, 70u, 72u, 76u}) {
+    auto heap = std::make_unique<unsigned char[]>(stated);
+    std::memcpy(heap.get(), &stated, 4);
+    EXPECT_EQ(BLGetFileStatisticsEx(r.get(), reinterpret_cast<VBLFileStatisticsEx*>(heap.get())), 1);
+  }
+}
+
+// The read rules for +64..+75 (docs/format-notes.md §18): +64 and +72 as the
+// header's 0x58 and 0x5C hold them; +68 bit 0 of 0x25; +69 bit 1 and +70 the
+// two-byte offset at 0x26 only when bit 0 is set, else 0; bits 2 to 7 of
+// 0x25 ignored.
+TEST(CabiStats, StartTime2ReadRules) {
+  struct row {
+    std::uint8_t flags;
+    std::uint16_t offset;
+    unsigned char want[12];
+  };
+  const row rows[] = {
+      {0x03, 0x0078, {0x15, 0xcd, 0x5b, 0x07, 1, 1, 0x78, 0x00, 0x55, 0xf8, 0x06, 0x00}},
+      {0x01, 0xFFC4, {0x15, 0xcd, 0x5b, 0x07, 1, 0, 0xC4, 0xFF, 0x55, 0xf8, 0x06, 0x00}},
+      {0x02, 0x0078, {0x15, 0xcd, 0x5b, 0x07, 0, 0, 0x00, 0x00, 0x55, 0xf8, 0x06, 0x00}},
+      {0x00, 0x0078, {0x15, 0xcd, 0x5b, 0x07, 0, 0, 0x00, 0x00, 0x55, 0xf8, 0x06, 0x00}},
+      {0xFD, 0xFF4A, {0x15, 0xcd, 0x5b, 0x07, 1, 0, 0x4A, 0xFF, 0x55, 0xf8, 0x06, 0x00}},
+      {0xFE, 0xFF4A, {0x15, 0xcd, 0x5b, 0x07, 0, 0, 0x00, 0x00, 0x55, 0xf8, 0x06, 0x00}},
+  };
+  for (const row& t : rows) {
+    SCOPED_TRACE(static_cast<unsigned>(t.flags));
+    read_handle r(t.flags, t.offset);
+    ASSERT_NE(r.get(), BLINVALID_HANDLE_VALUE);
+    auto b = canary_buffer(136, 136);
+    ASSERT_EQ(BLGetFileStatisticsEx(r.get(), reinterpret_cast<VBLFileStatisticsEx*>(b.data())), 1);
+    EXPECT_EQ(std::vector<unsigned char>(b.begin() + 64, b.begin() + 76),
+              std::vector<unsigned char>(std::begin(t.want), std::end(t.want)));
+    EXPECT_EQ(std::vector<unsigned char>(b.begin() + 76, b.begin() + 136), std::vector<unsigned char>(60, 0));
+    VBLFileStatisticsEx x{};
+    std::memcpy(&x, b.data(), sizeof x);
+    EXPECT_EQ(x.mMeasurementStartTimeNs, 123456789u);
+    EXPECT_EQ(x.mLastObjectTimeNs, 456789u);
+    EXPECT_EQ(x.mTimezoneInfoValid, t.want[4]);
+    EXPECT_EQ(x.mIsDST, t.want[5]);
+  }
 }
 
 TEST(CabiStats, SizeBelow4) {
@@ -195,8 +250,9 @@ TEST(CabiStats, FillsWholeMembersWithinStatedSize) {
   read_handle r;
   ASSERT_NE(r.get(), BLINVALID_HANDLE_VALUE);
   const auto image = read_file_image();
-  const std::uint32_t sizes[] = {4,  5,  6,  7,  8,  9,  15, 16,  17,  23,  24,  27,  28,         31,
-                                 32, 33, 47, 48, 63, 64, 65, 100, 135, 136, 137, 200, 0xFFFFFFFFu};
+  const std::uint32_t sizes[] = {4,  5,  6,  7,  8,  9,  15, 16, 17, 23, 24,  27,  28,  31,  32,  33,
+                                 47, 48, 63, 64, 65, 67, 68, 69, 70, 71, 72,  75,  76,  77,  100, 135,
+                                 136, 137, 200, 0xFFFFFFFFu};
   for (const std::uint32_t stated : sizes) {
     auto b = canary_buffer(136, stated);
     ASSERT_EQ(BLGetFileStatistics(r.get(), reinterpret_cast<VBLFileStatistics*>(b.data())), 1);

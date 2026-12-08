@@ -570,6 +570,11 @@ file_info info_from(const detail::raw_header& h, std::uint64_t sink_size, bool c
   fi.last_object_time = h.last_object_time;
   fi.actual_file_size = sink_size;
   fi.closed = closed;
+  fi.measurement_start_ns = h.measurement_start_ns;
+  fi.last_object_time_ns = h.last_object_time_ns;
+  fi.time_zone_flags = h.time_zone_flags;
+  fi.utc_offset_minutes = h.utc_offset_minutes;
+  fi.time_zone = detail::time_zone_of(h);
   return fi;
 }
 

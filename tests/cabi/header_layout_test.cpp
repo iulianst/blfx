@@ -9,6 +9,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <new>
 #include <type_traits>
 
 TEST(CabiHeaders, Layout) {
@@ -112,6 +114,45 @@ TEST(CabiHeaders, FileStatistics) {
   EXPECT_EQ(offsetof(VBLFileStatisticsEx, mLastObjectTime), 48u);
   EXPECT_EQ(offsetof(VBLFileStatisticsEx, mReserved), 64u);
   EXPECT_EQ(sizeof(VBLFileStatisticsEx{}.mReserved), 72u);
+  // binlog 5.9.2's spelling of the same 72 bytes (docs/format-notes.md §17).
+  EXPECT_EQ(offsetof(VBLFileStatisticsEx, mMeasurementStartTimeNs), 64u);
+  EXPECT_EQ(offsetof(VBLFileStatisticsEx, mTimezoneInfoValid), 68u);
+  EXPECT_EQ(offsetof(VBLFileStatisticsEx, mIsDST), 69u);
+  EXPECT_EQ(offsetof(VBLFileStatisticsEx, mUTCOffset), 70u);
+  EXPECT_EQ(offsetof(VBLFileStatisticsEx, mLastObjectTimeNs), 72u);
+  EXPECT_EQ(offsetof(VBLFileStatisticsEx, blfx_reserved_tail), 76u);
+  EXPECT_EQ(sizeof(VBLFileStatisticsEx{}.blfx_reserved_tail), 60u);
+  static_assert(std::is_same_v<decltype(VBLFileStatisticsEx{}.mMeasurementStartTimeNs), std::uint32_t>);
+  static_assert(std::is_same_v<decltype(VBLFileStatisticsEx{}.mTimezoneInfoValid), std::uint8_t>);
+  static_assert(std::is_same_v<decltype(VBLFileStatisticsEx{}.mIsDST), std::uint8_t>);
+  static_assert(std::is_same_v<decltype(VBLFileStatisticsEx{}.mUTCOffset), std::int16_t>);
+  static_assert(std::is_same_v<decltype(VBLFileStatisticsEx{}.mLastObjectTimeNs), std::uint32_t>);
+  static_assert(std::is_standard_layout_v<VBLFileStatisticsEx>);
+  static_assert(std::is_trivially_copyable_v<VBLFileStatisticsEx>);
+}
+
+// The 72 bytes from +64 are one union whose first member is binlog 5.5.6's
+// mReserved[18]: {} zeroes all of them (C's {0}: blfx_cabi_layout_c), and
+// the two spellings name the same bytes.
+TEST(CabiHeaders, StatisticsUnionZeroedAndShared) {
+  unsigned char zero[72] = {};
+  {
+    VBLFileStatisticsEx x;
+    std::memset(&x, 0xCC, sizeof x);
+    new (&x) VBLFileStatisticsEx{};
+    EXPECT_EQ(std::memcmp(reinterpret_cast<const unsigned char*>(&x) + 64, zero, 72), 0);
+  }
+  VBLFileStatisticsEx x{};
+  const std::uint32_t ns = 123456789u;
+  std::memcpy(&x.mReserved[0], &ns, 4);
+  EXPECT_EQ(x.mMeasurementStartTimeNs, ns);
+  const unsigned char tz[4] = {1, 1, 0x78, 0x00};
+  std::memcpy(&x.mReserved[1], tz, 4);
+  EXPECT_EQ(x.mTimezoneInfoValid, 1);
+  EXPECT_EQ(x.mIsDST, 1);
+  EXPECT_EQ(x.mUTCOffset, 120);
+  x.mReserved[17] = 7u;
+  EXPECT_EQ(x.blfx_reserved_tail[14], 7u);
 }
 
 // The handle and the pointer type names: the exact types, and macros, so

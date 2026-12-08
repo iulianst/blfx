@@ -24,11 +24,15 @@ constexpr std::uint64_t off_file_length = 0x10;
 constexpr std::uint64_t off_uncompressed_size = 0x18;
 constexpr std::uint64_t off_object_count = 0x20;
 constexpr std::uint64_t off_application_build = 0x24;
+constexpr std::uint64_t off_time_zone_flags = 0x25;
+constexpr std::uint64_t off_utc_offset = 0x26;
 constexpr std::uint64_t off_measurement_start = 0x28;
 constexpr std::uint64_t off_last_object_time = 0x38;
 constexpr std::uint64_t off_tail_offset = 0x48;
 constexpr std::uint64_t off_tail_length = 0x50;
 constexpr std::uint64_t off_final_length = 0x54;
+constexpr std::uint64_t off_measurement_start_ns = 0x58;
+constexpr std::uint64_t off_last_object_time_ns = 0x5C;
 
 constexpr std::array<std::byte, 4> signature{std::byte{'L'}, std::byte{'O'}, std::byte{'G'},
                                              std::byte{'G'}};
@@ -122,12 +126,23 @@ result<raw_header> parse_file_header(std::span<const std::byte> bytes, std::uint
   h.uncompressed_size = load_field<std::uint64_t>(bytes, off_uncompressed_size);
   h.object_count = load_field<std::uint32_t>(bytes, off_object_count);
   h.application_build = load_field<std::uint8_t>(bytes, off_application_build);
+  h.time_zone_flags = load_field<std::uint8_t>(bytes, off_time_zone_flags);
+  h.utc_offset_minutes = load_field<std::int16_t>(bytes, off_utc_offset);
   h.measurement_start = get_time(bytes, off_measurement_start);
   h.last_object_time = get_time(bytes, off_last_object_time);
   h.tail_offset = load_field<std::uint64_t>(bytes, off_tail_offset);
   h.tail_length = load_field<std::uint32_t>(bytes, off_tail_length);
   h.final_length = load_field<std::uint32_t>(bytes, off_final_length);
+  h.measurement_start_ns = load_field<std::uint32_t>(bytes, off_measurement_start_ns);
+  h.last_object_time_ns = load_field<std::uint32_t>(bytes, off_last_object_time_ns);
   return h;
+}
+
+std::optional<time_zone_info> time_zone_of(const raw_header& h) noexcept {
+  if ((h.time_zone_flags & 0x01u) == 0) {
+    return std::nullopt;
+  }
+  return time_zone_info{h.utc_offset_minutes, (h.time_zone_flags & 0x02u) != 0};
 }
 
 std::array<std::byte, file_header_size> serialise_file_header(const raw_header& h) noexcept {
@@ -146,11 +161,15 @@ std::array<std::byte, file_header_size> serialise_file_header(const raw_header& 
   store_field<std::uint64_t>(s, off_uncompressed_size, h.uncompressed_size);
   store_field<std::uint32_t>(s, off_object_count, h.object_count);
   store_field<std::uint8_t>(s, off_application_build, h.application_build);
+  store_field<std::uint8_t>(s, off_time_zone_flags, h.time_zone_flags);
+  store_field<std::int16_t>(s, off_utc_offset, h.utc_offset_minutes);
   put_time(s, off_measurement_start, h.measurement_start);
   put_time(s, off_last_object_time, h.last_object_time);
   store_field<std::uint64_t>(s, off_tail_offset, h.tail_offset);
   store_field<std::uint32_t>(s, off_tail_length, h.tail_length);
   store_field<std::uint32_t>(s, off_final_length, h.final_length);
+  store_field<std::uint32_t>(s, off_measurement_start_ns, h.measurement_start_ns);
+  store_field<std::uint32_t>(s, off_last_object_time_ns, h.last_object_time_ns);
   return out;
 }
 
