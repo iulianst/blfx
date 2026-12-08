@@ -79,14 +79,20 @@ class Profiles(unittest.TestCase):
                     self.assertIn(tool, ct.PROFILES[profile])
         self.assertIn("clang-cl", ct.PROFILES["windows-clang-cl"])
 
+    def test_tsan_profile_needs_setarch(self):
+        # The ThreadSanitizer legs build and test under setarch -R.
+        self.assertIn("setarch", ct.PROFILES["linux-tsan"])
+        self.assertTrue(set(ct.PROFILES["linux-build"]) <= set(ct.PROFILES["linux-tsan"]))
+
     def test_vcpkg_prerequisites_on_linux_build_profiles(self):
-        for profile in ("linux-build", "linux-clang", "fuzz"):
+        for profile in ("linux-build", "linux-clang", "fuzz", "linux-tsan"):
             for tool in ("curl", "zip", "unzip", "tar", "pkg-config", "git"):
                 self.assertIn(tool, ct.PROFILES[profile])
 
     def test_preset_mapping(self):
         cases = {"linux-gcc-debug": "linux-build", "linux-gcc-vendored": "linux-build",
                  "linux-clang-asan": "linux-clang", "linux-clang-fuzz": "linux-clang",
+                 "linux-gcc-tsan-vendored": "linux-tsan",
                  "win-msvc-debug": "windows-build", "win-msvc-asan": "windows-build",
                  "win-clang-cl-debug": "windows-clang-cl", "win-msvc-x86": "windows-build"}
         for preset, profile in cases.items():

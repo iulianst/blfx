@@ -140,6 +140,16 @@
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "BLFX_CXX_STANDARD": "23" }
     },
     {
+      "name": "linux-gcc-tsan-vendored",
+      "inherits": "linux-base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "BLFX_SANITIZE": "thread",
+        "BLFX_USE_VENDORED_ZLIB": "ON",
+        "CMAKE_C_FLAGS": "-fsanitize=thread"
+      }
+    },
+    {
       "name": "linux-clang-asan",
       "inherits": "linux-clang-base",
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "BLFX_SANITIZE": "address;undefined" }

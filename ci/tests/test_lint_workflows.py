@@ -1263,6 +1263,14 @@ class RealFiles(unittest.TestCase):
         self.assertEqual(p.returncode, 1, p.stdout)
         self.assertIn(": L12:", p.stdout)
 
+    def test_tsan_missing_from_ci_ok(self):
+        # The ThreadSanitizer job is required: left out of ci-ok's needs, a
+        # race it reports would not block a merge.
+        p = self.edited(", tsan, version-consistency]\n", ", version-consistency]\n")
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertIn(": L12:", p.stdout)
+        self.assertIn("missing: tsan", p.stdout)
+
     def test_ci_ok_condition_weakened(self):
         p = self.edited("    if: always() && (github.event_name", "    if: always() && !cancelled() && (github.event_name")
         self.assertEqual(p.returncode, 1, p.stdout)
@@ -1302,7 +1310,7 @@ class JobShape(unittest.TestCase):
         "gate": ("Linux", "10"), "workflow-lint": ("Linux", "10"), "ci-scripts": ("Linux", "10"),
         "ci-ok": ("Linux", "10"), "build-linux": ("Linux", "60"), "build-windows": ("Windows", "60"),
         "package": None, "fuzz": ("Linux", "30"), "build-x86": ("Windows", "60"),
-        "version-consistency": ("Linux", "10"),
+        "version-consistency": ("Linux", "10"), "tsan": ("Linux", "60"),
     }
 
     def test_ci_jobs(self):
@@ -1331,8 +1339,9 @@ class JobShape(unittest.TestCase):
                 for st in lw._steps(job):
                     uses = lw._s(st.get("uses"))
                     if uses and uses.startswith("actions/checkout@"):
-                        # Only a vendored-zlib leg checks out the submodule.
-                        if lw._s(st.get("if")) == "endsWith(matrix.preset, '-vendored')":
+                        # Only a vendored-zlib leg checks out the submodule
+                        # (the tsan job builds one vendored preset only).
+                        if lw._s(st.get("if")) == "endsWith(matrix.preset, '-vendored')" or job_id == "tsan":
                             self.assertEqual(str(st["with"].get("submodules")), "recursive")
                         else:
                             self.assertEqual(str(st["with"].get("submodules")), "false")
@@ -1415,18 +1424,19 @@ def run_of(step):
 
 
 def build_jobs(jobs):
-    """The jobs that build or run blfx code in ci.yml: build-* legs and fuzz."""
-    return {k: v for k, v in jobs.items() if k.startswith("build-") or k == "fuzz"}
+    """The jobs that build or run blfx code in ci.yml: build-* legs, fuzz
+    and tsan."""
+    return {k: v for k, v in jobs.items() if k.startswith("build-") or k in ("fuzz", "tsan")}
 
 
 def cmake_steps(jobs):
     """(job id, step) for every step that runs cmake --preset, cmake --build
-    or ctest."""
+    or ctest, directly or under setarch -R."""
     out = []
     for job_id, job in jobs.items():
         for st in lw._steps(job):
             r = run_of(st)
-            if re.search(r"(?m)^\s*(cmake --preset|cmake --build|ctest )", r):
+            if re.search(r"(?m)^\s*(setarch -R )?(cmake --preset|cmake --build|ctest )", r):
                 out.append((job_id, st))
     return out
 
@@ -1522,8 +1532,8 @@ class BuildJobs(unittest.TestCase):
     def test_ctest_refuses_zero_tests(self):
         _, jobs = load("ci.yml")
         lines = [(j, ln) for j, st in cmake_steps(jobs) for ln in run_of(st).split("\n")
-                 if ln.strip().startswith("ctest ")]
-        self.assertGreaterEqual(len(lines), 2)
+                 if re.match(r"(setarch -R )?ctest ", ln.strip())]
+        self.assertGreaterEqual(len(lines), 3)
         for job_id, ln in lines:
             with self.subTest(job=job_id, line=ln):
                 self.assertIn("--no-tests=error", ln)
@@ -1946,7 +1956,9 @@ class FuzzJob(unittest.TestCase):
         for st in lw._steps(self.job):
             self.assertFalse((lw._s(st.get("uses")) or "").lower().startswith("actions/upload-artifact"))
         text = (WF / "ci.yml").read_text(encoding="utf-8")
-        fuzz = text[text.index("\n  fuzz:\n"):text.index("\n  build-x86:\n")]
+        start = text.index("\n  fuzz:\n")
+        end = re.compile(r"\n  [A-Za-z0-9_-]+:\n").search(text, start + 1)
+        fuzz = text[start:end.start() if end else len(text)]
         self.assertNotIn("upload-artifact", fuzz)
         for word in ("GITHUB_STEP_SUMMARY", "GITHUB_OUTPUT"):
             self.assertNotIn(word, fuzz + self.script())
@@ -2036,6 +2048,53 @@ class FuzzJob(unittest.TestCase):
                 with self.subTest(step=lw._s(st.get("name"))):
                     self.assertEqual(lw._s(st["env"].get("PRESET")), "${{ matrix.preset }}")
         self.assertEqual(str(self.job.get("timeout-minutes")), "30")
+
+
+class TsanJob(unittest.TestCase):
+    """The ThreadSanitizer job: its preset, setarch -R around the build and
+    the tests, the death tests left out by label."""
+
+    PRESET = "linux-gcc-tsan-vendored"
+
+    def setUp(self):
+        _, jobs = load("ci.yml")
+        self.job = jobs["tsan"]
+        self.steps = lw._steps(self.job)
+
+    def step(self, ident):
+        found = [s for s in self.steps if lw._s(s.get("id")) == ident]
+        self.assertEqual(len(found), 1, ident)
+        return found[0]
+
+    def test_preset(self):
+        data = json.loads((REPO / "CMakePresets.json").read_text(encoding="utf-8"))
+        p = next(x for x in data["configurePresets"] if x["name"] == self.PRESET)
+        self.assertEqual(p["inherits"], "linux-base")
+        # gcc (linux-base), and the vendored zlib compiled with the sanitizer
+        # too: blfx_enable_sanitizers does not reach it, CMAKE_C_FLAGS does.
+        self.assertEqual(p["cacheVariables"], {
+            "CMAKE_BUILD_TYPE": "RelWithDebInfo", "BLFX_SANITIZE": "thread",
+            "BLFX_USE_VENDORED_ZLIB": "ON", "CMAKE_C_FLAGS": "-fsanitize=thread"})
+        self.assertEqual(lw._s(self.job["env"].get("PRESET")), self.PRESET)
+        self.assertNotIn("strategy", self.job)
+
+    def test_build_and_tests_under_setarch(self):
+        self.assertEqual(run_of(self.step("build")).strip(), 'setarch -R cmake --build "$RUNNER_TEMP/b/$PRESET"')
+        self.assertEqual(run_of(self.step("test")).strip(),
+                         'setarch -R ctest --test-dir "$RUNNER_TEMP/b/$PRESET" -LE death '
+                         '--output-on-failure --no-tests=error')
+        self.assertIn('ci/check_tools.py --for-preset "$PRESET"', " ".join(run_of(s) for s in self.steps))
+
+    def test_death_executables_labelled(self):
+        text = (REPO / "tests" / "CMakeLists.txt").read_text(encoding="utf-8")
+        for name in ("blfx_view_death_tests", "blfx_codec_death_tests", "blfx_writer_death_tests"):
+            with self.subTest(name=name):
+                self.assertRegex(text, r"blfx_add_test_executable\(" + name + r" LABELS death ")
+        # The helper hands the labels to the discovered tests; LABELS takes
+        # one argument (as a list keyword it would swallow the sources).
+        self.assertIn('cmake_parse_arguments(PARSE_ARGV 1 arg "" "TEST_PREFIX;LABELS" "")', text)
+        self.assertIn('list(APPEND _discover PROPERTIES LABELS "${arg_LABELS}")', text)
+        self.assertIn("gtest_discover_tests(${name} ${_discover})", text)
 
 
 class OracleRefusal(unittest.TestCase):

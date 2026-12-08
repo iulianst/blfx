@@ -14,6 +14,8 @@ Profiles (a job names one, or the preset it builds):
                       prerequisites (curl, zip, unzip, tar, pkg-config)
     linux-clang       linux-build plus clang, clang++ and the LLVM
                       symbolizer the sanitizer reports are symbolised with
+    linux-tsan        linux-build plus setarch (the ThreadSanitizer legs
+                      build and test with address randomisation off)
     fuzz              the same as linux-clang
     windows-build     cmake, ninja, cl (from the MSVC developer environment), git
     windows-clang-cl  windows-build plus clang-cl
@@ -43,6 +45,7 @@ PROFILES: Dict[str, Tuple[str, ...]] = {
     "linux-build": ("cmake", "ninja", "gcc", "g++", "git", *VCPKG_PREREQS),
     "linux-clang": ("cmake", "ninja", "gcc", "g++", "git", *VCPKG_PREREQS, "clang", "clang++",
                     LLVM_SYMBOLIZER),
+    "linux-tsan": ("cmake", "ninja", "gcc", "g++", "git", *VCPKG_PREREQS, "setarch"),
     "fuzz": ("cmake", "ninja", "gcc", "g++", "git", *VCPKG_PREREQS, "clang", "clang++", LLVM_SYMBOLIZER),
     "windows-build": ("cmake", "ninja", "cl", "git"),
     "windows-clang-cl": ("cmake", "ninja", "cl", "git", "clang-cl"),
@@ -61,6 +64,8 @@ class UsageError(Exception):
 def profile_for_preset(preset: str) -> str:
     if preset.startswith("linux-clang-"):
         return "linux-clang"
+    if preset.startswith("linux-gcc-tsan-"):
+        return "linux-tsan"
     if preset.startswith("linux-"):
         return "linux-build"
     if preset.startswith("win-clang-cl-"):

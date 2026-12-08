@@ -1,21 +1,26 @@
 find_package(GTest CONFIG REQUIRED)
 include(GoogleTest)
 
-# blfx_add_test_executable(<name> [TEST_PREFIX <prefix>] <sources...>): a
-# GoogleTest executable with the project's warnings and sanitizers, its tests
-# discovered into CTest (their names prefixed with <prefix> when given).
+# blfx_add_test_executable(<name> [TEST_PREFIX <prefix>] [LABELS <label list>]
+# <sources...>): a GoogleTest executable with the project's warnings and
+# sanitizers, its tests discovered into CTest (their names prefixed with
+# <prefix> when given, each carrying the given CTest labels; several labels
+# as one ;-separated argument).
 function(blfx_add_test_executable name)
-  cmake_parse_arguments(PARSE_ARGV 1 arg "" "TEST_PREFIX" "")
+  cmake_parse_arguments(PARSE_ARGV 1 arg "" "TEST_PREFIX;LABELS" "")
   add_executable(${name} ${arg_UNPARSED_ARGUMENTS})
   target_link_libraries(${name} PRIVATE blfx::blfx GTest::gtest GTest::gtest_main)
   blfx_set_warnings(${name})
   blfx_enable_sanitizers(${name})
-  # A fresh executable's first start can be slow (on-access scanning).
+  set(_discover DISCOVERY_TIMEOUT 60)
   if(arg_TEST_PREFIX)
-    gtest_discover_tests(${name} DISCOVERY_TIMEOUT 60 TEST_PREFIX "${arg_TEST_PREFIX}")
-  else()
-    gtest_discover_tests(${name} DISCOVERY_TIMEOUT 60)
+    list(APPEND _discover TEST_PREFIX "${arg_TEST_PREFIX}")
   endif()
+  if(arg_LABELS)
+    list(APPEND _discover PROPERTIES LABELS "${arg_LABELS}")
+  endif()
+  # A fresh executable's first start can be slow (on-access scanning).
+  gtest_discover_tests(${name} ${_discover})
 endfunction()
 
 # blfx_add_skipped_test(<name> <reason>): registers <name> as a test CTest
@@ -388,8 +393,12 @@ endif()
 # typed write's encode_to past its write) must be a use after free
 # AddressSanitizer reports, and a stale view's accessor must abort. They
 # need both, and gtest death tests (fork) are run on Linux only.
+# The three death-test executables carry the CTest label `death`: the
+# ThreadSanitizer job runs `ctest -LE death` by design, and the other Linux
+# legs run them.
 if(NOT WIN32 AND "address" IN_LIST BLFX_SANITIZE AND BLFX_DEBUG_VIEWS)
-  blfx_add_test_executable(blfx_view_death_tests death/view_lifetime_test.cpp death/typed_span_lifetime_test.cpp)
+  blfx_add_test_executable(blfx_view_death_tests LABELS death death/view_lifetime_test.cpp
+    death/typed_span_lifetime_test.cpp)
   target_link_libraries(blfx_view_death_tests PRIVATE blfx_test_support)
   # The C interface's read, an internal entry: a static blfx only.
   if(NOT BLFX_BUILD_SHARED)
@@ -405,7 +414,7 @@ endif()
 # its internal functions (a static blfx), and gtest death tests (fork) are
 # run on Linux only.
 if(NOT WIN32 AND NOT BLFX_BUILD_SHARED)
-  blfx_add_test_executable(blfx_codec_death_tests death/codec_invariant_test.cpp)
+  blfx_add_test_executable(blfx_codec_death_tests LABELS death death/codec_invariant_test.cpp)
   target_include_directories(blfx_codec_death_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
   target_link_libraries(blfx_codec_death_tests PRIVATE blfx_test_support)
 else()
@@ -417,7 +426,7 @@ endif()
 # a typed write's encode_to, and a stale slot committed to a container
 # (internal). gtest death tests (fork) are run on Linux only.
 if(NOT WIN32 AND NOT BLFX_BUILD_SHARED)
-  blfx_add_test_executable(blfx_writer_death_tests death/writer_busy_test.cpp)
+  blfx_add_test_executable(blfx_writer_death_tests LABELS death death/writer_busy_test.cpp)
   target_include_directories(blfx_writer_death_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
   target_link_libraries(blfx_writer_death_tests PRIVATE blfx_test_support)
 else()

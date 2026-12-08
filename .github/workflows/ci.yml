@@ -401,6 +401,68 @@ jobs:
           ASAN_SYMBOLIZER_PATH: /usr/bin/llvm-symbolizer-18
         run: bash ci/run_fuzz.sh
 
+  tsan:
+    # The tests under ThreadSanitizer (gcc, the vendored zlib built with it
+    # too), required through ci-ok. Build and tests run under setarch -R:
+    # ThreadSanitizer refuses this kernel's address-space randomisation, and
+    # gtest's test discovery runs the test executables at build time. The
+    # death-test executables (CTest label death) are left out of this job by
+    # design; they run in the other Linux legs (the AddressSanitizer legs
+    # among them, the only ones that build the view death tests).
+    needs: gate
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Linux]
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      PRESET: linux-gcc-tsan-vendored
+    steps:
+      - name: Checkout with the vendored submodules
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: Environment tripwire
+        id: tripwire
+        run: python3 -I ci/env_tripwire.py
+      - name: Tools
+        run: python3 -I ci/check_tools.py --for-preset "$PRESET"
+      - name: vcpkg at the pinned commit
+        id: vcpkg
+        run: python3 -I ci/ensure_vcpkg.py --manifest vcpkg.json
+      - name: Configure
+        id: configure
+        env:
+          VCPKG_ROOT: ${{ steps.vcpkg.outputs.root }}
+          VCPKG_TOOLCHAIN: ${{ steps.vcpkg.outputs.toolchain }}
+          VCPKG_BINARY_SOURCES: ${{ steps.vcpkg.outputs.binary_sources }}
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/b/$PRESET"
+          cmake --preset "$PRESET" -B "$RUNNER_TEMP/b/$PRESET" -DVCPKG_MANIFEST_MODE=ON -DCMAKE_TOOLCHAIN_FILE="$VCPKG_TOOLCHAIN" -DVCPKG_INSTALLED_DIR="$RUNNER_TEMP/b/$PRESET/vcpkg_installed"
+      - name: Build
+        id: build
+        env:
+          VCPKG_ROOT: ${{ steps.vcpkg.outputs.root }}
+        run: setarch -R cmake --build "$RUNNER_TEMP/b/$PRESET"
+      - name: Test
+        id: test
+        env:
+          VCPKG_ROOT: ${{ steps.vcpkg.outputs.root }}
+        run: setarch -R ctest --test-dir "$RUNNER_TEMP/b/$PRESET" -LE death --output-on-failure --no-tests=error
+      - name: Upload test logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ctest-logs-linux-gcc-tsan-vendored
+          path: |
+            ${{ runner.temp }}/b/linux-gcc-tsan-vendored/Testing/
+            ${{ runner.temp }}/b/linux-gcc-tsan-vendored/vcpkg-manifest-install.log
+          retention-days: 7
+          overwrite: true
+          if-no-files-found: ignore
+
   build-x86:
     # The experimental 32-bit Windows target (both presets set
     # BLFX_EXPERIMENTAL_WIN32 and the x86-windows vcpkg triplet), built and
@@ -489,7 +551,7 @@ jobs:
     # otherwise count as passed), and, on a release-please branch, while the
     # repository has a release-hold label (ci/release_hold.py; issues: read
     # lets the job's token list the labels).
-    needs: [gate, workflow-lint, ci-scripts, build-linux, build-windows, package, fuzz, version-consistency]
+    needs: [gate, workflow-lint, ci-scripts, build-linux, build-windows, package, fuzz, tsan, version-consistency]
     if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: [self-hosted, Linux]
     timeout-minutes: 10
