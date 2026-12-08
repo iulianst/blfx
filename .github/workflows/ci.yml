@@ -486,13 +486,16 @@ jobs:
   ci-ok:
     # The one check to require: fails unless every job it needs succeeded
     # (a skipped job counts as a failure; a skipped required check would
-    # otherwise count as passed).
+    # otherwise count as passed), and, on a release-please branch, while the
+    # repository has a release-hold label (ci/release_hold.py; issues: read
+    # lets the job's token list the labels).
     needs: [gate, workflow-lint, ci-scripts, build-linux, build-windows, package, fuzz, version-consistency]
     if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: [self-hosted, Linux]
     timeout-minutes: 10
     permissions:
       contents: read
+      issues: read
     steps:
       - name: Every needed job succeeded
         id: check
@@ -516,3 +519,17 @@ jobs:
               print("::error::not successful: " + ", ".join(f"{k}={r}" for k, r in bad.items()))
               sys.exit(1)
           PY
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: false
+      - name: Release hold
+        id: release-hold
+        shell: bash
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+          REF_NAME: ${{ github.ref_name }}
+          REPOSITORY: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: /usr/bin/python3 -I ci/release_hold.py
