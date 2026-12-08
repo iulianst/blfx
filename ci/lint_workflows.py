@@ -77,7 +77,19 @@ L12 the required check ci-ok. A ci-ok job is any job whose id folds to
     present. The other required check, every job of pr-title.yml (or
     .yaml), has no `if:` other than the same-repository guard (an absent
     one is allowed: it never skips the job), and neither it nor any of its
-    steps sets `continue-on-error`, and none of its steps has an `if:`.
+    steps sets `continue-on-error`, and none of its steps has an `if:`;
+L13 nothing publishes fuzz data: no upload-artifact, upload-pages-artifact,
+    actions/cache or cache/save step, and no gh release upload / gist / api
+    run, in a job that mentions fuzz (any string or key of it), or whose
+    path, name or key mentions fuzz, crash or corpus, or that names the
+    runner's temp directory itself or a glob in its first component; keys
+    are compared case-folded;
+L14 in a job that mentions fuzz (other than in `needs`) exactly one step has
+    the id `fuzz` (compared case-folded) and runs exactly
+    `bash ci/run_fuzz.sh`, and no other step runs a fuzz target (a command
+    word that is a path through a bin/ directory ending in fuzz* or in a
+    variable): a fuzzer's output (crash input, report, stack) would reach
+    the public job log.
 
 L11 (parsed) the second layer: PyYAML loads the file (a safe loader typed
     by YAML 1.2's core schema, as GitHub's parser types plain scalars;
@@ -89,7 +101,7 @@ L11 (parsed) the second layer: PyYAML loads the file (a safe loader typed
     `secrets` value, L1 and L9 on every decoded key and string, L5 on the
     decoded strings of a release file or of a job calling release-build.yml,
     a step's every run/uses value (and a step's shell) must be a string, and
-    L4, L7, L8 and L12 as above. Without PyYAML it is a finding when
+    L4, L7, L8, L12, L13 and L14 as above. Without PyYAML it is a finding when
     GITHUB_ACTIONS=true, else skipped with one notice. The line rules above
     stay as the first layer.
 
@@ -1014,8 +1026,145 @@ def _check_pr_title(c: _Ctx, jobs: List[Tuple[str, Map]]) -> None:
         _step_ifs(c, job_id, job, PR_TITLE)
 
 
+# Fuzz crash inputs, corpora and fuzzer output stay on the runner. The
+# repository is public, so a workflow artifact, a cache entry, a release asset
+# and the job log are all readable by anyone, and a crash input is a ready
+# reproducer for a memory-safety bug that may be unfixed.
+#
+# L13 refuses a step that publishes (upload-artifact, upload-pages-artifact,
+# actions/cache and cache/save, or a gh release upload / gist / api call):
+#   - anywhere in a job that has to do with fuzzing, whatever its id (any
+#     string of the job, a key included, containing "fuzz");
+#   - anywhere, when its path, name or key (or the gh command) mentions fuzz,
+#     crash or corpus;
+#   - anywhere, when a path starts at the runner's temp directory itself or
+#     globs its first component (the whole of $RUNNER_TEMP, or f*-artifacts).
+# L14 pins how the fuzz job runs a fuzzer: the one step that does is
+# `bash ci/run_fuzz.sh` (a test reads that script and checks that every
+# fuzzer's stdout and stderr go to a file), and no other run of such a job
+# executes anything out of a bin/ directory.
+_FUZZ_WORD_RE = re.compile(r"(?i)fuzz|crash|corpus|corpora")
+_PUBLISH_USES = ("actions/upload-artifact", "actions/upload-pages-artifact", "actions/cache",
+                 "actions/cache/save")
+_TEMP_RE = re.compile(r"(?i)(?:\$\{\{\s*(?:runner\.temp|env\.runner_temp)\s*\}\}|\$\{RUNNER_TEMP\}|"
+                      r"\$RUNNER_TEMP|%RUNNER_TEMP%|\$env:RUNNER_TEMP)")
+_GH_PUBLISH_RE = re.compile(r"(?i)(?<![A-Za-z0-9_-])gh(?:\.exe)?\s+(?:release\s+upload|gist|api)(?![A-Za-z0-9_-])")
+FUZZ_STEP_RUN = "bash ci/run_fuzz.sh"
+
+
+def _all_text(node: Node) -> Iterator[str]:
+    if isinstance(node, Map):
+        for k, v in node.items():
+            yield k
+            yield from _all_text(v)
+    elif isinstance(node, Seq):
+        for v in node:
+            yield from _all_text(v)
+    elif isinstance(node, Scalar):
+        yield str(node)
+
+
+def _fuzz_job(job_id: str, job: Map) -> bool:
+    return "fuzz" in job_id.casefold() or any("fuzz" in t.casefold() for t in _all_text(job))
+
+
+def _temp_root_path(text: str) -> bool:
+    """True when `text` names the runner's temp directory itself or a glob
+    in its first path component."""
+    for m in _TEMP_RE.finditer(text):
+        rest = text[m.end():].lstrip("/\\")
+        first = re.split(r"[/\\\s\"']", rest, maxsplit=1)[0] if rest else ""
+        if first == "" or re.search(r"[*?\[]", first):
+            return True
+    return False
+
+
+def _folded_steps(job: Map) -> List[Map]:
+    out: List[Map] = []
+    for _, v in _folded_get(job, "steps"):
+        if isinstance(v, Seq):
+            out += [x for x in v if isinstance(x, Map)]
+    return out
+
+
+def _step_text(st: Map, key: str) -> str:
+    return " ".join(_s(v) or "" for _, v in _folded_get(st, key))
+
+
+def _rule_l13(c: _Ctx) -> None:
+    for job_id, job in _jobs(c.doc):
+        fuzzy = _fuzz_job(job_id, job)
+        for st in _folded_steps(job):
+            uses = _step_text(st, "uses").split("@")[0].strip().casefold()
+            if uses in _PUBLISH_USES:
+                paths = []
+                for _, w in _folded_get(st, "with"):
+                    if isinstance(w, Map):
+                        for k in ("path", "name", "key", "restore-keys"):
+                            paths += [_s(v) or "" for _, v in _folded_get(w, k)]
+                text = "\n".join(paths)
+                if fuzzy or _FUZZ_WORD_RE.search(text) or _temp_root_path(text):
+                    c.add(st.key_lines.get("uses", st.line), "L13",
+                          f"job '{job_id}': {uses} must not publish fuzz crash inputs, "
+                          "corpora or the runner's temp directory")
+            run = _step_text(st, "run")
+            if _GH_PUBLISH_RE.search(run) and (fuzzy or _FUZZ_WORD_RE.search(run) or _temp_root_path(run)):
+                c.add(st.key_lines.get("run", st.line), "L13",
+                      f"job '{job_id}': gh release upload/gist/api must not publish fuzz data "
+                      "or the runner's temp directory")
+
+
+def _fuzz_run_job(job_id: str, job: Map) -> bool:
+    """A job that has to do with running fuzzers: its id, or any string or
+    key of it other than `needs` (a job that only waits for the fuzz job is
+    not one), mentions fuzz."""
+    if "fuzz" in job_id.casefold():
+        return True
+    return any("fuzz" in t.casefold()
+               for k, v in job.items() if k.casefold() != "needs"
+               for t in [k, *_all_text(v)])
+
+
+def _runs_fuzz_binary(run: str) -> bool:
+    """True when a command word of `run` is a path through a bin/ directory
+    whose file name is a fuzz target (fuzz_*), or a variable (a target named
+    by $t, ${t}, $FUZZ_TARGETS). /usr/bin/python3 and a `bin/` directory
+    passed as a value are not."""
+    for word in re.split(r"\s+", run.replace('"', "").replace("'", "")):
+        m = re.search(r"(?:^|[/\\])bin[/\\]([^/\\]*)$", word)
+        if m and (m.group(1).casefold().startswith("fuzz") or m.group(1).startswith("$")):
+            return True
+    return False
+
+
+def _rule_l14(c: _Ctx) -> None:
+    for job_id, job in _jobs(c.doc):
+        if not _fuzz_run_job(job_id, job):
+            continue
+        steps = _folded_steps(job)
+        pinned = [st for st in steps
+                  if any((_s(v) or "").casefold() == "fuzz" for _, v in _folded_get(st, "id"))]
+        if len(pinned) != 1:
+            c.add(job.line, "L14",
+                  f"job '{job_id}': exactly one step must have the id 'fuzz' (found {len(pinned)}) "
+                  f"and run '{FUZZ_STEP_RUN}'")
+        for st in steps:
+            run = _step_text(st, "run")
+            if not run:
+                continue
+            if st in pinned:
+                if " ".join(run.split()) != FUZZ_STEP_RUN:
+                    c.add(st.key_lines.get("run", st.line), "L14",
+                          f"job '{job_id}': the fuzz step's run must be exactly '{FUZZ_STEP_RUN}' "
+                          "(the script sends each fuzzer's output to a file on the runner)")
+            elif _runs_fuzz_binary(run):
+                c.add(st.key_lines.get("run", st.line), "L14",
+                      f"job '{job_id}': only the fuzz step may run a fuzz target "
+                      "(its output would go to the public job log)")
+
+
 RULES =(_rule_l0, _rule_l1, _rule_l2, _rule_l3, _rule_l4, _rule_l5, _rule_l6, _rule_l7, _rule_l8,
-         _rule_l9, _rule_l10, _rule_l12)
+         _rule_l9, _rule_l10, _rule_l12, _rule_l13, _rule_l14)
 
 
 # --------------------------------------------------------------------------
@@ -1254,6 +1403,8 @@ def lint_parsed(name: str, text: str) -> List[Finding]:
     _rule_l7(ctx)
     _rule_l8(ctx)
     _rule_l12(ctx)
+    _rule_l13(ctx)
+    _rule_l14(ctx)
     for f in ctx.findings:
         found.append((f.line, f"{f.text} ({f.rule})"))
     for line, text_ in found:

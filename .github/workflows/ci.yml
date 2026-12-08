@@ -331,6 +331,11 @@ jobs:
     # containers (through the C++ reader and the C interface). The targets
     # are listed by name; a test keeps the default leg's list equal to
     # tests/fuzz/CMakeLists.txt and the other a subset.
+    # ci/run_fuzz.sh keeps each target's output (it holds the crash input and
+    # the stack) in $RUNNER_TEMP/fuzz-logs and the crash inputs in
+    # $RUNNER_TEMP/fuzz-artifacts, on the runner: the repository is public,
+    # so the log gets only exit codes, the job uploads nothing, and a crash
+    # only turns the job red.
     needs: gate
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, Linux]
@@ -394,43 +399,7 @@ jobs:
         env:
           PRESET: ${{ matrix.preset }}
           ASAN_SYMBOLIZER_PATH: /usr/bin/llvm-symbolizer-18
-        run: |
-          set -euo pipefail
-          if [[ -z "${FUZZ_TARGETS//[[:space:]]/}" ]]; then
-            echo "::error::no fuzz targets for $PRESET"
-            exit 1
-          fi
-          b="$RUNNER_TEMP/b/$PRESET"
-          art="$RUNNER_TEMP/fuzz-artifacts"
-          mkdir -p "$art"
-          failed=""
-          for t in $FUZZ_TARGETS; do
-            work="$RUNNER_TEMP/fuzz-corpus/$t"
-            rm -rf "$work"
-            mkdir -p "$work"
-            cp -R "$b/tests/fuzz/corpus/generated/$t/." "$work/"
-            echo "::group::$t"
-            rc=0
-            "$b/bin/$t" -max_total_time=60 -rss_limit_mb=2048 -timeout=25 -artifact_prefix="$art/$t-" "$work" || rc=$?
-            echo "::endgroup::"
-            if [ "$rc" -ne 0 ]; then
-              echo "::error::$t exited with $rc"
-              failed="$failed $t"
-            fi
-          done
-          if [ -n "$failed" ]; then
-            echo "::error::failed:$failed"
-            exit 1
-          fi
-      - name: Upload the fuzz artifacts
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: fuzz-artifacts-${{ matrix.preset }}
-          path: ${{ runner.temp }}/fuzz-artifacts/
-          retention-days: 7
-          overwrite: true
-          if-no-files-found: ignore
+        run: bash ci/run_fuzz.sh
 
   build-x86:
     # The experimental 32-bit Windows target (both presets set
