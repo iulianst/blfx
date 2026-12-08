@@ -23,8 +23,9 @@
 //   size and their structure's size; the skip, the free and the timestamp
 //   peek never write the header or structure they are given;
 // - after a read of a type whose structure holds pointers, each pointer
-//   slot within `size` names the empty-part sentinel when its length is 0,
-//   and otherwise a part inside the one block this read registered, with
+//   slot within `size` names the empty-part sentinel when its length is 0
+//   (is null instead for types 139 and 140, whose empty part reads as
+//   null), and otherwise a part inside the one block this read registered, with
 //   exactly the bytes its length names; the parts lie in the block in their
 //   order, the first at its start and each at the next multiple of 8 after
 //   the previous one's end, and the block ends where the last part ends; a
@@ -39,7 +40,8 @@
 //   it returns 1 for a type without pointers, and otherwise exactly
 //   when a slot it may read (every slot of the type, or those within the
 //   size of the read recorded at that address) names a registered block or
-//   the sentinel; it frees exactly the blocks those slots name;
+//   the sentinel, or is null in type 139 or 140 when a read is recorded at
+//   that address; it frees exactly the blocks those slots name;
 // - the statistics calls return 1 for a stated size of 4 or more and 0
 //   below, and never write their size field;
 // - the attribute calls (the count each time, the texts once for each list
@@ -185,7 +187,7 @@ void check_read(std::uint32_t type, const guarded& buf, const std::set<std::uint
     const std::uint64_t units = load_le(buf.data() + len.mem64_offset, len.size);
     const std::uint64_t bytes = units * unit;
     if (units == 0) {
-      check(ptr == sentinel);
+      check(ptr == (layout->empty_part_null ? 0 : sentinel));
       continue;
     }
     const std::uint64_t at = first_in_block ? 0 : align8(parts_end);
@@ -434,6 +436,8 @@ private:
           std::uintptr_t ptr = 0;
           std::memcpy(&ptr, object + slot, sizeof ptr);
           if (ptr == sentinel) {
+            expected = 1;
+          } else if (ptr == 0 && layout->empty_part_null && limit) {
             expected = 1;
           } else if (blocks_before.count(ptr) != 0) {
             expected = 1;
