@@ -26,6 +26,7 @@
 #include <stdint.h>
 
 void blfx_source_compat_c(void);
+int blfx_source_compat_c_type_switch(unsigned int type);
 
 /* Every integer constant, as a binlog user might collect them. */
 const unsigned long long blfx_source_compat_c_constants[] = {
@@ -149,7 +150,6 @@ const unsigned long long blfx_source_compat_c_constants[] = {
     BL_OBJ_TYPE_LIN_SHORT_OR_SLOW_RESPONSE2,
     BL_OBJ_TYPE_AFDX_STATUS,
     BL_OBJ_TYPE_AFDX_BUS_STATISTIC,
-    BL_OBJ_TYPE_reserved_4,
     BL_OBJ_TYPE_VIDEOSYNC,
     BL_OBJ_TYPE_AFDX_ERROR_EVENT,
     BL_OBJ_TYPE_A429_ERROR,
@@ -157,9 +157,9 @@ const unsigned long long blfx_source_compat_c_constants[] = {
     BL_OBJ_TYPE_A429_BUS_STATISTIC,
     BL_OBJ_TYPE_A429_MESSAGE,
     BL_OBJ_TYPE_ETHERNET_STATISTIC,
+    BL_OBJ_TYPE_reserved_4,
     BL_OBJ_TYPE_reserved_5,
     BL_OBJ_TYPE_reserved_6,
-    BL_OBJ_TYPE_reserved_7,
     BL_OBJ_TYPE_TEST_STRUCTURE,
     BL_OBJ_TYPE_DIAG_REQUEST_INTERPRETATION,
     BL_OBJ_TYPE_ETHERNET_FRAME_EX,
@@ -178,6 +178,7 @@ const unsigned long long blfx_source_compat_c_constants[] = {
     BL_OBJ_TYPE_DISTRIBUTED_OBJECT_CHANGE,
     BL_OBJ_TYPE_ETHERNET_PHY_STATE,
     BL_OBJ_TYPE_MACSEC_STATUS,
+    BL_OBJ_TYPE_reserved_7,
     BL_OBJ_TYPE_10BASET1S_STATUS,
     BL_OBJ_TYPE_10BASET1S_STATISTIC,
     BL_OBJ_TYPE_TUNNEL_PROTOCOL_DECODER_EVENT,
@@ -470,6 +471,27 @@ BLFX_SC_CHECK(type_names, sizeof(BLHANDLE) == sizeof(void*) && sizeof(*(BL_LPBYT
 static int blfx_sc_progress(void* argument, float progress) {
   (void)argument;
   return progress > 2.0f;
+}
+
+/* A switch over object type names, as a binlog user writes one: no two of
+ * these names share a value (a duplicate case is a compile error), since the
+ * reserved names carry binlog 5.9.2's numbers (5.5.6 gave reserved_4 108,
+ * VIDEOSYNC's number). */
+int blfx_source_compat_c_type_switch(unsigned int type) {
+  switch (type) {
+  case BL_OBJ_TYPE_VIDEOSYNC:
+  case BL_OBJ_TYPE_reserved_4:
+  case BL_OBJ_TYPE_reserved_5:
+  case BL_OBJ_TYPE_reserved_6:
+  case BL_OBJ_TYPE_reserved_7:
+  case BL_OBJ_TYPE_ETHERNET_STATISTIC:
+  case BL_OBJ_TYPE_TEST_STRUCTURE:
+  case BL_OBJ_TYPE_MACSEC_STATUS:
+  case BL_OBJ_TYPE_10BASET1S_STATUS:
+    return 1;
+  default:
+    return 0;
+  }
 }
 
 void blfx_source_compat_c(void) {

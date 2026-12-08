@@ -205,6 +205,12 @@ own C functions).
   those types are read and written as opaque objects. (A few undocumented
   types whose layout was measured do have structures: format notes
   §12.7.)
+- **The reserved object type constants have binlog 5.9.2's numbers.**
+  `BL_OBJ_TYPE_reserved_4` to `_7` are 115, 116, 117 and 135, as in
+  binlog 5.9.2's header (binlog 5.5.6: 108, 115, 116, 117), so none shares
+  a value with a named type (108 is `BL_OBJ_TYPE_VIDEOSYNC`) and a
+  `switch` over them and the named types beside them compiles. Code that
+  uses a reserved_N name gets 5.9.2's number (format notes §17).
 - **Free each read once, through one structure.** `BLFreeObject` releases
   the memory a read's pointer members name. blfx knows that memory by its
   address, so a second free of the same structure, after a later read was
