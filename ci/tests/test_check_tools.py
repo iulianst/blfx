@@ -16,7 +16,7 @@ import check_tools as ct  # noqa: E402
 SCRIPT = Path(__file__).resolve().parents[1] / "check_tools.py"
 
 
-def fake(missing=(), cmake="cmake version 3.28.3", files_missing=()):
+def fake(missing=(), cmake="cmake version 3.28.3", files_missing=(), gh="gh version 2.106.1 (2026-12-04)"):
     def which(tool):
         return None if tool in missing else f"/fake/bin/{tool}"
 
@@ -24,6 +24,8 @@ def fake(missing=(), cmake="cmake version 3.28.3", files_missing=()):
         return path not in files_missing
 
     def version_of(path):
+        if path.endswith("/gh"):
+            return gh
         return cmake if path.endswith("/cmake") else "1.11.1"
     return {"which": which, "is_file": is_file, "version_of": version_of}
 
@@ -34,6 +36,9 @@ class Profiles(unittest.TestCase):
             with self.subTest(profile=profile):
                 lines, errors = ct.check(profile, python=(3, 12, 3), **fake())
                 self.assertEqual(errors, [])
+                if profile == "nightly-scan":
+                    self.assertIn("gh: /usr/bin/gh (gh version 2.106.1 (2026-12-04))", lines)
+                    continue
                 self.assertTrue(any(ln.startswith("cmake: /fake/bin/cmake (cmake version 3.28.3)") for ln in lines))
                 self.assertTrue(any(ln.startswith("ninja: /fake/bin/ninja") for ln in lines))
                 self.assertTrue(any(ln.startswith("python: ") for ln in lines))
@@ -79,14 +84,35 @@ class Profiles(unittest.TestCase):
                     self.assertIn(tool, ct.PROFILES[profile])
         self.assertIn("clang-cl", ct.PROFILES["windows-clang-cl"])
 
+    def test_scan_profile_needs_a_gh_with_the_escape_flag(self):
+        # gh api --allow-escape-sequences first ships in cli/cli v2.97.0.
+        for ver, ok in (("gh version 2.97.0 (2026-01-01)", True), ("gh version 2.106.1 (2026-12-04)", True),
+                        ("gh version 2.96.9 (2025-12-01)", False), ("gh version 2.9 (x)", False),
+                        ("gh version 3.0.0 (x)", True), ("", False), ("gh: odd", False)):
+            with self.subTest(ver=ver):
+                _, errors = ct.check("nightly-scan", python=(3, 12, 3), **fake(gh=ver))
+                self.assertEqual(errors == [], ok, errors)
+        _, errors = ct.check("nightly-scan", python=(3, 12, 3), **fake(files_missing=("/usr/bin/gh",)))
+        self.assertEqual(errors, ["/usr/bin/gh is missing"])
+        self.assertEqual(ct.GH, "/usr/bin/gh")
+        sys.path.insert(0, str(SCRIPT.parent))
+        import nightly_scan as ns
+        self.assertEqual(ns.GH, ct.GH)
+
+    def test_tsan_profile_needs_setarch(self):
+        # The ThreadSanitizer legs build and test under setarch -R.
+        self.assertIn("setarch", ct.PROFILES["linux-tsan"])
+        self.assertTrue(set(ct.PROFILES["linux-build"]) <= set(ct.PROFILES["linux-tsan"]))
+
     def test_vcpkg_prerequisites_on_linux_build_profiles(self):
-        for profile in ("linux-build", "linux-clang", "fuzz"):
+        for profile in ("linux-build", "linux-clang", "fuzz", "linux-tsan"):
             for tool in ("curl", "zip", "unzip", "tar", "pkg-config", "git"):
                 self.assertIn(tool, ct.PROFILES[profile])
 
     def test_preset_mapping(self):
         cases = {"linux-gcc-debug": "linux-build", "linux-gcc-vendored": "linux-build",
                  "linux-clang-asan": "linux-clang", "linux-clang-fuzz": "linux-clang",
+                 "linux-gcc-tsan-vendored": "linux-tsan",
                  "win-msvc-debug": "windows-build", "win-msvc-asan": "windows-build",
                  "win-clang-cl-debug": "windows-clang-cl", "win-msvc-x86": "windows-build"}
         for preset, profile in cases.items():

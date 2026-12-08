@@ -5,3 +5,7 @@ self-hosted-runner:
     - release
     - release-linux
     - release-windows
+    # The nightly fuzz runner (nightly-fuzz.yml, fuzz-minimise.yml): one
+    # Linux CI registration that also carries this label, so one cache holds
+    # the corpus.
+    - blfx-fuzz

@@ -1,0 +1,90 @@
+name: Weekly fuzz corpus minimisation
+
+# Minimises the nightly fuzz corpus once a week, on the nightly's pinned
+# runner (label blfx-fuzz), Wednesday 14:17 local time (Europe/Bucharest):
+# outside the nightly window. GitHub's cron is UTC: 11:17 and 12:17 cover
+# summer and winter time; ci/fuzz_minimise.py lets only a start in
+# [14:00, 15:00) local through, once per ISO week. Its own concurrency
+# group, so it never cancels or queues behind a nightly run. Every output
+# stays in files on the runner; the log and summary hold only the fixed
+# result line (corpus sizes before and after, the count of inputs the
+# merge died on, the state); the scan job reads the log back and fails if
+# anything else reached it. The step execs the driver (see nightly-fuzz.yml).
+
+on:
+  schedule:
+    - cron: '17 11 * * 3'
+    - cron: '17 12 * * 3'
+
+concurrency:
+  group: fuzz-minimise
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  gate:
+    runs-on: [self-hosted, Linux, blfx-fuzz]
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: false
+      - name: Environment tripwire
+        id: tripwire
+        run: python3 -I ci/env_tripwire.py
+
+  minimise:
+    needs: gate
+    runs-on: [self-hosted, Linux, blfx-fuzz]
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    env:
+      TZ: Europe/Bucharest
+    steps:
+      - name: Checkout with the vendored submodules
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: Environment tripwire
+        id: tripwire
+        run: python3 -I ci/env_tripwire.py
+      - name: Minimise
+        id: fuzz
+        run: exec python3 -I ci/fuzz_minimise.py
+
+  scan:
+    needs: minimise
+    if: always()
+    runs-on: [self-hosted, Linux, blfx-fuzz]
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: false
+      - name: Tools
+        run: /usr/bin/python3 -I ci/check_tools.py nightly-scan
+      - name: Scan the log
+        id: scan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: /usr/bin/python3 -I ci/nightly_scan.py minimise

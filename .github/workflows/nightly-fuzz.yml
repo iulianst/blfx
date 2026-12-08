@@ -1,0 +1,129 @@
+name: Nightly fuzz
+
+# Fuzzes main every night on one pinned runner (label blfx-fuzz), from
+# 01:00 to 05:00 local time on the machine the runners live on
+# (Europe/Bucharest). Rules this file keeps besides ci.yml's (checked by
+# ci/lint_workflows.py):
+# - one fuzz job, fixed job and step names, no matrix: no name in the log
+#   points at a target; the target list is ci/nightly_fuzz_targets;
+# - every output of the run (build, fuzzers, crash inputs) goes to files on
+#   the runner; the log and summary hold only the fixed result template of
+#   ci/nightly_count.py (mode, night state, total count, total time);
+# - the scan job reads the fuzz job's log afterwards and fails if any of it
+#   leaked (ci/nightly_scan.py), and records the state of recent nights;
+# - nothing is uploaded or cached through GitHub;
+# - the fuzz step execs the driver, so a cancel or the job's timeout
+#   reaches it: it kills the running target and stops (targets run under a
+#   neutral process name); every child's time limit ends by 05:00 local.
+# GitHub's cron is UTC: 22:17 and 23:17 cover summer (UTC+3) and winter
+# (UTC+2) time; ci/nightly_window.py lets only a start in [01:00, 02:00)
+# local through, once per local date. A workflow_dispatch of any ref other
+# than main runs in proof mode (no window, no date guard, 60 s per target,
+# a throwaway corpus under the runner's temp directory).
+
+on:
+  schedule:
+    - cron: '17 22 * * *'
+    - cron: '17 23 * * *'
+  workflow_dispatch:
+
+# Scheduled runs never overlap (one group, nothing cancelled in progress);
+# a proof-mode dispatch has a group of its own per ref.
+concurrency:
+  group: nightly-fuzz-${{ github.event_name == 'workflow_dispatch' && github.ref || 'schedule' }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  gate:
+    # Fails fast on a runner whose environment exposes the vendor SDK, the
+    # oracle library, real logs or a preset vcpkg root.
+    runs-on: [self-hosted, Linux, blfx-fuzz]
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: false
+      - name: Environment tripwire
+        id: tripwire
+        run: python3 -I ci/env_tripwire.py
+
+  fuzz:
+    # Builds both fuzz presets, then runs each target for its share of the
+    # night; red on a finding (crash, hang, out of memory) with the total
+    # count only, and red in its own step on an infrastructure failure.
+    needs: gate
+    runs-on: [self-hosted, Linux, blfx-fuzz]
+    timeout-minutes: 240
+    permissions:
+      contents: read
+    env:
+      TZ: Europe/Bucharest
+    steps:
+      - name: Checkout with the vendored submodules
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: Environment tripwire
+        id: tripwire
+        run: python3 -I ci/env_tripwire.py
+      - name: Fuzz
+        id: fuzz
+        run: exec python3 -I ci/nightly_fuzz.py
+      - name: Infrastructure
+        id: infra
+        if: always()
+        env:
+          FUZZ_OUTCOME: ${{ steps.fuzz.outcome }}
+          INFRA: ${{ steps.fuzz.outputs.infra }}
+        run: python3 -I ci/nightly_count.py infra
+      - name: Count
+        id: count
+        if: always()
+        env:
+          MODE: ${{ steps.fuzz.outputs.mode }}
+          STATE: ${{ steps.fuzz.outputs.state }}
+          REASON: ${{ steps.fuzz.outputs.reason }}
+          COUNT: ${{ steps.fuzz.outputs.count }}
+          TOTAL_S: ${{ steps.fuzz.outputs.total_s }}
+        run: python3 -I ci/nightly_count.py report
+
+  scan:
+    # The fuzz job's log, read back through the API once it has ended
+    # (whatever its result): red if it holds anything the fuzz job must keep
+    # on the runner. Runs on the same runner (it checks for that runner's
+    # cache path) and records the state of the recent nights.
+    needs: fuzz
+    if: always()
+    runs-on: [self-hosted, Linux, blfx-fuzz]
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: false
+      - name: Tools
+        run: /usr/bin/python3 -I ci/check_tools.py nightly-scan
+      - name: Scan the log
+        id: scan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: /usr/bin/python3 -I ci/nightly_scan.py nightly

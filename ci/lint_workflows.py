@@ -104,12 +104,42 @@ L13 nothing publishes fuzz data: no upload-artifact, upload-pages-artifact,
     path, name or key mentions fuzz, crash or corpus, or that names the
     runner's temp directory itself or a glob in its first component; keys
     are compared case-folded;
-L14 in a job that mentions fuzz (other than in `needs`) exactly one step has
-    the id `fuzz` (compared case-folded) and runs exactly
-    `bash ci/run_fuzz.sh`, and no other step runs a fuzz target (a command
-    word that is a path through a bin/ directory ending in fuzz* or in a
-    variable): a fuzzer's output (crash input, report, stack) would reach
-    the public job log.
+L14 in a job that mentions fuzz (other than in `needs` and `runs-on`)
+    exactly one step has the id `fuzz` (compared case-folded) and runs
+    exactly the file's fuzz command (`exec bash ci/run_fuzz.sh`; in
+    nightly-fuzz.yml `exec python3 -I ci/nightly_fuzz.py`, in
+    fuzz-minimise.yml `exec python3 -I ci/fuzz_minimise.py`; those two file
+    names in any letter case and with .yml or .yaml), no other step runs a
+    fuzz target (a command word that is a path through a bin/ directory
+    ending in fuzz* or in a variable; in the two nightly files in every
+    job, the scan job included), and neither the job nor any of its steps
+    uses a local (./) workflow or action: a fuzzer's output (crash input,
+    report, stack) would reach the public job log;
+L15 the nightly fuzz and weekly minimise workflows (nightly-fuzz.yml,
+    fuzz-minimise.yml, spelled as in L14) are pinned whole (NIGHTLY_FILES:
+    every key but comments and the checkout's commit: the triggers, no
+    run-name, concurrency, permissions, defaults, the job set, each job's
+    keys, each step's name, id, if, env and run); besides, with their own
+    messages: a job `gate` whose steps are exactly a checkout and the
+    environment tripwire (`python3 -I ci/env_tripwire.py`), and every
+    other job reaches gate through its needs; every job's runs-on names the
+    pinned runner label blfx-fuzz (one runner, one corpus); every job has a
+    literal timeout-minutes, and the job holding the fuzz step exactly the
+    file's (240 for the nightly, 120 for the minimisation, the only time
+    limit there); no job has a strategy (a matrix value names a job in the
+    log) or continue-on-error (on the job or a step), and no job id, job
+    name, step name or step id holds a fuzz target name (fuzz_ and a word
+    character, any letter case) or an expression. In any other file no job
+    runs on the blfx-fuzz label;
+L16 no xtrace in a job that mentions fuzz (other than in `needs` and
+    `runs-on`), or in any job of the two nightly files: no run value or
+    shell value (the step's, the job's or the workflow's default) has a
+    `set` with an option word holding x, a shell (bash, sh, ...) with an
+    option word holding x before its script (long options and -o/+o values
+    skipped), the word xtrace (set -o xtrace, shopt -os xtrace) or one of
+    SHELLOPTS, BASHOPTS, BASH_ENV, ENV; and no env (the workflow's, the
+    job's, a step's) sets one of those: a traced command line would put
+    paths and names in the public log.
 
 L11 (parsed) the second layer: PyYAML loads the file (a safe loader typed
     by YAML 1.2's core schema, as GitHub's parser types plain scalars;
@@ -121,7 +151,7 @@ L11 (parsed) the second layer: PyYAML loads the file (a safe loader typed
     `secrets` value, L1 and L9 on every decoded key and string, L5 on the
     decoded strings of a release file or of a job calling release-build.yml,
     a step's every run/uses value (and a step's shell) must be a string, and
-    L4, L7, L8, L12, L13 and L14 as above. Without PyYAML it is a finding when
+    L4, L7, L8, L12, L13, L14, L15 and L16 as above. Without PyYAML it is a finding when
     GITHUB_ACTIONS=true, else skipped with one notice. The line rules above
     stay as the first layer.
 
@@ -1292,16 +1322,35 @@ def _check_pr_title(c: _Ctx, jobs: List[Tuple[str, Map]]) -> None:
 #   - anywhere, when a path starts at the runner's temp directory itself or
 #     globs its first component (the whole of $RUNNER_TEMP, or f*-artifacts).
 # L14 pins how the fuzz job runs a fuzzer: the one step that does is
-# `bash ci/run_fuzz.sh` (a test reads that script and checks that every
-# fuzzer's stdout and stderr go to a file), and no other run of such a job
-# executes anything out of a bin/ directory.
+# `exec bash ci/run_fuzz.sh` (a test reads that script and checks that every
+# fuzzer's stdout and stderr go to a file; exec'd, so a cancel signals the
+# script, which stops its target), and no other run of such a job executes
+# anything out of a bin/ directory.
 _FUZZ_WORD_RE = re.compile(r"(?i)fuzz|crash|corpus|corpora")
 _PUBLISH_USES = ("actions/upload-artifact", "actions/upload-pages-artifact", "actions/cache",
                  "actions/cache/save")
 _TEMP_RE = re.compile(r"(?i)(?:\$\{\{\s*(?:runner\.temp|env\.runner_temp)\s*\}\}|\$\{RUNNER_TEMP\}|"
                       r"\$RUNNER_TEMP|%RUNNER_TEMP%|\$env:RUNNER_TEMP)")
 _GH_PUBLISH_RE = re.compile(r"(?i)(?<![A-Za-z0-9_-])gh(?:\.exe)?\s+(?:release\s+upload|gist|api)(?![A-Za-z0-9_-])")
-FUZZ_STEP_RUN = "bash ci/run_fuzz.sh"
+FUZZ_STEP_RUN = "exec bash ci/run_fuzz.sh"
+# The fuzz step's command in each workflow that has one (FUZZ_STEP_RUN in
+# any other file). The nightly drivers are exec'd: a cancel or the job's
+# timeout signals the driver itself, which stops its children.
+FUZZ_STEP_RUNS = {"nightly-fuzz.yml": "exec python3 -I ci/nightly_fuzz.py",
+                  "fuzz-minimise.yml": "exec python3 -I ci/fuzz_minimise.py"}
+
+
+def nightly_key(name: str) -> Optional[str]:
+    """The nightly workflow a file name spells, in any letter case and
+    with either extension (nightly-fuzz.yml, fuzz-minimise.yml), or None."""
+    n = name.casefold()
+    if n.endswith(".yaml"):
+        n = n[:-5] + ".yml"
+    return n if n in FUZZ_STEP_RUNS else None
+
+
+def fuzz_step_run(name: str) -> str:
+    return FUZZ_STEP_RUNS.get(nightly_key(name) or "", FUZZ_STEP_RUN)
 
 
 def _all_text(node: Node) -> Iterator[str]:
@@ -1368,12 +1417,13 @@ def _rule_l13(c: _Ctx) -> None:
 
 def _fuzz_run_job(job_id: str, job: Map) -> bool:
     """A job that has to do with running fuzzers: its id, or any string or
-    key of it other than `needs` (a job that only waits for the fuzz job is
-    not one), mentions fuzz."""
+    key of it other than `needs` and `runs-on`, mentions fuzz (a job that
+    only waits for the fuzz job, or only runs on the fuzz runner, is not
+    one)."""
     if "fuzz" in job_id.casefold():
         return True
     return any("fuzz" in t.casefold()
-               for k, v in job.items() if k.casefold() != "needs"
+               for k, v in job.items() if k.casefold() not in ("needs", "runs-on")
                for t in [k, *_all_text(v)])
 
 
@@ -1389,25 +1439,39 @@ def _runs_fuzz_binary(run: str) -> bool:
     return False
 
 
+def _local_uses(v: Optional[str]) -> bool:
+    return v is not None and v.strip().startswith(".")
+
+
 def _rule_l14(c: _Ctx) -> None:
+    want = fuzz_step_run(c.name)
+    nightly = nightly_key(c.name) is not None
     for job_id, job in _jobs(c.doc):
-        if not _fuzz_run_job(job_id, job):
+        fuzz_run = _fuzz_run_job(job_id, job)
+        if fuzz_run and any(_local_uses(_s(v)) for _, v in _folded_get(job, "uses")):
+            c.add(job.key_lines.get("uses", job.line), "L14",
+                  f"job '{job_id}': a job that runs fuzzers must not call a local workflow")
+        if not fuzz_run and not nightly:
             continue
         steps = _folded_steps(job)
         pinned = [st for st in steps
                   if any((_s(v) or "").casefold() == "fuzz" for _, v in _folded_get(st, "id"))]
-        if len(pinned) != 1:
+        if fuzz_run and len(pinned) != 1:
             c.add(job.line, "L14",
                   f"job '{job_id}': exactly one step must have the id 'fuzz' (found {len(pinned)}) "
-                  f"and run '{FUZZ_STEP_RUN}'")
+                  f"and run '{want}'")
         for st in steps:
+            if fuzz_run and _local_uses(_step_text(st, "uses") or None):
+                c.add(st.key_lines.get("uses", st.line), "L14",
+                      f"job '{job_id}': a step of a job that runs fuzzers must not use a local "
+                      "(composite) action: its output is not the fuzz step's")
             run = _step_text(st, "run")
             if not run:
                 continue
-            if st in pinned:
-                if " ".join(run.split()) != FUZZ_STEP_RUN:
+            if st in pinned and fuzz_run:
+                if " ".join(run.split()) != want:
                     c.add(st.key_lines.get("run", st.line), "L14",
-                          f"job '{job_id}': the fuzz step's run must be exactly '{FUZZ_STEP_RUN}' "
+                          f"job '{job_id}': the fuzz step's run must be exactly '{want}' "
                           "(the script sends each fuzzer's output to a file on the runner)")
             elif _runs_fuzz_binary(run):
                 c.add(st.key_lines.get("run", st.line), "L14",
@@ -1415,8 +1479,305 @@ def _rule_l14(c: _Ctx) -> None:
                       "(its output would go to the public job log)")
 
 
+# L15: the nightly fuzz and weekly minimise workflows. Their fuzz job runs
+# on one pinned runner (its cache holds the corpus) and must show nothing
+# that points at a target; every key that decides what the job runs, what
+# reaches the log and whether a red result can be hidden is pinned.
+NIGHTLY_TIMEOUTS = {"nightly-fuzz.yml": 240, "fuzz-minimise.yml": 120}
+FUZZ_RUNNER_LABEL = "blfx-fuzz"
+GATE_JOB = "gate"
+TRIPWIRE_RUN = "python3 -I ci/env_tripwire.py"
+_TARGET_NAME_RE = re.compile(r"(?i)fuzz_\w")
+_CHECKOUT = "<a pinned actions/checkout>"
+_RUNS_ON = ["self-hosted", "Linux", FUZZ_RUNNER_LABEL]
+_SCAN_ENV = {"GH_TOKEN": "${{ github.token }}", "REPOSITORY": "${{ github.repository }}",
+             "RUN_ID": "${{ github.run_id }}", "RUN_ATTEMPT": "${{ github.run_attempt }}"}
+
+
+def _checkout_step(name: str, submodules: str) -> dict:
+    return {"name": name, "uses": _CHECKOUT, "with": {"persist-credentials": "false", "submodules": submodules}}
+
+
+_TRIPWIRE_STEP = {"name": "Environment tripwire", "id": "tripwire", "run": TRIPWIRE_RUN}
+
+
+def _gate_job() -> dict:
+    return {"runs-on": _RUNS_ON, "timeout-minutes": "10", "permissions": {"contents": "read"},
+            "steps": [_checkout_step("Checkout", "false"), _TRIPWIRE_STEP]}
+
+
+def _scan_job(needs: str, kind: str) -> dict:
+    return {"needs": needs, "if": "always()", "runs-on": _RUNS_ON, "timeout-minutes": "15",
+            "permissions": {"actions": "read", "contents": "read"},
+            "steps": [_checkout_step("Checkout", "false"),
+                      {"name": "Tools", "run": "/usr/bin/python3 -I ci/check_tools.py nightly-scan"},
+                      {"name": "Scan the log", "id": "scan", "env": dict(_SCAN_ENV),
+                       "run": f"/usr/bin/python3 -I ci/nightly_scan.py {kind}"}]}
+
+
+# The whole of each file but comments and the checkout's commit (L2 pins it).
+NIGHTLY_FILES = {
+    "nightly-fuzz.yml": {
+        "name": "Nightly fuzz",
+        "on": {"schedule": [{"cron": "17 22 * * *"}, {"cron": "17 23 * * *"}], "workflow_dispatch": None},
+        "concurrency": {"group": "nightly-fuzz-${{ github.event_name == 'workflow_dispatch' && github.ref "
+                                 "|| 'schedule' }}", "cancel-in-progress": "false"},
+        "permissions": {"contents": "read"},
+        "defaults": {"run": {"shell": "bash"}},
+        "jobs": {
+            "gate": _gate_job(),
+            "fuzz": {"needs": "gate", "runs-on": _RUNS_ON, "timeout-minutes": "240",
+                     "permissions": {"contents": "read"}, "env": {"TZ": "Europe/Bucharest"},
+                     "steps": [_checkout_step("Checkout with the vendored submodules", "recursive"),
+                               _TRIPWIRE_STEP,
+                               {"name": "Fuzz", "id": "fuzz", "run": FUZZ_STEP_RUNS["nightly-fuzz.yml"]},
+                               {"name": "Infrastructure", "id": "infra", "if": "always()",
+                                "env": {"FUZZ_OUTCOME": "${{ steps.fuzz.outcome }}",
+                                        "INFRA": "${{ steps.fuzz.outputs.infra }}"},
+                                "run": "python3 -I ci/nightly_count.py infra"},
+                               {"name": "Count", "id": "count", "if": "always()",
+                                "env": {k.upper(): "${{ steps.fuzz.outputs." + k + " }}"
+                                        for k in ("mode", "state", "reason", "count", "total_s")},
+                                "run": "python3 -I ci/nightly_count.py report"}]},
+            "scan": _scan_job("fuzz", "nightly"),
+        },
+    },
+    "fuzz-minimise.yml": {
+        "name": "Weekly fuzz corpus minimisation",
+        "on": {"schedule": [{"cron": "17 11 * * 3"}, {"cron": "17 12 * * 3"}]},
+        "concurrency": {"group": "fuzz-minimise", "cancel-in-progress": "false"},
+        "permissions": {"contents": "read"},
+        "defaults": {"run": {"shell": "bash"}},
+        "jobs": {
+            "gate": _gate_job(),
+            "minimise": {"needs": "gate", "runs-on": _RUNS_ON, "timeout-minutes": "120",
+                         "permissions": {"contents": "read"}, "env": {"TZ": "Europe/Bucharest"},
+                         "steps": [_checkout_step("Checkout with the vendored submodules", "recursive"),
+                                   _TRIPWIRE_STEP,
+                                   {"name": "Minimise", "id": "fuzz", "run": FUZZ_STEP_RUNS["fuzz-minimise.yml"]}]},
+            "scan": _scan_job("minimise", "minimise"),
+        },
+    },
+}
+
+
+def _plain(node: Node, key: str = "") -> object:
+    """A node as plain values: scalars with their whitespace runs folded,
+    runs-on as its list of labels, a checkout's uses as one token."""
+    if key == "runs-on":
+        return _runs_on_items(node)
+    if isinstance(node, Map):
+        return {k: _plain(v, k) for k, v in node.items()}
+    if isinstance(node, Seq):
+        return [_plain(v) for v in node]
+    if isinstance(node, Scalar):
+        text = " ".join(str(node).split())
+        if key == "uses" and _is_checkout_uses(text):
+            return _CHECKOUT
+        if text in ("", "~", "null", "Null", "NULL"):
+            return None
+        return text
+    return None
+
+
+def _pin_diff(got: object, want: object, where: str) -> Optional[str]:
+    """Where `got` first differs from `want`, or None."""
+    if isinstance(want, dict):
+        if not isinstance(got, dict):
+            return f"{where} must be a mapping"
+        # Keys compare case-folded (the parsed layer folds them).
+        got = {str(k).casefold(): v for k, v in got.items()}
+        want = {str(k).casefold(): v for k, v in want.items()}
+        extra = sorted(set(got) - set(want))
+        if extra:
+            return f"{where}: no key {extra[0]!r} here"
+        for k in want:
+            if k not in got:
+                return f"{where}: key {k!r} is missing"
+            d = _pin_diff(got[k], want[k], f"{where}.{k}")
+            if d:
+                return d
+        return None
+    if isinstance(want, list):
+        if not isinstance(got, list) or len(got) != len(want):
+            return f"{where} must hold exactly {len(want)} item(s)"
+        for i, (g, w) in enumerate(zip(got, want)):
+            d = _pin_diff(g, w, f"{where}[{i}]")
+            if d:
+                return d
+        return None
+    return None if got == want else f"{where} must be {want!r}"
+
+
+def _needs_of(job: Map) -> List[str]:
+    out: List[str] = []
+    for _, v in _folded_get(job, "needs"):
+        vals = _list_values(v)
+        out += [x.strip().casefold() for x in (vals or [])]
+    return out
+
+
+def _rule_l15(c: _Ctx) -> None:
+    key = nightly_key(c.name)
+    if key is None:
+        # The pinned runner serves the nightly files only.
+        for job_id, job in _jobs(c.doc):
+            for _, v in _folded_get(job, "runs-on"):
+                if FUZZ_RUNNER_LABEL in (_runs_on_items(v) or []):
+                    c.add(job.key_lines.get("runs-on", job.line), "L15",
+                          f"job '{job_id}': the {FUZZ_RUNNER_LABEL} runner serves nightly-fuzz.yml and "
+                          "fuzz-minimise.yml only")
+        return
+    if isinstance(c.doc, Map):
+        d = _pin_diff(_plain(c.doc), NIGHTLY_FILES[key], "the workflow")
+        if d:
+            c.add(1, "L15", f"{c.name} is pinned whole (ci/lint_workflows.py NIGHTLY_FILES): {d}")
+    jobs = {k.casefold(): (k, v) for k, v in _jobs(c.doc)}
+    gate = jobs.get(GATE_JOB)
+    if gate is None:
+        c.add(1, "L15", f"{c.name} must have a job '{GATE_JOB}' (checkout, then the environment tripwire)")
+    else:
+        steps = _folded_steps(gate[1])
+        ok = (len(steps) == 2 and _is_checkout_uses(_step_text(steps[0], "uses") or None)
+              and not _step_text(steps[0], "run")
+              and " ".join(_step_text(steps[1], "run").split()) == TRIPWIRE_RUN
+              and not _step_text(steps[1], "uses"))
+        if not ok:
+            c.add(gate[1].line, "L15", f"job '{GATE_JOB}': its steps must be exactly a checkout and "
+                                       f"'{TRIPWIRE_RUN}'")
+    for f, (job_id, job) in jobs.items():
+        line = job.line
+        # Reaches the gate through needs (a cycle or an unknown id does not).
+        if f != GATE_JOB:
+            seen, todo, reached = set(), list(_needs_of(job)), False
+            while todo:
+                n = todo.pop()
+                if n == GATE_JOB:
+                    reached = True
+                    break
+                if n in seen or n not in jobs:
+                    continue
+                seen.add(n)
+                todo += _needs_of(jobs[n][1])
+            if not reached:
+                c.add(line, "L15", f"job '{job_id}' must need '{GATE_JOB}' (directly or through the jobs it needs)")
+        items = None
+        for _, v in _folded_get(job, "runs-on"):
+            items = _runs_on_items(v)
+        if not items or FUZZ_RUNNER_LABEL not in items:
+            c.add(job.key_lines.get("runs-on", line), "L15",
+                  f"job '{job_id}': runs-on must name the pinned runner label {FUZZ_RUNNER_LABEL}")
+        tos = _folded_get(job, "timeout-minutes")
+        to = _s(tos[0][1]) if len(tos) == 1 else None
+        if to is None or not re.fullmatch(r"[0-9]+", to.strip()):
+            c.add(line, "L15", f"job '{job_id}': timeout-minutes must be a literal number of minutes")
+        elif any((_s(v) or "").casefold() == "fuzz" for st in _folded_steps(job) for _, v in _folded_get(st, "id")):
+            want = NIGHTLY_TIMEOUTS[key]
+            if int(to.strip()) != want:
+                c.add(job.key_lines.get("timeout-minutes", line), "L15",
+                      f"job '{job_id}': the fuzz job's timeout-minutes must be {want}")
+        if _folded_get(job, "strategy"):
+            c.add(line, "L15", f"job '{job_id}': no strategy or matrix (a matrix value names the job in the log)")
+        if _folded_get(job, "continue-on-error") or any(_folded_get(st, "continue-on-error")
+                                                         for st in _folded_steps(job)):
+            c.add(line, "L15", f"job '{job_id}': no continue-on-error (a red result must stay red)")
+        names = [job_id] + [_s(v) or "" for _, v in _folded_get(job, "name")]
+        for st in _folded_steps(job):
+            names += [_s(v) or "" for k in ("name", "id") for _, v in _folded_get(st, k)]
+        if any(_TARGET_NAME_RE.search(n) for n in names):
+            c.add(line, "L15", f"job '{job_id}': a job or step name or id holds a fuzz target name")
+        if any("${{" in n for n in names):
+            c.add(line, "L15", f"job '{job_id}': no expression in a job or step name")
+
+
+# L16: a traced shell prints every command line, paths and target names
+# included, to the public log. Checked word by word: `set` with an option
+# word holding x, a shell (bash, sh, ...) whose options before its script
+# hold x (long options and -o/+o values skipped), the word xtrace anywhere
+# (set -o xtrace, shopt -os xtrace, bash -o xtrace), and the variables that
+# turn tracing on from outside (SHELLOPTS, BASHOPTS, BASH_ENV, ENV) in a
+# run value or in any env of the workflow, the job or a step.
+_SHELL_NAMES = {"bash", "sh", "dash", "ksh", "mksh", "zsh", "rbash"}
+_CMD_WRAPPERS = {"exec", "command", "builtin", "nohup", "time", "nice", "env", "sudo", "!", "if", "then",
+                 "else", "elif", "do", "while", "until"}
+_CMD_SPLIT_RE = re.compile(r"\n|;|&&|\|\||\||&|\(|\)|\{|\}|`|\$\(")
+_ASSIGN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*")
+_X_CLUSTER_RE = re.compile(r"[-+][A-Za-z]*x[A-Za-z]*")
+_XTRACE_WORD_RE = re.compile(r"(?i)(?<![A-Za-z0-9_])xtrace(?![A-Za-z0-9_])")
+_TRACE_VARS = ("SHELLOPTS", "BASHOPTS", "BASH_ENV", "ENV")
+_TRACE_VAR_RE = re.compile(r"(?<![A-Za-z0-9_])(?:" + "|".join(_TRACE_VARS) + r")(?![A-Za-z0-9_])")
+
+
+def traces(text: str) -> bool:
+    """True when the shell text `text` (a run value or a shell value) can
+    turn on xtrace."""
+    if _XTRACE_WORD_RE.search(text) or _TRACE_VAR_RE.search(text):
+        return True
+    for part in _CMD_SPLIT_RE.split(text):
+        words = [w.strip("\"'") for w in part.split()]
+        i = 0
+        while i < len(words):
+            w = words[i]
+            if _ASSIGN_RE.fullmatch(w) or w in _CMD_WRAPPERS or (w.startswith("-") and i > 0
+                                                                  and words[i - 1] in _CMD_WRAPPERS):
+                i += 1
+                continue
+            break
+        if i >= len(words):
+            continue
+        cmd, args = words[i].rsplit("/", 1)[-1], words[i + 1:]
+        if cmd == "set" and any(_X_CLUSTER_RE.fullmatch(a) for a in args):
+            return True
+        if cmd in _SHELL_NAMES:
+            j = 0
+            while j < len(args):
+                a = args[j]
+                if a == "--" or not a.startswith(("-", "+")):
+                    break
+                if a in ("-o", "+o", "-O", "+O"):
+                    j += 2
+                    continue
+                if not a.startswith("--") and _X_CLUSTER_RE.fullmatch(a):
+                    return True
+                j += 1
+    return False
+
+
+def _trace_env(holder: Map) -> Optional[str]:
+    for _, env in _folded_get(holder, "env"):
+        if isinstance(env, Map):
+            for k in env:
+                if k.strip().upper() in _TRACE_VARS:
+                    return k
+    return None
+
+
+def _rule_l16(c: _Ctx) -> None:
+    nightly = nightly_key(c.name) is not None
+    wf_shell = _default_shell(c.doc) or ""
+    wf_env = _trace_env(c.doc) if isinstance(c.doc, Map) else None
+    for job_id, job in _jobs(c.doc):
+        if not (nightly or _fuzz_run_job(job_id, job)):
+            continue
+        if wf_env:
+            c.add(1, "L16", f"job '{job_id}': no {wf_env} in the workflow's env (it can turn on xtrace)")
+        if _trace_env(job):
+            c.add(job.line, "L16", f"job '{job_id}': no {_trace_env(job)} in the job's env (it can turn on xtrace)")
+        shells = [wf_shell, _default_shell(job) or ""]
+        for st in _folded_steps(job):
+            run = _step_text(st, "run")
+            if traces(run):
+                c.add(st.key_lines.get("run", st.line), "L16",
+                      f"job '{job_id}': no xtrace (set -x) in a fuzz job: it prints command lines to the log")
+            if _trace_env(st):
+                c.add(st.line, "L16", f"job '{job_id}': no {_trace_env(st)} in a step's env (it can turn on xtrace)")
+            shells.append(_step_text(st, "shell"))
+        if any(traces(sh) for sh in shells if sh):
+            c.add(job.line, "L16", f"job '{job_id}': no shell with -x in a fuzz job")
+
+
 RULES =(_rule_l0, _rule_l1, _rule_l2, _rule_l3, _rule_l4, _rule_l5, _rule_l6, _rule_l7, _rule_l8,
-         _rule_l9, _rule_l10, _rule_l12, _rule_l13, _rule_l14)
+         _rule_l9, _rule_l10, _rule_l12, _rule_l13, _rule_l14, _rule_l15, _rule_l16)
 
 
 # --------------------------------------------------------------------------
@@ -1621,7 +1982,7 @@ def _steps_typed(doc: Node, findings: List[Tuple[int, str]]) -> None:
 def lint_parsed(name: str, text: str) -> List[Finding]:
     """The parsed layer (L11) alone: PyYAML decodes the file; L1, L2, L3,
     L5, L6, L9, L10 and the step value types are checked on the decoded
-    values, and L4, L7, L8 and L12 run on the decoded document. Without PyYAML:
+    values, and L4, L7, L8, L12, L13, L14, L15 and L16 run on the decoded document. Without PyYAML:
     one finding when GITHUB_ACTIONS is true (fail closed in CI), else one
     notice on stderr and no findings."""
     global _yaml_notice_given
@@ -1657,6 +2018,8 @@ def lint_parsed(name: str, text: str) -> List[Finding]:
     _rule_l12(ctx)
     _rule_l13(ctx)
     _rule_l14(ctx)
+    _rule_l15(ctx)
+    _rule_l16(ctx)
     for f in ctx.findings:
         found.append((f.line, f"{f.text} ({f.rule})"))
     for line, text_ in found:
