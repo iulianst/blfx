@@ -1252,6 +1252,63 @@ int reference_attribute_count(const api& a, const std::string& path) {
   return static_cast<int>(count);
 }
 
+// Every comment attribute one library's getters list for the file at
+// `path`, names by index then values by name, any count and length: each
+// text asked with a buffer of 64 units, then again at the size a
+// too-small call gives back.
+struct full_listing {
+  std::vector<std::wstring> names, values;
+  bool ok = false;
+};
+
+full_listing list_all_attributes(const api& a, const std::string& path) {
+  full_listing out;
+  handle h(a, path, read_mode);
+  if (!h.open()) {
+    ADD_FAILURE() << "cannot open " << path;
+    return out;
+  }
+  uint32_t count = 0;
+  if (a.get_num_comment_attributes(h.get(), &count) != 1) {
+    ADD_FAILURE() << "the attribute count failed";
+    return out;
+  }
+  const auto text = [](const std::function<int(wchar_t*, uint32_t*)>& call, std::wstring& to) {
+    std::vector<wchar_t> b(64, L'\0');
+    uint32_t size = static_cast<uint32_t>(b.size() * sizeof(wchar_t));
+    if (call(b.data(), &size) != 1) {
+      if (size <= b.size() * sizeof(wchar_t) || size % sizeof(wchar_t) != 0) {
+        return false;
+      }
+      b.assign(size / sizeof(wchar_t), L'\0');
+      if (call(b.data(), &size) != 1) {
+        return false;
+      }
+    }
+    to.assign(b.data());
+    return true;
+  };
+  for (uint32_t i = 0; i < count; ++i) {
+    std::wstring name;
+    if (!text([&](wchar_t* b, uint32_t* n) { return a.get_comment_attribute_name(h.get(), i, b, n); }, name)) {
+      ADD_FAILURE() << "name " << i << " not given";
+      return out;
+    }
+    out.names.push_back(std::move(name));
+  }
+  for (const std::wstring& name : out.names) {
+    std::wstring value;
+    if (!text([&](wchar_t* b, uint32_t* n) { return a.get_comment_attribute_string(h.get(), name.c_str(), b, n); },
+              value)) {
+      ADD_FAILURE() << "a listed name's value not given";
+      return out;
+    }
+    out.values.push_back(std::move(value));
+  }
+  out.ok = true;
+  return out;
+}
+
 }  // namespace
 
 // The other library writes tails and final regions of several containers;
@@ -1265,7 +1322,8 @@ int reference_attribute_count(const api& a, const std::string& path) {
 // - one attribute whose value is 70,000 characters: a final region of two
 //   containers (more at 4-byte text);
 // - 10,000 attributes a00000 to a09999: a final region of six containers.
-// The attribute counts blfx lists are the other library's.
+// The attribute counts blfx lists are the other library's, and so are the
+// names by index and the values by name of the two attribute files.
 TEST(Oracle, BlfxReadsReferenceRegions) {
   BLFX_REQUIRE_REFERENCE(ref);
   const object_entry can = oracle::end_of_container_series().front();
@@ -1324,6 +1382,16 @@ TEST(Oracle, BlfxReadsReferenceRegions) {
       EXPECT_EQ(v.tail_objects, counts->tail_objects);
       const int listed = w.attributes >= 0 ? w.attributes : reference_attribute_count(ref, w.path);
       EXPECT_EQ(static_cast<int>(v.attributes), listed);
+      if (w.attributes < 0) {
+        // The names by index and the values by name, through both
+        // libraries' getters.
+        const full_listing theirs = list_all_attributes(ref, w.path);
+        const full_listing mine = list_all_attributes(own(), w.path);
+        ASSERT_TRUE(theirs.ok && mine.ok);
+        EXPECT_EQ(theirs.names.size(), static_cast<std::size_t>(listed));
+        EXPECT_TRUE(mine.names == theirs.names);
+        EXPECT_TRUE(mine.values == theirs.values);
+      }
       EXPECT_EQ(v.attributes, counts->final_objects);
       if (w.path == docs) {
         EXPECT_GE(counts->tail_containers, 3u);
@@ -1926,6 +1994,97 @@ void expect_same_closing(const std::vector<std::byte>& a, const std::vector<std:
   EXPECT_EQ(*pa, *pb);
 }
 
+// At level 6 (docs/format-notes.md §8, §15): the bytes the format leaves
+// unspecified (a document chunk's +44..+47, each entry's last 4 bytes),
+// which blfx writes 0 and the other library fills with values that differ
+// from run to run, compress to different lengths, so the compressed
+// offsets (0x48, 0x50, later containers, the container offsets inside the
+// entries) are not comparable. Compared instead: every container of both
+// files (data, tail, final) in the same order with the same method and
+// declared length; 0x20 when asked; and the inflated payloads, equal once
+// those bytes are masked and each entry's container offset is replaced by
+// the index of the container it names in its own file.
+void expect_same_inflated(const std::vector<std::byte>& a, const std::vector<std::byte>& b, bool compare_count) {
+  const auto wa = blfx::test::walk_file(a);
+  const auto wb = blfx::test::walk_file(b);
+  ASSERT_TRUE(wa.clean) << wa.problem;
+  ASSERT_TRUE(wb.clean) << wb.problem;
+  ASSERT_EQ(wa.containers.size(), wb.containers.size());
+  for (std::size_t i = 0; i < wa.containers.size(); ++i) {
+    EXPECT_EQ(wa.containers[i].method, wb.containers[i].method) << i;
+    EXPECT_EQ(wa.containers[i].declared_length, wb.containers[i].declared_length) << i;
+  }
+  if (compare_count) {
+    EXPECT_EQ(blfx::test::read_le(a, 0x20, 4), blfx::test::read_le(b, 0x20, 4));
+  }
+  // Each file's payloads, by region (data before 0x48, then the tail region
+  // of 0x50 bytes, then the final region), with the masks above.
+  struct regions {
+    std::vector<std::byte> data, tail, final;
+  };
+  const auto split = [](const std::vector<std::byte>& f, const blfx::test::walked_file& w) {
+    regions r;
+    const std::uint64_t tail_at = blfx::test::read_le(f, 0x48, 8);
+    const std::uint64_t final_at = tail_at + blfx::test::read_le(f, 0x50, 4);
+    for (const auto& c : w.containers) {
+      auto& to = c.offset < tail_at ? r.data : c.offset < final_at ? r.tail : r.final;
+      to.insert(to.end(), c.payload.begin(), c.payload.end());
+    }
+    // Document chunks (type 65, source 2): +44..+47 unspecified.
+    for (std::size_t o = 0; o + 48 <= r.data.size(); ++o) {
+      if (blfx::test::read_le(r.data, o, 4) == 0x4A424F4Cu && blfx::test::read_le(r.data, o + 4, 2) == 32 &&
+          blfx::test::read_le(r.data, o + 12, 4) == 65 && blfx::test::read_le(r.data, o + 32, 4) == 2) {
+        std::memset(r.data.data() + o + 44, 0, 4);
+      }
+    }
+    std::vector<std::uint64_t> offsets;
+    for (const auto& c : w.containers) {
+      offsets.push_back(c.offset);
+    }
+    const auto index_of = [&offsets](std::uint64_t at) -> std::uint64_t {
+      const auto it = std::find(offsets.begin(), offsets.end(), at);
+      return it == offsets.end() ? UINT64_MAX : static_cast<std::uint64_t>(it - offsets.begin());
+    };
+    const auto put = [&r](std::size_t at, std::uint64_t v) {
+      for (int k = 0; k < 8; ++k) {
+        r.tail[at + static_cast<std::size_t>(k)] = static_cast<std::byte>((v >> (8 * k)) & 0xFF);
+      }
+    };
+    bool first = true;
+    bool first_v1 = true;
+    for (std::size_t o = 0; o + 32 <= r.tail.size();) {
+      const std::uint64_t osz = blfx::test::read_le(r.tail, o + 8, 4);
+      if (osz < 32 || osz > r.tail.size() - o) {
+        ADD_FAILURE() << "a tail object of " << osz << " bytes at " << o;
+        break;
+      }
+      const std::uint64_t version = blfx::test::read_le(r.tail, o + 22, 2);
+      if (version == 0) {
+        const std::size_t prefix = first ? 24 : 16;
+        first = false;
+        for (std::size_t e = o + 32 + prefix; e + 24 <= o + osz; e += 24) {
+          put(e + 8, index_of(blfx::test::read_le(r.tail, e + 8, 8)));
+          std::memset(r.tail.data() + e + 20, 0, 4);
+        }
+      } else if (version == 1) {
+        const std::size_t prefix = first_v1 ? 28 : 16;
+        first_v1 = false;
+        for (std::size_t e = o + 32 + prefix; e + 16 <= o + osz; e += 16) {
+          put(e, index_of(blfx::test::read_le(r.tail, e, 8)));
+          std::memset(r.tail.data() + e + 12, 0, 4);
+        }
+      }
+      o += static_cast<std::size_t>(osz);
+    }
+    return r;
+  };
+  const regions ra = split(a, wa);
+  const regions rb = split(b, wb);
+  EXPECT_TRUE(ra.data == rb.data);
+  EXPECT_TRUE(ra.tail == rb.tail);
+  EXPECT_TRUE(ra.final == rb.final);
+}
+
 }  // namespace
 
 // The other library enumerates the documents blfx writes (BINLOG manual
@@ -1953,9 +2112,10 @@ TEST(Oracle, ReferenceEnumeratesOwnDocuments) {
 
 // Documents first and after objects, and 124 documents of 1 to 4100 bytes
 // between objects (the most the other library opens), written by both
-// libraries at levels 0 and 6: the same data containers, 0x20, 0x48, 0x50,
-// 0x54 and masked tail payload (docs/format-notes.md §8, §15); the other
-// library enumerates blfx's 124 documents as written.
+// libraries at levels 0 and 6: at level 0 the same data containers, 0x20,
+// 0x48, 0x50, 0x54 and masked tail payload (docs/format-notes.md §8, §15);
+// at level 6 as expect_same_inflated() compares them; the other library
+// enumerates blfx's 124 documents as written.
 TEST(Oracle, OwnDocumentTailMatchesReference) {
   BLFX_REQUIRE_REFERENCE(ref);
   BLFX_REQUIRE_EXPECTATIONS(x, ref);
@@ -1997,7 +2157,11 @@ TEST(Oracle, OwnDocumentTailMatchesReference) {
       const std::string mine = path_of("md_tail_blfx_" + tag + ".blf");
       ASSERT_NO_FATAL_FAILURE(ref_writes_steps(ref, x.library_width, theirs, level, steps));
       ASSERT_NO_FATAL_FAILURE(blfx_writes_steps(mine, level, steps));
-      ASSERT_NO_FATAL_FAILURE(expect_same_closing(bytes_of_file(mine), bytes_of_file(theirs), true));
+      if (level == 0) {
+        ASSERT_NO_FATAL_FAILURE(expect_same_closing(bytes_of_file(mine), bytes_of_file(theirs), true));
+      } else {
+        ASSERT_NO_FATAL_FAILURE(expect_same_inflated(bytes_of_file(mine), bytes_of_file(theirs), true));
+      }
       if (name == "124") {
         const auto got = reference_documents(ref, mine);
         ASSERT_EQ(got.size(), 124u);
@@ -2010,14 +2174,52 @@ TEST(Oracle, OwnDocumentTailMatchesReference) {
   }
 }
 
+// The other library reads every object of a blfx file with documents it
+// can open (fewer than 125; docs/format-notes.md §15): [CAN][124 documents
+// of 8 bytes][CAN] at levels 0 and 6. It peeks and skips the same objects,
+// in type and size, as blfx's reader returns, and as many as 0x20 counts.
+TEST(Oracle, ReferenceReadsOwnDocumentFile) {
+  BLFX_REQUIRE_REFERENCE(ref);
+  std::vector<md_step> steps = {md_can(1000000, 0)};
+  for (std::uint32_t i = 0; i < 124; ++i) {
+    steps.push_back(md_document(8, 0x01, i));
+  }
+  steps.push_back(md_can(2000000, 1));
+  for (const int level : {0, 6}) {
+    SCOPED_TRACE(level);
+    const std::string mine = path_of("md_whole_blfx_" + std::to_string(level) + ".blf");
+    ASSERT_NO_FATAL_FAILURE(blfx_writes_steps(mine, level, steps));
+    const std::vector<std::byte> file = bytes_of_file(mine);
+    const blfx_view v = blfx_reads(file);
+    ASSERT_TRUE(v.ok);
+    ASSERT_EQ(v.objects.size(), 126u);
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> expected;
+    for (const auto& o : v.objects) {
+      expected.emplace_back(static_cast<std::uint32_t>(blfx::test::read_le(o, 12, 4)),
+                            static_cast<std::uint32_t>(blfx::test::read_le(o, 8, 4)));
+    }
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> got;
+    handle h(ref, mine, read_mode);
+    ASSERT_TRUE(h.open());
+    VBLObjectHeaderBase base{};
+    while (got.size() < 1000 && ref.peek_object(h.get(), &base) == 1) {
+      got.emplace_back(base.mObjectType, base.mObjectSize);
+      ASSERT_EQ(ref.skip_object(h.get(), &base), 1) << got.size();
+    }
+    EXPECT_EQ(got, expected);
+    EXPECT_EQ(got.size(), blfx::test::read_le(file, 0x20, 4));
+  }
+}
+
 // A document right after an exactly full data container: 32
 // application-text objects of source 0 of 4096 bytes fill it, then a
 // 10-byte and a 3000-byte document, with and without a flush after the
 // fill, at levels 0 and 6. The first document's entry is (0x90, 131072)
 // without the flush and (the next container, 0) with it, in both
 // libraries' files; the data containers and masked tail payloads are equal
-// (0x20 is not compared: the other library does not count source-0
-// application texts, docs/format-notes.md §8).
+// (at level 6 as expect_same_inflated() compares them; 0x20 is not
+// compared: the other library does not count source-0 application texts,
+// docs/format-notes.md §8).
 TEST(Oracle, DocumentAfterExactFillMatchesReference) {
   BLFX_REQUIRE_REFERENCE(ref);
   BLFX_REQUIRE_EXPECTATIONS(x, ref);
@@ -2041,7 +2243,11 @@ TEST(Oracle, DocumentAfterExactFillMatchesReference) {
       ASSERT_NO_FATAL_FAILURE(blfx_writes_steps(mine, level, steps));
       const auto a = bytes_of_file(mine);
       const auto b = bytes_of_file(theirs);
-      ASSERT_NO_FATAL_FAILURE(expect_same_closing(a, b, false));
+      if (level == 0) {
+        ASSERT_NO_FATAL_FAILURE(expect_same_closing(a, b, false));
+      } else {
+        ASSERT_NO_FATAL_FAILURE(expect_same_inflated(a, b, false));
+      }
       const auto pa = masked_tail_payload(a);
       ASSERT_TRUE(pa.has_value());
       const auto containers = oracle::data_containers(a);
@@ -2173,6 +2379,81 @@ TEST(Oracle, LevelChangeMatchesReference) {
     for (std::size_t i = 0; i < a.containers.size(); ++i) {
       EXPECT_EQ(a.containers[i].method, b.containers[i].method) << i;
       EXPECT_EQ(a.containers[i].declared_length, b.containers[i].declared_length) << i;
+    }
+  }
+}
+
+// A level change right after an exact fill (docs/format-notes.md §8, a
+// known difference): the 1000 objects of exact_fill_series() fill the
+// first data container exactly, the level is changed A -> B, then the 10
+// CAN messages. The other library holds the full container and compresses
+// it at B when it writes it; blfx wrote it at once at A. Container 0's
+// method is the writer's level then (stored at 0, zlib otherwise), every
+// later container is at B in both, and the declared lengths are equal.
+// With the level set back to A before the next write, every container has
+// the same method in both files.
+TEST(Oracle, LevelChangeAfterExactFill) {
+  BLFX_REQUIRE_REFERENCE(ref);
+  BLFX_REQUIRE_EXPECTATIONS(x, ref);
+  const auto series = oracle::exact_fill_series();
+  ASSERT_GT(series.size(), 1000u);
+  const auto method_of = [](int level) -> std::uint16_t { return level == 0 ? 0 : 2; };
+  for (const auto& [from, to] : {std::pair<int, int>{0, 6}, {6, 0}}) {
+    for (const bool back : {false, true}) {
+      const std::string tag = std::to_string(from) + "_" + std::to_string(to) + (back ? "_back" : "");
+      SCOPED_TRACE(tag);
+      const std::string theirs = path_of("fill_level_ref_" + tag + ".blf");
+      const std::string mine = path_of("fill_level_blfx_" + tag + ".blf");
+      {
+        handle h(ref, theirs, write_mode);
+        ASSERT_TRUE(h.open());
+        ASSERT_EQ(ref.set_write_options(h.get(), static_cast<uint32_t>(from), 0), 1);
+        for (std::size_t i = 0; i < series.size(); ++i) {
+          oracle::memory_form m = oracle::to_memory(series[i], x.library_width);
+          ASSERT_EQ(ref.write_object(h.get(), object_of(m)), 1) << series[i].name;
+          if (i + 1 == 1000) {
+            ASSERT_EQ(ref.set_write_options(h.get(), static_cast<uint32_t>(to), 0), 1);
+            if (back) {
+              ASSERT_EQ(ref.set_write_options(h.get(), static_cast<uint32_t>(from), 0), 1);
+            }
+          }
+        }
+        ASSERT_EQ(h.close(), 1);
+      }
+      {
+        blfx::writer_options options;
+        options.compression_level = from;
+        auto made = blfx::writer::create(fs::path(mine), options);
+        ASSERT_TRUE(made.has_value());
+        blfx::writer w = std::move(made).value();
+        for (std::size_t i = 0; i < series.size(); ++i) {
+          ASSERT_TRUE(w.write(blfx::object_view::from_bytes(series[i].bytes).value()).has_value());
+          if (i + 1 == 1000) {
+            ASSERT_TRUE(w.set_compression_level(to).has_value());
+            if (back) {
+              ASSERT_TRUE(w.set_compression_level(from).has_value());
+            }
+          }
+        }
+        ASSERT_TRUE(w.close().has_value());
+      }
+      const auto a = blfx::test::walk_file(bytes_of_file(mine));
+      const auto b = blfx::test::walk_file(bytes_of_file(theirs));
+      ASSERT_TRUE(a.clean) << a.problem;
+      ASSERT_TRUE(b.clean) << b.problem;
+      ASSERT_EQ(a.containers.size(), b.containers.size());
+      ASSERT_GE(a.containers.size(), 2u);
+      EXPECT_EQ(a.containers[0].declared_length, 131072u);
+      const int last = back ? from : to;
+      EXPECT_EQ(a.containers[0].method, method_of(from));
+      EXPECT_EQ(b.containers[0].method, method_of(last));
+      for (std::size_t i = 0; i < a.containers.size(); ++i) {
+        EXPECT_EQ(a.containers[i].declared_length, b.containers[i].declared_length) << i;
+        if (i > 0) {
+          EXPECT_EQ(a.containers[i].method, method_of(last)) << i;
+          EXPECT_EQ(b.containers[i].method, method_of(last)) << i;
+        }
+      }
     }
   }
 }

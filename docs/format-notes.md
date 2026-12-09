@@ -834,12 +834,18 @@ index entries were the same in every case (Windows x64 and Linux x86-64,
 both library versions). One case still differs in bytes: blfx writes a
 container that an object or its pad fills exactly at once, at the level in
 force then, while the observed library holds a full container until its
-next write, a flush or the close (observed, see Flushing below); that it
-then compresses it at the level in force at that moment is reasoning from
-the two observations (a level change was not observed right after an
-exact fill). So a level set right after an exact fill applies, in blfx,
-from the next container on; only that container's compressed bytes would
-differ, and blfx reads either form. blfx needs zlib 1.2.12 or later: blfx resets one
+next write, a flush or the close (observed, see Flushing below), and then
+compresses it at the level in force at that moment (observed, both
+versions, Linux x86-64 and 64-bit Windows: 1000 objects filling the first
+container exactly, the level changed 0 -> 6, 6 -> 0 or 1 -> 9, then a
+write, a flush or the close; the library wrote that container at the new
+level, blfx at the old one). So a level set right after an exact fill
+applies, in blfx, from the next container on. That container's method and
+compressed size differ from the observed library's, and with its size
+every later file offset: the later containers', 0x48, and the container
+offsets in the seek entries. The later containers are at the new level in
+both, with the same declared lengths; with the level set back before the
+next write both write the same methods. blfx reads either form. blfx needs zlib 1.2.12 or later: blfx resets one
 zlib stream and sets the next container's level on it, and zlib 1.2.11,
 on such a level change right after a reset, wrote a flush into the
 previous container's output, so the streams it made after that did not
