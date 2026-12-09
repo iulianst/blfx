@@ -1,6 +1,7 @@
 // blfx::writer (blfx/writer.hpp): the provisional header, the object stream
 // in containers, failure handling and the header rewrite at close
 // (docs/format-notes.md §8).
+#include <blfx/endian.hpp>
 #include <blfx/reader.hpp>
 #include <blfx/writer.hpp>
 
@@ -20,10 +21,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -53,6 +56,13 @@ namespace blfx {
 namespace {
 
 constexpr int max_level = 9;  // a higher level acts as 9 (format-notes §4)
+
+// A metadata document (format-notes §12.1): shorter than 2^24 bytes (its
+// length shares +36 with its type), written in chunks of at most 2048 text
+// bytes, each after a 48-byte head (the object header and +32..+47).
+constexpr std::size_t max_metadata_document = std::size_t{1} << 24;
+constexpr std::size_t metadata_chunk_text = 2048;
+constexpr std::size_t metadata_chunk_head = 48;
 
 error invalid_state(const char* what) { return error{errc::invalid_state, 0, 0, 0, false, what}; }
 
@@ -613,18 +623,26 @@ struct writer::impl {
     if (!r) {
       return r;
     }
-    // Both fit 32 bits: the tail region is one container of at most
-    // detail::max_tail_objects_size payload bytes, the final region one
-    // empty container.
-    tail_length = static_cast<std::uint32_t>(final_offset - tail_offset);
-    final_length = static_cast<std::uint32_t>(objects.good_end() - final_offset);
+    // Both fit 32 bits: the tail region's objects stay within the tail cap
+    // (write_metadata refuses a document past it: at most 16 MiB of
+    // payload, up to about 128 containers), and the final region is one empty
+    // container. A blfx bug otherwise: the process aborts rather than write
+    // a wrapped length.
+    const std::uint64_t tail_bytes = final_offset - tail_offset;
+    const std::uint64_t final_bytes = objects.good_end() - final_offset;
+    constexpr std::uint64_t most = std::numeric_limits<std::uint32_t>::max();
+    if (tail_bytes > most || final_bytes > most) {
+      detail::internal_error("a closing tail region of 2^32 bytes or more");
+    }
+    tail_length = static_cast<std::uint32_t>(tail_bytes);
+    final_length = static_cast<std::uint32_t>(final_bytes);
     stage = tail_stage::written;
     return {};
   }
 };
 
-static_assert(detail::max_tail_objects_size <= detail::container_payload_size,
-              "the closing tail region is one container, so 0x50 fits 32 bits");
+static_assert(detail::max_tail_cost < std::numeric_limits<std::uint32_t>::max() / 2,
+              "a tail within the cap, in containers of 131072 bytes, keeps 0x50 within 32 bits");
 
 // Out of line: the refusal is the rare path of every write.
 error writer::impl::state_error() const {
@@ -1106,6 +1124,96 @@ result<void> writer::set_comment_attribute(std::u16string_view, std::u16string_v
   return detail::fail(errc::not_supported, "comment attributes are not written in this release");
 }
 
+result<void> writer::write_metadata(std::span<const std::byte> document, std::uint8_t type) {
+  if (!impl_) {
+    return detail::fail(invalid_state(moved_from));
+  }
+  impl& s = *impl_;
+  if (!s.ready()) {
+    return detail::fail(s.state_error());
+  }
+  const std::size_t length = document.size();
+  if (length == 0) {
+    return detail::fail(errc::invalid_argument, "a metadata document needs at least one byte");
+  }
+  if (length >= max_metadata_document) {
+    return detail::fail(errc::invalid_argument, "a metadata document of " + std::to_string(length) +
+                                                    " bytes; at most 16777215 (its length shares a field with its "
+                                                    "type)");
+  }
+  if (s.options.version_field < detail::min_tail_version) {
+    return detail::fail(errc::invalid_argument,
+                        "a version field below 4010600: no closing tail would list the metadata document");
+  }
+  if (!s.objects.document_fits_tail()) {
+    return detail::fail(errc::invalid_argument,
+                        "one more metadata document would make the closing tail larger than blfx's reader accepts "
+                        "with its default options");
+  }
+  // Busy while the sink may be called (as in write_encoded).
+  const impl::busy_scope scope(s);
+  // The document list's room, then, when the document's chunks do not fit
+  // the room left in the current container (so a container ends while it is
+  // placed, and the sink's write may change or free memory the document
+  // lies in, as a memory_sink's own bytes), a copy of the document read
+  // from then on. Both before anything is placed, outside guarded(): a
+  // bad_alloc leaves the writer as it was.
+  s.objects.reserve_document();
+  std::uint64_t encoded = 0;  // the chunks' bytes with their pads: below 2^25
+  for (std::size_t at = 0; at < length; at += metadata_chunk_text) {
+    const std::uint64_t chunk = metadata_chunk_head + std::min(metadata_chunk_text, length - at);
+    encoded += chunk + chunk % 4;
+  }
+  std::span<const std::byte> text = document;
+  if (encoded > s.objects.room()) {
+    s.objects.reserve_copy(length);
+    text = s.objects.keep_copy(document);
+  }
+  return s.guarded([&]() -> result<void> {
+    // Each chunk built here (the writer's own memory, out of any sink's
+    // reach) and written as a type-65 object of source 2 (format-notes
+    // §12.1): header size 32, version 1, flags 0, client 0, object version
+    // 0, timestamp 0; +32 = 2; +36 = the bytes from this chunk on, the type
+    // in the top byte; +40 = this chunk's length; +44..+47 = 0.
+    std::array<std::byte, metadata_chunk_head + metadata_chunk_text> chunk{};
+    detail::object_place first{};
+    for (std::size_t at = 0; at < length; at += metadata_chunk_text) {
+      const std::size_t n = std::min(metadata_chunk_text, length - at);
+      const auto size = static_cast<std::uint32_t>(metadata_chunk_head + n);
+      const auto remaining = static_cast<std::uint32_t>(length - at);  // below 2^24
+      // Every offset lies inside the array: the stores cannot fail.
+      (void)store_le<std::uint32_t>(chunk, 0, 0x4A424F4Cu);  // "LOBJ"
+      (void)store_le<std::uint16_t>(chunk, 4, 32);
+      (void)store_le<std::uint16_t>(chunk, 6, 1);
+      (void)store_le<std::uint32_t>(chunk, 8, size);
+      (void)store_le<std::uint32_t>(chunk, 12, detail::attribute_object_type);
+      (void)store_le<std::uint32_t>(chunk, 16, 0);
+      (void)store_le<std::uint16_t>(chunk, 20, 0);
+      (void)store_le<std::uint16_t>(chunk, 22, 0);
+      (void)store_le<std::uint64_t>(chunk, 24, 0);
+      (void)store_le<std::uint32_t>(chunk, 32, 2);
+      (void)store_le<std::uint32_t>(chunk, 36, remaining | (std::uint32_t{type} << 24));
+      (void)store_le<std::uint32_t>(chunk, 40, static_cast<std::uint32_t>(n));
+      (void)store_le<std::uint32_t>(chunk, 44, 0);
+      std::memcpy(chunk.data() + metadata_chunk_head, text.data() + at, n);
+      detail::object_place place{};
+      auto r = s.objects.write_metadata_chunk(*s.sink, std::span<const std::byte>{chunk}.first(size), s.level, place);
+      if (!r) {
+        return detail::fail(s.on_io_error(std::move(r).error()));
+      }
+      if (at == 0) {
+        first = place;
+      }
+    }
+    s.objects.add_document(first);
+    return {};
+  });
+}
+
+result<void> writer::write_metadata(std::string_view document, std::uint8_t type) {
+  return write_metadata(std::as_bytes(std::span<const char>{document.data(), document.size()}), type);
+}
+
 result<void> writer::flush(flush_mode mode) {
   if (!impl_) {
     return detail::fail(invalid_state(moved_from));
@@ -1371,6 +1479,12 @@ result<std::span<std::byte>> writer_access::typed_write_buffer(writer& w, std::u
 void writer_access::count_more_objects(writer& w, std::uint64_t n) noexcept {
   if (w.impl_) {
     w.impl_->objects.count_more_for_testing(n);
+  }
+}
+
+void writer_access::append_metadata_entries_for_testing(writer& w, std::size_t n) {
+  if (w.impl_) {
+    w.impl_->objects.append_documents_for_testing(n);
   }
 }
 

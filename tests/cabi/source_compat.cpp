@@ -446,6 +446,9 @@ static_assert(std::is_same<decltype(&BLFlushFileBuffers), int (BLFX_SC_STDCALL*)
 static_assert(std::is_same<decltype(&BLSetCommentAttributeString),
                            int (BLFX_SC_STDCALL*)(void*, const wchar_t*, const wchar_t*)>::value,
               "");
+static_assert(std::is_same<decltype(&BLWriteMetadata),
+                           int (BLFX_SC_STDCALL*)(void*, const char*, unsigned int, unsigned char)>::value,
+              "");
 static_assert(std::is_same<decltype(&BLGetNumCommentAttributes), int (BLFX_SC_STDCALL*)(void*, unsigned int*)>::value, "");
 static_assert(std::is_same<decltype(&BLGetCommentAttributeName),
                            int (BLFX_SC_STDCALL*)(void*, unsigned int, wchar_t*, unsigned int*)>::value,
@@ -535,7 +538,7 @@ static_assert(distinct(exported), "the function list names no function twice");
 static_assert(distinct(declared), "the header declares no function twice");
 static_assert(holds_all(exported, declared), "the function list names every function the header declares");
 static_assert(holds_all(declared, exported), "the function list names only functions the header declares");
-static_assert(sizeof(declared) / sizeof(declared[0]) == 27, "the header declares the 27 functions");
+static_assert(sizeof(declared) / sizeof(declared[0]) == 28, "the header declares the 28 functions");
 }  // namespace blfx_sc_function_list
 
 // The type names: macros (so const X qualifies the pointee) naming these
@@ -696,6 +699,7 @@ void blfx_source_compat_cpp() {
   ok += BLWriteObject(wide, &base);
   ok += BLFlushFileBuffers(wide, BL_FLUSH_STREAM | BL_FLUSH_FILE);
   ok += BLSetCommentAttributeString(wide, L"name", L"value");
+  ok += BLWriteMetadata(wide, "<doc/>", 6u, 0x01);
   ok += BLPeekObject(handle, &header.mBase);
   ok += BLPeekTimestamp(handle, &header.mBase, &timestamp);
   ok += BLSkipObject(handle, &header.mBase);

@@ -269,6 +269,13 @@ own C functions).
   below the millisecond, but binlog 5.9.2 stores larger values and adds
   them to the last-object time when the last object has a time offset,
   and so does blfx (§2, §3).
+- **`BLWriteMetadata`** writes a metadata document in binlog's form, in
+  chunks of at most 2048 bytes listed in the closing tail, but refuses
+  one of 2^24 bytes or more and a writer whose version field is below
+  4010600, which binlog accepts (the C++
+  writer's `write_metadata` does the same; `blfx/metadata.hpp` names the
+  document types). Reading documents back (`BLEnumMetadata`) is not
+  provided yet (§8, §12.1, §15, §18).
 - **External logging providers** are not supported: a create function
   given a non-empty provider string fails, and the host string is ignored
   (§18).

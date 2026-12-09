@@ -7,6 +7,7 @@
 
 #include <blfx/endian.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstring>
 #include <limits>
@@ -179,6 +180,71 @@ result<void> object_writer::write_copied(byte_sink& sink, std::span<const std::b
   return place_rest(sink, size, type, last, level, place);
 }
 
+std::span<const std::byte> object_writer::keep_copy(std::span<const std::byte> bytes) {
+  if (tail_.size() < bytes.size()) {
+    internal_error("a metadata document was copied without its copy reserved");
+  }
+  if (!bytes.empty()) {
+    std::memcpy(tail_.data(), bytes.data(), bytes.size());
+  }
+  return std::span<const std::byte>{tail_.data(), bytes.size()};
+}
+
+result<void> object_writer::write_metadata_chunk(byte_sink& sink, std::span<const std::byte> chunk, int level,
+                                                 object_place& place) {
+  // The place of the chunk's first byte, whether or not it is the
+  // document's first (the caller keeps the first's), sampled as
+  // take_place() samples a due object's, then the mark cleared: the chunk
+  // is the next byte placed.
+  place = full_ended_ ? object_place{full_ended_at_, static_cast<std::uint32_t>(container_payload_size)}
+                      : object_place{containers_.good_end(), static_cast<std::uint32_t>(containers_.held())};
+  full_ended_ = false;
+  auto r = put_settled(sink, chunk, level);
+  if (!r) {
+    return r;
+  }
+  // The rest as place_rest(), except that the seek index records the chunk
+  // only as a last object (index_builder::record_chunk).
+  const auto size = static_cast<std::uint32_t>(chunk.size());
+  const last_object last = last_object_from_bytes(chunk);
+  pending_.count += 1;
+  pending_.last = last;
+  pending_end_ = containers_.stream_placed();
+  index_.record_chunk(last);
+  const std::uint32_t pad = inner_pad(attribute_object_type, size);  // type 65; 0 to 3
+  r = put_settled(sink, std::span<const std::byte>{pad_zeros}.first(pad), level);
+  if (!r) {
+    return r;
+  }
+  if (containers_.full()) {
+    r = end_full(sink, level);
+  }
+  return r;
+}
+
+void object_writer::reserve_document() {
+  if (documents_.size() == documents_.capacity()) {
+    // Geometric: one more entry at a time would copy the list on every
+    // document.
+    documents_.reserve(std::max<std::size_t>(16, 2 * documents_.capacity()));
+  }
+}
+
+void object_writer::add_document(const object_place& place) noexcept {
+  if (documents_.size() == documents_.capacity()) {
+    internal_error("a metadata document was listed without its room reserved");
+  }
+  documents_.push_back(place);  // within the capacity: no allocation, no throw
+}
+
+void object_writer::append_documents_for_testing(std::size_t n) {
+  if (documents_.empty()) {
+    return;
+  }
+  const object_place last = documents_.back();
+  documents_.insert(documents_.end(), n, last);
+}
+
 // Grown from empty: the old contents are never needed, so they are not
 // copied over.
 void object_writer::grow_tail(std::size_t n) {
@@ -259,7 +325,7 @@ result<void> object_writer::write_tail_region(byte_sink& sink, int level) {
     internal_error("the closing tail was started with bytes held");
   }
   full_ended_ = false;
-  auto r = stream_tail_objects(index_, [&](std::span<const std::byte> piece) {
+  auto r = stream_tail_objects(index_, documents_, [&](std::span<const std::byte> piece) {
     return containers_.put(sink, piece, level);
   });
   if (!r) {

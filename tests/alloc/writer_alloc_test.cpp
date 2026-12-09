@@ -31,6 +31,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -889,4 +890,128 @@ TEST(WriterAlloc, CloseWritesTailWithoutAllocating) {
     EXPECT_GT(c.sink->size(), before);
     EXPECT_NE(w.statistics().tail_offset, 0u);  // the tail was written
   }
+}
+
+// Metadata documents (blfx/writer.hpp, write_metadata): a document
+// allocates only the growth of the writer's document list (doubling from
+// 16 entries) and, once, the copy of a document whose chunks do not fit the
+// room left, kept for later ones; 5,000 documents of 6,000 bytes make at
+// most ceil(log2(5000 / 16)) + 1 = 10 list allocations and that one copy.
+// Objects written after them, and close(), allocate nothing.
+TEST(WriterAlloc, MetadataAllocatesOnlyItsEntry) {
+  auto c = make_counted(writer_options{});
+  ASSERT_TRUE(c.w.has_value());
+  blfx::writer& w = *c.w;
+  std::vector<std::byte> doc(6000);
+  for (std::size_t i = 0; i < doc.size(); ++i) {
+    doc[i] = static_cast<std::byte>(i & 0xFF);
+  }
+  cn::reset();
+  for (int i = 0; i < 5000; ++i) {
+    ASSERT_TRUE(w.write_metadata(std::span<const std::byte>{doc}, 1).has_value()) << i;
+  }
+  cn::stats s = cn::snapshot();
+  EXPECT_LE(s.count, 11u);
+  EXPECT_GE(s.count, 10u);
+  // The largest is the list of 8192 entries of 16 bytes; MSVC's
+  // std::allocator adds up to 47 bytes to a block of 4096 bytes or more
+  // (alignment and, in debug builds, a sentinel).
+  EXPECT_LE(s.largest, 8192u * 16u + 64u);
+  const auto object = make_object(86, 56, 1);
+  const auto view = blfx::object_view::from_bytes(object).value();
+  cn::reset();
+  for (int i = 0; i < 5000; ++i) {
+    ASSERT_TRUE(w.write(view).has_value());
+  }
+  ASSERT_TRUE(w.close().has_value());
+  s = cn::snapshot();
+  EXPECT_EQ(s.count, 0u);
+  EXPECT_NE(w.statistics().tail_offset, 0u);
+}
+
+// The list's growth fails (the first allocation of a 6,000-byte document
+// after three objects): std::bad_alloc propagates before any chunk is
+// placed, and the writer is not failed: its count is still 3, an object and
+// an 8-byte document are then written, and the closed file counts 5 objects
+// and lists that one document.
+TEST(WriterAlloc, MetadataListGrowthFailsFirst) {
+  auto state = std::make_shared<blfx::test::sink_state>();
+  auto made = blfx::writer::create(std::make_unique<blfx::test::failing_sink>(state), writer_options{});
+  ASSERT_TRUE(made.has_value());
+  blfx::writer& w = made.value();
+  const auto object = make_object(86, 56, 1);
+  for (int i = 0; i < 3; ++i) {
+    ASSERT_TRUE(blfx::test::write_bytes(w, object).has_value());
+  }
+  const std::vector<std::byte> doc(6000, std::byte{'d'});
+  cn::never_fail_size(debug_proxy_size());
+  const int before = cn::injected_failures();
+  cn::fail_after(0);
+  bool threw = false;
+  try {
+    (void)w.write_metadata(std::span<const std::byte>{doc}, 1);
+  } catch (const std::bad_alloc&) {
+    threw = true;
+  }
+  cn::fail_after(-1);
+  cn::never_fail_size(0);
+  ASSERT_TRUE(threw);
+  EXPECT_EQ(cn::injected_failures(), before + 1);
+  EXPECT_EQ(w.statistics().object_count, 3u) << "chunks were placed";
+  const auto again = blfx::test::write_bytes(w, object);
+  ASSERT_TRUE(again.has_value()) << again.error().message;
+  const auto small = w.write_metadata(std::string_view{"8 bytes!"}, 1);
+  ASSERT_TRUE(small.has_value()) << small.error().message;
+  ASSERT_TRUE(w.close().has_value());
+  EXPECT_EQ(read_le(state->bytes, 0x20, 4), 5u);
+  const auto parts = blfx::test::closed_parts(state->bytes);
+  std::vector<std::byte> padded(144);
+  padded.insert(padded.end(), parts.tail.begin(), parts.tail.end());
+  const auto tail = blfx::test::walk_file(padded);
+  ASSERT_TRUE(tail.clean) << tail.problem;
+  ASSERT_EQ(tail.stream.size(), 56u + 60u + 16u);
+  EXPECT_EQ(read_le(tail.stream, 56 + 32 + 20, 4), 1u);
+}
+
+// The copy of a document whose chunks do not fit the room left fails (its
+// buffer's first growth: the list already has room): std::bad_alloc
+// propagates before any chunk is placed, nothing reaches the sink, and the
+// writer is not failed: the same document is then written and listed.
+TEST(WriterAlloc, MetadataCopyGrowthFailsFirst) {
+  auto state = std::make_shared<blfx::test::sink_state>();
+  blfx::writer_options o;
+  o.compression_level = 0;
+  auto made = blfx::writer::create(std::make_unique<blfx::test::failing_sink>(state), o);
+  ASSERT_TRUE(made.has_value());
+  blfx::writer& w = made.value();
+  ASSERT_TRUE(w.write_metadata(std::string_view{"8 bytes!"}, 1).has_value());  // the list: 16 entries
+  ASSERT_TRUE(blfx::test::write_bytes(w, make_object(86, 130000, 1)).has_value());
+  const std::vector<std::byte> doc(3000, std::byte{'d'});  // two chunks, 3104 bytes: 1016 bytes of room
+  const std::size_t written = state->bytes.size();
+  cn::never_fail_size(debug_proxy_size());
+  const int before = cn::injected_failures();
+  cn::fail_after(0);
+  bool threw = false;
+  try {
+    (void)w.write_metadata(std::span<const std::byte>{doc}, 2);
+  } catch (const std::bad_alloc&) {
+    threw = true;
+  }
+  cn::fail_after(-1);
+  cn::never_fail_size(0);
+  ASSERT_TRUE(threw);
+  EXPECT_EQ(cn::injected_failures(), before + 1);
+  EXPECT_EQ(state->bytes.size(), written) << "bytes reached the sink";
+  EXPECT_EQ(w.statistics().object_count, 2u) << "chunks were placed";
+  const auto again = w.write_metadata(std::span<const std::byte>{doc}, 2);
+  ASSERT_TRUE(again.has_value()) << again.error().message;
+  ASSERT_TRUE(w.close().has_value());
+  EXPECT_EQ(read_le(state->bytes, 0x20, 4), 4u);
+  const auto parts = blfx::test::closed_parts(state->bytes);
+  std::vector<std::byte> padded(144);
+  padded.insert(padded.end(), parts.tail.begin(), parts.tail.end());
+  const auto tail = blfx::test::walk_file(padded);
+  ASSERT_TRUE(tail.clean) << tail.problem;
+  ASSERT_EQ(tail.stream.size(), 56u + 60u + 2u * 16u);
+  EXPECT_EQ(read_le(tail.stream, 56 + 32 + 20, 4), 2u);
 }

@@ -785,6 +785,22 @@ std::vector<object_entry> exact_fill_series() {
   return out;
 }
 
+std::vector<object_entry> document_fill_series() {
+  std::vector<object_entry> out;
+  for (std::uint32_t i = 0; i < 32; ++i) {
+    object_options o;
+    o.flags = 2;
+    o.timestamp = 0;
+    auto b = make_object(65, 4096, i + 1, o);
+    put_field(b, 32, 0, 4);          // source 0
+    put_field(b, 36, 0, 4);
+    put_field(b, 40, 4096 - 48, 4);  // the text's length
+    put_field(b, 44, 0, 4);
+    out.push_back(variable("docfill_app0_" + std::to_string(i), std::move(b)));
+  }
+  return out;
+}
+
 std::vector<end_of_container_edit> end_of_container_edits() {
   return {{"a_end", true, false, true},
           {"a_end_plus_1", true, true, false},

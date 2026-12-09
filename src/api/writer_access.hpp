@@ -63,6 +63,12 @@ struct writer_access {
   // Counts `n` more objects as written whole (see
   // object_writer::count_more_for_testing); nothing on a moved-from writer.
   static void count_more_objects(writer& w, std::uint64_t n) noexcept;
+  // Lists `n` more copies of the last metadata document written (nothing
+  // without one, or on a moved-from writer), as if that many more had been
+  // written, without writing their bytes: the closing tail's cap is
+  // reached with it without writing that many documents. std::bad_alloc
+  // propagates.
+  static void append_metadata_entries_for_testing(writer& w, std::size_t n);
 };
 
 }  // namespace blfx::detail

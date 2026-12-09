@@ -2548,6 +2548,16 @@ BLFX_C_API int BLFX_CALL BLWriteObject(BLHANDLE handle, VBLObjectHeaderBase* obj
 BLFX_C_API int BLFX_CALL BLFlushFileBuffers(BLHANDLE handle, uint32_t flags);
 BLFX_C_API int BLFX_CALL BLSetCommentAttributeString(BLHANDLE handle, const wchar_t* name,
                                                      const wchar_t* value);
+/* A metadata document (BINLOG manual section 2.29; docs/format-notes.md
+ * sections 12.1, 15 and 18): written in chunks of at most 2048 bytes, each
+ * a type-65 object of source 2, and listed in the closing tail written at
+ * close. Any type byte is accepted, before and after objects. Returns 0,
+ * writing nothing, for a null data pointer, a length of 0 or of 2^24 and
+ * more (the reference library accepts such a length but keeps only its
+ * low 24 bits), a read handle, a writer whose version field is below
+ * 4010600, a document that would make the closing tail larger than blfx's
+ * reader accepts by default, and a failed or closing writer. */
+BLFX_C_API int BLFX_CALL BLWriteMetadata(BLHANDLE handle, const char* data, uint32_t length, uint8_t type);
 
 /* Reading. */
 BLFX_C_API int BLFX_CALL BLPeekObject(BLHANDLE handle, VBLObjectHeaderBase* base);

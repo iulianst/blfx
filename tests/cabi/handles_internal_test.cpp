@@ -290,6 +290,41 @@ TEST(CabiFile, FlushOnAFailedWriterFails) {
   EXPECT_EQ(BLCloseHandle(h), 0);
 }
 
+// BLWriteMetadata on a writer whose version field is 4010599, below the
+// first that has a closing tail (docs/format-notes.md §8, §18): 0, nothing
+// written, the writer still usable. The C handle's own writer is closed and
+// replaced by one with that version field.
+TEST(CabiWrite, MetadataRefusedBelowVersion4010600) {
+  blfx::test::scratch_dir dir;
+  BLHANDLE h = BLCreateFile(blfx::test::narrow(dir / "w.blf").c_str(), 0x40000000u);
+  ASSERT_NE(h, BLINVALID_HANDLE_VALUE);
+  const auto entry = blfx::detail::cabi::registry().find(h);
+  ASSERT_NE(entry, nullptr);
+  const auto state = std::make_shared<blfx::test::sink_state>();
+  {
+    const std::lock_guard<std::mutex> lock(entry->mutex);
+    ASSERT_TRUE(entry->write.has_value());
+    ASSERT_TRUE(entry->write->close().has_value());
+    blfx::writer_options o;
+    o.version_field = 4010599;
+    o.compression_level = 0;
+    auto old = blfx::writer::create(std::make_unique<blfx::test::failing_sink>(state), o);
+    ASSERT_TRUE(old.has_value());
+    entry->write.reset();
+    entry->write.emplace(std::move(old).value());
+  }
+  const char text[] = "a document";
+  EXPECT_EQ(BLWriteMetadata(h, text, 10, 1), 0);
+  {
+    const std::lock_guard<std::mutex> lock(entry->mutex);
+    EXPECT_EQ(entry->write->statistics().object_count, 0u);
+    ASSERT_TRUE(entry->write->close().has_value());
+  }
+  EXPECT_EQ(blfx::test::le(state->bytes, 0x20, 4), 0u);
+  EXPECT_EQ(blfx::test::le(state->bytes, 0x48, 8), 0u);  // no tail below 4010600
+  (void)BLCloseHandle(h);
+}
+
 // Counts the data containers (type 10) of a closed file by walking its top
 // level by hand, up to its closing tail (0x48, when set): each container is
 // followed by object size mod 4 pad bytes (docs/format-notes.md §4, §15).

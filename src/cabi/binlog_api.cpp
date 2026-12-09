@@ -724,6 +724,21 @@ int BLFX_CALL BLSetCommentAttributeString(BLHANDLE handle, const wchar_t* name, 
   return 0;
 }
 
+// BLWriteMetadata (BINLOG manual §2.29; format-notes §12.1, §18): the
+// writer's write_metadata. A null pointer, a length of 0 or of 2^24 and
+// more (checked before the span is made), a read handle, a version field
+// below 4010600, the tail cap, a busy, closed or failed writer: 0, nothing
+// written. Any type byte is accepted, before and after objects.
+int BLFX_CALL BLWriteMetadata(BLHANDLE handle, const char* data, uint32_t length, uint8_t type) {
+  if (data == nullptr || length == 0 || length >= (uint32_t{1} << 24)) {
+    return 0;
+  }
+  return with_entry(handle, handle_kind::writer, [&](handle_entry& e) {
+    const std::span<const std::byte> document{reinterpret_cast<const std::byte*>(data), length};
+    return e.write->write_metadata(document, type).has_value();
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Reading
 // ---------------------------------------------------------------------------

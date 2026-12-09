@@ -613,6 +613,7 @@ void blfx_source_compat_c(void) {
   ok += BLWriteObject(wide, &base);
   ok += BLFlushFileBuffers(wide, BL_FLUSH_STREAM | BL_FLUSH_FILE);
   ok += BLSetCommentAttributeString(wide, L"name", L"value");
+  ok += BLWriteMetadata(wide, "<doc/>", 6u, 0x01);
   ok += BLPeekObject(handle, &header.mBase);
   ok += BLPeekTimestamp(handle, &header.mBase, &timestamp);
   ok += BLSkipObject(handle, &header.mBase);
@@ -656,6 +657,7 @@ void blfx_source_compat_c(void) {
     int (BLFX_SC_STDCALL *fn_statistics_ex)(void*, VBLFileStatisticsEx*) = BLGetFileStatisticsEx;
     int (BLFX_SC_STDCALL *fn_flush)(void*, uint32_t) = BLFlushFileBuffers;
     int (BLFX_SC_STDCALL *fn_set_attribute)(void*, const wchar_t*, const wchar_t*) = BLSetCommentAttributeString;
+    int (BLFX_SC_STDCALL *fn_write_metadata)(void*, const char*, uint32_t, uint8_t) = BLWriteMetadata;
     int (BLFX_SC_STDCALL *fn_attribute_count)(void*, uint32_t*) = BLGetNumCommentAttributes;
     int (BLFX_SC_STDCALL *fn_attribute_name)(void*, uint32_t, wchar_t*, uint32_t*) = BLGetCommentAttributeName;
     int (BLFX_SC_STDCALL *fn_attribute_string)(void*, const wchar_t*, wchar_t*, uint32_t*) = BLGetCommentAttributeString;
@@ -680,6 +682,7 @@ void blfx_source_compat_c(void) {
     (void)fn_statistics_ex;
     (void)fn_flush;
     (void)fn_set_attribute;
+    (void)fn_write_metadata;
     (void)fn_attribute_count;
     (void)fn_attribute_name;
     (void)fn_attribute_string;

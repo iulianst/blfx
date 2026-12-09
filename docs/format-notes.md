@@ -852,14 +852,16 @@ its type (§7).
 of no bytes, method 2, 40 bytes with zlib at level 6), except right after
 a container that ended exactly full, which stands for it. It then writes
 the closing tail as the observed library does (§15): the tail region (the
-seek index's version-0 objects and one version-1 object of 60 bytes, all
-type 115, at the level in force at close) and the final region (one empty
-container), and rewrites all 144 header bytes in place: 0x10 the file
+seek index's version-0 objects and the version-1 objects listing the
+metadata documents, one of 60 bytes with none, all type 115, at the level
+in force at close, cut into containers of 131072 payload bytes as the
+data is) and the final region (one empty container), and rewrites all 144 header bytes in place: 0x10 the file
 length, 0x18 144 plus 32 plus the uncompressed payload length of each
 container, the tail's and the final one's included (pads not counted),
 0x20 the number of objects the writer accepted (every object it wrote,
-unknown types and caller-written type 115 included; an object it refused
-is not counted; the tail's own objects are not), the application values
+unknown types, caller-written type 115 and each chunk of a metadata
+document included; an object it refused is not counted; the tail's own
+objects are not), the application values
 and level byte as last set, 0x28 the start time exactly as set (zeros
 when none), 0x38 by §3, 0x48 the tail region's first container, 0x50 and
 0x54 the lengths of the tail and final regions with their pads. Every
@@ -895,6 +897,43 @@ container but wrote it only with its next write; with flag 2 alone the file
 grew only by the pending pad of the previous container; with 1 and 2 it
 closed and wrote the container. Writing the container at once differs only
 in when the bytes reach the file, not in what the closed file holds.
+
+**Metadata documents.** write_metadata (C: BLWriteMetadata) writes a
+document as the observed library does (§12.1): its bytes in chunks of at
+most 2048, each a type-65 object of source 2, placed in the stream like
+any object, and the place of its first byte listed once in the tail's
+version-1 objects (§15). Each chunk counts in 0x20 (observed: an object,
+a 6000-byte document and an object gave 0x20 = 5) and is the last object
+written: a document written last gives the bare start time at 0x38 and 0
+at 0x5C (its flags 0, §3), and the tail objects' headers then carry flags
+0 and timestamp 0 (observed). Chunks are not counted in the seek index's
+placement (observed: a three-chunk document between objects shifted no
+entry) and add no key (theirs is 0). A document whose first chunk follows
+a container that ended exactly full is listed at (that container, 131072),
+as an object is (observed with documents of one and of several chunks);
+one whose first chunk crosses a container's end at the container of its
+first byte (observed: first chunks placed at payload offsets 131040 and
+131068 gave (0x90, 131040) and (0x90, 131068)). blfx
+refuses, writing nothing: an empty document; one
+of 2^24 bytes or more, whose length would reach the type byte of +36 (the
+observed library accepted it, kept the low 24 bits of the length, and its
+enumeration returned the first 2048 bytes); a writer whose version field
+is below 4010600, which writes no tail to list it; and a document that
+would make the tail cost more than blfx's reader accepts with its default
+options (§15: each tail object's bytes plus 128, at most 16 MiB), counted
+with the seek index at its largest (1000 entries in 13 objects, 24,632
+bytes and 26,296 with their costs, since later objects may still grow it)
+and the version-1 objects exactly (about 962,000 documents). The observed
+library writes any number of documents, but neither of its versions opens
+a file holding 125 or more (§15); blfx writes such files, and its
+reader opens them and reads their objects with the tail found valid
+(listing the documents back is not provided yet).
+No other limit applies. A document whose chunks do not fit the room left
+in the current container is copied first, into a buffer the writer keeps,
+so that its bytes may lie in memory the sink changes when a container is
+written (a memory_sink's own bytes); the document list grows by doubling.
+An I/O error partway leaves the writer failed and the chunks before it in
+the file as data, listed nowhere.
 
 **A failed flush.** When the sink's flush fails, the writer is failed as
 after a failed write (later writes and flushes return that error), but
@@ -1686,6 +1725,20 @@ Further facts blfx relies on:
   blfx takes. The raw value is kept as well. The 2026 table prints the
   text length member as "TextLength"; it is the mTextLength the interface
   names (§17).
+- Type 65 with source 2 (BL_APPTEXT_METADATA, §3.21) is a chunk of a
+  metadata document (manual §2.29). The observed library writes a
+  document of L bytes as ceil(L / 2048) consecutive objects: chunk k
+  (from 0) holds +36 = (L - 2048k) | type << 24 (the bytes from that chunk
+  on in the low 24 bits, the document's type in the top byte), +40 =
+  min(2048, L - 2048k), +44..+47 not specified (they differed between
+  the library versions; blfx writes 0), then that chunk's bytes; header
+  size 32, version 1, flags 0, client index 0, object version 0,
+  timestamp 0; the osz mod 4 pad after it. So 2047 bytes are one object
+  of 2095 bytes, 2048 one of 2096, and 2049 bytes of type 5 two: (+36
+  0x05000801, +40 2048, 2096 bytes) and (0x05000001, 1, 49). Every type
+  byte is accepted. Only documents its metadata call writes are listed in
+  the tail (§15); a type-65 object of source 2 written as an object is
+  data, listed nowhere. blfx writes them the same way (§8).
 - Text parts (types 65, 92, 96, 128, and the names of 6 to 9 and 72) are 8-bit
   characters of an encoding the documents do not name; blfx keeps them as
   bytes. No terminator is stored: a length does not count one.
@@ -2936,9 +2989,22 @@ values in real logs). Files of up to 1000 objects have a first object of
 56 bytes and no entry. In the files the library wrote, and in real logs, every entry
 named the start of an object, the container offsets did not decrease and
 each was a data container's start, and the timestamps did not decrease.
-The version-1 object that follows had a 28-byte body in the synthetic files
-(76 in real logs) and is not decoded; zeroing it changed no read or seek
-(observed with the Linux library only).
+The version-1 objects that follow list the metadata documents (§12.1), in
+the order written: the first has a 28-byte body prefix (bytes 0..13 and
+18..19 zero, bytes 14..15 hold 12 + 16n, bytes 16..17 hold 12, bytes
+20..23 the number of documents in the file, bytes 24..27 hold 16) and at
+most 124 entries, so it is 60 bytes with no document and 2044 full; every
+later one has a 16-byte prefix (bytes 14..15 hold 16n, the rest zero) and
+at most 125 entries (2048 bytes full). An entry is the file offset of the
+data container holding the document's first byte (8 bytes, also beyond 4
+GiB), its offset in that container's uncompressed payload (4 bytes) and 4
+bytes that are not specified. The library wrote this form for any number
+of documents (124 to 5000 tried), but a file with a second version-1
+object, or one version-1 object of more than 124 entries, opened in
+neither library version (the open threw std::bad_alloc out of the
+library after unbounded memory growth, or crashed): each reads at most
+124 documents. Zeroing the version-1 body changed no read or
+seek (observed with the Linux library only).
 
 blfx decodes, from a tail found valid, the version-0 type-115 objects (the
 others are passed over) as one list: the first must have the first form
@@ -2962,9 +3028,11 @@ way. tail().index_decoded() says whether an index was decoded; the
 entries are not exposed.
 
 **What blfx writes.** blfx's writer writes the tail as the library above
-does (§8): the same two forms, at most 83 entries per object, the version-1
-object of 60 bytes (bytes 14..15 and 16..17 of its body hold 12, bytes
-24..27 hold 16, the rest zero), the same placement (every object the
+does (§8): the same two forms, at most 83 entries per object, the
+version-1 objects in the two forms above (60 bytes with no document; the
+split form for 125 documents and more, which blfx reads and the library
+does not; each entry's last 4 bytes 0), the region cut into containers of
+131072 payload bytes when it is larger, the same placement (every object the
 writer accepts is counted, any type and size, objects under 32 bytes and
 caller-written type 10 and 115 included), the same thinning and doubling,
 and each entry's timestamp the running maximum of the seek keys (§16,
@@ -4270,6 +4338,16 @@ it does for the other flags: on a writer that has failed (an earlier write
 or flush could not be done) the call returns 0. It returns 0 on a read
 handle.
 
+**Metadata documents.** BLWriteMetadata (manual §2.29) writes a document
+through the writer's write_metadata (§8, §12.1): any type byte, before and
+after objects (the reference library wrote documents written after
+objects there, in the stream, §8), and returns 1. It returns 0, writing
+nothing, for a null data pointer, a length of 0, a read handle, a length
+of 2^24 or more (the reference library returned 1 and kept the low 24
+bits of the length, §8), a writer whose
+version field is below 4010600, a document past the tail's cap (§8), and
+a failed or closing writer.
+
 **Comment attributes.** Setting one always returns 0 (blfx writes none,
 §15). The attribute count of a read handle is the number of attributes in
 the file's final container (§15). The reference library returned 1 with a
@@ -4845,7 +4923,10 @@ from a second list in the same module-definition file, so they too
 resolve by their plain names only. BLCreateFileEx3W and
 BLSetMeasurementStartTime2, which the library writing 5050600 does not have
 (§19, §18), are exported the same way from the first list (no 32-bit
-library writing 5090200 was available to compare with).
+library writing 5090200 was available to compare with), and so is
+BLWriteMetadata, which the 32-bit library writing 5050600 has as a
+standard-call function (observed: with the stack pointer compared before
+and after each call, the function removed its 16 argument bytes).
 
 **Doubles.** On this target a function that returns a double by value
 returns it on the x87 register stack, and loading a signalling NaN there
@@ -4960,9 +5041,9 @@ reference interface of the library writing 5090200 (the one writing
 
 **Manual functions the interface of the library writing 5050600 lacks.**
 The manual describes four: BLCreateFileEx3W (manual §2.8) and
-BLSetMeasurementStartTime2 (§2.20), which blfx provides (§19, §18), and
-BLWriteMetadata (§2.29) and BLEnumMetadata (§2.30), which blfx does not
-provide. Observed
+BLSetMeasurementStartTime2 (§2.20) and BLWriteMetadata (§2.29), which
+blfx provides (§19, §18, §12.1), and BLEnumMetadata (§2.30), which blfx
+does not provide. Observed
 against the manual:
 
 - BLCreateFileEx3W, which only the library writing 5090200 has: the manual

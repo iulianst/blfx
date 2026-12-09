@@ -34,6 +34,7 @@ namespace blfx::test::oracle {
   X(write_object, BLWriteObject)                                \
   X(flush_file_buffers, BLFlushFileBuffers)                     \
   X(set_comment_attribute_string, BLSetCommentAttributeString)  \
+  X(write_metadata, BLWriteMetadata)                            \
   X(peek_object, BLPeekObject)                                  \
   X(peek_timestamp, BLPeekTimestamp)                            \
   X(skip_object, BLSkipObject)                                  \
@@ -53,23 +54,19 @@ namespace blfx::test::oracle {
 // the base set's api and on the other version.
 #define BLFX_ORACLE_FUNCTIONS_59(X)   X(set_measurement_start_time_2, BLSetMeasurementStartTime2)
 
-// Functions both library versions have that blfx's C interface does not
-// declare (docs/format-notes.md §22): their pointer types are spelled
-// here from the argument and result kinds observed in the reference
-// interface and described by the library manual, not from a declaration. Resolved with the base set; blfx_api() leaves them null, and
-// the guard checks only that each lies in the loaded file.
-// X(member, function, type).
+// A function both library versions have that blfx's C interface does not
+// declare (docs/format-notes.md §22): its pointer type is spelled here from
+// the argument and result kinds observed in the reference interface and
+// described by the library manual, not from a declaration. Resolved with
+// the base set; blfx_api() leaves it null, and the guard checks only that
+// it lies in the loaded file. X(member, function, type).
 extern "C" {
 typedef std::int32_t(BLFX_CALLBACK_CALL* metadata_callback)(const char* data, std::uint32_t length,
                                                              std::uint8_t type, void* argument);
-typedef std::int32_t(BLFX_CALL* write_metadata_function)(void* handle, const char* data, std::uint32_t length,
-                                                         std::uint8_t type);
 typedef std::int32_t(BLFX_CALL* enum_metadata_function)(void* handle, metadata_callback callback, void* argument);
 }
 
-#define BLFX_ORACLE_FUNCTIONS_REFERENCE_ONLY(X)    \
-  X(write_metadata, BLWriteMetadata, write_metadata_function) \
-  X(enum_metadata, BLEnumMetadata, enum_metadata_function)
+#define BLFX_ORACLE_FUNCTIONS_REFERENCE_ONLY(X) X(enum_metadata, BLEnumMetadata, enum_metadata_function)
 
 struct api {
 #define BLFX_ORACLE_MEMBER(member, function) decltype(&function) member = nullptr;

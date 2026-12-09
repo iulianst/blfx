@@ -6,8 +6,9 @@
 // into log containers of 131072 uncompressed bytes, each followed by the
 // inner pad its type needs; a full container is compressed and written,
 // with its own pad, before write() returns. close() writes the last
-// container, then the closing tail (a seek index over the objects written,
-// and the final container) as the reference library writes it, and
+// container, then the closing tail (a seek index over the objects written
+// and the list of metadata documents, then the final container) as the
+// reference library writes it, and
 // rewrites the header with the file's statistics and the tail's place
 // (docs/format-notes.md §8, §15).
 //
@@ -290,6 +291,33 @@ public:
   // Comment attributes are not written in this release: errc::not_supported.
   result<void> set_comment_attribute(std::u16string_view name, std::u16string_view value);
 
+  // Writes `document` as a metadata document (blfx/metadata.hpp;
+  // docs/format-notes.md §12.1, §15): its bytes, as they are, in chunks of
+  // at most 2048 bytes, each a type-65 object of source 2 with flags 0 and
+  // time stamp 0, its +36 the bytes from that chunk on with `type` in the
+  // top byte, its +40 that chunk's length, +44..+47 zero, padded as every
+  // type 65; and the place of its first byte listed once in the closing
+  // tail, which close() writes. Accepted before and after objects. Each
+  // chunk counts as an object in the header's object count and is the last
+  // object written (a document written last gives the bare start as the
+  // last object time), but none moves the seek index's placement. Any
+  // type byte is accepted. errc::invalid_argument, writing nothing, for an
+  // empty document, one of 2^24 bytes or more (its length shares +36 with
+  // its type), a writer whose version field is below 4010600 (no closing
+  // tail would list it), and a document that would make the closing tail
+  // larger than blfx's reader accepts with its default options (about
+  // 962,000 documents in all); the writer's state (busy included) and I/O
+  // errors as write(), an I/O error partway leaving the chunks before it in
+  // the file as data. The bytes are read during the call only, and may lie
+  // anywhere, even in memory the sink changes or frees when it is written
+  // to: a document whose chunks do not fit the room left in the current
+  // container is copied first, into a buffer the writer keeps. The list of
+  // documents grows by doubling (16 bytes per document) and that buffer to
+  // the largest such document, the only allocations (std::bad_alloc then
+  // leaves the writer as it was).
+  result<void> write_metadata(std::span<const std::byte> document, std::uint8_t type);
+  result<void> write_metadata(std::string_view document, std::uint8_t type);
+
   // Whether close() has the operating system write the file to disk (fsync
   // on POSIX, FlushFileBuffers on Windows) before it returns: on by default.
   // It applies to blfx's own file sinks only: the file create(path) opens,
@@ -337,8 +365,8 @@ public:
   // writer failed or its version field is below 4010600, the closing tail
   // (only then is an empty current container written too, except right
   // after a container that ended full; docs/format-notes.md §8): the
-  // seek index region and an empty final container (docs/format-notes.md
-  // §8, §15); a failure there cuts the sink back to the data's end (or,
+  // seek index and metadata document list region and an empty final
+  // container (docs/format-notes.md §8, §15); a failure there cuts the sink back to the data's end (or,
   // when the sink cannot be cut, overwrites the bytes written past it with
   // zeros) and writes a header without the tail. Then it rewrites the
   // header, flushes the sink (for
@@ -411,7 +439,10 @@ private:
 // returns its closing tail's objects (the seek index, the comment
 // attributes): they are written as data objects, and the copy gets its
 // own closing tail over what it writes when `to` is closed
-// (docs/format-notes.md §8, §15). Stops at the
+// (docs/format-notes.md §8, §15). The chunks of the source's metadata
+// documents are copied as plain type-65 objects, not listed in the copy's
+// tail, as the reference library does with such objects written one by
+// one: the copy lists no document. Stops at the
 // first error of either side and returns it; the objects before it are
 // written. A type-10 object stops the copy with
 // errc::invalid_object unless `to` allows container objects; an object

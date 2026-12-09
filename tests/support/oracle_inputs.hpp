@@ -235,6 +235,12 @@ std::vector<object_entry> end_of_container_series();
 inline constexpr std::size_t exact_fill_cans = 10;
 std::vector<object_entry> exact_fill_series();
 
+// 32 application-text objects of source 0 (type 65) of 4096 bytes each,
+// which fill a container's 131072 bytes exactly (no pad: 4096 is a
+// multiple of 4): a metadata document written right after them has its
+// first chunk right after the full container (docs/format-notes.md §15).
+std::vector<object_entry> document_fill_series();
+
 // One edit of that file's first seek index entry: its key set to 500 ms and
 // its place to container A or B with an object offset of the container's
 // payload length (+ 1 when `past_end`). `followed`: the entry names an

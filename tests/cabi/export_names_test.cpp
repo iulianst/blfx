@@ -40,6 +40,7 @@ constexpr exported_function functions[] = {
     {"BLWriteObject", 8},
     {"BLFlushFileBuffers", 8},
     {"BLSetCommentAttributeString", 12},
+    {"BLWriteMetadata", 16},
     {"BLPeekObject", 8},
     {"BLPeekTimestamp", 12},
     {"BLSkipObject", 8},
@@ -53,7 +54,7 @@ constexpr exported_function functions[] = {
     {"BLGetCommentAttributeName", 16},
     {"BLGetCommentAttributeString", 16},
 };
-static_assert(sizeof(functions) / sizeof(functions[0]) == 27, "the 27 functions");
+static_assert(sizeof(functions) / sizeof(functions[0]) == 28, "the 28 functions");
 
 // blfx's own C functions (blfx/blfx_ext.h).
 constexpr exported_function ext_functions[] = {
