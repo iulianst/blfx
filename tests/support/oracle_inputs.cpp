@@ -765,6 +765,26 @@ std::vector<object_entry> end_of_container_series() {
   return out;
 }
 
+std::vector<object_entry> exact_fill_series() {
+  std::vector<object_entry> out;
+  for (std::uint32_t i = 0; i < 1000; ++i) {
+    const std::uint32_t size = i < 768 ? 132 : 128;
+    object_options o;
+    o.flags = 2;
+    o.timestamp = 0;
+    auto b = make_object(65, size, i + 1, o);
+    put_field(b, 32, 0, 4);          // source 0
+    put_field(b, 36, 0, 4);
+    put_field(b, 40, size - 48, 4);  // the text's length
+    put_field(b, 44, 0, 4);
+    out.push_back(variable("fill_app0_" + std::to_string(i), std::move(b)));
+  }
+  for (std::uint32_t i = 0; i < exact_fill_cans; ++i) {
+    out.push_back(can_at("fill_can_" + std::to_string(i), (std::uint64_t{i} + 1) * ms, i, i + 2000));
+  }
+  return out;
+}
+
 std::vector<end_of_container_edit> end_of_container_edits() {
   return {{"a_end", true, false, true},
           {"a_end_plus_1", true, true, false},

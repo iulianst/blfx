@@ -7,9 +7,11 @@
 // and, for every type with a typed struct, again through that struct's
 // encoder, by blfx's own writer: files at every compression level (0 to
 // 9), with 4-byte wide text and the compact CAN FD 64 form, with a
-// container per object, and one file per object. blfx writes no closing
-// tail, no seek index and no comment attributes (docs/format-notes.md §8,
-// §15), so the files that carry them are a writer's file with a tail
+// container per object, and one file per object. blfx writes a closing
+// tail with its own seek index but no comment attributes
+// (docs/format-notes.md §8, §15), so the files that carry chosen index
+// entries or attributes are a tail-less writer's file (version field
+// 4010599) with a tail
 // region and a final region of type-65 attribute objects appended here
 // byte by byte (one container each, or several, stored or compressed), as
 // §15 describes them (2- and 4-byte text, an empty
@@ -524,7 +526,8 @@ bytes attribute_object(const attribute_text& a) {
 
 enum class final_form { complete, missing };
 
-// `file` (a closed file of blfx's writer: no tail, 0x48..0x57 zero) with a
+// `file` (a closed file of blfx's writer with a version field below
+// 4010600, so written with no tail: 0x48..0x57 zero) with a
 // tail region (the `index` objects, then one type-115 object of object
 // version 1; type 115 has no inner pad) and a final region holding
 // `attributes` appended, the header's version field, file length,
@@ -785,6 +788,7 @@ int main(int argc, char** argv) {
     for (const int level : {0, 6}) {
       blfx::writer_options wo;
       wo.compression_level = level;
+      wo.version_field = 4010599;  // no tail of the writer's own: with_tail() appends one
       const bytes base = write_file(work / "tail_base.tmp", few, wo, false, false);
       for (const attribute_file& af : attribute_files()) {
         const std::string name = af.name + "_level" + std::to_string(level);
@@ -812,6 +816,7 @@ int main(int argc, char** argv) {
     // short, which is not an index of the layout (kept, not decoded).
     blfx::writer_options wo;
     wo.compression_level = 0;
+    wo.version_field = 4010599;  // no tail of the writer's own: with_tail() appends one
     const bytes base = write_file(work / "index_base.tmp", few, wo, false, true);
     const std::vector<index_point> e = entries_of(base);
     if (e.size() != few.size() || e.size() < 2) {

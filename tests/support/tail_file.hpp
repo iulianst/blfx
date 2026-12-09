@@ -1,6 +1,6 @@
 // Synthetic closed BLF files with a closing tail, for the tail tests (tests
-// only; docs/format-notes.md §15). Built by the hand assembler, never by
-// blfx's writer, which writes no tail. The tail and final regions may be
+// only; docs/format-notes.md §15), built by the hand assembler, so each
+// offset is worked by hand. The tail and final regions may be
 // cut into several containers (tail_file_options::tail_region,
 // final_region); the standard file below has one container each.
 //

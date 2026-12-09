@@ -7,12 +7,15 @@
 #include "../format/file_header.hpp"
 #include "../format/last_object_time.hpp"
 #include "../format/object_writer.hpp"
+#include "../format/tail.hpp"
+#include "../internal_error.hpp"
 #include "../io/closing_sink.hpp"
 #include "../io/file_sink_registry.hpp"
 #include "../result_util.hpp"
 #include "writer_access.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -161,6 +164,37 @@ struct writer::impl {
   bool closed = false;
   std::optional<error> close_error;  // what close() returned, kept for a second call
   file_info final_info{};
+
+  // The closing tail (format-notes §8, §15). The stage moves only forward:
+  // none until close() starts the regions (a writer that never failed, with
+  // a version field from 4010600); regions while the tail and final
+  // regions are written; written once both are; on_disk once the header
+  // naming them is written; cut from regions or written when the sink is
+  // cut back (set before the truncate is tried). Regions are written only
+  // from none, so a close() made again never writes them.
+  enum class tail_stage : unsigned char { none, regions, written, on_disk, cut };
+  tail_stage stage = tail_stage::none;
+  // The end of the data (the last data container with its pad) and its
+  // containers' 32 + payload sum, recorded before the regions start: the
+  // file a cut leaves, and the header that describes it.
+  std::uint64_t data_end = 0;
+  std::uint64_t data_containers_size = 0;
+  // 0x48, 0x50, 0x54 once the regions are written.
+  std::uint64_t tail_offset = 0;
+  std::uint32_t tail_length = 0;
+  std::uint32_t final_length = 0;
+  // In the cut stage, what became of the region containers written whole
+  // past data_end: pending (no truncate tried yet), cut (the sink was cut
+  // back: final), zeroed (the cut failed and every byte of them was
+  // overwritten with zeros), kept (the cut failed and so did that
+  // overwrite, which stopped after removal_done of removal_bytes bytes,
+  // with removal_error). It moves only pending -> kept -> zeroed -> cut,
+  // or skips ahead.
+  enum class tail_removal : unsigned char { pending, cut, zeroed, kept };
+  tail_removal removal = tail_removal::pending;
+  std::uint64_t removal_bytes = 0;
+  std::uint64_t removal_done = 0;
+  std::optional<error> removal_error;
 
   // Whether the writer is busy, as one word every busy check reads
   // (is_busy(), ready()):
@@ -334,27 +368,120 @@ struct writer::impl {
   };
 
 
+  // Where a cut leaves the sink: the recorded data end once the regions
+  // have started (and in the cut stage), else the end of the last
+  // container written whole.
+  [[nodiscard]] std::uint64_t cut_end() const noexcept {
+    return stage == tail_stage::regions || stage == tail_stage::written || stage == tail_stage::cut
+               ? data_end
+               : objects.good_end();
+  }
+
   // The error a failed writer reports.
   error failure() const {
     error e = failed_by_exception || !first_error
-                  ? error{errc::io_error, objects.good_end(), 0, 0, false,
-                          "a write was interrupted by an exception"}
+                  ? error{errc::io_error, cut_end(), 0, 0, false, "a write was interrupted by an exception"}
                   : *first_error;
-    if (truncate_error) {
-      e.message += "; truncating the sink to the last whole container (" + std::to_string(objects.good_end()) +
+    if (truncate_error && !(stage == tail_stage::cut && removal == tail_removal::cut)) {
+      e.message += "; truncating the sink to the last whole container (" + std::to_string(cut_end()) +
                    " bytes) failed: " + truncate_error->message;
+      if (stage == tail_stage::cut && removal == tail_removal::zeroed && removal_bytes != 0) {
+        e.message += "; the " + std::to_string(removal_bytes) + " bytes after it were overwritten with zeros";
+      } else if (stage == tail_stage::cut && removal == tail_removal::kept) {
+        e.message += "; overwriting the " + std::to_string(removal_bytes) + " bytes after it with zeros failed (" +
+                     std::to_string(removal_done) +
+                     " written): " + (removal_error ? removal_error->message : std::string("no error recorded"));
+      }
     }
     return e;
   }
 
+  // Cuts the sink back to cut_end(). In the cut stage (entered here from
+  // regions or written, before the truncate is called, so that a throw
+  // from it leaves the stage set and the next try cuts to the same end) a
+  // cut made is final, and a cut that fails (an error or a throw) leaves
+  // the region containers written whole past data_end overwritten with
+  // zeros instead (zero_regions), so that no reader takes them for data.
+  // The truncate's throw is rethrown after that; a throw from the
+  // overwrite replaces it.
   void try_truncate() {
-    auto r = sink->truncate(objects.good_end());
-    truncated = r.has_value();
-    if (truncated) {
-      truncate_error.reset();
-    } else {
-      truncate_error = std::move(r).error();
+    if (stage == tail_stage::regions || stage == tail_stage::written) {
+      stage = tail_stage::cut;
     }
+    if (stage != tail_stage::cut) {
+      auto r = sink->truncate(objects.good_end());
+      truncated = r.has_value();
+      if (truncated) {
+        truncate_error.reset();
+      } else {
+        truncate_error = std::move(r).error();
+      }
+      return;
+    }
+    if (removal == tail_removal::cut) {
+      // Cut already: nothing was written past data_end since.
+      truncated = true;
+      truncate_error.reset();
+      return;
+    }
+    try {
+      auto r = sink->truncate(data_end);
+      if (r) {
+        removal = tail_removal::cut;
+        truncated = true;
+        truncate_error.reset();
+        return;
+      }
+      truncated = false;
+      truncate_error = std::move(r).error();
+    } catch (...) {
+      truncated = false;
+      zero_regions();
+      throw;
+    }
+    zero_regions();
+  }
+
+  // After a cut that failed in the cut stage: overwrites [data_end, the end
+  // of the last region container written whole) with zeros through
+  // write_at, forward from data_end, in chunks of a static zero block
+  // (nothing allocated). Bytes a failed write left past the sink's size are
+  // not written over (they lie past good_end()). Done once (zeroed is
+  // final until a cut); after a stop (kept) a later call resumes where it
+  // stopped.
+  void zero_regions() {
+    if (removal == tail_removal::zeroed || removal == tail_removal::cut) {
+      return;
+    }
+    if (removal == tail_removal::pending) {
+      const std::uint64_t live_end = objects.good_end();
+      removal_bytes = live_end > data_end ? live_end - data_end : 0;
+      removal_done = 0;
+    }
+    // Set before any write: a stop or a throw below leaves it.
+    removal = tail_removal::kept;
+    static constexpr std::array<std::byte, 4096> zeros{};
+    while (removal_done < removal_bytes) {
+      const auto n = static_cast<std::size_t>(std::min<std::uint64_t>(zeros.size(), removal_bytes - removal_done));
+      std::optional<error> stopped;
+      try {
+        auto w = sink->write_at(data_end + removal_done, std::span<const std::byte>{zeros}.first(n));
+        if (!w) {
+          stopped = std::move(w).error();
+        }
+      } catch (...) {
+        removal_error =
+            error{errc::io_error, data_end + removal_done, 0, 0, false, "the write was interrupted by an exception"};
+        throw;
+      }
+      if (stopped) {
+        removal_error = std::move(stopped);
+        return;
+      }
+      removal_done += n;
+    }
+    removal = tail_removal::zeroed;
+    removal_error.reset();
   }
 
   // An I/O error: the writer is failed, and the sink is cut back to the end
@@ -419,7 +546,13 @@ struct writer::impl {
   }
 
   // The header as close() writes it now (with_held: the current container's
-  // payload counted in 0x18, as statistics() reports it).
+  // payload counted in 0x18, as statistics() reports it). While the regions
+  // are written, and after a cut, it describes the data alone (the
+  // recorded data end, tail fields 0; 0x10 = 0 when region bytes were kept,
+  // which only tells a reader the file was not closed cleanly); once the
+  // regions are written, the whole file with 0x48, 0x50 and 0x54; before
+  // close() starts them (a preview), the data written so far, tail fields
+  // 0 (format-notes §8).
   detail::raw_header header(bool with_held) const noexcept {
     detail::raw_header h;
     h.version_field = options.version_field;
@@ -428,14 +561,24 @@ struct writer::impl {
     h.application_minor = options.application_minor;
     h.application_build = options.application_build;
     h.compression_level = header_level(level);
-    h.file_length = objects.good_end();
+    const bool recorded = stage == tail_stage::regions || stage == tail_stage::cut;
+    if (recorded) {
+      h.file_length = stage == tail_stage::cut && removal == tail_removal::kept ? 0 : data_end;
+    } else {
+      h.file_length = objects.good_end();
+    }
     // 144 plus 32 plus the uncompressed payload of each container; the pads
     // are not counted (format-notes §2). Neither sum can reach 2^64.
     // These sums wrap only in the case container_writer describes (more
     // than about 4 PiB of containers written).
-    h.uncompressed_size = detail::file_header_size + objects.containers_size();
-    if (with_held && (!failed || held_kept) && objects.held() != 0) {
+    h.uncompressed_size = detail::file_header_size + (recorded ? data_containers_size : objects.containers_size());
+    if (with_held && stage == tail_stage::none && (!failed || held_kept) && objects.held() != 0) {
       h.uncompressed_size += detail::container_header_size + objects.held();
+    }
+    if (stage == tail_stage::written || stage == tail_stage::on_disk) {
+      h.tail_offset = tail_offset;
+      h.tail_length = tail_length;
+      h.final_length = final_length;
     }
     const detail::object_tally t = tally();
     h.object_count = detail::header_object_count(t.count);
@@ -452,9 +595,36 @@ struct writer::impl {
         detail::last_object_stamp_of(options.measurement_start, options.measurement_start_ns, t.last);
     h.last_object_time = last.time;
     h.last_object_time_ns = last.time_ns;
-    return h;  // tail fields zero: no tail is written (format-notes §8)
+    return h;
+  }
+
+  // The tail region, then the final region, each at the level in force now
+  // (format-notes §8, §15). Called by close() in the regions stage, with
+  // nothing held; on success the tail fields are set and the stage is
+  // written. An error is returned as the sink gave it; a throw propagates.
+  result<void> write_regions() {
+    tail_offset = objects.good_end();
+    auto r = objects.write_tail_region(*sink, level);
+    if (!r) {
+      return r;
+    }
+    const std::uint64_t final_offset = objects.good_end();
+    r = objects.write_final_region(*sink, level);
+    if (!r) {
+      return r;
+    }
+    // Both fit 32 bits: the tail region is one container of at most
+    // detail::max_tail_objects_size payload bytes, the final region one
+    // empty container.
+    tail_length = static_cast<std::uint32_t>(final_offset - tail_offset);
+    final_length = static_cast<std::uint32_t>(objects.good_end() - final_offset);
+    stage = tail_stage::written;
+    return {};
   }
 };
+
+static_assert(detail::max_tail_objects_size <= detail::container_payload_size,
+              "the closing tail region is one container, so 0x50 fits 32 bits");
 
 // Out of line: the refusal is the rare path of every write.
 error writer::impl::state_error() const {
@@ -594,6 +764,9 @@ file_info info_from(const detail::raw_header& h, std::uint64_t sink_size, bool c
   fi.time_zone_flags = h.time_zone_flags;
   fi.utc_offset_minutes = h.utc_offset_minutes;
   fi.time_zone = detail::time_zone_of(h);
+  fi.tail_offset = h.tail_offset;
+  fi.tail_length = h.tail_length;
+  fi.final_length = h.final_length;
   return fi;
 }
 
@@ -613,12 +786,7 @@ writer& writer::operator=(writer&& other) noexcept {
     busy_writer_abort();
   }
   if (this != &other) {
-    if (impl_ && !impl_->closed) {
-      try {
-        (void)close();
-      } catch (...) {
-      }
-    }
+    close_for_good();
     impl_ = std::move(other.impl_);
   }
   return *this;
@@ -627,6 +795,22 @@ writer& writer::operator=(writer&& other) noexcept {
 writer::~writer() {
   if (impl_ && impl_->is_busy()) {
     busy_writer_abort();
+  }
+  close_for_good();
+}
+
+// A close() that throws is called once more, its second throw swallowed: an
+// interrupted close is finished as far as it can be (a throw while the
+// closing tail or the header was written leaves the cut and the tail-less
+// header to the second call; format-notes §8).
+void writer::close_for_good() noexcept {
+  if (!impl_ || impl_->closed) {
+    return;
+  }
+  try {
+    (void)close();
+    return;
+  } catch (...) {
   }
   if (impl_ && !impl_->closed) {
     try {
@@ -935,7 +1119,9 @@ result<void> writer::flush(flush_mode mode) {
   const impl::busy_scope scope(s);
   return s.guarded([&]() -> result<void> {
     if ((bits & static_cast<unsigned>(flush_mode::container)) != 0) {
-      auto r = s.objects.end_container(*s.sink);
+      // The open container even when it is empty, except right after an
+      // object filled one exactly (format-notes §8).
+      auto r = s.objects.end_container(*s.sink, s.level, true);
       if (!r) {
         return detail::fail(s.on_io_error(std::move(r).error()));
       }
@@ -1002,16 +1188,21 @@ result<void> writer::close() {
     if (!s.finished) {
       // 1. The last container, with its pad (format-notes §8); also after a
       // failed flush, which tore nothing and kept it (its write error, if
-      // any, is named in the message).
+      // any, is named in the message). A writer that writes the closing
+      // tail writes it even when it is empty, except right after an object
+      // filled one exactly, as the reference library does (format-notes
+      // §8); any other writes it only when it holds bytes.
       std::optional<error> held_error;
+      const bool tail_due = !s.failed && s.stage == impl::tail_stage::none &&
+                            s.options.version_field >= detail::min_tail_version;
       if (!s.failed) {
-        auto r = s.objects.end_container(*s.sink);
+        auto r = s.objects.end_container(*s.sink, s.level, tail_due);
         if (!r) {
           (void)s.on_io_error(std::move(r).error());
         }
       } else if (s.held_kept) {
         s.held_kept = false;  // tried once: a throw below drops it with the cut
-        auto r = s.objects.end_container(*s.sink);
+        auto r = s.objects.end_container(*s.sink, s.level, false);
         if (!r) {
           held_error = std::move(r).error();
           s.try_truncate();
@@ -1021,10 +1212,46 @@ result<void> writer::close() {
         // more, so that the header below describes the file.
         s.try_truncate();
       }
+      // The closing tail (format-notes §8, §15): by a writer that has not
+      // failed, with a version field from which readers use it. The data's
+      // end is recorded first: an error or throw while the regions are
+      // written cuts the sink back to it (try_truncate), and the header
+      // below then describes the data alone.
+      if (tail_due && !s.failed) {
+        s.data_end = s.objects.good_end();
+        s.data_containers_size = s.objects.containers_size();
+        s.stage = impl::tail_stage::regions;
+        auto r = s.write_regions();
+        if (!r) {
+          error e = std::move(r).error();
+          e.message = "writing the closing tail failed: " + e.message;
+          (void)s.on_io_error(std::move(e));
+        }
+      }
       // 3. The header, rewritten in place: after a failure it describes the
       // containers before the failure and the objects they hold whole.
-      const detail::raw_header h = s.header(false);
+      detail::raw_header h = s.header(false);
       auto rewritten = s.sink->write_at(0, detail::serialise_file_header(h));
+      bool rewrite_noted = true;  // a failed rewrite is named below
+      std::optional<error> after_cut_error;
+      if (rewritten) {
+        if (s.stage == impl::tail_stage::written) {
+          s.stage = impl::tail_stage::on_disk;
+        }
+      } else if (s.stage == impl::tail_stage::written) {
+        // The tail is down but the header naming it is not: the sink is cut
+        // back to the data (the rewrite's error is the writer's failure
+        // now, not named again below), and the header that describes the
+        // cut file written once more, since the failed write may have torn
+        // the header on disk.
+        (void)s.on_io_error(std::move(rewritten).error());
+        rewrite_noted = false;
+        h = s.header(false);
+        auto again = s.sink->write_at(0, detail::serialise_file_header(h));
+        if (!again) {
+          after_cut_error = std::move(again).error();
+        }
+      }
       // 4. Flush: blfx's own file sink through flush_for_close(), which
       // skips the operating system's sync when set_sync_on_close(false) was
       // called; any other sink through its flush(), as always.
@@ -1041,8 +1268,11 @@ result<void> writer::close() {
       if (held_error) {
         note_step(outcome, std::move(*held_error), "writing the container a failed flush kept");
       }
-      if (!rewritten) {
+      if (rewrite_noted && !rewritten) {
         note_step(outcome, std::move(rewritten).error(), "rewriting the file header");
+      }
+      if (after_cut_error) {
+        note_step(outcome, std::move(*after_cut_error), "rewriting the file header after the cut");
       }
       if (!flushed) {
         note_step(outcome, std::move(flushed).error(), "flushing the sink");

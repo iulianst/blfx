@@ -1409,6 +1409,347 @@ TEST(Oracle, EndOfContainerSeekEntries) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// The closing tail blfx writes (docs/format-notes.md §8, §15, §16).
+
+namespace {
+
+// A CAN message (type 86, 56 bytes, flags 2) at `ns` with mID `id`: its
+// bytes are its memory form (no pointer member).
+VBLCANMessage2 tail_can(std::uint64_t ns, std::uint32_t id) {
+  VBLCANMessage2 m;
+  std::memset(&m, 0, sizeof m);
+  m.mHeader.mBase.mSignature = BL_OBJ_SIGNATURE;
+  m.mHeader.mBase.mHeaderSize = 32;
+  m.mHeader.mBase.mHeaderVersion = 1;
+  m.mHeader.mBase.mObjectSize = sizeof m;
+  m.mHeader.mBase.mObjectType = BL_OBJ_TYPE_CAN_MESSAGE2;
+  m.mHeader.mObjectFlags = BL_OBJ_FLAG_TIME_ONE_NANS;
+  m.mHeader.mObjectTimeStamp = ns;
+  m.mID = id;
+  return m;
+}
+
+// `n` CAN messages, the i-th at ns_of(i) with mID i, written at `level` by
+// the other library (through its C interface) and by blfx's C++ writer.
+void ref_writes_cans(const api& ref, const std::string& path, int level, std::size_t n,
+                     const std::function<std::uint64_t(std::size_t)>& ns_of) {
+  handle h(ref, path, write_mode);
+  ASSERT_TRUE(h.open());
+  ASSERT_EQ(ref.set_write_options(h.get(), static_cast<uint32_t>(level), 0), 1);
+  for (std::size_t i = 0; i < n; ++i) {
+    VBLCANMessage2 m = tail_can(ns_of(i), static_cast<std::uint32_t>(i));
+    ASSERT_EQ(ref.write_object(h.get(), &m.mHeader.mBase), 1) << i;
+  }
+  ASSERT_EQ(h.close(), 1);
+}
+
+void blfx_writes_cans(const std::string& path, int level, std::size_t n,
+                      const std::function<std::uint64_t(std::size_t)>& ns_of) {
+  blfx::writer_options options;
+  options.compression_level = level;
+  auto made = blfx::writer::create(fs::path(path), options);
+  ASSERT_TRUE(made.has_value());
+  blfx::writer w = std::move(made).value();
+  for (std::size_t i = 0; i < n; ++i) {
+    const VBLCANMessage2 m = tail_can(ns_of(i), static_cast<std::uint32_t>(i));
+    std::vector<std::byte> b(sizeof m);
+    std::memcpy(b.data(), &m, sizeof m);
+    ASSERT_TRUE(w.write(blfx::object_view::from_bytes(b).value()).has_value()) << i;
+  }
+  ASSERT_TRUE(w.close().has_value());
+}
+
+// The tail region's payload (0x48, 0x50), its containers walked by hand,
+// with every seek index entry's last 4 bytes (unspecified) set to 0.
+std::optional<std::vector<std::byte>> masked_tail_payload(const std::vector<std::byte>& file) {
+  if (file.size() < 144) {
+    return std::nullopt;
+  }
+  const std::uint64_t at = blfx::test::read_le(file, 0x48, 8);
+  const std::uint64_t length = blfx::test::read_le(file, 0x50, 4);
+  if (at < 144 || at > file.size() || length > file.size() - at) {
+    return std::nullopt;
+  }
+  std::vector<std::byte> region(144);
+  region.insert(region.end(), file.begin() + static_cast<std::ptrdiff_t>(at),
+                file.begin() + static_cast<std::ptrdiff_t>(at + length));
+  const auto walked = blfx::test::walk_file(region);
+  if (!walked.clean) {
+    return std::nullopt;
+  }
+  std::vector<std::byte> p = walked.stream;
+  bool first = true;
+  for (std::size_t o = 0; o + 32 <= p.size();) {
+    const std::uint64_t osz = blfx::test::read_le(p, o + 8, 4);
+    if (osz < 32 || osz > p.size() - o) {
+      return std::nullopt;
+    }
+    if (blfx::test::read_le(p, o + 22, 2) == 0) {
+      const std::size_t prefix = first ? 24 : 16;
+      first = false;
+      for (std::size_t e = o + 32 + prefix; e + 24 <= o + osz; e += 24) {
+        std::memset(p.data() + e + 20, 0, 4);
+      }
+    }
+    o += static_cast<std::size_t>(osz);
+  }
+  return p;
+}
+
+// Where a seek to `target` lands: the mID of the CAN message read after it
+// (through `a`'s C interface), or none past the last object; `returned`
+// gets the seek's return value.
+std::optional<std::uint32_t> c_seek_lands(const api& a, const std::string& path, std::uint64_t target,
+                                          int* returned = nullptr) {
+  handle h(a, path, read_mode);
+  if (!h.open()) {
+    ADD_FAILURE() << "cannot open " << path;
+    return std::nullopt;
+  }
+  const int r = a.seek_time(h.get(), target, nullptr, nullptr, 0);
+  if (returned != nullptr) {
+    *returned = r;
+  }
+  VBLCANMessage2 m;
+  std::memset(&m, 0, sizeof m);
+  m.mHeader.mBase.mSignature = BL_OBJ_SIGNATURE;
+  m.mHeader.mBase.mHeaderSize = 32;
+  m.mHeader.mBase.mHeaderVersion = 1;
+  m.mHeader.mBase.mObjectSize = sizeof m;
+  m.mHeader.mBase.mObjectType = BL_OBJ_TYPE_CAN_MESSAGE2;
+  VBLObjectHeaderBase base;
+  if (a.peek_object(h.get(), &base) != 1) {
+    return std::nullopt;
+  }
+  if (a.read_object_secure(h.get(), &m.mHeader.mBase, sizeof m) != 1) {
+    ADD_FAILURE() << "the landing object was not read";
+    return std::nullopt;
+  }
+  return m.mID;
+}
+
+std::optional<std::uint32_t> blfx_seek_lands(const std::string& path, std::uint64_t target) {
+  auto opened = blfx::reader::open(fs::path(path));
+  if (!opened) {
+    ADD_FAILURE() << opened.error().message;
+    return std::nullopt;
+  }
+  EXPECT_TRUE(opened.value().seek_time(target).has_value());
+  auto next = opened.value().next();
+  if (!next || !next.value()) {
+    return std::nullopt;
+  }
+  const auto b = next.value()->bytes();
+  std::vector<std::byte> v(b.begin(), b.end());
+  return static_cast<std::uint32_t>(blfx::test::read_le(v, 36, 4));
+}
+
+}  // namespace
+
+// The tail blfx writes is the other library's, byte for byte (the entries'
+// unspecified last 4 bytes masked): 1, 1001, 84084 and 1002001 CAN messages
+// 1 ms apart at level 0; 0x48, 0x50 and 0x54 equal. The tail container's
+// +28 is masked (the other library's value varies from run to run); blfx
+// writes it 0.
+TEST(Oracle, OwnTailMatchesReference) {
+  BLFX_REQUIRE_REFERENCE(ref);
+  constexpr std::uint64_t ms = 1000000;
+  for (const std::size_t n : {std::size_t{1}, std::size_t{1001}, std::size_t{84084}, std::size_t{1002001}}) {
+    SCOPED_TRACE(n);
+    const auto ns_of = [](std::size_t i) { return (std::uint64_t{i} + 1) * ms; };
+    const std::string theirs = path_of("tail_ref_" + std::to_string(n) + ".blf");
+    const std::string mine = path_of("tail_blfx_" + std::to_string(n) + ".blf");
+    ASSERT_NO_FATAL_FAILURE(ref_writes_cans(ref, theirs, 0, n, ns_of));
+    ASSERT_NO_FATAL_FAILURE(blfx_writes_cans(mine, 0, n, ns_of));
+    const auto a = bytes_of_file(mine);
+    const auto b = bytes_of_file(theirs);
+    for (const auto& [at, width] : {std::pair<std::uint64_t, int>{0x48, 8}, {0x50, 4}, {0x54, 4}}) {
+      EXPECT_EQ(blfx::test::read_le(a, at, width), blfx::test::read_le(b, at, width)) << at;
+    }
+    const std::uint64_t tail_at = blfx::test::read_le(a, 0x48, 8);
+    ASSERT_GT(tail_at, 0u);
+    EXPECT_EQ(blfx::test::read_le(a, tail_at + 28, 4), 0u);
+    const auto pa = masked_tail_payload(a);
+    const auto pb = masked_tail_payload(b);
+    ASSERT_TRUE(pa.has_value());
+    ASSERT_TRUE(pb.has_value());
+    EXPECT_EQ(*pa, *pb);
+  }
+}
+
+// The other library seeks in blfx's files through blfx's index as in its
+// own (300000 CAN messages 1 µs apart: increasing, a spike of 1000 s in the
+// middle, a restart half way; level 6), and blfx's seek lands there too.
+TEST(Oracle, ReferenceSeeksOwnIndex) {
+  BLFX_REQUIRE_REFERENCE(ref);
+  constexpr std::size_t n = 300000;
+  constexpr std::uint64_t spike = 1000000000000;
+  const std::function<std::uint64_t(std::size_t)> shapes[] = {
+      [](std::size_t i) { return 1000 * std::uint64_t{i}; },
+      [](std::size_t i) { return i == n / 2 ? spike : 1000 * std::uint64_t{i}; },
+      [](std::size_t i) { return i < n / 2 ? 1000 * std::uint64_t{i} : 1000 * std::uint64_t{i - n / 2}; }};
+  const char* names[] = {"increasing", "spike", "restart"};
+  for (std::size_t s = 0; s < 3; ++s) {
+    SCOPED_TRACE(names[s]);
+    const std::string theirs = path_of(std::string("seek_ref_") + names[s] + ".blf");
+    const std::string mine = path_of(std::string("seek_blfx_") + names[s] + ".blf");
+    ASSERT_NO_FATAL_FAILURE(ref_writes_cans(ref, theirs, 6, n, shapes[s]));
+    ASSERT_NO_FATAL_FAILURE(blfx_writes_cans(mine, 6, n, shapes[s]));
+    std::vector<std::uint64_t> targets = {spike - 1, spike, spike + 1};
+    for (std::uint64_t k = 0; k <= 24; ++k) {
+      targets.push_back(1000 * n / 24 * k);
+      targets.push_back(1000 * n / 24 * k + 1);
+    }
+    for (const std::uint64_t t : targets) {
+      SCOPED_TRACE(t);
+      // The other library's return (0 past its file's largest time, on its
+      // own file too) and landing are the same on both files.
+      int returned_theirs = -1;
+      int returned_mine = -1;
+      const auto on_theirs = c_seek_lands(ref, theirs, t, &returned_theirs);
+      EXPECT_EQ(c_seek_lands(ref, mine, t, &returned_mine), on_theirs);
+      EXPECT_EQ(returned_mine, returned_theirs);
+      EXPECT_EQ(blfx_seek_lands(mine, t), on_theirs);
+    }
+  }
+}
+
+// Empty data containers as the other library writes them, at level 0: no
+// object; a flush on an empty writer, then close; objects, a flush, then
+// close. The same data containers (offsets and payload lengths) and the
+// same 0x48, 0x50 and 0x54.
+TEST(Oracle, EmptyContainersMatchReference) {
+  BLFX_REQUIRE_REFERENCE(ref);
+  struct shape {
+    const char* name;
+    std::size_t before_flush;  // objects before the flush
+    bool flush;
+  };
+  for (const shape& c : {shape{"no_object", 0, false}, shape{"flush_close", 0, true},
+                         shape{"objects_flush_close", 3, true}}) {
+    SCOPED_TRACE(c.name);
+    const std::string theirs = path_of(std::string("empty_ref_") + c.name + ".blf");
+    const std::string mine = path_of(std::string("empty_blfx_") + c.name + ".blf");
+    {
+      handle h(ref, theirs, write_mode);
+      ASSERT_TRUE(h.open());
+      ASSERT_EQ(ref.set_write_options(h.get(), 0, 0), 1);
+      for (std::size_t i = 0; i < c.before_flush; ++i) {
+        VBLCANMessage2 m = tail_can(1000000 * (i + 1), static_cast<std::uint32_t>(i));
+        ASSERT_EQ(ref.write_object(h.get(), &m.mHeader.mBase), 1);
+      }
+      if (c.flush) {
+        ASSERT_EQ(ref.flush_file_buffers(h.get(), BL_FLUSH_STREAM), 1);
+      }
+      ASSERT_EQ(h.close(), 1);
+    }
+    {
+      blfx::writer_options options;
+      options.compression_level = 0;
+      auto made = blfx::writer::create(fs::path(mine), options);
+      ASSERT_TRUE(made.has_value());
+      blfx::writer w = std::move(made).value();
+      for (std::size_t i = 0; i < c.before_flush; ++i) {
+        const VBLCANMessage2 m = tail_can(1000000 * (i + 1), static_cast<std::uint32_t>(i));
+        std::vector<std::byte> b(sizeof m);
+        std::memcpy(b.data(), &m, sizeof m);
+        ASSERT_TRUE(w.write(blfx::object_view::from_bytes(b).value()).has_value());
+      }
+      if (c.flush) {
+        ASSERT_TRUE(w.flush(blfx::flush_mode::container).has_value());
+      }
+      ASSERT_TRUE(w.close().has_value());
+    }
+    const auto a = bytes_of_file(mine);
+    const auto b = bytes_of_file(theirs);
+    const auto ca = oracle::data_containers(a);
+    const auto cb = oracle::data_containers(b);
+    ASSERT_EQ(ca.size(), cb.size());
+    for (std::size_t i = 0; i < ca.size(); ++i) {
+      EXPECT_EQ(ca[i].offset, cb[i].offset) << i;
+      EXPECT_EQ(ca[i].payload, cb[i].payload) << i;
+    }
+    for (const auto& [at, width] : {std::pair<std::uint64_t, int>{0x48, 8}, {0x50, 4}, {0x54, 4}}) {
+      EXPECT_EQ(blfx::test::read_le(a, at, width), blfx::test::read_le(b, at, width)) << at;
+    }
+  }
+}
+
+// An entry due right after an exactly full data container: 1000
+// application-text objects of source 0 fill the first container, the
+// first CAN after them is due. Without a flush the entry is (0x90, 131072)
+// in both libraries' files, with a flush after the fill (the next
+// container, 0); the data containers and the masked tail payloads are
+// equal; levels 0 and 6; the other library's seek to 1 ms lands on that CAN
+// in blfx's file as in its own, and to 1 ms + 1 ns on the next.
+TEST(Oracle, EntryAfterExactFillMatchesReference) {
+  BLFX_REQUIRE_REFERENCE(ref);
+  BLFX_REQUIRE_EXPECTATIONS(x, ref);
+  const auto series = oracle::exact_fill_series();
+  for (const int level : {0, 6}) {
+    for (const bool flush : {false, true}) {
+      SCOPED_TRACE(std::to_string(level) + (flush ? " flush" : " no flush"));
+      const std::string tag = std::to_string(level) + (flush ? "_flush" : "");
+      const std::string theirs = path_of("fill_ref_" + tag + ".blf");
+      const std::string mine = path_of("fill_blfx_" + tag + ".blf");
+      {
+        handle h(ref, theirs, write_mode);
+        ASSERT_TRUE(h.open());
+        ASSERT_EQ(ref.set_write_options(h.get(), static_cast<uint32_t>(level), 0), 1);
+        for (std::size_t i = 0; i < series.size(); ++i) {
+          oracle::memory_form m = oracle::to_memory(series[i], x.library_width);
+          ASSERT_EQ(ref.write_object(h.get(), object_of(m)), 1) << series[i].name;
+          if (flush && i + 1 == 1000) {
+            ASSERT_EQ(ref.flush_file_buffers(h.get(), BL_FLUSH_STREAM), 1);
+          }
+        }
+        ASSERT_EQ(h.close(), 1);
+      }
+      {
+        blfx::writer_options options;
+        options.compression_level = level;
+        auto made = blfx::writer::create(fs::path(mine), options);
+        ASSERT_TRUE(made.has_value());
+        blfx::writer w = std::move(made).value();
+        for (std::size_t i = 0; i < series.size(); ++i) {
+          ASSERT_TRUE(w.write(blfx::object_view::from_bytes(series[i].bytes).value()).has_value());
+          if (flush && i + 1 == 1000) {
+            ASSERT_TRUE(w.flush(blfx::flush_mode::container).has_value());
+          }
+        }
+        ASSERT_TRUE(w.close().has_value());
+      }
+      const auto a = bytes_of_file(mine);
+      const auto b = bytes_of_file(theirs);
+      const auto ca = oracle::data_containers(a);
+      const auto cb = oracle::data_containers(b);
+      ASSERT_EQ(ca.size(), cb.size());
+      for (std::size_t i = 0; i < ca.size(); ++i) {
+        EXPECT_EQ(ca[i].offset, cb[i].offset) << i;
+        EXPECT_EQ(ca[i].payload, cb[i].payload) << i;
+      }
+      const auto pa = masked_tail_payload(a);
+      const auto pb = masked_tail_payload(b);
+      ASSERT_TRUE(pa.has_value());
+      ASSERT_TRUE(pb.has_value());
+      EXPECT_EQ(*pa, *pb);
+      ASSERT_GE(pa->size(), 80u);
+      EXPECT_EQ(blfx::test::read_le(*pa, 64, 8), flush ? ca[1].offset : 0x90u);
+      EXPECT_EQ(blfx::test::read_le(*pa, 72, 4), flush ? 0u : 131072u);
+      for (const std::uint64_t t : {std::uint64_t{1000000}, std::uint64_t{1000001}}) {
+        SCOPED_TRACE(t);
+        int returned_theirs = -1;
+        int returned_mine = -1;
+        const auto on_theirs = c_seek_lands(ref, theirs, t, &returned_theirs);
+        EXPECT_EQ(on_theirs, std::optional<std::uint32_t>{t == 1000000 ? 0u : 1u});
+        EXPECT_EQ(c_seek_lands(ref, mine, t, &returned_mine), on_theirs);
+        EXPECT_EQ(returned_mine, returned_theirs);
+      }
+    }
+  }
+}
+
 int main(int argc, char** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   const int result = RUN_ALL_TESTS();

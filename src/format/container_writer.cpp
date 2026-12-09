@@ -112,9 +112,12 @@ void container_writer::commit(const payload_slot& slot, int level) noexcept {
   held_ += n;
 }
 
-result<void> container_writer::end_container(byte_sink& sink) {
+result<void> container_writer::end_container(byte_sink& sink, int level, bool even_if_empty) {
   if (held_ == 0) {
-    return {};
+    if (!even_if_empty) {
+      return {};
+    }
+    level_ = level;  // an empty container has no first byte to take a level from
   }
   const std::span<std::byte> buffer{payload_.get(), payload_buffer_size};
   // A stored container is written from the payload buffer itself: its header

@@ -14,6 +14,7 @@
 // hand-written image.
 #include "cabi_files.hpp"
 #include "expected_images.hpp"
+#include "writer_helpers.hpp"
 
 #include <blfx/binlog_compat.h>
 #include <blfx/reader.hpp>
@@ -1610,4 +1611,48 @@ TEST(CabiWrite, StartTime2NoObject) {
   EXPECT_EQ(h.last, (std::array<std::uint16_t, 8>{2021, 3, 2, 9, 13, 14, 15, 678}));
   EXPECT_EQ(h.ns58, 123456789u);
   EXPECT_EQ(h.ns5c, 0u);
+}
+
+// BLCloseHandle writes the closing tail (docs/format-notes.md §8, §15, §18):
+// 1500 CAN messages through BLWriteObject give the same data stream and the
+// same tail payload (one index entry, ordinal 1000, in the first container)
+// as blfx's writer gives for the same objects, and the reader takes the
+// tail claim.
+TEST(CabiWrite, CloseHandleWritesTail) {
+  scratch_dir dir;
+  const auto path = dir / "c.blf";
+  BLHANDLE h = BLCreateFile(narrow(path).c_str(), write_mode);
+  ASSERT_NE(h, BLINVALID_HANDLE_VALUE);
+  auto cpp = blfx::test::make_sink_writer();
+  for (std::uint64_t i = 0; i < 1500; ++i) {
+    VBLCANMessage2 m = can_message(1000 * (i + 1));
+    ASSERT_EQ(BLWriteObject(h, &m.mHeader.mBase), 1);
+    ASSERT_TRUE(blfx::test::write_bytes(*cpp, bytes_of(&m, sizeof m)).has_value());
+  }
+  ASSERT_EQ(BLCloseHandle(h), 1);
+  ASSERT_TRUE(cpp->close().has_value());
+  const auto c_file = blfx::test::file_bytes(path);
+  const auto& cpp_file = cpp.bytes();
+  const auto c_data = blfx::test::walk_file(blfx::test::data_region(c_file));
+  const auto cpp_data = blfx::test::walk_file(blfx::test::data_region(cpp_file));
+  ASSERT_TRUE(c_data.clean) << c_data.problem;
+  ASSERT_TRUE(cpp_data.clean) << cpp_data.problem;
+  EXPECT_EQ(c_data.stream, cpp_data.stream);
+  const auto tail_payload = [](const std::vector<std::byte>& f) {
+    std::vector<std::byte> padded(144);
+    const auto parts = blfx::test::closed_parts(f);
+    padded.insert(padded.end(), parts.tail.begin(), parts.tail.end());
+    return blfx::test::walk_file(padded);
+  };
+  const auto c_tail = tail_payload(c_file);
+  const auto cpp_tail = tail_payload(cpp_file);
+  ASSERT_TRUE(c_tail.clean) << c_tail.problem;
+  ASSERT_EQ(c_tail.containers.size(), 1u);
+  EXPECT_EQ(c_tail.stream, cpp_tail.stream);
+  EXPECT_EQ(c_tail.stream.size(), 80u + 60u);  // one entry
+  EXPECT_EQ(blfx::test::read_le(c_file, 0x20, 4), 1500u);
+  auto r = blfx::reader::open(path);
+  ASSERT_TRUE(r.has_value());
+  EXPECT_EQ(r.value().info().tail, blfx::tail_status::valid);
+  EXPECT_TRUE(r.value().tail().index_decoded());
 }

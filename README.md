@@ -277,9 +277,10 @@ own C functions).
   so that readers which look at it accept blfx's files. It does not claim
   that binlog wrote the file. The C++ writer's `version_field` option sets
   another value.
-- **No closing tail is written.** blfx reads a file's closing tail, with
-  its seek index and comment attributes, but writes neither: setting a
-  comment attribute returns 0 (§15, §18).
+- **The closing tail** is written at every clean close, as binlog writes
+  it: a seek index and the list of metadata documents, then the final
+  container (§8, §15). Comment attributes are not written yet: setting one
+  returns 0 (§15, §18).
 
 ---
 

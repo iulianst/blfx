@@ -59,14 +59,17 @@ result<void> check_object(std::span<const std::byte> object, bool allow_containe
   return object_error(object.size(), classify_object(object, allow_container_objects));
 }
 
-object_writer::object_writer(container_writer containers) : containers_(std::move(containers)) {}
+object_writer::object_writer(container_writer containers, index_builder index)
+    : containers_(std::move(containers)), index_(std::move(index)) {}
 
 result<object_writer> object_writer::make(std::uint64_t first_offset) {
   auto containers = container_writer::make(first_offset);
   if (!containers) {
     return fail(std::move(containers).error());
   }
-  return object_writer(std::move(containers).value());
+  // The index's entries are allocated here, once: writing allocates nothing
+  // for them (seek_index_writer.hpp).
+  return object_writer(std::move(containers).value(), index_builder::make());
 }
 
 object_tally object_writer::placed() const noexcept {
@@ -106,10 +109,12 @@ result<void> object_writer::put_settled(byte_sink& sink, std::span<const std::by
 #endif
 
 BLFX_PLACE_REST_INLINE result<void> object_writer::place_rest(byte_sink& sink, std::uint32_t size, std::uint32_t type,
-                                                              const last_object& last, int level) {
+                                                              const last_object& last, int level,
+                                                              const object_place& place) {
   pending_.count += 1;
   pending_.last = last;
   pending_end_ = containers_.stream_placed();
+  index_.record(last, place);
 
   const std::uint32_t pad = inner_pad(type, size);  // 0 to 3
   auto r = put_settled(sink, std::span<const std::byte>{pad_zeros}.first(pad), level);
@@ -117,7 +122,7 @@ BLFX_PLACE_REST_INLINE result<void> object_writer::place_rest(byte_sink& sink, s
     return r;
   }
   if (containers_.full()) {
-    r = end_container(sink);
+    r = end_full(sink);
   }
   return r;
 }
@@ -130,7 +135,9 @@ result<void> object_writer::write_owned(byte_sink& sink, std::span<const std::by
   // holds its last byte commits it. Only this put can write two containers
   // (an object reaches past a full one); the pad's put and end_container
   // write at most one, so a throw there leaves nothing to settle, but they
-  // settle the same way.
+  // settle the same way. The object's place is taken before any of its
+  // bytes is placed.
+  const object_place place = take_place();
   auto r = put_settled(sink, object, level);
   if (!r) {
     return r;
@@ -140,7 +147,7 @@ result<void> object_writer::write_owned(byte_sink& sink, std::span<const std::by
   // declaration for why the bytes are still as they were).
   const auto size = static_cast<std::uint32_t>(object.size());
   const std::uint32_t type = load_le<std::uint32_t>(object, 12).value_or(0);
-  return place_rest(sink, size, type, last_object_from_bytes(object), level);
+  return place_rest(sink, size, type, last_object_from_bytes(object), level, place);
 }
 
 result<void> object_writer::write_copied(byte_sink& sink, std::span<const std::byte> object, int level) {
@@ -160,6 +167,7 @@ result<void> object_writer::write_copied(byte_sink& sink, std::span<const std::b
   const std::uint32_t type = load_le<std::uint32_t>(object, 12).value_or(0);
   const last_object last = last_object_from_bytes(object);
 
+  const object_place place = take_place();
   auto r = put_settled(sink, object.first(room), level);
   if (!r) {
     return r;
@@ -168,7 +176,7 @@ result<void> object_writer::write_copied(byte_sink& sink, std::span<const std::b
   if (!r) {
     return r;
   }
-  return place_rest(sink, size, type, last, level);
+  return place_rest(sink, size, type, last, level, place);
 }
 
 // Grown from empty: the old contents are never needed, so they are not
@@ -183,14 +191,18 @@ result<void> object_writer::commit_slot(byte_sink& sink, const payload_slot& slo
   // nothing (and never a container: the slot lay inside the room left).
   // Then the rest is write_owned()'s after its put (kept apart from
   // write_owned(), on the hot path of both): the count, the pad, a
-  // container it fills.
+  // container it fills. The place is taken before the object is (held()
+  // is still slot.held_at).
+  const object_place place = take_place();
   containers_.commit(slot, level);
   const std::span<const std::byte> object = slot.bytes();
   const auto size = static_cast<std::uint32_t>(object.size());  // check_object(): the size field
   const std::uint32_t type = load_le<std::uint32_t>(object, 12).value_or(0);
   pending_.count += 1;
-  pending_.last = last_object_from_bytes(object);
+  const last_object last = last_object_from_bytes(object);
+  pending_.last = last;
   pending_end_ = containers_.stream_placed();
+  index_.record(last, place);
 
   // A pad of 0 puts nothing (and writes no container: the slot lay inside
   // the room left), so it is skipped.
@@ -202,12 +214,12 @@ result<void> object_writer::commit_slot(byte_sink& sink, const payload_slot& slo
     }
   }
   if (containers_.full()) {
-    return end_container(sink);
+    return end_full(sink);
   }
   return {};
 }
 
-result<void> object_writer::end_container(byte_sink& sink) {
+result<void> object_writer::end_settled(byte_sink& sink) {
   try {
     auto r = containers_.end_container(sink);
     settle();
@@ -216,6 +228,51 @@ result<void> object_writer::end_container(byte_sink& sink) {
     settle();
     throw;
   }
+}
+
+result<void> object_writer::end_full(byte_sink& sink) {
+  const std::uint64_t at = containers_.good_end();
+  auto r = end_settled(sink);
+  if (r) {
+    full_ended_ = true;
+    full_ended_at_ = at;
+  }
+  return r;
+}
+
+result<void> object_writer::end_container(byte_sink& sink, int level, bool even_if_empty) {
+  if (even_if_empty) {
+    const bool full_ended = full_ended_;
+    full_ended_ = false;
+    if (containers_.held() == 0) {
+      if (full_ended) {
+        return {};  // the full container, written already, stands for the open one
+      }
+      return containers_.end_container(sink, level, true);  // nothing to settle: no object is held
+    }
+  }
+  return end_settled(sink);
+}
+
+result<void> object_writer::write_tail_region(byte_sink& sink, int level) {
+  if (containers_.held() != 0) {
+    internal_error("the closing tail was started with bytes held");
+  }
+  full_ended_ = false;
+  auto r = stream_tail_objects(index_, [&](std::span<const std::byte> piece) {
+    return containers_.put(sink, piece, level);
+  });
+  if (!r) {
+    return r;
+  }
+  return containers_.end_container(sink, level, false);
+}
+
+result<void> object_writer::write_final_region(byte_sink& sink, int level) {
+  if (containers_.held() != 0) {
+    internal_error("the final region was started with bytes held");
+  }
+  return containers_.end_container(sink, level, true);
 }
 
 }  // namespace blfx::detail

@@ -290,13 +290,15 @@ TEST(CabiFile, FlushOnAFailedWriterFails) {
   EXPECT_EQ(BLCloseHandle(h), 0);
 }
 
-// Counts the containers (type 10) of a closed file by walking its top level
-// by hand: each container is followed by object size mod 4 pad bytes
-// (docs/format-notes.md §4).
+// Counts the data containers (type 10) of a closed file by walking its top
+// level by hand, up to its closing tail (0x48, when set): each container is
+// followed by object size mod 4 pad bytes (docs/format-notes.md §4, §15).
 std::size_t containers_in(const std::vector<std::byte>& f) {
   std::size_t n = 0;
   std::size_t pos = 144;
-  while (pos + 16 <= f.size()) {
+  const std::uint64_t tail = blfx::test::le(f, 0x48, 8);
+  const std::size_t end = tail != 0 && tail <= f.size() ? static_cast<std::size_t>(tail) : f.size();
+  while (pos + 16 <= end) {
     const auto osz = static_cast<std::size_t>(blfx::test::le(f, pos + 8, 4));
     const auto type = blfx::test::le(f, pos + 12, 4);
     if (osz < 16) {
@@ -310,7 +312,7 @@ std::size_t containers_in(const std::vector<std::byte>& f) {
 
 // Bit 0 of the flush flags closes the current container, so the objects
 // written after it start a new one (docs/format-notes.md §18); bit 1 alone
-// and the other bits do not.
+// and the other bits do not. The closing tail's containers are not counted.
 TEST(CabiFile, FlushFlagsCloseTheContainer) {
   const std::pair<std::uint32_t, std::size_t> cases[] = {
       {0u, 1}, {1u, 2}, {2u, 1}, {3u, 2}, {4u, 1}, {0x80000000u, 1}, {0xFFFFFFFDu, 2}, {0xFFFFFFFEu, 1}};

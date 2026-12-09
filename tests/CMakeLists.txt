@@ -71,8 +71,16 @@ blfx_add_test_executable(blfx_unit_tests
   unit/sink_reentry_test.cpp
   unit/sink_alias_test.cpp
   unit/encode_with_test.cpp
-  unit/writer_test.cpp)
+  unit/writer_test.cpp
+  unit/writer_tail_test.cpp)
 target_link_libraries(blfx_unit_tests PRIVATE blfx_test_support)
+# The empty zlib container's size is pinned for zlib only (zlib-ng may make
+# another stream of no bytes).
+if(BLFX_ZLIB_TARGET STREQUAL "zlib-ng")
+  set_property(SOURCE unit/writer_tail_test.cpp APPEND PROPERTY COMPILE_DEFINITIONS BLFX_EXPECT_ZLIB_NG=1)
+else()
+  set_property(SOURCE unit/writer_tail_test.cpp APPEND PROPERTY COMPILE_DEFINITIONS BLFX_EXPECT_ZLIB_NG=0)
+endif()
 target_compile_definitions(blfx_unit_tests PRIVATE
   BLFX_TEST_PROJECT_VERSION="${PROJECT_VERSION}"
   BLFX_TEST_PROJECT_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
@@ -115,7 +123,7 @@ if(NOT BLFX_BUILD_SHARED)
     unit/codec_framework_test.cpp unit/can_layout_rows_test.cpp
     unit/general_layout_rows_test.cpp unit/ethernet_layout_rows_test.cpp unit/flexray_layout_rows_test.cpp
     unit/lin_layout_rows_test.cpp unit/most_layout_rows_test.cpp unit/tpdiag_layout_rows_test.cpp
-    unit/wide_internal_test.cpp unit/seek_internal_test.cpp unit/short_decode_test.cpp
+    unit/wide_internal_test.cpp unit/seek_internal_test.cpp unit/writer_tail_internal_test.cpp unit/short_decode_test.cpp
     unit/reader_peek_test.cpp
     unit/zlib_cross_test.cpp)
   # Which compression library the build asked for, checked against the one

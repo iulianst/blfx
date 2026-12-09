@@ -6,11 +6,23 @@
 // object placed, and over the objects whose last byte lies in a container
 // already written whole, which is what a file cut back to its last whole
 // container holds (format-notes §8).
+//
+// Beside the count, it keeps the seek index the closing tail holds
+// (seek_index_writer.hpp): every object counted is counted there too, and
+// a due object's place is sampled before any of its bytes is placed, so
+// that an object crossing a container's end gets the container of its
+// first byte. It also keeps a full-ended mark: set when an object or its
+// pad fills a container exactly, which is then written at once, with that
+// container's offset; cleared by the next object and by a container ended
+// for a flush. While it is set, the next object's first byte follows a
+// full container, and its place is (that container, 131072), as the
+// reference library writes it (format-notes §15).
 #ifndef BLFX_SRC_FORMAT_OBJECT_WRITER_HPP
 #define BLFX_SRC_FORMAT_OBJECT_WRITER_HPP
 
 #include "container_writer.hpp"
 #include "last_object_time.hpp"
+#include "seek_index_writer.hpp"
 
 #include <blfx/error.hpp>
 #include <blfx/io.hpp>
@@ -150,7 +162,27 @@ public:
   // The payload bytes the current container can still take.
   [[nodiscard]] std::size_t room() const noexcept { return containers_.room(); }
   // Writes the current container (at its own level) when it holds any byte.
-  result<void> end_container(byte_sink& sink);
+  // When it holds none: nothing without `even_if_empty`; with it, an empty
+  // container at `level` (container_writer::end_container), except right
+  // after an object or pad filled a container exactly (the full-ended
+  // mark): that full container, already written, stands for it, so nothing
+  // is written (format-notes §8). Every call with `even_if_empty` clears
+  // the mark.
+  result<void> end_container(byte_sink& sink, int level, bool even_if_empty);
+
+  // The closing tail region (seek_index_writer.hpp): its objects placed
+  // from the current container's start (nothing may be held: a blfx bug
+  // otherwise, the process aborts), then the region's last container
+  // written, each container at `level`. Nothing is counted, indexed or
+  // settled, and nothing is allocated. Errors and throws as for
+  // end_container (the containers written before stay written).
+  result<void> write_tail_region(byte_sink& sink, int level);
+  // The final region: one empty container at `level` (no comment attribute
+  // is written yet).
+  result<void> write_final_region(byte_sink& sink, int level);
+
+  // The seek index kept so far.
+  [[nodiscard]] const index_builder& index() const noexcept { return index_; }
 
   // Room for an object of `n` bytes built in place in the current container
   // (container_writer::slot): empty when it does not fit there.
@@ -183,7 +215,7 @@ public:
 private:
   // Not noexcept: tail_ is made here, and a debug standard library (MSVC's)
   // allocates for an empty vector.
-  explicit object_writer(container_writer containers);
+  object_writer(container_writer containers, index_builder index);
   // container_writer::put or end_container, settling on every way out: a
   // container written before a later one in the same call failed or threw
   // commits the objects that end in it.
@@ -196,13 +228,33 @@ private:
   // writes a container the object or its pad fills. Defined (forced
   // inline) in object_writer.cpp, the only file that calls it.
   inline result<void> place_rest(byte_sink& sink, std::uint32_t size, std::uint32_t type, const last_object& last,
-                          int level);
+                          int level, const object_place& place);
+  // Writes the current container when it holds any byte, settling on every
+  // way out as put_settled() does.
+  result<void> end_settled(byte_sink& sink);
+  // A container the object or its pad filled exactly: written now, and the
+  // full-ended mark set with its offset when the write succeeds.
+  result<void> end_full(byte_sink& sink);
+  // Before an object is placed: its place when it is due (else a place
+  // never read), and the full-ended mark cleared.
+  [[nodiscard]] object_place take_place() noexcept {
+    object_place place{};
+    if (index_.due()) {
+      place = full_ended_ ? object_place{full_ended_at_, static_cast<std::uint32_t>(container_payload_size)}
+                          : object_place{containers_.good_end(), static_cast<std::uint32_t>(containers_.held())};
+    }
+    full_ended_ = false;
+    return place;
+  }
   void grow_tail(std::size_t n);
 
   container_writer containers_;
   object_tally committed_;
   object_tally pending_;  // placed, last byte not yet in a container written whole
   std::uint64_t pending_end_ = 0;  // stream offset just past the last pending object's last byte
+  index_builder index_;
+  bool full_ended_ = false;          // the full-ended mark (see the class comment)
+  std::uint64_t full_ended_at_ = 0;  // the full container's file offset while it is set
   // write_copied()'s copy of the part of an object past room().
   std::vector<std::byte> tail_;
 };

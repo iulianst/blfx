@@ -90,13 +90,16 @@ public:
   // aborts, nothing taken.
   void commit(const payload_slot& slot, int level) noexcept;
 
-  // Writes the current container, with its pad, when it holds any byte;
-  // nothing when it is empty. It is written at its own level (see put):
+  // Writes the current container, with its pad, when it holds any byte; when
+  // it is empty, nothing, or with `even_if_empty` an empty container at
+  // `level` (a container of payload length 0: at level 0 the 32-byte header
+  // alone, at levels 1 to 9 the zlib stream of no bytes; format-notes §8).
+  // A container that holds bytes is written at its own level (see put):
   // level 0 stores the payload (method 0); levels 1 to 9 compress it
   // (method 2); a level above 9 acts as 9. An error changes nothing here
   // (the container stays held; the sink may hold torn bytes past
   // good_end()). A throw from the sink changes nothing here either.
-  result<void> end_container(byte_sink& sink);
+  result<void> end_container(byte_sink& sink, int level = 0, bool even_if_empty = false);
 
   [[nodiscard]] bool full() const noexcept { return held_ == container_payload_size; }
   [[nodiscard]] std::size_t held() const noexcept { return held_; }

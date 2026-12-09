@@ -49,6 +49,19 @@ struct sink_state {
   bool fail_write_at = false;    // every write_at() fails
   bool throw_write_at = false;   // every write_at() throws
   bool fail_truncate = false;    // every truncate() fails
+  // Up to two write_at() calls, chosen by index (counted from 0, as
+  // `rewrites` counts them), that write the first `keep` bytes of their data
+  // (as far as the sink's size reaches) and then return errc::io_error, or
+  // throw std::runtime_error; later calls behave normally. -1: none.
+  struct torn_write_at {
+    int call = -1;
+    std::size_t keep = 0;
+    bool throws = false;
+  };
+  torn_write_at tear[2];
+  // Every write_at() at an offset at or past this fails (errc::io_error).
+  std::uint64_t fail_write_at_from = UINT64_MAX;
+  int throw_flush_call = -1;     // the flush() call (counted from 0) that throws std::runtime_error
   // For closing_test_sink (closing_test_sink.hpp) only:
   int closes = 0;                // close() calls that released the "file"
   bool fail_close = false;       // that close() returns an error
@@ -101,7 +114,21 @@ public:
   }
   blfx::result<void> write_at(std::uint64_t offset, std::span<const std::byte> data) override {
     s_->note('a');
-    ++s_->rewrites;
+    const int call = s_->rewrites++;
+    for (const sink_state::torn_write_at& t : s_->tear) {
+      if (t.call == call) {
+        for (std::size_t i = 0; i < t.keep && i < data.size() && offset + i < s_->size; ++i) {
+          s_->bytes[static_cast<std::size_t>(offset + i)] = data[i];
+        }
+        if (t.throws) {
+          throw std::runtime_error("failing_sink: write_at tore and threw");
+        }
+        return io_error("failing_sink: write_at tore");
+      }
+    }
+    if (offset >= s_->fail_write_at_from) {
+      return io_error("failing_sink: write_at past the chosen offset failed");
+    }
     if (s_->throw_write_at) {
       throw std::runtime_error("failing_sink: write_at threw");
     }
@@ -118,7 +145,10 @@ public:
   }
   blfx::result<void> flush() override {
     s_->note('f');
-    ++s_->flushes;
+    const int call = s_->flushes++;
+    if (call == s_->throw_flush_call) {
+      throw std::runtime_error("failing_sink: flush threw");
+    }
     if (s_->fail_flush) {
       return io_error("failing_sink: flush failed");
     }
@@ -157,6 +187,21 @@ public:
 
 private:
   failing_sink inner_;
+};
+
+// The same, with a truncate() that throws std::runtime_error on every call
+// (counted in `truncates`).
+class throwing_truncate_sink : public untruncatable_sink {
+public:
+  explicit throwing_truncate_sink(std::shared_ptr<sink_state> s) : untruncatable_sink(s), s_(std::move(s)) {}
+  blfx::result<void> truncate(std::uint64_t) override {
+    s_->note('t');
+    ++s_->truncates;
+    throw std::runtime_error("throwing_truncate_sink: truncate threw");
+  }
+
+private:
+  std::shared_ptr<sink_state> s_;
 };
 
 }  // namespace blfx::test

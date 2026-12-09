@@ -834,21 +834,36 @@ inflate (levels 6, 1, 6, 9, 2 in turn: the second, third and fifth were
 refused). Inside the stream each object is followed by the inner pad of
 its type (§7).
 
-**Rewrite at close.** close() writes the last container (when it holds any
-byte) and rewrites all 144 header bytes in place: 0x10 the file length,
-0x18 144 plus 32 plus the uncompressed payload length of each container
-(pads not counted), 0x20 the number of objects the writer accepted (every
-object it wrote, unknown types and caller-written type 115 included; an
-object it refused is not counted), the application values and level byte
-as last set, 0x28 the
-start time exactly as set (zeros when none), 0x38 by §3, and 0x48..0x57
-zero: blfx writes no tail container and no final container. The observed
-library, at close, appends a tail container and a final container and points
-0x48..0x57 at them; its reader, given a closed file from which both were
-removed and whose 0x48..0x57 were zeroed, read every object. 0x20 is kept
+**Close.** close() writes the current container even when it is empty
+(payload length 0: 32 bytes at level 0; at levels 1 to 9 the zlib stream
+of no bytes, method 2, 40 bytes with zlib at level 6), except right after
+a container that ended exactly full, which stands for it. It then writes
+the closing tail as the observed library does (§15): the tail region (the
+seek index's version-0 objects and one version-1 object of 60 bytes, all
+type 115, at the level in force at close) and the final region (one empty
+container), and rewrites all 144 header bytes in place: 0x10 the file
+length, 0x18 144 plus 32 plus the uncompressed payload length of each
+container, the tail's and the final one's included (pads not counted),
+0x20 the number of objects the writer accepted (every object it wrote,
+unknown types and caller-written type 115 included; an object it refused
+is not counted; the tail's own objects are not), the application values
+and level byte as last set, 0x28 the start time exactly as set (zeros
+when none), 0x38 by §3, 0x48 the tail region's first container, 0x50 and
+0x54 the lengths of the tail and final regions with their pads. Every
+field the observed library leaves unspecified is written 0 (container
++18, +20, +28; an entry's last 4 bytes). Each tail object's header is
+LOBJ, header size 32, version 1, type 115, client 0, with the flags and
+timestamp of the last object written of 32 bytes or more (0 and 0 when
+none), as the observed library writes them. A file with no object is the
+header, an empty data container at 0x90, the tail container (payload
+116 bytes: the two objects without entries) and an empty final container,
+356 bytes at level 0 (0x10 = 0x18 = 356, 0x48 = 0xB0, 0x50 = 148, 0x54 =
+32, 0x20 = 0), the observed library's no-object file. No tail is written
+by a writer that failed (below), nor with a version field below 4010600,
+whose 0x48 readers ignore (§15); close() then writes no empty container
+either and 0x48..0x57 stay zero, as before blfx wrote tails. 0x20 is kept
 in 64 bits and written saturated at 2^32 - 1 (reasoning; a file of more
 objects was not observed).
-A file with no object is the header alone (0x10 = 0x18 = 144, 0x20 = 0).
 After the rewrite close() flushes the sink and closes a file the writer
 opened itself. For blfx's own file sinks (create_file_sink() and the files
 the writer opens) that flush ends with the operating system's sync to
@@ -857,7 +872,11 @@ of these steps that failed; every later failed step (the header rewrite,
 the flush, closing the file) is named in its message.
 
 **Flushing.** A flush with bit 0 (flag 1) writes the current container
-now, with its pad, so the next object starts a new container; with bit 1
+now, with its pad, so the next object starts a new container; an empty one
+is written as an empty container, as the observed library does, except
+right after a container that ended exactly full (the observed library
+holds a full container until its next write, so that flush writes it and
+no empty one; blfx writes a full container at once and marks it); with bit 1
 (flag 2) it flushes the sink. The observed library, given flag 1, closed the
 container but wrote it only with its next write; with flag 2 alone the file
 grew only by the pending pad of the previous container; with 1 and 2 it
@@ -903,6 +922,25 @@ counted; one whose pad alone was lost is), and 0x38 from the last of those
 objects, or as for no object when none is (§3). An exception thrown by the
 sink or by an allocation while a call is writing is treated the same way.
 A sink that cannot be cut back keeps the torn container; the error says so.
+
+**A failure while the tail is written.** close() records where the data
+ends before it writes the tail. An error or a throw while it writes the
+tail or final region, or a failed header rewrite after them, cuts the sink
+back to that end, and the header written describes the data alone
+(0x48..0x57 zero, 0x10 the data's end, 0x18 over the data containers);
+close() names "writing the closing tail" (or the rewrite's error, and, when
+writing the tail-less header fails too, "rewriting the file header after
+the cut"). A throw after a good header rewrite (from the sink's flush)
+keeps the tail. A sink that cannot be cut back has the region containers it
+wrote whole overwritten with zeros, so blfx's reader does not return them
+as data (other readers: not traced); when that overwrite fails too, 0x10
+is written 0, which is informational only (a reader reports the file not
+closed and its length 0; the writer's statistics report file_length 0,
+closed), and blfx's reader still reads to the end, returning the kept
+containers left whole as data: an accepted residual of a sink whose cut
+and write_at both fail after a failed close. A destructor or move
+assignment whose close() throws calls close() once more, which finishes
+the file this way.
 
 Established by: the observed library's side by the snapshots of §2 and §4
 (the file's length and first bytes after creation, setters, objects,
@@ -2910,6 +2948,22 @@ bound no file field sets. Every type-115 object is kept as it is either
 way. tail().index_decoded() says whether an index was decoded; the
 entries are not exposed.
 
+**What blfx writes.** blfx's writer writes the tail as the library above
+does (§8): the same two forms, at most 83 entries per object, the version-1
+object of 60 bytes (bytes 14..15 and 16..17 of its body hold 12, bytes
+24..27 hold 16, the rest zero), the same placement (every object the
+writer accepts is counted, any type and size, objects under 32 bytes and
+caller-written type 10 and 115 included), the same thinning and doubling,
+and each entry's timestamp the running maximum of the seek keys (§16,
+wrapping as the key does; an object under 32 bytes leaves it unchanged)
+up to its object. The entry's position is taken before its object is
+placed: the container of its first byte and its offset there. An object
+that falls due right after a container that ended exactly full gets that
+full container and the offset 131072, as the library, which holds a full
+container until its next write, gives it; after a flush in between it gets
+the next container and offset 0. The 4 unspecified bytes are written 0.
+blfx's reader takes such an entry by step 3 of "Using the index" (§16).
+
 **Comment attributes.** A comment attribute is a type-65 object (the
 application text of CAN_and_General §3.21) with flags 0, time stamp 0,
 source 0 (+32), reserved 0 (+36), the text length (+40), four bytes that
@@ -3022,8 +3076,9 @@ the whole file is read, the claimed tail's objects come back as ordinary
 objects, and a damaged or cut file loses nothing a scan can still find. A
 type-115 object among the data is data and is always returned. A copy
 (blfx::copy) from a reader opened with that option writes the tail's
-objects into the new file as data objects, in its own containers: the copy
-has no closing tail of its own (blfx writes none, §8).
+objects into the new file as data objects, in its own containers, counted
+and indexed as any other: the copy gets its own closing tail over what it
+writes when it is closed (§8).
 
 The checks cannot see every false claim: the last data container may end
 inside an object whose remaining bytes happen to form the tail container's
@@ -3265,7 +3320,9 @@ peek, and so did every later target whose search passed that entry (no
 scan instead); a target before the entry was still found.
 
 **Using the index.** Without a decoded index, or with seek_options::exact,
-the seek scans from the first object. With one, it takes the entry the
+the seek scans from the first object. An index blfx's writer wrote (§15)
+holds the running maximum, as the reference library's does, and is
+followed exactly as the library's is. With one, it takes the entry the
 reference library takes (above), and checks it before use:
 1. its container offset lies in the data region, after the header and
    before the tail;
@@ -4004,9 +4061,10 @@ reading and for writing; no file was created), and the host string changed
 nothing: blfx does what was observed.
 
 **Closing.** Closing a write handle finishes the file as blfx's writer
-does (§8) and returns 1 when that succeeded, else 0. When an allocation
-failure interrupts the writer's close, the call returns 0 and destroys the
-writer before it returns, whose destructor closes it once more: the file
+does (§8), its closing tail included, and returns 1 when that succeeded,
+else 0. When an allocation failure interrupts the writer's close, the call
+returns 0 and destroys the writer before it returns, whose destructor
+calls close() once more, and again when that call throws too: the file
 may then be finished all the same, so a 0 means the close was not
 confirmed, not that the file was left unfinished; either way the file is
 released when the call returns. Closing a read handle

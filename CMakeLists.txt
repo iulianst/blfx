@@ -211,6 +211,7 @@ target_sources(blfx PRIVATE
   src/format/object_stream.cpp
   src/format/object_writer.cpp
   src/format/seek_index.cpp
+  src/format/seek_index_writer.cpp
   src/format/tail.cpp
   src/format/zlib_codec.cpp
   src/io/file_sink_registry.cpp

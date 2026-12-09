@@ -354,8 +354,8 @@ TEST(CabiFile, WriteOptionsLevelAbove9) {
 }
 
 // Comment attributes are not written: the setter fails on every handle,
-// and the closed file has no final container (0x54 zero,
-// docs/format-notes.md §2).
+// and the closed file's final region is one empty container: the closing
+// tail is written, with no attribute object (docs/format-notes.md §2, §8).
 TEST(CabiFile, CommentAttributeSetFails) {
   scratch_dir dir;
   BLHANDLE w = BLCreateFile(narrow(dir / "w.blf").c_str(), write_mode);
@@ -366,8 +366,12 @@ TEST(CabiFile, CommentAttributeSetFails) {
   EXPECT_EQ(BLSetCommentAttributeString(w, L"name", nullptr), 0);
   EXPECT_EQ(BLCloseHandle(w), 1);
   const auto f = file_bytes(dir / "w.blf");
-  EXPECT_EQ(le(f, 0x54, 4), 0u);
-  EXPECT_EQ(le(f, 0x48, 8), 0u);
+  const std::uint64_t tail = le(f, 0x48, 8);
+  ASSERT_NE(tail, 0u);
+  const std::uint64_t final_at = tail + le(f, 0x50, 4);
+  ASSERT_LE(final_at + 32, f.size());
+  EXPECT_EQ(final_at + le(f, 0x54, 4), f.size());
+  EXPECT_EQ(le(f, static_cast<std::size_t>(final_at) + 24, 4), 0u);  // the final container's payload length
 
   BLHANDLE r = BLCreateFile(narrow(dir / "w.blf").c_str(), read_mode);
   ASSERT_NE(r, BLINVALID_HANDLE_VALUE);

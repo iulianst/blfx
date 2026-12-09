@@ -45,6 +45,8 @@ using blfx::test::read_le;
 using blfx::test::read_time;
 using blfx::test::time_text;
 using blfx::test::timed_object;
+using blfx::test::data_containers;
+using blfx::test::data_region;
 using blfx::test::walk_file;
 using blfx::test::write_bytes;
 
@@ -136,7 +138,7 @@ TEST(Writer, PadWrittenWithContainer) {
   ASSERT_TRUE(s->flush(flush_mode::container).has_value());
   ASSERT_EQ(s.bytes().size(), 144u + 89u + 1u);
   EXPECT_EQ(s.bytes().back(), std::byte{0});
-  const auto walked = walk_file(s.bytes());
+  const auto walked = walk_file(data_region(s.bytes()));
   ASSERT_TRUE(walked.clean) << walked.problem;
   ASSERT_EQ(walked.containers.size(), 1u);
   EXPECT_EQ(walked.containers[0].object_size, 89u);
@@ -159,7 +161,7 @@ TEST(Writer, ContainerSplit131072) {
     auto s = make_sink_writer(o);
     ASSERT_TRUE(write_bytes(*s, big).has_value());
     ASSERT_TRUE(s->close().has_value());
-    const auto walked = walk_file(s.bytes());
+    const auto walked = walk_file(data_region(s.bytes()));
     ASSERT_TRUE(walked.clean) << walked.problem;
     ASSERT_EQ(walked.containers.size(), 3u);
     EXPECT_EQ(walked.containers[0].declared_length, 131072u);
@@ -226,14 +228,14 @@ TEST(Writer, StoredContainersMatchHandImage) {
   auto want = stored_container_image(concat({a, b}));
   ASSERT_EQ(want.size(), 129u + 1u);
   ASSERT_GE(s.bytes().size(), 144u);
-  EXPECT_EQ(std::vector<std::byte>(s.bytes().begin() + 144, s.bytes().end()), want);
+  EXPECT_EQ(data_containers(s.bytes()), want);
   ASSERT_TRUE(write_bytes(*s, c).has_value());
   ASSERT_TRUE(s->close().has_value());
   const auto second = stored_container_image(c);
   ASSERT_EQ(second.size(), 91u + 3u);
   want.insert(want.end(), second.begin(), second.end());
   ASSERT_GE(s.bytes().size(), 144u);
-  EXPECT_EQ(std::vector<std::byte>(s.bytes().begin() + 144, s.bytes().end()), want);
+  EXPECT_EQ(data_containers(s.bytes()), want);
 }
 
 // Level 0 at the container boundary: a payload of exactly 131072 bytes is
@@ -247,8 +249,9 @@ TEST(Writer, StoredContainerExactlyFullAndStraddling) {
     const auto full = make_object(86, 131072, 4);
     ASSERT_TRUE(write_bytes(*s, full).has_value());
     ASSERT_TRUE(s->close().has_value());
-    ASSERT_EQ(s.bytes().size(), 144u + 32u + 131072u);
-    EXPECT_EQ(std::vector<std::byte>(s.bytes().begin() + 144, s.bytes().end()), stored_container_image(full));
+    ASSERT_EQ(data_region(s.bytes()).size(), 144u + 32u + 131072u);
+    EXPECT_EQ(read_le(s.bytes(), 0x48, 8), 144u + 32u + 131072u);  // no empty container after the full one
+    EXPECT_EQ(data_containers(s.bytes()), stored_container_image(full));
     const auto out = blfx::test::read_all(s.bytes());
     ASSERT_TRUE(out.ended);
     ASSERT_EQ(out.objects(), 1u);
@@ -266,7 +269,7 @@ TEST(Writer, StoredContainerExactlyFullAndStraddling) {
     const auto tail = stored_container_image(std::vector<std::byte>(stream.begin() + 131072, stream.end()));
     want.insert(want.end(), tail.begin(), tail.end());
     ASSERT_GE(s.bytes().size(), 144u);
-    EXPECT_EQ(std::vector<std::byte>(s.bytes().begin() + 144, s.bytes().end()), want);
+    EXPECT_EQ(data_containers(s.bytes()), want);
     const auto out = blfx::test::read_all(s.bytes());
     ASSERT_TRUE(out.ended);
     ASSERT_EQ(out.objects(), 2u);
@@ -297,7 +300,7 @@ TEST(Writer, ShortStoredContainerAfterFullOne) {
   ASSERT_TRUE(s->close().has_value());
   const std::size_t first = 144;
   const std::size_t second = first + 32 + 131072;
-  ASSERT_EQ(s.bytes().size(), second + 91u + 3u);
+  ASSERT_EQ(data_region(s.bytes()).size(), second + 91u + 3u);
   EXPECT_EQ(read_le(s.bytes(), first + 8, 4), 32u + 131072u);
   EXPECT_EQ(read_le(s.bytes(), first + 24, 4), 131072u);
   EXPECT_EQ(read_le(s.bytes(), second + 8, 4), 91u);
@@ -308,7 +311,7 @@ TEST(Writer, ShortStoredContainerAfterFullOne) {
   auto want = stored_container_image(full);
   const auto tail = stored_container_image(short_one);
   want.insert(want.end(), tail.begin(), tail.end());
-  EXPECT_EQ(std::vector<std::byte>(s.bytes().begin() + 144, s.bytes().end()), want);
+  EXPECT_EQ(data_containers(s.bytes()), want);
 }
 
 // Level 0 stores (method 0, declared length = stored bytes); levels 1 to 9
@@ -338,7 +341,7 @@ TEST(Writer, LevelsAndZlibHeaders) {
     }
     ASSERT_TRUE(s->close().has_value());
     EXPECT_EQ(read_le(s.bytes(), 0x0D, 1), r.header_level);
-    const auto walked = walk_file(s.bytes());
+    const auto walked = walk_file(data_region(s.bytes()));
     ASSERT_TRUE(walked.clean) << walked.problem;
     ASSERT_EQ(walked.containers.size(), 2u);
     for (const auto& c : walked.containers) {
@@ -357,7 +360,7 @@ TEST(Writer, LevelsAndZlibHeaders) {
   }
   ASSERT_TRUE(s->close().has_value());
   EXPECT_EQ(read_le(s.bytes(), 0x0D, 1), 0u);
-  const auto walked = walk_file(s.bytes());
+  const auto walked = walk_file(data_region(s.bytes()));
   ASSERT_TRUE(walked.clean) << walked.problem;
   ASSERT_EQ(walked.containers.size(), 2u);
   EXPECT_EQ(walked.containers[0].object_size, 32u + 131072u);
@@ -397,9 +400,12 @@ TEST(Writer, LevelSwitchesAcrossContainers) {
   }
   ASSERT_TRUE(s->close().has_value());
   EXPECT_EQ(read_le(s.bytes(), 0x0D, 1), 6u);
-  const auto walked = walk_file(s.bytes());
+  const auto walked = walk_file(data_region(s.bytes()));
   ASSERT_TRUE(walked.clean) << walked.problem;
-  ASSERT_EQ(walked.containers.size(), std::size(levels));
+  // One container per level, then the empty one close() writes after the
+  // last flush (format-notes §8).
+  ASSERT_EQ(walked.containers.size(), std::size(levels) + 1);
+  EXPECT_EQ(walked.containers.back().declared_length, 0u);
   for (std::size_t i = 0; i < std::size(levels); ++i) {
     SCOPED_TRACE("container " + std::to_string(i) + " at level " + std::to_string(levels[i]));
     const auto& c = walked.containers[i];
@@ -461,7 +467,9 @@ TEST(WalkFile, RefusesLengthMismatchAndBytesAfterStream) {
 
 // 0x18 counts 144 plus 32 plus each container's uncompressed payload, not
 // the pads (format-notes §2): stored containers of osz 230 (pad 2) and 87
-// (pad 3) give 0x18 = 144 + 230 + 87 = 461 and a file of 466 bytes.
+// (pad 3) give a data region of 466 bytes counted 144 + 230 + 87 = 461; the
+// closing tail container (osz 148, no pad) and the empty final container
+// (32) follow (format-notes §8, §15): 0x18 = 461 + 148 + 32 = 641, file 646.
 TEST(Writer, Header0x18CountsNoPad) {
   writer_options o;
   o.compression_level = 0;
@@ -470,9 +478,10 @@ TEST(Writer, Header0x18CountsNoPad) {
   ASSERT_TRUE(s->flush(flush_mode::container).has_value());
   ASSERT_TRUE(write_bytes(*s, make_object(86, 55, 2)).has_value());
   ASSERT_TRUE(s->close().has_value());
-  ASSERT_EQ(s.bytes().size(), 466u);
-  EXPECT_EQ(read_le(s.bytes(), 0x10, 8), 466u);
-  EXPECT_EQ(read_le(s.bytes(), 0x18, 8), 461u);
+  ASSERT_EQ(data_region(s.bytes()).size(), 466u);
+  ASSERT_EQ(s.bytes().size(), 646u);
+  EXPECT_EQ(read_le(s.bytes(), 0x10, 8), 646u);
+  EXPECT_EQ(read_le(s.bytes(), 0x18, 8), 641u);
   EXPECT_EQ(read_le(s.bytes(), 0x20, 4), 2u);
 }
 
@@ -496,13 +505,19 @@ TEST(Writer, CloseRewritesHeader) {
   h.put(0x0D, 0, 1);
   h.put(0x0E, 1, 1);
   h.put(0x0F, 2, 1);
-  h.put(0x10, 344, 8);  // 144 + 32 + 3 x 56, osz 200: no pad
-  h.put(0x18, 344, 8);
+  // Data: 144 + 32 + 3 x 56, osz 200, no pad: 344; then the closing tail
+  // container (osz 148) and the empty final container (32) (format-notes
+  // §8, §15).
+  h.put(0x10, 524, 8);
+  h.put(0x18, 524, 8);
   h.put(0x20, 3, 4);
+  h.put(0x48, 344, 8);
+  h.put(0x50, 148, 4);
+  h.put(0x54, 32, 4);
   h.put(0x24, 3, 1);
   h.time(0x28, start_tuesday);
   h.time(0x38, system_time{2021, 3, 2, 9, 13, 14, 15, 681});  // the last object, 3 ms
-  ASSERT_EQ(s.bytes().size(), 344u);
+  ASSERT_EQ(s.bytes().size(), 524u);
   EXPECT_EQ(first144(s.bytes()), h.b);
   auto r = blfx::reader::open(blfx::make_memory_source(s.bytes()));
   ASSERT_TRUE(r.has_value());
@@ -510,8 +525,9 @@ TEST(Writer, CloseRewritesHeader) {
   EXPECT_EQ(r.value().info().object_count, 3u);
 }
 
-// No object: the file is the header alone (0x10 = 0x18 = 144, 0x20 = 0);
-// 0x28 holds the start as set, 0x38 the start with its day of week
+// No object: the header, one empty data container, the closing tail and an
+// empty final container, 356 bytes at level 0 (0x10 = 0x18 = 356, 0x20 = 0;
+// format-notes §8); 0x28 holds the start as set, 0x38 the start with its day of week
 // recomputed, zeros for a start that fails the check, both zero without a
 // start (format-notes §3).
 TEST(Writer, CloseWithNoObject) {
@@ -527,12 +543,13 @@ TEST(Writer, CloseWithNoObject) {
   for (const row& r : rows) {
     SCOPED_TRACE(r.start ? time_text(*r.start) : "no start");
     writer_options o;
+    o.compression_level = 0;
     o.measurement_start = r.start;
     auto s = make_sink_writer(o);
     ASSERT_TRUE(s->close().has_value());
-    ASSERT_EQ(s.bytes().size(), 144u);
-    EXPECT_EQ(read_le(s.bytes(), 0x10, 8), 144u);
-    EXPECT_EQ(read_le(s.bytes(), 0x18, 8), 144u);
+    ASSERT_EQ(s.bytes().size(), 356u);
+    EXPECT_EQ(read_le(s.bytes(), 0x10, 8), 356u);
+    EXPECT_EQ(read_le(s.bytes(), 0x18, 8), 356u);
     EXPECT_EQ(read_le(s.bytes(), 0x20, 4), 0u);
     EXPECT_EQ(time_text(read_time(s.bytes(), 0x28)), time_text(r.start.value_or(blfx::test::zero_time)));
     EXPECT_EQ(time_text(read_time(s.bytes(), 0x38)), time_text(r.want_0x38));
@@ -585,7 +602,7 @@ TEST(Writer, SettersAfterWritesApplyAtClose) {
   EXPECT_EQ(read_le(s.bytes(), 0x24, 1), 4u);
   EXPECT_EQ(time_text(read_time(s.bytes(), 0x28)), time_text(start_tuesday));
   EXPECT_EQ(time_text(read_time(s.bytes(), 0x38)), time_text(system_time{2021, 3, 2, 9, 13, 14, 15, 680}));
-  const auto walked = walk_file(s.bytes());
+  const auto walked = walk_file(data_region(s.bytes()));
   ASSERT_TRUE(walked.clean) << walked.problem;
   ASSERT_EQ(walked.containers.size(), 2u);
   EXPECT_EQ(walked.containers[0].data[1], std::byte{0x9C});
@@ -675,7 +692,8 @@ TEST(Writer, CloseIdempotent) {
 }
 
 // The destructor closes a writer that was not closed, and swallows what
-// close() reports or throws.
+// close() reports or throws; a close() that throws is called once more
+// (format-notes §8), so an always-throwing rewrite is tried twice.
 TEST(Writer, DestructorClosesWithoutThrow) {
   auto state = std::make_shared<blfx::test::sink_state>();
   {
@@ -695,7 +713,7 @@ TEST(Writer, DestructorClosesWithoutThrow) {
     ASSERT_TRUE(made.has_value());
     throwing->throw_write_at = true;
   });
-  EXPECT_EQ(throwing->rewrites, 1);
+  EXPECT_EQ(throwing->rewrites, 2);
 }
 
 // Type 10 (a log container) is refused unless allowed; allowed, it is
@@ -708,7 +726,7 @@ TEST(Writer, Type10RefusedByDefault) {
   EXPECT_EQ(s->statistics().object_count, 0u);
   EXPECT_EQ(s->statistics().uncompressed_size, 144u);
   ASSERT_TRUE(s->close().has_value());
-  EXPECT_EQ(s.bytes().size(), 144u);
+  EXPECT_EQ(blfx::test::no_object_file_problem(s.bytes()), "");
 }
 
 TEST(Writer, Type10AllowedWithOption) {
@@ -721,7 +739,7 @@ TEST(Writer, Type10AllowedWithOption) {
   ASSERT_TRUE(write_bytes(*s, ten).has_value());
   ASSERT_TRUE(write_bytes(*s, after).has_value());
   ASSERT_TRUE(s->close().has_value());
-  const auto walked = walk_file(s.bytes());
+  const auto walked = walk_file(data_region(s.bytes()));
   ASSERT_TRUE(walked.clean) << walked.problem;
   EXPECT_EQ(walked.stream, concat({ten, after}));
   const auto out = blfx::test::read_all(s.bytes());
@@ -747,7 +765,7 @@ TEST(Writer, Fixed2026TypesUnpaddedAtOddSize) {
     ASSERT_TRUE(write_bytes(*s, odd).has_value());
     ASSERT_TRUE(write_bytes(*s, after).has_value());
     ASSERT_TRUE(s->close().has_value());
-    const auto walked = walk_file(s.bytes());
+    const auto walked = walk_file(data_region(s.bytes()));
     ASSERT_TRUE(walked.clean) << walked.problem;
     EXPECT_EQ(walked.stream, concat({odd, after}));
     const auto out = blfx::test::read_all(s.bytes());
@@ -863,29 +881,33 @@ TEST(ObjectView, FromBytesChecks) {
   EXPECT_EQ(s.value().header().flags, 0u);
 }
 
-// Flush bits: 1 writes the current container (none when it is empty), 2
-// flushes the sink, 3 both (format-notes §8).
+// Flush bits: 1 writes the current container, even when it is empty (a
+// 32-byte container at level 0), 2 flushes the sink, 3 both; close() then
+// writes the open container, empty too, before the closing tail
+// (format-notes §8).
 TEST(Writer, FlushModes) {
   writer_options o;
   o.compression_level = 0;
   auto s = make_sink_writer(o);
   ASSERT_TRUE(s->flush(flush_mode::container).has_value());
-  EXPECT_EQ(s.bytes().size(), 144u);
+  EXPECT_EQ(s.bytes().size(), 144u + 32u);
   ASSERT_TRUE(write_bytes(*s, make_object(86, 56, 1)).has_value());
   ASSERT_TRUE(s->flush(flush_mode::file).has_value());
   EXPECT_EQ(s.state->flushes, 1);
-  EXPECT_EQ(s.bytes().size(), 144u);
+  EXPECT_EQ(s.bytes().size(), 144u + 32u);
   ASSERT_TRUE(s->flush(flush_mode::container).has_value());
   EXPECT_EQ(s.state->flushes, 1);
-  EXPECT_EQ(s.bytes().size(), 144u + 88u);
+  EXPECT_EQ(s.bytes().size(), 144u + 32u + 88u);
   ASSERT_TRUE(write_bytes(*s, make_object(86, 56, 2)).has_value());
   ASSERT_TRUE(s->flush(flush_mode::both).has_value());
   EXPECT_EQ(s.state->flushes, 2);
-  EXPECT_EQ(s.bytes().size(), 144u + 88u + 88u);
+  EXPECT_EQ(s.bytes().size(), 144u + 32u + 88u + 88u);
   ASSERT_TRUE(s->close().has_value());
-  const auto walked = walk_file(s.bytes());
+  const auto walked = walk_file(data_region(s.bytes()));
   ASSERT_TRUE(walked.clean) << walked.problem;
-  EXPECT_EQ(walked.containers.size(), 2u);
+  ASSERT_EQ(walked.containers.size(), 4u);
+  EXPECT_EQ(walked.containers[0].object_size, 32u);
+  EXPECT_EQ(walked.containers[3].object_size, 32u);
 }
 
 // statistics() before close: the values close() would write now, the
@@ -924,12 +946,20 @@ TEST(Writer, StatisticsBeforeClose) {
   EXPECT_EQ(before.time_zone_flags, 0u);
   EXPECT_EQ(before.utc_offset_minutes, 0);
   EXPECT_FALSE(before.time_zone.has_value());
+  EXPECT_EQ(before.tail_offset, 0u);
+  EXPECT_EQ(before.tail_length, 0u);
+  EXPECT_EQ(before.final_length, 0u);
   ASSERT_TRUE(s->close().has_value());
   const blfx::file_info after = s->statistics();
   EXPECT_TRUE(after.closed);
-  EXPECT_EQ(after.file_length, 344u);
-  EXPECT_EQ(after.uncompressed_size, 344u);
-  EXPECT_EQ(after.actual_file_size, 344u);
+  // The data (344 bytes), the closing tail container (148) and the empty
+  // final container (32).
+  EXPECT_EQ(after.file_length, 524u);
+  EXPECT_EQ(after.uncompressed_size, 524u);
+  EXPECT_EQ(after.actual_file_size, 524u);
+  EXPECT_EQ(after.tail_offset, 344u);
+  EXPECT_EQ(after.tail_length, 148u);
+  EXPECT_EQ(after.final_length, 32u);
   EXPECT_EQ(after.object_count, 3u);
   EXPECT_EQ(after.measurement_start_ns, 0u);
   EXPECT_EQ(after.last_object_time_ns, 0u);
@@ -974,7 +1004,10 @@ TEST(Writer, CreateFileAndReadBack) {
   std::error_code ec;
   const bool removed = std::filesystem::remove(path, ec);
   EXPECT_TRUE(removed) << ec.message();
-  ASSERT_EQ(file.size(), 144u + 146u + 2u);  // stream 56 + 55 + 3 (inner pad), osz 146, pad 2
+  // Data: stream 56 + 55 + 3 (inner pad), osz 146, pad 2; then the closing
+  // tail (148) and the empty final container (32).
+  ASSERT_EQ(data_region(file).size(), 144u + 146u + 2u);
+  ASSERT_EQ(file.size(), 144u + 146u + 2u + 148u + 32u);
   EXPECT_EQ(read_le(file, 0x0C, 1), 5u);
   EXPECT_EQ(read_le(file, 0x0D, 1), 0u);
   const auto out = blfx::test::read_all(file);
@@ -1058,7 +1091,7 @@ TEST(Writer, RefusesObjectAboveReaderCap) {
     EXPECT_EQ(s->statistics().object_count, 0u);
     EXPECT_EQ(s->statistics().uncompressed_size, 144u);
     ASSERT_TRUE(s->close().has_value());
-    EXPECT_EQ(s.bytes().size(), 144u);
+    EXPECT_EQ(blfx::test::no_object_file_problem(s.bytes()), "");
   }
 
   writer_options o;
@@ -1164,7 +1197,7 @@ TEST(Writer, TypedWritesAtContainerEdgesMatchUntyped) {
     filler(131072 - 100 - 1065, 9);  // 1065 bytes of room
     put(1065, 10);                   // exactly the room, in place; its 1-byte pad goes to the fifth container
     ASSERT_TRUE(s->close().has_value());
-    const auto walked = walk_file(s.bytes());
+    const auto walked = walk_file(data_region(s.bytes()));
     ASSERT_TRUE(walked.clean) << walked.problem;
     ASSERT_EQ(walked.containers.size(), 5u);
     EXPECT_EQ(walked.containers[0].method, 0u);

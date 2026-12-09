@@ -73,7 +73,7 @@ TEST(RoundTrip, ReaderToWriterByteIdenticalStream) {
     auto s = make_sink_writer(o);
     ASSERT_TRUE(blfx::copy(r.value(), *s).has_value());
     ASSERT_TRUE(s->close().has_value());
-    const auto walked = walk_file(s.bytes());
+    const auto walked = walk_file(blfx::test::data_region(s.bytes()));
     ASSERT_TRUE(walked.clean) << walked.problem;
     EXPECT_EQ(walked.stream, in.stream);
     EXPECT_EQ(read_le(s.bytes(), 0x20, 4), in.objects.size());
@@ -159,11 +159,16 @@ TEST(RoundTrip, EveryLevelWholeFile) {
       ASSERT_TRUE(write_bytes(*s, obj).has_value());
     }
     ASSERT_TRUE(s->close().has_value());
-    const auto walked = walk_file(s.bytes());
+    // The data region holds the stream; 0x18 sums every container of the
+    // file, the closing tail's and the final one's included (format-notes
+    // §2, §8).
+    const auto walked = walk_file(blfx::test::data_region(s.bytes()));
     ASSERT_TRUE(walked.clean) << walked.problem;
     EXPECT_EQ(walked.stream, in.stream);
+    const auto whole = walk_file(s.bytes());
+    ASSERT_TRUE(whole.clean) << whole.problem;
     std::uint64_t sum = 144;
-    for (const auto& c : walked.containers) {
+    for (const auto& c : whole.containers) {
       sum += 32 + c.declared_length;
     }
     EXPECT_EQ(read_le(s.bytes(), 0x18, 8), sum);

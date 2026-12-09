@@ -86,7 +86,7 @@ TEST(Writer, RefusesBadSignatureAndOszBelow16) {
   EXPECT_EQ(s->statistics().object_count, 0u);
   EXPECT_EQ(s->statistics().uncompressed_size, 144u);
   ASSERT_TRUE(s->close().has_value());
-  EXPECT_EQ(s.bytes().size(), 144u);
+  EXPECT_EQ(blfx::test::no_object_file_problem(s.bytes()), "");
   // A size field of 16 on a 16-byte object is written.
   auto t = make_sink_writer();
   EXPECT_TRUE(t->write(raw_view(short_object)).has_value());

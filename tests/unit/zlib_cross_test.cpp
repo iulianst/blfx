@@ -367,7 +367,12 @@ TEST(ZlibCross, BlfxStreamsReadByTestZlib) {
       EXPECT_EQ(c.data[0], std::byte{0x78});
       EXPECT_EQ(c.data[1], header_second_byte(level));
     }
-    EXPECT_EQ(walked.stream, concat(objects));
+    // Every container above, the closing tail's and the final one's
+    // included (written at the level in force at close); the objects are
+    // the data region's stream (format-notes §8).
+    const auto data = walk_file(blfx::test::data_region(s.bytes()));
+    ASSERT_TRUE(data.clean) << data.problem;
+    EXPECT_EQ(data.stream, concat(objects));
   }
 
   const std::vector<int> levels = {1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 1, 6, 9, 2};
@@ -384,9 +389,12 @@ TEST(ZlibCross, BlfxStreamsReadByTestZlib) {
     ASSERT_TRUE(s->flush(blfx::flush_mode::container).has_value());
   }
   ASSERT_TRUE(s->close().has_value());
-  const auto walked = walk_file(s.bytes());
+  // One container per level, then the empty one close() writes after the
+  // last flush (format-notes §8).
+  const auto walked = walk_file(blfx::test::data_region(s.bytes()));
   ASSERT_TRUE(walked.clean) << walked.problem;
-  ASSERT_EQ(walked.containers.size(), levels.size());
+  ASSERT_EQ(walked.containers.size(), levels.size() + 1);
+  EXPECT_EQ(walked.containers.back().declared_length, 0u);
   for (std::size_t i = 0; i < levels.size(); ++i) {
     SCOPED_TRACE(i);
     const auto& c = walked.containers[i];

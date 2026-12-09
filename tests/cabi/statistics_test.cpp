@@ -355,4 +355,40 @@ TEST(CabiStats, WriteHandleStartTime2) {
   EXPECT_EQ(BLCloseHandle(w), 1);
 }
 
+// A write handle before BLCloseHandle (docs/format-notes.md §8, §18): the
+// statistics describe the data written so far, the held container
+// included and no closing tail counted (3 CAN messages: 144 + 32 + 168
+// uncompressed); after the close the file holds the tail, which the
+// statistics did not count.
+TEST(CabiStats, WriteHandleBeforeClose) {
+  scratch_dir dir;
+  const auto path = dir / "w.blf";
+  BLHANDLE w = BLCreateFile(narrow(path).c_str(), write_mode);
+  ASSERT_NE(w, BLINVALID_HANDLE_VALUE);
+  for (std::uint64_t i = 0; i < 3; ++i) {
+    VBLCANMessage2 m;
+    std::memset(&m, 0, sizeof m);
+    m.mHeader.mBase.mSignature = BL_OBJ_SIGNATURE;
+    m.mHeader.mBase.mHeaderSize = 32;
+    m.mHeader.mBase.mHeaderVersion = 1;
+    m.mHeader.mBase.mObjectSize = sizeof m;
+    m.mHeader.mBase.mObjectType = BL_OBJ_TYPE_CAN_MESSAGE2;
+    m.mHeader.mObjectFlags = BL_OBJ_FLAG_TIME_ONE_NANS;
+    m.mHeader.mObjectTimeStamp = 1000000 * (i + 1);
+    ASSERT_EQ(BLWriteObject(w, &m.mHeader.mBase), 1);
+  }
+  VBLFileStatisticsEx x;
+  std::memset(&x, 0xCC, sizeof x);
+  x.mStatisticsSize = 136;
+  ASSERT_EQ(BLGetFileStatisticsEx(w, &x), 1);
+  EXPECT_EQ(x.mUncompressedFileSize, 144u + 32u + 3u * 56u);
+  EXPECT_EQ(x.mObjectCount, 3u);
+  EXPECT_EQ(BLCloseHandle(w), 1);
+  const auto f = blfx::test::file_bytes(path);
+  ASSERT_GE(f.size(), 144u);
+  EXPECT_NE(blfx::test::read_le(f, 0x48, 8), 0u);
+  EXPECT_GT(blfx::test::read_le(f, 0x18, 8), 144u + 32u + 3u * 56u);
+  EXPECT_EQ(blfx::test::read_le(f, 0x20, 4), 3u);
+}
+
 }  // namespace

@@ -400,3 +400,28 @@ TEST(CabiAlloc, CommitAndReleaseDoNotAllocate) {
 }
 
 }  // namespace
+
+// The seek index allocates nothing per BLWriteObject (docs/format-notes.md
+// §15): 3003 CAN messages, three entries due, after the first.
+TEST(CabiAlloc, SeekIndexNoAllocationPerWrite) {
+  blfx::test::scratch_dir dir;
+  BLHANDLE w = BLCreateFile(blfx::test::narrow(dir / "s.blf").c_str(), 0x40000000u);
+  ASSERT_NE(w, BLINVALID_HANDLE_VALUE);
+  VBLCANMessage2 m;
+  std::memset(&m, 0, sizeof m);
+  m.mHeader.mBase.mSignature = BL_OBJ_SIGNATURE;
+  m.mHeader.mBase.mHeaderSize = 32;
+  m.mHeader.mBase.mHeaderVersion = 1;
+  m.mHeader.mBase.mObjectSize = sizeof m;
+  m.mHeader.mBase.mObjectType = BL_OBJ_TYPE_CAN_MESSAGE2;
+  m.mHeader.mObjectFlags = BL_OBJ_FLAG_TIME_ONE_NANS;
+  ASSERT_EQ(BLWriteObject(w, &m.mHeader.mBase), 1);
+  cn::reset();
+  for (std::uint64_t i = 1; i < 3003; ++i) {
+    m.mHeader.mObjectTimeStamp = 1000 * i;
+    ASSERT_EQ(BLWriteObject(w, &m.mHeader.mBase), 1);
+  }
+  const cn::stats s = cn::snapshot();
+  EXPECT_EQ(s.count, 0u);
+  EXPECT_EQ(BLCloseHandle(w), 1);
+}

@@ -227,6 +227,14 @@ std::vector<start_time_2_case> start_time_2_cases();
 inline constexpr std::size_t end_of_container_flush_after = 1000;
 std::vector<object_entry> end_of_container_series();
 
+// 1000 application-text objects of source 0 (type 65; 768 of 132 bytes
+// and 232 of 128, so they fill a container's 131072 bytes exactly), then
+// exact_fill_cans CAN messages at 1, 2, ... ms with mID 0, 1, ...: the
+// 1000th object, the first CAN, falls due for a seek index entry right
+// after the full container (docs/format-notes.md §15).
+inline constexpr std::size_t exact_fill_cans = 10;
+std::vector<object_entry> exact_fill_series();
+
 // One edit of that file's first seek index entry: its key set to 500 ms and
 // its place to container A or B with an object offset of the container's
 // payload length (+ 1 when `past_end`). `followed`: the entry names an

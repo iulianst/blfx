@@ -4,6 +4,8 @@
 // and size below is worked out from the framing rule, not from blfx.
 #include "blf_builder.hpp"
 #include "container_scan.hpp"
+#include "object_read.hpp"
+#include "writer_helpers.hpp"
 
 #include "result_util.hpp"
 
@@ -396,4 +398,60 @@ TEST(Container, DataEndAt2Pow63Refused) {
   }
   sized_source source(limit);
   EXPECT_TRUE(blfx::detail::container_reader::open(source, 144, limit - 1, blfx::reader_options{}).has_value());
+}
+
+// Empty data containers (payload length 0), as blfx's writer writes them at
+// a flush or close (docs/format-notes.md §8): a file whose data region holds
+// them is read whole, every object, its tail claim valid, at levels 0 and 6.
+TEST(Container, EmptyDataContainerRead) {
+  for (const int level : {0, 6}) {
+    SCOPED_TRACE(level);
+    blfx::writer_options o;
+    o.compression_level = level;
+    // [no object]; [object][flush][flush][close]; [exact fill][flush][close].
+    std::vector<std::vector<std::byte>> files;
+    std::vector<std::size_t> counts;
+    {
+      auto s = blfx::test::make_sink_writer(o);
+      ASSERT_TRUE(s->close().has_value());
+      files.push_back(s.bytes());
+      counts.push_back(0);
+    }
+    {
+      auto s = blfx::test::make_sink_writer(o);
+      ASSERT_TRUE(blfx::test::write_bytes(*s, blfx::test::make_object(86, 56, 1)).has_value());
+      ASSERT_TRUE(s->flush(blfx::flush_mode::container).has_value());
+      ASSERT_TRUE(s->flush(blfx::flush_mode::container).has_value());
+      ASSERT_TRUE(s->close().has_value());
+      files.push_back(s.bytes());
+      counts.push_back(1);
+    }
+    {
+      auto s = blfx::test::make_sink_writer(o);
+      ASSERT_TRUE(blfx::test::write_bytes(*s, blfx::test::make_object(86, 131072, 2)).has_value());
+      ASSERT_TRUE(s->flush(blfx::flush_mode::container).has_value());
+      ASSERT_TRUE(blfx::test::write_bytes(*s, blfx::test::make_object(86, 56, 3)).has_value());
+      ASSERT_TRUE(s->flush(blfx::flush_mode::container).has_value());
+      ASSERT_TRUE(s->close().has_value());
+      files.push_back(s.bytes());
+      counts.push_back(2);
+    }
+    for (std::size_t i = 0; i < files.size(); ++i) {
+      SCOPED_TRACE(i);
+      const auto walked = blfx::test::walk_file(blfx::test::data_region(files[i]));
+      ASSERT_TRUE(walked.clean) << walked.problem;
+      bool has_empty = false;
+      for (const auto& c : walked.containers) {
+        has_empty = has_empty || c.declared_length == 0;
+      }
+      EXPECT_TRUE(has_empty);
+      auto r = blfx::reader::open(blfx::make_memory_source(files[i]));
+      ASSERT_TRUE(r.has_value());
+      EXPECT_EQ(r.value().info().tail, blfx::tail_status::valid);
+      const auto out = blfx::test::read_reader(r.value());
+      EXPECT_TRUE(out.ended);
+      EXPECT_TRUE(out.errors().empty());
+      EXPECT_EQ(out.objects(), counts[i]);
+    }
+  }
 }

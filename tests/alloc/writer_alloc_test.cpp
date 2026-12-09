@@ -544,10 +544,12 @@ TEST(WriterAlloc, CloseOfOwnFileUnderAllocationFailure) {
       // Between the throw and the retry, write() and flush() are refused.
       // The file's close is called only once close() has rewritten the
       // header: from then on the writer is closing (errc::invalid_state,
-      // also for the failed writer); before, only the failed writer can be
-      // here, and it reports its own failure.
+      // also for the failed writer); before, the writer has failed (the
+      // failed writer, or the sound one whose sink threw while close()
+      // wrote its empty data container or its closing tail, which the sink
+      // allocates for) and reports its own failure.
       const bool closing = r.state->closes == 1;
-      EXPECT_TRUE(closing || writer_failed);
+      const bool sink_threw = !closing && !writer_failed;
       const int flushes_at_throw = r.state->flushes;
       const auto late_write = blfx::test::write_bytes(*r.w, make_object(86, 56, 3));
       const auto late_flush = r.w->flush(flush_mode::both);
@@ -558,6 +560,12 @@ TEST(WriterAlloc, CloseOfOwnFileUnderAllocationFailure) {
           EXPECT_EQ(late->error().message, "the writer is closing; call close() again");
         } else {
           EXPECT_EQ(late->error().code, errc::io_error);
+          if (sink_threw) {
+            // The sound writer is failed by the throw: its own failure,
+            // the interruption.
+            EXPECT_EQ(late->error().message.rfind("a write was interrupted by an exception", 0), 0u)
+                << late->error().message;
+          }
         }
       }
       auto again = r.w->close();
@@ -570,6 +578,9 @@ TEST(WriterAlloc, CloseOfOwnFileUnderAllocationFailure) {
       EXPECT_EQ(again.error().code, errc::io_error);
       if (again.error().message == want_interrupted) {
         ++interrupted_seen;
+      } else if (sink_threw) {
+        EXPECT_EQ(again.error().message,
+                  "a write was interrupted by an exception; closing the file failed: closing_test_sink: close failed");
       } else {
         EXPECT_EQ(again.error().message, want);
       }
@@ -821,4 +832,61 @@ TEST(WriterAlloc, RetriedCloseResyncsOnlyBeforeTheClosingState) {
     EXPECT_GT(closing_seen, 0);
   }
   cn::never_fail_size(0);
+}
+
+// The seek index is allocated once, at create (docs/format-notes.md §15):
+// after a warm-up of 2401 objects, 3002 more (three entries due, at
+// ordinals 3002, 4003 and 5004) through write(object_view) and through a
+// typed write allocate nothing, at level 0 and 6.
+TEST(WriterAlloc, SeekIndexNoAllocationPerWrite) {
+  for (const int level : {0, 6}) {
+    SCOPED_TRACE(level);
+    writer_options o;
+    o.compression_level = level;
+    auto c = make_counted(o);
+    ASSERT_TRUE(c.w.has_value());
+    blfx::writer& w = *c.w;
+    const auto object = make_object(86, 56, 1);
+    const auto view = blfx::object_view::from_bytes(object).value();
+    // Warm-up: the typed buffer grows once, and the copy buffer of an
+    // object crossing a container's end (2341 objects of 56 bytes cross the
+    // first container's end) once.
+    ASSERT_TRUE(w.write(image_struct_two_calls{{&object}}).has_value());
+    for (int i = 0; i < 2400; ++i) {
+      ASSERT_TRUE(w.write(view).has_value());
+    }
+    cn::reset();
+    for (int i = 0; i < 1501; ++i) {
+      ASSERT_TRUE(w.write(view).has_value());
+      ASSERT_TRUE(w.write(image_struct_two_calls{{&object}}).has_value());
+    }
+    const cn::stats s = cn::snapshot();
+    EXPECT_EQ(s.count, 0u);
+    ASSERT_TRUE(w.close().has_value());
+  }
+}
+
+// close() of a writer holding 1002001 objects (a full index thinned once,
+// 500 entries) writes its tail without allocating (level 0 and 6).
+TEST(WriterAlloc, CloseWritesTailWithoutAllocating) {
+  for (const int level : {0, 6}) {
+    SCOPED_TRACE(level);
+    writer_options o;
+    o.compression_level = level;
+    auto c = make_counted(o);
+    ASSERT_TRUE(c.w.has_value());
+    blfx::writer& w = *c.w;
+    const auto object = make_object(86, 16, 1);
+    const auto view = blfx::object_view::from_bytes(object).value();
+    for (int i = 0; i < 1002001; ++i) {
+      ASSERT_TRUE(w.write(view).has_value());
+    }
+    const std::uint64_t before = c.sink->size();
+    cn::reset();
+    ASSERT_TRUE(w.close().has_value());
+    const cn::stats s = cn::snapshot();
+    EXPECT_EQ(s.count, 0u);
+    EXPECT_GT(c.sink->size(), before);
+    EXPECT_NE(w.statistics().tail_offset, 0u);  // the tail was written
+  }
 }
