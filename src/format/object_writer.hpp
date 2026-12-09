@@ -131,10 +131,10 @@ public:
 
   // Places a checked object and its inner pad. Full containers are written
   // on the way, and a container the object (or its pad) fills is written
-  // before the call returns; a container started here takes `level`. On an
-  // error, or a throw from the sink, the containers written before it stay
-  // written and the objects that end in them counted; nothing after
-  // good_end() counts.
+  // before the call returns, each at `level`, the level in force now
+  // (container_writer::put). On an error, or a throw from the sink, the
+  // containers written before it stay written and the objects that end in
+  // them counted; nothing after good_end() counts.
   //
   // The object's bytes are read during the put and its header right after
   // it, before the pad's put, so they must stay as they are across every
@@ -161,7 +161,7 @@ public:
   }
   // The payload bytes the current container can still take.
   [[nodiscard]] std::size_t room() const noexcept { return containers_.room(); }
-  // Writes the current container (at its own level) when it holds any byte.
+  // Writes the current container at `level` when it holds any byte.
   // When it holds none: nothing without `even_if_empty`; with it, an empty
   // container at `level` (container_writer::end_container), except right
   // after an object or pad filled a container exactly (the full-ended
@@ -229,12 +229,13 @@ private:
   // inline) in object_writer.cpp, the only file that calls it.
   inline result<void> place_rest(byte_sink& sink, std::uint32_t size, std::uint32_t type, const last_object& last,
                           int level, const object_place& place);
-  // Writes the current container when it holds any byte, settling on every
-  // way out as put_settled() does.
-  result<void> end_settled(byte_sink& sink);
-  // A container the object or its pad filled exactly: written now, and the
-  // full-ended mark set with its offset when the write succeeds.
-  result<void> end_full(byte_sink& sink);
+  // Writes the current container at `level` when it holds any byte,
+  // settling on every way out as put_settled() does.
+  result<void> end_settled(byte_sink& sink, int level);
+  // A container the object or its pad filled exactly: written now, at
+  // `level`, and the full-ended mark set with its offset when the write
+  // succeeds.
+  result<void> end_full(byte_sink& sink, int level);
   // Before an object is placed: its place when it is due (else a place
   // never read), and the full-ended mark cleared.
   [[nodiscard]] object_place take_place() noexcept {

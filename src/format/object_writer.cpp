@@ -122,7 +122,7 @@ BLFX_PLACE_REST_INLINE result<void> object_writer::place_rest(byte_sink& sink, s
     return r;
   }
   if (containers_.full()) {
-    r = end_full(sink);
+    r = end_full(sink, level);
   }
   return r;
 }
@@ -194,7 +194,7 @@ result<void> object_writer::commit_slot(byte_sink& sink, const payload_slot& slo
   // container it fills. The place is taken before the object is (held()
   // is still slot.held_at).
   const object_place place = take_place();
-  containers_.commit(slot, level);
+  containers_.commit(slot);
   const std::span<const std::byte> object = slot.bytes();
   const auto size = static_cast<std::uint32_t>(object.size());  // check_object(): the size field
   const std::uint32_t type = load_le<std::uint32_t>(object, 12).value_or(0);
@@ -214,14 +214,14 @@ result<void> object_writer::commit_slot(byte_sink& sink, const payload_slot& slo
     }
   }
   if (containers_.full()) {
-    return end_full(sink);
+    return end_full(sink, level);
   }
   return {};
 }
 
-result<void> object_writer::end_settled(byte_sink& sink) {
+result<void> object_writer::end_settled(byte_sink& sink, int level) {
   try {
-    auto r = containers_.end_container(sink);
+    auto r = containers_.end_container(sink, level);
     settle();
     return r;
   } catch (...) {
@@ -230,9 +230,9 @@ result<void> object_writer::end_settled(byte_sink& sink) {
   }
 }
 
-result<void> object_writer::end_full(byte_sink& sink) {
+result<void> object_writer::end_full(byte_sink& sink, int level) {
   const std::uint64_t at = containers_.good_end();
-  auto r = end_settled(sink);
+  auto r = end_settled(sink, level);
   if (r) {
     full_ended_ = true;
     full_ended_at_ = at;
@@ -251,7 +251,7 @@ result<void> object_writer::end_container(byte_sink& sink, int level, bool even_
       return containers_.end_container(sink, level, true);  // nothing to settle: no object is held
     }
   }
-  return end_settled(sink);
+  return end_settled(sink, level);
 }
 
 result<void> object_writer::write_tail_region(byte_sink& sink, int level) {

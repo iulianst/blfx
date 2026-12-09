@@ -820,13 +820,26 @@ whatever it wrote next, so a file it never closed lacked its last pad and
 its reader could not read it (§4, §5); blfx's unclosed files end with a
 whole, padded container. Level 0 stores the payload; levels 1 to 9 write one
 zlib stream (zlib's default window and memory level, so the stream's
-header bytes follow the level as in §4); a higher level acts as 9. A
-container is written at the level in force when its first byte was placed:
-a new level takes effect from the next container, and a container already
-holding bytes keeps its level. The header's level byte holds the last level
-set, at most 9 (§2). Which container the observed library compressed at a
-level set after objects were written was not observed; its header byte
-held the last level set. blfx needs zlib 1.2.12 or later: blfx resets one
+header bytes follow the level as in §4); a higher level acts as 9. Each
+container is compressed at the level in force when it is written, not when
+its first byte was placed, as the observed library does: a new level
+applies to the container already holding bytes too. The header's level
+byte holds the last level set, at most 9 (§2). Observed: 3000 CAN messages
+written at level 0, the level then set to 6 and 3000 more written gave a
+stored container, then two zlib ones, the first of them holding messages
+written before the change; the reverse (level 6, then 0) gave zlib, then
+two stored containers; a level set right after the last object applied to
+the last data container and to the tail and final containers; the seek
+index entries were the same in every case (Windows x64 and Linux x86-64,
+both library versions). One case still differs in bytes: blfx writes a
+container that an object or its pad fills exactly at once, at the level in
+force then, while the observed library holds a full container until its
+next write, a flush or the close (observed, see Flushing below); that it
+then compresses it at the level in force at that moment is reasoning from
+the two observations (a level change was not observed right after an
+exact fill). So a level set right after an exact fill applies, in blfx,
+from the next container on; only that container's compressed bytes would
+differ, and blfx reads either form. blfx needs zlib 1.2.12 or later: blfx resets one
 zlib stream and sets the next container's level on it, and zlib 1.2.11,
 on such a level change right after a reset, wrote a flush into the
 previous container's output, so the streams it made after that did not

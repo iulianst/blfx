@@ -129,7 +129,7 @@ struct writer::impl {
   // is.
   detail::closing_sink* sync_target;
   bool sync_on_close = true;        // set_sync_on_close()
-  int level;                        // the last level set (containers take it as they start)
+  int level;                        // the last level set (each container is written at the level in force then)
   detail::object_writer objects;
 
   // The first I/O error, or an exception that interrupted a call (whose

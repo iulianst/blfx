@@ -299,10 +299,10 @@ TEST(ContainerSlot, AtPayloadOffsetHeldAndOnlyWhenItFits) {
   EXPECT_EQ(c.held(), 40u);  // taking a slot moves nothing
   const auto second = make_object(86, 56, 2);
   std::memcpy(slot.bytes().data(), second.data(), second.size());
-  c.commit(slot, 0);
+  c.commit(slot);
   EXPECT_EQ(c.held(), 96u);
   EXPECT_EQ(c.slot(8).bytes().data(), slot.bytes().data() + 56);
-  ASSERT_TRUE(c.end_container(sink).has_value());
+  ASSERT_TRUE(c.end_container(sink, 0).has_value());
 
   // The stored container: its header, then both objects exactly where they
   // were placed (offset 144 + 32 in the sink: the file header is not here,

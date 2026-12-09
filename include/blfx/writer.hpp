@@ -268,9 +268,10 @@ public:
   // written. errc::invalid_state for a closed, closing or moved-from writer,
   // and while the writer is busy writing an object (see the top of this
   // file). A
-  // negative level is errc::invalid_argument. A new level takes
-  // effect from the next container: a container already holding bytes is
-  // written at the level in force when its first byte was placed.
+  // negative level is errc::invalid_argument. A new level applies to every
+  // container written from then on, also one already holding bytes, as the
+  // reference library does. A container that an object (or its pad) filled
+  // exactly was written when it filled, at the level in force then.
   result<void> set_application(std::uint8_t id, std::uint8_t major, std::uint8_t minor, std::uint8_t build);
   result<void> set_compression_level(int level);
   // The start alone: it also clears the start's nanoseconds and time zone,

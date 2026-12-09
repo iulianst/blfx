@@ -373,9 +373,9 @@ TEST(Writer, LevelsAndZlibHeaders) {
 
 // The level changes between containers, back and forth across zlib's fast
 // levels (1 to 3) and its slow ones (4 to 9) and to and from level 0: each
-// container is written at the level set before its first byte, with the
-// method and zlib header bytes of format-notes §4 for that level, and every
-// container inflates to its declared length and reads back whole.
+// container is written at the level set before the flush that writes it,
+// with the method and zlib header bytes of format-notes §4 for that level,
+// and every container inflates to its declared length and reads back whole.
 TEST(Writer, LevelSwitchesAcrossContainers) {
   const int levels[] = {6, 1, 6, 9, 2, 0, 4, 1, 7, 3, 0, 5, 9, 2, 8, 6};
   const auto zlib_second = [](int level) -> std::uint8_t {
@@ -580,10 +580,10 @@ TEST(Writer, ShortLastObject0x38) {
 }
 
 // Setters called after objects were written still reach the header at
-// close. A new level takes effect from the next container: the container
-// that already holds bytes keeps level 6 (78 9C) even for the object written
-// after the change, the next one is written at 9 (78 DA), and the header's
-// level byte holds 9 (format-notes §4, §8).
+// close. A new level applies to the container already holding bytes: the
+// flush after the change writes it at 9 (78 DA), the object written before
+// the change included, as is the next one; the header's level byte holds 9
+// (format-notes §4, §8).
 TEST(Writer, SettersAfterWritesApplyAtClose) {
   auto s = make_sink_writer();
   ASSERT_TRUE(write_bytes(*s, make_object(86, 56, 1)).has_value());
@@ -605,7 +605,7 @@ TEST(Writer, SettersAfterWritesApplyAtClose) {
   const auto walked = walk_file(data_region(s.bytes()));
   ASSERT_TRUE(walked.clean) << walked.problem;
   ASSERT_EQ(walked.containers.size(), 2u);
-  EXPECT_EQ(walked.containers[0].data[1], std::byte{0x9C});
+  EXPECT_EQ(walked.containers[0].data[1], std::byte{0xDA});
   EXPECT_EQ(walked.containers[0].declared_length, 112u);
   EXPECT_EQ(walked.containers[1].data[1], std::byte{0xDA});
 }
@@ -1157,9 +1157,10 @@ struct sized_frame {
 // of exactly the room left (in place, filling the container; once with an
 // inner pad, which then starts the next container), one byte more
 // than the room (built in the fallback buffer, across two containers), and
-// the first object of a container after a level change (in place: the
-// container takes the level in force when its first byte is placed, kept
-// after a later change). The file is byte for byte the one written with
+// the first object of a container after a level change (in place). Each
+// container is compressed at the level in force when it is written: one
+// that holds bytes placed at level 6 is stored when the level is 0 by the
+// time it is written. The file is byte for byte the one written with
 // write(object_view) of the same encoded objects (docs/format-notes.md §4,
 // §7, §8).
 TEST(Writer, TypedWritesAtContainerEdgesMatchUntyped) {
@@ -1186,10 +1187,10 @@ TEST(Writer, TypedWritesAtContainerEdgesMatchUntyped) {
     filler(131072 - 1064, 1);  // 1064 bytes of room
     put(1064, 2);              // exactly the room: the container is full and written
     ASSERT_TRUE(s->set_compression_level(6).has_value());
-    put(1065, 3);  // the second container's first byte: level 6; pad 1
+    put(1065, 3);  // the second container's first byte, placed at level 6; pad 1
     ASSERT_TRUE(s->set_compression_level(0).has_value());
     filler(131072 - 1066 - 1000, 4);  // 1000 bytes of room
-    put(1001, 5);                     // the room + 1: across into the third container (level 0); pad 1
+    put(1001, 5);                     // the room + 1: writes the second container at level 0; pad 1
     filler(131072 - 2 - 2000, 6);     // 2000 bytes of room
     put(2000, 7);                     // fills the third container exactly
     ASSERT_TRUE(s->set_compression_level(6).has_value());
@@ -1201,7 +1202,7 @@ TEST(Writer, TypedWritesAtContainerEdgesMatchUntyped) {
     ASSERT_TRUE(walked.clean) << walked.problem;
     ASSERT_EQ(walked.containers.size(), 5u);
     EXPECT_EQ(walked.containers[0].method, 0u);
-    EXPECT_EQ(walked.containers[1].method, 2u);
+    EXPECT_EQ(walked.containers[1].method, 0u);
     EXPECT_EQ(walked.containers[2].method, 0u);
     EXPECT_EQ(walked.containers[3].method, 2u);
     EXPECT_EQ(walked.containers[4].method, 2u);
@@ -1212,6 +1213,246 @@ TEST(Writer, TypedWritesAtContainerEdgesMatchUntyped) {
     files[typed ? 0 : 1] = s.bytes();
   }
   EXPECT_EQ(files[0], files[1]);
+}
+
+// ---------------------------------------------------------------------------
+// The level a container is compressed at (docs/format-notes.md §4, §8): the
+// level in force when the container is written, as the reference library
+// does (observed: 3000 CAN messages at level 0, the level set to 6, 3000
+// more gave a stored container, then two zlib ones, the first zlib one (the
+// second container) holding messages written before the change; the
+// reverse likewise; the tail and
+// final containers at the level in force at close). Level 0 is method 0,
+// levels 1 to 9 method 2; every container inflates to its declared length
+// (walk_file). Compressed bytes are not compared (they differ between zlib
+// and zlib-ng).
+
+namespace {
+
+// A closed file's containers in file order, split by the header's 0x48,
+// 0x50 and 0x54 into the data, tail and final regions.
+struct region_containers {
+  std::vector<blfx::test::walked_container> data, tail, final_region;
+};
+
+region_containers containers_by_region(const std::vector<std::byte>& file) {
+  region_containers out;
+  const auto walked = walk_file(file);
+  EXPECT_TRUE(walked.clean) << walked.problem;
+  const std::uint64_t tail_at = read_le(file, 0x48, 8);
+  const std::uint64_t final_at = tail_at + read_le(file, 0x50, 4);
+  for (const auto& c : walked.containers) {
+    if (tail_at == 0 || c.offset < tail_at) {
+      out.data.push_back(c);
+    } else if (c.offset < final_at) {
+      out.tail.push_back(c);
+    } else {
+      out.final_region.push_back(c);
+    }
+  }
+  return out;
+}
+
+std::uint16_t method_at(int level) { return level == 0 ? 0 : 2; }
+
+writer_options options_at(int level) {
+  writer_options o;
+  o.compression_level = level;
+  return o;
+}
+
+// `n` objects of 56 bytes (type 86, no inner pad), seeds from `seed`.
+void write_56s(writer& w, std::size_t n, std::uint32_t seed) {
+  for (std::size_t i = 0; i < n; ++i) {
+    ASSERT_TRUE(write_bytes(w, make_object(86, 56, seed + static_cast<std::uint32_t>(i))).has_value());
+  }
+}
+
+struct level_change {
+  int from, to;
+};
+constexpr level_change level_changes[] = {{0, 6}, {6, 0}};
+
+}  // namespace
+
+// A level set while a container holds bytes applies to that container when
+// it is written: at close (half a container: 1000 objects, the change, 1000
+// more), and when an object then fills it exactly (written at once, before
+// the write returns). Both ways, 0 to 6 and 6 to 0.
+TEST(Writer, LevelAppliesToOpenContainer) {
+  for (const level_change c : level_changes) {
+    SCOPED_TRACE(std::to_string(c.from) + " to " + std::to_string(c.to));
+    {
+      SCOPED_TRACE("written at close");
+      auto s = make_sink_writer(options_at(c.from));
+      write_56s(*s, 1000, 1);
+      ASSERT_TRUE(s->set_compression_level(c.to).has_value());
+      write_56s(*s, 1000, 1001);
+      ASSERT_TRUE(s->close().has_value());
+      const auto r = containers_by_region(s.bytes());
+      ASSERT_EQ(r.data.size(), 1u);
+      EXPECT_EQ(r.data[0].method, method_at(c.to));
+      EXPECT_EQ(r.data[0].declared_length, 2000u * 56u);
+    }
+    {
+      SCOPED_TRACE("filled exactly");
+      auto s = make_sink_writer(options_at(c.from));
+      write_56s(*s, 1000, 1);
+      ASSERT_TRUE(s->set_compression_level(c.to).has_value());
+      // 56000 + 75072 = 131072: the container is full and written at once.
+      ASSERT_TRUE(write_bytes(*s, make_object(86, 131072 - 56000, 2001)).has_value());
+      const auto before_close = walk_file(s.bytes());
+      ASSERT_TRUE(before_close.clean) << before_close.problem;
+      ASSERT_EQ(before_close.containers.size(), 1u);
+      EXPECT_EQ(before_close.containers[0].method, method_at(c.to));
+      EXPECT_EQ(before_close.containers[0].declared_length, 131072u);
+      ASSERT_TRUE(s->close().has_value());
+      const auto r = containers_by_region(s.bytes());
+      ASSERT_EQ(r.data.size(), 1u);  // the full container stands for the open one at close
+      EXPECT_EQ(r.data[0].method, method_at(c.to));
+    }
+  }
+}
+
+// flush(container) writes the open container at the level in force at the
+// flush: a change after the flush applies from the next container on; a
+// change before it applies to the container it writes, whose bytes were
+// placed at the old level.
+TEST(Writer, LevelAfterFlush) {
+  for (const level_change c : level_changes) {
+    SCOPED_TRACE(std::to_string(c.from) + " to " + std::to_string(c.to));
+    {
+      SCOPED_TRACE("changed after the flush");
+      auto s = make_sink_writer(options_at(c.from));
+      write_56s(*s, 1000, 1);
+      ASSERT_TRUE(s->flush(flush_mode::container).has_value());
+      ASSERT_TRUE(s->set_compression_level(c.to).has_value());
+      write_56s(*s, 1000, 1001);
+      ASSERT_TRUE(s->close().has_value());
+      const auto r = containers_by_region(s.bytes());
+      ASSERT_EQ(r.data.size(), 2u);
+      EXPECT_EQ(r.data[0].method, method_at(c.from));
+      EXPECT_EQ(r.data[1].method, method_at(c.to));
+    }
+    {
+      SCOPED_TRACE("changed before the flush");
+      auto s = make_sink_writer(options_at(c.from));
+      write_56s(*s, 1000, 1);
+      ASSERT_TRUE(s->set_compression_level(c.to).has_value());
+      ASSERT_TRUE(s->flush(flush_mode::container).has_value());
+      ASSERT_TRUE(s->set_compression_level(c.from).has_value());
+      write_56s(*s, 1000, 1001);
+      ASSERT_TRUE(s->close().has_value());
+      const auto r = containers_by_region(s.bytes());
+      ASSERT_EQ(r.data.size(), 2u);
+      EXPECT_EQ(r.data[0].method, method_at(c.to));
+      EXPECT_EQ(r.data[0].declared_length, 1000u * 56u);
+      EXPECT_EQ(r.data[1].method, method_at(c.from));
+    }
+  }
+}
+
+// An object crossing a cut after a level change: the container it fills on
+// the way (holding bytes placed at the old level) is written at the new
+// level, through write(object_view) and through a typed write built in the
+// fallback buffer; the rest of the object goes to the next container, also
+// at the new level at close.
+TEST(Writer, LevelForContainersFilledOnTheWay) {
+  for (const level_change c : level_changes) {
+    for (const bool typed : {false, true}) {
+      SCOPED_TRACE(std::to_string(c.from) + " to " + std::to_string(c.to) + (typed ? ", typed" : ", object_view"));
+      auto s = make_sink_writer(options_at(c.from));
+      write_56s(*s, 1500, 1);
+      ASSERT_TRUE(s->set_compression_level(c.to).has_value());
+      // 84000 + 60000 bytes: 47072 in the first container, 12928 in the next.
+      if (typed) {
+        const sized_frame f(60000, 7);
+        ASSERT_TRUE(s->write(f.frame).has_value());
+      } else {
+        ASSERT_TRUE(write_bytes(*s, make_object(86, 60000, 7)).has_value());
+      }
+      const auto before_close = walk_file(s.bytes());
+      ASSERT_TRUE(before_close.clean) << before_close.problem;
+      ASSERT_EQ(before_close.containers.size(), 1u);
+      EXPECT_EQ(before_close.containers[0].method, method_at(c.to));
+      EXPECT_EQ(before_close.containers[0].declared_length, 131072u);
+      ASSERT_TRUE(s->close().has_value());
+      const auto r = containers_by_region(s.bytes());
+      ASSERT_EQ(r.data.size(), 2u);
+      EXPECT_EQ(r.data[0].method, method_at(c.to));
+      EXPECT_EQ(r.data[1].method, method_at(c.to));
+      EXPECT_EQ(r.data[1].declared_length, 60000u - 47072u);
+    }
+  }
+}
+
+// A level set after the last object: the open data container, the tail
+// region's container and the final region's at that level.
+TEST(Writer, LevelAtCloseForRegions) {
+  for (const level_change c : level_changes) {
+    SCOPED_TRACE(std::to_string(c.from) + " to " + std::to_string(c.to));
+    auto s = make_sink_writer(options_at(c.from));
+    write_56s(*s, 1000, 1);
+    ASSERT_TRUE(s->set_compression_level(c.to).has_value());
+    ASSERT_TRUE(s->close().has_value());
+    const auto r = containers_by_region(s.bytes());
+    ASSERT_EQ(r.data.size(), 1u);
+    ASSERT_EQ(r.tail.size(), 1u);
+    ASSERT_EQ(r.final_region.size(), 1u);
+    EXPECT_EQ(r.data[0].method, method_at(c.to));
+    EXPECT_EQ(r.tail[0].method, method_at(c.to));
+    EXPECT_EQ(r.final_region[0].method, method_at(c.to));
+    EXPECT_EQ(r.final_region[0].declared_length, 0u);
+    EXPECT_EQ(read_le(s.bytes(), 0x0D, 1), static_cast<std::uint64_t>(c.to));
+  }
+}
+
+// A level set while a container holds bytes, then a typed write built in
+// place that fills that container exactly: the container is written at once
+// at the new level (the in-place path's own exact-fill write).
+TEST(Writer, LevelForTypedExactFill) {
+  for (const level_change c : level_changes) {
+    SCOPED_TRACE(std::to_string(c.from) + " to " + std::to_string(c.to));
+    auto s = make_sink_writer(options_at(c.from));
+    write_56s(*s, 1200, 1);  // 67200 bytes: 63872 of room left
+    ASSERT_TRUE(s->set_compression_level(c.to).has_value());
+    const sized_frame f(63872, 7);  // type 71, inner pad 63872 mod 4 = 0: exactly the room, in place
+    ASSERT_TRUE(s->write(f.frame).has_value());
+    const auto before_close = walk_file(s.bytes());
+    ASSERT_TRUE(before_close.clean) << before_close.problem;
+    ASSERT_EQ(before_close.containers.size(), 1u);
+    EXPECT_EQ(before_close.containers[0].method, method_at(c.to));
+    EXPECT_EQ(before_close.containers[0].declared_length, 131072u);
+    ASSERT_TRUE(s->close().has_value());
+    const auto r = containers_by_region(s.bytes());
+    ASSERT_EQ(r.data.size(), 1u);  // the full container stands for the open one at close
+    EXPECT_EQ(r.data[0].method, method_at(c.to));
+  }
+}
+
+// The one case where blfx still differs from the reference library in
+// bytes: a container filled exactly by an object is written at once, at the
+// level in force then, so a level set right after it applies from the next
+// container on. The reference library holds a full container until its
+// next write, flush or close (observed); that it then compresses it at the
+// level in force at that moment is reasoning, not observed (no level change
+// right after an exact fill was observed). Pinned here.
+TEST(Writer, LevelChangeAfterExactFill) {
+  for (const level_change c : level_changes) {
+    SCOPED_TRACE(std::to_string(c.from) + " to " + std::to_string(c.to));
+    auto s = make_sink_writer(options_at(c.from));
+    write_56s(*s, 1000, 1);
+    ASSERT_TRUE(write_bytes(*s, make_object(86, 131072 - 56000, 2001)).has_value());
+    ASSERT_TRUE(s->set_compression_level(c.to).has_value());
+    write_56s(*s, 1000, 3001);
+    ASSERT_TRUE(s->close().has_value());
+    const auto r = containers_by_region(s.bytes());
+    ASSERT_EQ(r.data.size(), 2u);
+    EXPECT_EQ(r.data[0].method, method_at(c.from));
+    EXPECT_EQ(r.data[0].declared_length, 131072u);
+    EXPECT_EQ(r.data[1].method, method_at(c.to));
+    EXPECT_EQ(r.data[1].declared_length, 1000u * 56u);
+  }
 }
 
 // ---------------------------------------------------------------------------

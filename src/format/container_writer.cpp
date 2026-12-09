@@ -71,13 +71,10 @@ result<container_writer> container_writer::make(std::uint64_t first_offset) {
 result<void> container_writer::put(byte_sink& sink, std::span<const std::byte> bytes, int level) {
   while (!bytes.empty()) {
     if (full()) {
-      auto w = end_container(sink);
+      auto w = end_container(sink, level);
       if (!w) {
         return w;
       }
-    }
-    if (held_ == 0) {
-      level_ = level;  // a new container: the level in force now is its level
     }
     const std::size_t room = container_payload_size - held_;  // held_ < the payload size here
     const std::size_t n = std::min(room, bytes.size());
@@ -98,7 +95,7 @@ payload_slot container_writer::slot(std::size_t n) const noexcept {
   return payload_slot{payload_.get() + container_header_size + held_, static_cast<std::uint32_t>(n), held};
 }
 
-void container_writer::commit(const payload_slot& slot, int level) noexcept {
+void container_writer::commit(const payload_slot& slot) noexcept {
   const std::size_t n = slot.size;
   // Checked first: a slot taken before held_ moved could otherwise take
   // held_ past the payload buffer.
@@ -106,18 +103,12 @@ void container_writer::commit(const payload_slot& slot, int level) noexcept {
       slot.data != payload_.get() + container_header_size + held_) {
     internal_error("an object built in place was committed to a slot the container no longer has");
   }
-  if (held_ == 0) {
-    level_ = level;  // a new container: the level in force now is its level
-  }
   held_ += n;
 }
 
 result<void> container_writer::end_container(byte_sink& sink, int level, bool even_if_empty) {
-  if (held_ == 0) {
-    if (!even_if_empty) {
-      return {};
-    }
-    level_ = level;  // an empty container has no first byte to take a level from
+  if (held_ == 0 && !even_if_empty) {
+    return {};
   }
   const std::span<std::byte> buffer{payload_.get(), payload_buffer_size};
   // A stored container is written from the payload buffer itself: its header
@@ -126,11 +117,11 @@ result<void> container_writer::end_container(byte_sink& sink, int level, bool ev
   std::span<std::byte> image = buffer;
   std::size_t stored = held_;
   std::uint16_t method = method_stored;
-  if (level_ > 0) {
+  if (level > 0) {
     image = std::span<std::byte>{image_.get(), image_size_};
     const std::span<std::byte> room = image.subspan(container_header_size, image_size_ - container_header_size - 3);
     const auto made =
-        zlib_.compress_into(buffer.subspan(container_header_size, held_), std::min(level_, max_level), room);
+        zlib_.compress_into(buffer.subspan(container_header_size, held_), std::min(level, max_level), room);
     if (!made) {
       return fail(errc::io_error, "zlib could not compress a container", good_end_);
     }

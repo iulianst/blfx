@@ -1750,6 +1750,72 @@ TEST(Oracle, EntryAfterExactFillMatchesReference) {
   }
 }
 
+// A level changed mid-file (docs/format-notes.md §8): 3000 CAN messages at
+// one level, the level changed, then 3000 more (or none: the change right
+// after the last object), 0 to 6 and 6 to 0, through the other library's
+// BLSetWriteOptions and blfx's set_compression_level. Every container of
+// both files (data, tail and final, walked by hand) has the same method and
+// declared length in the same order; compressed bytes are not compared.
+TEST(Oracle, LevelChangeMatchesReference) {
+  BLFX_REQUIRE_REFERENCE(ref);
+  struct shape {
+    int from, to;
+    std::size_t after;  // objects after the change
+  };
+  for (const shape& c : {shape{0, 6, 3000}, shape{6, 0, 3000}, shape{0, 6, 0}, shape{6, 0, 0}}) {
+    const std::string tag = std::to_string(c.from) + "_" + std::to_string(c.to) + "_" + std::to_string(c.after);
+    SCOPED_TRACE(tag);
+    const std::string theirs = path_of("level_ref_" + tag + ".blf");
+    const std::string mine = path_of("level_blfx_" + tag + ".blf");
+    const std::size_t before = 3000;
+    {
+      handle h(ref, theirs, write_mode);
+      ASSERT_TRUE(h.open());
+      ASSERT_EQ(ref.set_write_options(h.get(), static_cast<uint32_t>(c.from), 0), 1);
+      for (std::size_t i = 0; i < before + c.after; ++i) {
+        if (i == before) {
+          ASSERT_EQ(ref.set_write_options(h.get(), static_cast<uint32_t>(c.to), 0), 1);
+        }
+        VBLCANMessage2 m = tail_can(1000000 * (i + 1), static_cast<std::uint32_t>(i));
+        ASSERT_EQ(ref.write_object(h.get(), &m.mHeader.mBase), 1) << i;
+      }
+      if (c.after == 0) {
+        ASSERT_EQ(ref.set_write_options(h.get(), static_cast<uint32_t>(c.to), 0), 1);
+      }
+      ASSERT_EQ(h.close(), 1);
+    }
+    {
+      blfx::writer_options options;
+      options.compression_level = c.from;
+      auto made = blfx::writer::create(fs::path(mine), options);
+      ASSERT_TRUE(made.has_value());
+      blfx::writer w = std::move(made).value();
+      for (std::size_t i = 0; i < before + c.after; ++i) {
+        if (i == before) {
+          ASSERT_TRUE(w.set_compression_level(c.to).has_value());
+        }
+        const VBLCANMessage2 m = tail_can(1000000 * (i + 1), static_cast<std::uint32_t>(i));
+        std::vector<std::byte> b(sizeof m);
+        std::memcpy(b.data(), &m, sizeof m);
+        ASSERT_TRUE(w.write(blfx::object_view::from_bytes(b).value()).has_value()) << i;
+      }
+      if (c.after == 0) {
+        ASSERT_TRUE(w.set_compression_level(c.to).has_value());
+      }
+      ASSERT_TRUE(w.close().has_value());
+    }
+    const auto a = blfx::test::walk_file(bytes_of_file(mine));
+    const auto b = blfx::test::walk_file(bytes_of_file(theirs));
+    ASSERT_TRUE(a.clean) << a.problem;
+    ASSERT_TRUE(b.clean) << b.problem;
+    ASSERT_EQ(a.containers.size(), b.containers.size());
+    for (std::size_t i = 0; i < a.containers.size(); ++i) {
+      EXPECT_EQ(a.containers[i].method, b.containers[i].method) << i;
+      EXPECT_EQ(a.containers[i].declared_length, b.containers[i].declared_length) << i;
+    }
+  }
+}
+
 int main(int argc, char** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   const int result = RUN_ALL_TESTS();
