@@ -4,12 +4,20 @@
 // and size below is worked out from the framing rule, not from blfx.
 #include "blf_builder.hpp"
 #include "container_scan.hpp"
+#include "object_read.hpp"
+#include "writer_helpers.hpp"
+#include "metadata_file.hpp"
+
+#include "format/container_cache.hpp"
+#include "format/container_reader.hpp"
+#include "format/work_meter.hpp"
 
 #include "result_util.hpp"
 
 #include <gtest/gtest.h>
 
 #include <cstddef>
+#include <algorithm>
 #include <cstdint>
 #include <limits>
 #include <optional>
@@ -396,4 +404,111 @@ TEST(Container, DataEndAt2Pow63Refused) {
   }
   sized_source source(limit);
   EXPECT_TRUE(blfx::detail::container_reader::open(source, 144, limit - 1, blfx::reader_options{}).has_value());
+}
+
+// Empty data containers (payload length 0), as blfx's writer writes them at
+// a flush or close (docs/format-notes.md §8): a file whose data region holds
+// them is read whole, every object, its tail claim valid, at levels 0 and 6.
+TEST(Container, EmptyDataContainerRead) {
+  for (const int level : {0, 6}) {
+    SCOPED_TRACE(level);
+    blfx::writer_options o;
+    o.compression_level = level;
+    // [no object]; [object][flush][flush][close]; [exact fill][flush][close].
+    std::vector<std::vector<std::byte>> files;
+    std::vector<std::size_t> counts;
+    {
+      auto s = blfx::test::make_sink_writer(o);
+      ASSERT_TRUE(s->close().has_value());
+      files.push_back(s.bytes());
+      counts.push_back(0);
+    }
+    {
+      auto s = blfx::test::make_sink_writer(o);
+      ASSERT_TRUE(blfx::test::write_bytes(*s, blfx::test::make_object(86, 56, 1)).has_value());
+      ASSERT_TRUE(s->flush(blfx::flush_mode::container).has_value());
+      ASSERT_TRUE(s->flush(blfx::flush_mode::container).has_value());
+      ASSERT_TRUE(s->close().has_value());
+      files.push_back(s.bytes());
+      counts.push_back(1);
+    }
+    {
+      auto s = blfx::test::make_sink_writer(o);
+      ASSERT_TRUE(blfx::test::write_bytes(*s, blfx::test::make_object(86, 131072, 2)).has_value());
+      ASSERT_TRUE(s->flush(blfx::flush_mode::container).has_value());
+      ASSERT_TRUE(blfx::test::write_bytes(*s, blfx::test::make_object(86, 56, 3)).has_value());
+      ASSERT_TRUE(s->flush(blfx::flush_mode::container).has_value());
+      ASSERT_TRUE(s->close().has_value());
+      files.push_back(s.bytes());
+      counts.push_back(2);
+    }
+    for (std::size_t i = 0; i < files.size(); ++i) {
+      SCOPED_TRACE(i);
+      const auto walked = blfx::test::walk_file(blfx::test::data_region(files[i]));
+      ASSERT_TRUE(walked.clean) << walked.problem;
+      bool has_empty = false;
+      for (const auto& c : walked.containers) {
+        has_empty = has_empty || c.declared_length == 0;
+      }
+      EXPECT_TRUE(has_empty);
+      auto r = blfx::reader::open(blfx::make_memory_source(files[i]));
+      ASSERT_TRUE(r.has_value());
+      EXPECT_EQ(r.value().info().tail, blfx::tail_status::valid);
+      const auto out = blfx::test::read_reader(r.value());
+      EXPECT_TRUE(out.ended);
+      EXPECT_TRUE(out.errors().empty());
+      EXPECT_EQ(out.objects(), counts[i]);
+    }
+  }
+}
+
+// The enumeration's container cache through a reader's hooks: a hit reads
+// nothing and serves the slot's payload; a miss fills the least recently
+// used slot; a failed fill leaves that slot invalid.
+TEST(Container, CacheSlots) {
+  blf_builder b;
+  const std::uint64_t c0 = b.container(pattern(100, 1));
+  const std::uint64_t c1 = b.container(pattern(120, 2));
+  const std::uint64_t c2 = b.container(pattern(140, 3));
+  container_options damaged;
+  damaged.method = 2;
+  damaged.declared_length = 100;
+  damaged.data = std::vector<std::byte>(40, std::byte{0x5A});
+  const std::uint64_t c3 = b.container(pattern(100, 4), damaged);
+  blfx::test::logging_source src(b.bytes());
+  const blfx::reader_options options;
+  blfx::detail::work_meter meter(b.bytes().size());
+  blfx::detail::container_cache cache;
+  const blfx::detail::reader_hooks hooks{&meter, &cache};
+  {
+    auto r = blfx::detail::container_reader::open_region(src, 144, b.bytes().size(), options, hooks);
+    ASSERT_TRUE(r);
+    ASSERT_TRUE(r.value().next());
+    ASSERT_TRUE(r.value().next());
+  }
+  ASSERT_NE(cache.find(c0), nullptr);
+  ASSERT_NE(cache.find(c1), nullptr);
+  const std::size_t reads = src.reads.size();
+  {
+    auto r = blfx::detail::container_reader::open_region(src, 144, b.bytes().size(), options, hooks);
+    ASSERT_TRUE(r);
+    auto first = r.value().next();
+    ASSERT_TRUE(first && first.value());
+    EXPECT_EQ(first.value()->file_offset, c0);
+    EXPECT_TRUE(std::equal(first.value()->payload.begin(), first.value()->payload.end(), pattern(100, 1).begin()));
+    auto second = r.value().next();
+    ASSERT_TRUE(second && second.value());
+    EXPECT_EQ(second.value()->file_offset, c1);
+    EXPECT_EQ(src.reads.size(), reads);  // both hits: nothing read
+    auto third = r.value().next();       // a miss: c0's slot, the least recently used
+    ASSERT_TRUE(third && third.value());
+    EXPECT_GT(src.reads.size(), reads);
+    EXPECT_EQ(cache.find(c0), nullptr);
+    EXPECT_NE(cache.find(c1), nullptr);
+    EXPECT_NE(cache.find(c2), nullptr);
+    EXPECT_FALSE(r.value().next());  // c3's inflation fails: c1's slot taken, left invalid
+  }
+  EXPECT_EQ(cache.find(c3), nullptr);
+  EXPECT_EQ(cache.find(c1), nullptr);
+  EXPECT_NE(cache.find(c2), nullptr);
 }

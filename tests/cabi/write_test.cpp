@@ -14,6 +14,7 @@
 // hand-written image.
 #include "cabi_files.hpp"
 #include "expected_images.hpp"
+#include "writer_helpers.hpp"
 
 #include <blfx/binlog_compat.h>
 #include <blfx/reader.hpp>
@@ -1610,4 +1611,103 @@ TEST(CabiWrite, StartTime2NoObject) {
   EXPECT_EQ(h.last, (std::array<std::uint16_t, 8>{2021, 3, 2, 9, 13, 14, 15, 678}));
   EXPECT_EQ(h.ns58, 123456789u);
   EXPECT_EQ(h.ns5c, 0u);
+}
+
+// BLCloseHandle writes the closing tail (docs/format-notes.md §8, §15, §18):
+// 1500 CAN messages through BLWriteObject give the same data stream and the
+// same tail payload (one index entry, ordinal 1000, in the first container)
+// as blfx's writer gives for the same objects, and the reader takes the
+// tail claim.
+TEST(CabiWrite, CloseHandleWritesTail) {
+  scratch_dir dir;
+  const auto path = dir / "c.blf";
+  BLHANDLE h = BLCreateFile(narrow(path).c_str(), write_mode);
+  ASSERT_NE(h, BLINVALID_HANDLE_VALUE);
+  auto cpp = blfx::test::make_sink_writer();
+  for (std::uint64_t i = 0; i < 1500; ++i) {
+    VBLCANMessage2 m = can_message(1000 * (i + 1));
+    ASSERT_EQ(BLWriteObject(h, &m.mHeader.mBase), 1);
+    ASSERT_TRUE(blfx::test::write_bytes(*cpp, bytes_of(&m, sizeof m)).has_value());
+  }
+  ASSERT_EQ(BLCloseHandle(h), 1);
+  ASSERT_TRUE(cpp->close().has_value());
+  const auto c_file = blfx::test::file_bytes(path);
+  const auto& cpp_file = cpp.bytes();
+  const auto c_data = blfx::test::walk_file(blfx::test::data_region(c_file));
+  const auto cpp_data = blfx::test::walk_file(blfx::test::data_region(cpp_file));
+  ASSERT_TRUE(c_data.clean) << c_data.problem;
+  ASSERT_TRUE(cpp_data.clean) << cpp_data.problem;
+  EXPECT_EQ(c_data.stream, cpp_data.stream);
+  const auto tail_payload = [](const std::vector<std::byte>& f) {
+    std::vector<std::byte> padded(144);
+    const auto parts = blfx::test::closed_parts(f);
+    padded.insert(padded.end(), parts.tail.begin(), parts.tail.end());
+    return blfx::test::walk_file(padded);
+  };
+  const auto c_tail = tail_payload(c_file);
+  const auto cpp_tail = tail_payload(cpp_file);
+  ASSERT_TRUE(c_tail.clean) << c_tail.problem;
+  ASSERT_EQ(c_tail.containers.size(), 1u);
+  EXPECT_EQ(c_tail.stream, cpp_tail.stream);
+  EXPECT_EQ(c_tail.stream.size(), 80u + 60u);  // one entry
+  EXPECT_EQ(blfx::test::read_le(c_file, 0x20, 4), 1500u);
+  auto r = blfx::reader::open(path);
+  ASSERT_TRUE(r.has_value());
+  EXPECT_EQ(r.value().info().tail, blfx::tail_status::valid);
+  EXPECT_TRUE(r.value().tail().index_decoded());
+}
+
+// BLWriteMetadata (BINLOG manual §2.29; docs/format-notes.md §12.1, §18):
+// a null data pointer, a length of 0 or of 2^24, a read handle, a closed or
+// an invalid handle return 0 and write nothing; types 0x00, 0x04, 0x7F,
+// 0x81 and 0xFF are accepted, before and after objects, each document in
+// chunks of type-65 objects of source 2 with the type in +36's top byte,
+// listed in the closing tail.
+TEST(CabiWrite, MetadataCalls) {
+  scratch_dir dir;
+  write_file f(dir);
+  const std::string text(3000, 'm');
+  EXPECT_EQ(BLWriteMetadata(f.handle(), nullptr, 10, 1), 0);
+  EXPECT_EQ(BLWriteMetadata(f.handle(), text.data(), 0, 1), 0);
+  EXPECT_EQ(BLWriteMetadata(f.handle(), text.data(), 1u << 24, 1), 0);
+  EXPECT_EQ(BLWriteMetadata(BLINVALID_HANDLE_VALUE, text.data(), 10, 1), 0);
+  EXPECT_EQ(BLWriteMetadata(nullptr, text.data(), 10, 1), 0);
+  const std::uint8_t types[] = {0x00, 0x04, 0x7F, 0x81, 0xFF};
+  EXPECT_EQ(BLWriteMetadata(f.handle(), text.data(), 3000, types[0]), 1);  // before any object
+  f.write_sentinel();
+  for (std::size_t i = 1; i < std::size(types); ++i) {
+    EXPECT_EQ(BLWriteMetadata(f.handle(), text.data(), static_cast<uint32_t>(10 * i), types[i]), 1) << i;
+  }
+  const auto objects = f.close();
+  // 3000 bytes: two chunks; then the sentinel; then one chunk each.
+  ASSERT_EQ(objects.size(), 7u);
+  EXPECT_EQ(objects[2], sentinel_bytes());
+  const std::size_t first_of[] = {0, 3, 4, 5, 6};
+  for (std::size_t i = 0; i < std::size(types); ++i) {
+    SCOPED_TRACE(i);
+    const auto& o = objects[first_of[i]];
+    ASSERT_GE(o.size(), 48u);
+    EXPECT_EQ(blfx::test::read_le(o, 12, 4), 65u);
+    EXPECT_EQ(blfx::test::read_le(o, 32, 4), 2u);
+    const std::uint64_t length = i == 0 ? 3000 : 10 * i;
+    EXPECT_EQ(blfx::test::read_le(o, 36, 4), length | (std::uint64_t{types[i]} << 24));
+  }
+  const auto file = blfx::test::file_bytes(f.path());
+  EXPECT_EQ(blfx::test::read_le(file, 0x20, 4), 7u);
+  const auto parts = blfx::test::closed_parts(file);
+  std::vector<std::byte> padded(144);
+  padded.insert(padded.end(), parts.tail.begin(), parts.tail.end());
+  const auto tail = blfx::test::walk_file(padded);
+  ASSERT_TRUE(tail.clean) << tail.problem;
+  // The 56-byte index object, then the version-1 object listing 5 documents.
+  ASSERT_EQ(tail.stream.size(), 56u + 60u + 5u * 16u);
+  EXPECT_EQ(blfx::test::read_le(tail.stream, 56 + 32 + 20, 4), 5u);
+
+  BLHANDLE r = BLCreateFile(narrow(f.path()).c_str(), read_mode);
+  ASSERT_NE(r, BLINVALID_HANDLE_VALUE);
+  EXPECT_EQ(BLWriteMetadata(r, text.data(), 10, 1), 0);
+  EXPECT_EQ(BLCloseHandle(r), 1);
+  EXPECT_EQ(BLWriteMetadata(r, text.data(), 10, 1), 0);
+  EXPECT_EQ(BLWriteMetadata(f.handle(), text.data(), 10, 1), 0);  // closed
+  EXPECT_EQ(blfx::test::file_bytes(f.path()), file);
 }

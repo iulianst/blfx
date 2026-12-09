@@ -18,6 +18,7 @@ set(BLFX_CABI_FUNCTIONS
   BLWriteObject
   BLFlushFileBuffers
   BLSetCommentAttributeString
+  BLWriteMetadata
   BLPeekObject
   BLPeekTimestamp
   BLSkipObject
@@ -25,6 +26,7 @@ set(BLFX_CABI_FUNCTIONS
   BLReadObject
   BLFreeObject
   BLSeekTime
+  BLEnumMetadata
   BLGetFileStatistics
   BLGetFileStatisticsEx
   BLGetNumCommentAttributes

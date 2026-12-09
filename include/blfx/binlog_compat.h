@@ -15,9 +15,11 @@
  * success and 0 on failure, with these exceptions (docs/format-notes.md
  * section 18): the create functions return a handle, or
  * BLINVALID_HANDLE_VALUE on failure; BLReadObject always returns 0;
- * BLSetCommentAttributeString always returns 0 (blfx writes no comment
- * attributes); BLFreeObject returns 0 when it released nothing, which is
- * not an error; and BLCloseHandle returns 0 when the writer's close failed
+ * BLFreeObject returns 0 when it released nothing, which is
+ * not an error; BLEnumMetadata returns 1 on a read handle with a callback
+ * also when it stopped at a damaged or unreadable part of the file (but 0
+ * when memory could not be allocated); and
+ * BLCloseHandle returns 0 when the writer's close failed
  * or was interrupted, the handle being closed all the same (an
  * interrupted close may still have finished the file). Three create
  * functions, BLCreateFileEx2, BLCreateFileEx2W and BLCreateFileEx3W, are
@@ -2546,8 +2548,30 @@ BLFX_C_API int BLFX_CALL BLSetMeasurementStartTime2(BLHANDLE handle, SYSTEMTIME*
                                                     int16_t utcOffset, uint8_t isDST);
 BLFX_C_API int BLFX_CALL BLWriteObject(BLHANDLE handle, VBLObjectHeaderBase* object);
 BLFX_C_API int BLFX_CALL BLFlushFileBuffers(BLHANDLE handle, uint32_t flags);
+/* A comment attribute (docs/format-notes.md sections 15 and 18). On a write
+ * handle: stored, one per name (a later set of a name replaces its value),
+ * and written at close in 2-byte units on every platform, in ascending
+ * order of the names' UTF-16 code units; 0, nothing stored, for a unit
+ * with no 2-byte form (a 4-byte wchar_t of surrogate value or above
+ * U+10FFFF), a version field below 4010600, a set past the size limit
+ * of the C++ writer's set_comment_attribute, or a busy, closed or failed
+ * writer. On a read handle: 1, the
+ * attribute listed by that handle's getters (a name the file holds
+ * replaced), the file untouched. A null name or value returns 0. The
+ * getters below answer on both kinds of handle. */
 BLFX_C_API int BLFX_CALL BLSetCommentAttributeString(BLHANDLE handle, const wchar_t* name,
                                                      const wchar_t* value);
+/* A metadata document (BINLOG manual section 2.29; docs/format-notes.md
+ * sections 12.1, 15 and 18): written in chunks of at most 2048 bytes, each
+ * a type-65 object of source 2, and listed in the closing tail written at
+ * close. Any type byte is accepted, before and after objects. Returns 0,
+ * writing nothing, for a null data pointer, a length of 0 or of 2^24 and
+ * more (the reference library accepts such a length but keeps only its
+ * low 24 bits), a read handle, a writer whose version field is below
+ * 4010600, a document that would make the closing tail larger than blfx's
+ * reader accepts by default, and a busy, closed, closing or failed
+ * writer. */
+BLFX_C_API int BLFX_CALL BLWriteMetadata(BLHANDLE handle, const char* data, uint32_t length, uint8_t type);
 
 /* Reading. */
 BLFX_C_API int BLFX_CALL BLPeekObject(BLHANDLE handle, VBLObjectHeaderBase* base);
@@ -2579,6 +2603,27 @@ BLFX_C_API int BLFX_CALL BLFreeObject(BLHANDLE handle, VBLObjectHeaderBase* obje
 BLFX_C_API int BLFX_CALL BLSeekTime(BLHANDLE handle, uint64_t timestampNs, void* argument,
                                     int(BLFX_CALLBACK_CALL* callback)(void*, float),
                                     uint16_t periodMs);
+/* The metadata documents of a read handle's file (BINLOG manual section
+ * 2.30; docs/format-notes.md sections 15 and 18), as the reference library
+ * finds them: those the closing tail's list names, in its order, else the
+ * type-65 objects of source 2 at the start of the data. The callback
+ * receives each document in a buffer of length + 1 bytes, the last a NUL
+ * that is not counted in `length`, valid only during that call, the
+ * document's type, and `context`; it returns 0 to stop or anything else to
+ * go on. It is a C callback: it must not throw. Returns 1 on a read handle
+ * with a callback, also when entries name no document, a container is
+ * damaged, the file cannot be read or the enumeration's work bound is
+ * reached (the documents found before are delivered); 0 for a write
+ * handle, a null callback, or when memory for a document's copy or for the
+ * enumeration could not be allocated (the documents delivered before stay
+ * delivered). The handle's read position, an object
+ * announced by BLPeekObject and objects read before are untouched. While
+ * it runs, any function the callback calls on the same handle returns 0 at
+ * once and does nothing (BLCloseHandle included, which leaves the handle
+ * open). */
+typedef int(BLFX_CALLBACK_CALL* BLEnumMetadataCallback)(const char* data, uint32_t length, uint8_t type,
+                                                         void* context);
+BLFX_C_API int BLFX_CALL BLEnumMetadata(BLHANDLE handle, BLEnumMetadataCallback callback, void* context);
 
 /* Statistics and comment attributes. */
 BLFX_C_API int BLFX_CALL BLGetFileStatistics(BLHANDLE handle, VBLFileStatistics* statistics);

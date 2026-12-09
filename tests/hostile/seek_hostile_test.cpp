@@ -1,6 +1,7 @@
 // Hostile seek indexes (docs/format-notes.md §15, §16). Every entry is a
 // claim the reader checks before use: an entry outside the data region, not
-// at a container boundary, or past its container's payload is never used
+// at a container boundary, or past its container's payload, or at its end
+// with no object starting in the next container, is never used
 // (a seek that picks it scans from the first object, never crashes, and
 // lands where the exact scan lands, while the other entries stay in use);
 // an index object whose size or prefix does not follow its form ends the
@@ -219,7 +220,10 @@ TEST(SeekHostile, EntryInsideContainerLooksLikeContainer) {
 
 // Entry 2's object offset (a file-derived offset) at or past its
 // container's payload (1000 bytes), and inside an object rather than at its
-// start.
+// start. Offset 1000 is the payload's end, which names the next
+// container's first byte: that is inside object 107 (stream offsets 5992
+// to 6048, across the cut at 6000), so no object starts there and the
+// entry is refused all the same.
 TEST(SeekHostile, ObjectOffsetBeyondPayload) {
   for (const std::uint32_t at : {1000u, 1001u, 4096u, 0xFFFFFFFFu, 0u, 1u}) {
     SCOPED_TRACE(::testing::Message() << "object offset " << at);
@@ -597,5 +601,81 @@ TEST(SeekHostile, TooManyEntriesNoIndex) {
     f.close(tail);
     EXPECT_EQ(index_decoded(f.bytes()), extra == 0);
     EXPECT_EQ(lands(f.bytes()), f.objects[extra == 0 ? 120 : 0]);
+  }
+}
+
+// An entry at the end of its container whose next container starts with an
+// object is used (docs/format-notes.md §16): container 6 (stream offsets
+// 6000 to 7000) ends where object 125 (7000 = 125 x 56) starts, at offset 0
+// of container 7. Entry 2 as (container 6, 1000): the 120.5-ms seek starts
+// there and lands on object 125 (126 ms), in both recovery modes; a scan
+// from the first object would land on object 0.
+TEST(SeekHostile, ObjectOffsetAtPayloadEnd) {
+  const indexed_file f = make_file([](std::vector<index_point>& e, const indexed_file& file) {
+    ASSERT_EQ(file.offset_in[125], 0u);
+    ASSERT_EQ(file.container_of[124], file.containers[6]);
+    e[2].container_offset = file.containers[6];
+    e[2].object_offset = 1000;
+  });
+  for (const auto mode : {blfx::recovery_mode::strict, blfx::recovery_mode::recover}) {
+    reader_options o;
+    o.recovery = mode;
+    EXPECT_EQ(lands(f.bytes(), {}, o), f.objects[125]) << "mode " << static_cast<int>(mode);
+  }
+}
+
+// An entry at the end of a full 131072-byte container where no object
+// starts in the next data container: refused, and the seek lands where the
+// exact scan lands, nothing read past any buffer. Objects of 64 bytes at
+// 1, 2, ... ms; the entry (first container, 131072), its key edited to
+// 1024 ms; a 1024.5-ms seek: an entry that were used would land on the
+// next container's first object; refused, the scan lands on object 1024
+// (1025 ms). Cases: the next container's zlib stream damaged (its first
+// byte zeroed); no next container (2048 objects fill the only data
+// container, the tail follows); the next container starting inside an
+// object (56-byte objects: object 2340 runs across the cut at 131072).
+TEST(SeekHostile, EntryAtEndNoNextObject) {
+  const auto objects = [](std::size_t n, std::uint32_t size) {
+    std::vector<bytes> out;
+    for (std::size_t i = 0; i < n; ++i) {
+      out.push_back(timed_object(2, (i + 1) * ms, static_cast<std::uint32_t>(i + 100), size));
+    }
+    return out;
+  };
+  struct layout {
+    const char* name;
+    std::size_t count;
+    std::uint32_t size;
+    int level;
+    bool damage_next;
+  };
+  for (const layout& l : {layout{"damaged next container", 2100, 64, 6, true},
+                          layout{"no next container", 2048, 64, 0, false},
+                          layout{"no next container, zlib", 2048, 64, 6, false},
+                          layout{"next container inside an object", 2400, 56, 0, false},
+                          layout{"next container inside an object, zlib", 2400, 56, 6, false}}) {
+    SCOPED_TRACE(l.name);
+    indexed_file f(objects(l.count, l.size), 131072, l.level);
+    f.close({index_object({index_point{1024 * ms, f.containers[0], 131072, 0}}), blfx::test::tail_v1_object()});
+    bytes file = f.bytes();
+    if (l.damage_next) {
+      ASSERT_GE(f.containers.size(), 2u);
+      file.at(static_cast<std::size_t>(f.containers[1]) + 32) = std::byte{0};  // the zlib header's first byte
+    }
+    ASSERT_TRUE(index_decoded(file));
+    for (const auto mode : {blfx::recovery_mode::strict, blfx::recovery_mode::recover}) {
+      reader_options o;
+      o.recovery = mode;
+      auto opened = reader::open(blfx::make_memory_source(file), o);
+      ASSERT_TRUE(opened.has_value());
+      reader r = std::move(opened).value();
+      auto s = r.seek_time(1024 * ms + ms / 2);
+      ASSERT_TRUE(s.has_value()) << s.error().message;
+      ASSERT_TRUE(s.value()) << "mode " << static_cast<int>(mode);
+      auto v = r.next();
+      ASSERT_TRUE(v.has_value() && v.value().has_value()) << "mode " << static_cast<int>(mode);
+      const auto got = v.value()->bytes();
+      EXPECT_EQ(bytes(got.begin(), got.end()), f.objects[1024]) << "mode " << static_cast<int>(mode);
+    }
   }
 }

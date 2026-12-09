@@ -1,6 +1,6 @@
 // Synthetic BLF files for the seek tests (tests only; docs/format-notes.md
-// §15, §16). Built by the hand assembler, never by blfx's writer, which
-// writes no tail and no seek index.
+// §15, §16), built by the hand assembler, so each offset is worked by
+// hand.
 #ifndef BLFX_TESTS_SUPPORT_SEEK_FILE_HPP
 #define BLFX_TESTS_SUPPORT_SEEK_FILE_HPP
 

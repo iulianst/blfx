@@ -6,6 +6,7 @@
 
 #include "../format/container_reader.hpp"
 #include "../format/file_header.hpp"
+#include "../format/metadata_scan.hpp"
 #include "../format/object_stream.hpp"
 #include "../format/recording_source.hpp"
 #include "../format/seek_index.hpp"
@@ -129,6 +130,8 @@ result<reader> reader::open(std::unique_ptr<byte_source> source, reader_options 
     // for the reader's life.
     state->index.decode(state->tail.objects());
     detail::tail_access::set_index_decoded(state->tail, state->index.decoded());
+    detail::tail_access::set_metadata_index_decoded(state->tail,
+                                                    detail::metadata_list_has_entry(state->tail.objects()));
   }
   state->arm();
   return reader(std::move(state));
@@ -276,6 +279,23 @@ result<detail::hooked_seek> detail::reader_access::seek_time(reader& r, std::uin
   return sought.value() ? hooked_seek::found : hooked_seek::none;
 }
 
+result<void> detail::reader_access::for_each_metadata(reader& r, void* context, metadata_visit_fn visit,
+                                                     metadata_scan_probe* probe) {
+  if (!r.impl_) {
+    return detail::fail(invalid_state());
+  }
+  // Only the reader's source and what open() kept are used: no stream, view
+  // or peek of the reader is touched.
+  detail::metadata_region region;
+  region.source = r.impl_->source.get();
+  region.header_length = r.impl_->info.header_length;
+  region.end = r.impl_->data_end;  // 0x48 while the claim stands, else the file's size
+  if (r.impl_->claim_held) {
+    region.tail_objects = r.impl_->tail.objects();
+  }
+  return detail::scan_metadata(region, r.impl_->options, context, visit, probe);
+}
+
 const tail_info& reader::tail() {
   // Only what open() stored: no file byte is read and no view invalidated.
   static const tail_info empty{};
@@ -287,6 +307,8 @@ std::span<const object> tail_info::objects() const noexcept {
 }
 
 bool tail_info::index_decoded() const noexcept { return !dropped_ && index_decoded_; }
+
+bool tail_info::metadata_index_decoded() const noexcept { return !dropped_ && metadata_index_decoded_; }
 
 std::span<const comment_attribute> tail_info::comment_attributes() const noexcept {
   return dropped_ ? std::span<const comment_attribute>{} : std::span<const comment_attribute>{attributes_};

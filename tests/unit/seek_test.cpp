@@ -1239,3 +1239,113 @@ TEST(Seek, IndexStartedReadConfirmedFallLater) {
     }
   }
 }
+
+// Entries at the end of a container (docs/format-notes.md §16): an entry
+// whose object offset equals its container's payload size names the first
+// byte of the next data container. The reference library writes such an
+// entry for an object that starts right after an exactly full 131072-byte
+// container, and follows such an entry at the end of a container of any
+// length to the next container's first object (observed). blfx follows it
+// as it follows any entry that checks: it lands on what the entry names
+// where a scan from the first object lands elsewhere. Each file's entry
+// timestamp is edited below the target, so a seek that starts at the entry
+// lands on the next container's first object, and a scan from the first
+// object (an entry refused) lands on an earlier one.
+namespace {
+
+// The data objects at 1, 2, ... ms (flags 2), `size` bytes each, seeds
+// from 100.
+std::vector<bytes> ms_objects(std::size_t n, std::uint32_t size = 56) {
+  std::vector<bytes> out;
+  for (std::size_t i = 0; i < n; ++i) {
+    out.push_back(timed_object(2, (i + 1) * ms, static_cast<std::uint32_t>(i + 100), size));
+  }
+  return out;
+}
+
+// `f` closed with one index entry (container, offset) holding `key`.
+void close_with_entry(indexed_file& f, std::uint64_t container, std::uint32_t offset, std::uint64_t key) {
+  f.close({index_object({index_point{key, container, offset, 0}}), blfx::test::tail_v1_object()});
+}
+
+}  // namespace
+
+// 2048 objects of 64 bytes fill the first container exactly (131072
+// bytes); 20 more follow in the next one. The entry (first container,
+// 131072), its key edited to 1024 ms: a 1024.5-ms seek lands on object
+// 2048 (2049 ms, the next container's first object); the scan lands on
+// object 1024 (1025 ms).
+TEST(Seek, EntryAtFullContainerEnd) {
+  for (const int level : {0, 6}) {
+    SCOPED_TRACE(level);
+    indexed_file f(ms_objects(2068, 64), 131072, level);
+    ASSERT_EQ(f.containers.size(), 2u);
+    ASSERT_EQ(f.container_of[2048], f.containers[1]);
+    ASSERT_EQ(f.offset_in[2048], 0u);
+    close_with_entry(f, f.containers[0], 131072, 1024 * ms);
+    EXPECT_EQ(lands(f.bytes(), 1024 * ms + ms / 2), f.objects[2048]);
+    EXPECT_EQ(lands(f.bytes(), 0), f.objects[0]);
+  }
+}
+
+// The reference library's own layout: 1000 objects at 1..1000 ms (56
+// bytes each) in container A of 56000 bytes, then 20 at 1001..1020 ms in
+// container B (1120 bytes), the last data container. One entry, its key
+// edited to 500 ms. (A, 56000) names B's first object: a 500.5-ms seek
+// lands on object 1000 (1001 ms). (A, 56001), (B, 1120) (no data container
+// follows B) and (B, 1121) name no object: refused, the seek scans and lands
+// on object 500 (501 ms), as the exact scan does. A 1001-ms seek lands on
+// object 1000 and a 0-ms seek on object 0 in every case.
+TEST(Seek, EndOfContainerEntryAnyLength) {
+  for (const int level : {0, 6}) {
+    SCOPED_TRACE(level);
+    const auto make = [level](bool in_a, std::uint32_t offset) {
+      indexed_file f(ms_objects(1020), 56000, level);
+      EXPECT_EQ(f.containers.size(), 2u);
+      close_with_entry(f, f.containers.at(in_a ? 0 : 1), offset, 500 * ms);
+      return f;
+    };
+    const indexed_file used = make(true, 56000);
+    EXPECT_EQ(lands(used.bytes(), 500 * ms + ms / 2), used.objects[1000]);
+    EXPECT_EQ(lands(used.bytes(), 1001 * ms), used.objects[1000]);
+    EXPECT_EQ(lands(used.bytes(), 0), used.objects[0]);
+    for (const auto& [in_a, offset] : {std::pair{true, 56001u}, std::pair{false, 1120u}, std::pair{false, 1121u}}) {
+      SCOPED_TRACE(::testing::Message() << (in_a ? "A" : "B") << " offset " << offset);
+      const indexed_file refused = make(in_a, offset);
+      EXPECT_EQ(lands(refused.bytes(), 500 * ms + ms / 2), refused.objects[500]);
+      EXPECT_EQ(lands(refused.bytes(), 1001 * ms), refused.objects[1000]);
+      EXPECT_EQ(lands(refused.bytes(), 0), refused.objects[0]);
+    }
+  }
+}
+
+// Empty containers between: A (1000 objects, 56000 bytes), an empty
+// container E, then B (20 objects). (E, 0) and (A, 56000) both name B's
+// first object, past E: a 500.5-ms seek lands on object 1000 (1001 ms);
+// the scan would land on object 500.
+TEST(Seek, EndOfContainerOverEmptyContainers) {
+  const auto objects = ms_objects(1020);
+  for (const int level : {0, 6}) {
+    for (const bool at_empty : {true, false}) {
+      SCOPED_TRACE(::testing::Message() << "level " << level << (at_empty ? " (E, 0)" : " (A, 56000)"));
+      bytes a;
+      bytes b;
+      for (std::size_t i = 0; i < objects.size(); ++i) {
+        blfx::test::append(i < 1000 ? a : b, objects[i]);
+      }
+      blfx::test::blf_builder f;
+      blfx::test::container_options co;
+      co.level = level;
+      const std::uint64_t ca = f.container(a, co);
+      const std::uint64_t ce = f.container({}, co);
+      f.container(b, co);
+      bytes tail;
+      blfx::test::append(tail, index_object({index_point{500 * ms, at_empty ? ce : ca, at_empty ? 0u : 56000u, 0}}));
+      blfx::test::append(tail, blfx::test::tail_v1_object());
+      f.add_tail_container(tail, co);
+      f.set_tail_pointers();
+      EXPECT_EQ(lands(f.bytes(), 500 * ms + ms / 2), objects[1000]);
+      EXPECT_EQ(lands(f.bytes(), 0), objects[0]);
+    }
+  }
+}

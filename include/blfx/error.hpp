@@ -44,7 +44,7 @@ enum class errc {
   corrupt_container,
   unsupported_compression,
   corrupt_object,
-  too_large,      // defined, never returned in release 1
+  too_large,      // a metadata enumeration's work bound was reached (blfx/metadata.hpp)
   invalid_object,
   invalid_argument,
   invalid_state,

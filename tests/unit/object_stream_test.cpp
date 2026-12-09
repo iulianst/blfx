@@ -11,6 +11,7 @@
 #include "format/object_stream.hpp"
 
 #include <blfx/io.hpp>
+#include <blfx/options.hpp>
 
 #include <gtest/gtest.h>
 
@@ -19,6 +20,8 @@
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace blfx::detail {
@@ -827,4 +830,117 @@ TEST(ObjectStream, HeaderBytesInARecoveryReplay) {
   f = s.frame();
   ASSERT_TRUE(f);
   EXPECT_FALSE(f.value());
+}
+
+// start_inside() at an offset equal to its container's payload size names
+// the first byte of the containers after it (docs/format-notes.md §16): the
+// payload is consumed whole and the first object framed is the next
+// container's first, at stream offset = that size. One byte more is refused
+// (false, nothing read past the payload). At the end of the last container
+// it starts and frames nothing. Containers: [two CAN messages, 112 bytes]
+// [empty] [one CAN message], stored and compressed.
+TEST(ObjectStream, StartInsideAtPayloadEnd) {
+  const auto a = can(1);
+  const auto b = can(2);
+  const auto c = can(3);
+  std::vector<std::byte> first;
+  append(first, a);
+  append(first, b);
+  for (const int level : {0, 6}) {
+    SCOPED_TRACE(level);
+    blf_builder f;
+    container_options o;
+    o.level = level;
+    const std::uint64_t c0 = f.container(first, o);
+    f.container({}, o);
+    const std::uint64_t c2 = f.container(c, o);
+    auto source = blfx::make_memory_source(f.bytes());
+    const blfx::reader_options ro;
+    const auto stream_at = [&](std::uint64_t container) {
+      auto containers = blfx::detail::container_reader::open_region(*source, container, f.size(), ro);
+      EXPECT_TRUE(containers.has_value());
+      return blfx::detail::object_stream(std::move(containers).value(), ro);
+    };
+
+    auto at_end = stream_at(c0);
+    auto started = at_end.start_inside(c0, first.size());
+    ASSERT_TRUE(started.has_value());
+    EXPECT_TRUE(started.value());
+    auto framed = at_end.frame();
+    ASSERT_TRUE(framed.has_value());
+    ASSERT_TRUE(framed.value());
+    EXPECT_EQ(at_end.framed().stream_offset, first.size());
+    auto taken = at_end.take();
+    ASSERT_TRUE(taken.has_value());
+    EXPECT_TRUE(std::equal(taken.value().begin(), taken.value().end(), c.begin(), c.end()));
+
+    auto past = stream_at(c0);
+    auto refused = past.start_inside(c0, first.size() + 1);
+    ASSERT_TRUE(refused.has_value());
+    EXPECT_FALSE(refused.value());
+    EXPECT_TRUE(past.ended());
+
+    auto last = stream_at(c2);
+    auto at_last = last.start_inside(c2, c.size());
+    ASSERT_TRUE(at_last.has_value());
+    EXPECT_TRUE(at_last.value());
+    auto none = last.frame();
+    ASSERT_TRUE(none.has_value());
+    EXPECT_FALSE(none.value());
+  }
+}
+
+// restart() after a stream ended in error (a damaged container's barrier):
+// the stream frames as a fresh one over the new containers, at the same
+// position a fresh stream reaches.
+TEST(ObjectStream, RestartIsFresh) {
+  container_options damaged;
+  damaged.method = 2;
+  damaged.declared_length = 56;
+  damaged.data = std::vector<std::byte>(40, std::byte{0x5A});
+  blf_builder bad;
+  bad.container(can(1), damaged);
+  std::vector<std::byte> good_stream;
+  append(good_stream, make_object(300, 100, 2));
+  append(good_stream, can(3));
+  const std::vector<std::byte> good = one_container(good_stream);
+  auto bad_source = blfx::make_memory_source(bad.bytes());
+  auto good_source = blfx::make_memory_source(good);
+  const blfx::reader_options options;
+  auto broken = blfx::detail::container_reader::open(*bad_source, 144, bad.bytes().size(), options);
+  ASSERT_TRUE(broken);
+  blfx::detail::object_stream s(std::move(broken).value(), options);
+  EXPECT_FALSE(s.frame());
+  auto fresh_reader = blfx::detail::container_reader::open(*good_source, 144, good.size(), options);
+  ASSERT_TRUE(fresh_reader);
+  blfx::detail::object_stream fresh(std::move(fresh_reader).value(), options);
+  auto again = blfx::detail::container_reader::open(*good_source, 144, good.size(), options);
+  ASSERT_TRUE(again);
+  s.restart(std::move(again).value());
+  for (int i = 0; i < 2; ++i) {
+    SCOPED_TRACE(i);
+    auto a = s.frame();
+    auto b = fresh.frame();
+    ASSERT_TRUE(a);
+    ASSERT_TRUE(b);
+    ASSERT_TRUE(a.value());
+    EXPECT_EQ(blfx::detail::object_stream_probe::of(s), blfx::detail::object_stream_probe::of(fresh));
+    auto ta = s.take();
+    auto tb = fresh.take();
+    ASSERT_TRUE(ta);
+    ASSERT_TRUE(tb);
+    EXPECT_TRUE(std::equal(ta.value().begin(), ta.value().end(), tb.value().begin(), tb.value().end()));
+    s.release();
+    fresh.release();
+  }
+}
+
+// Making a stream and restarting one can allocate (the reader parts they
+// make, under a debug build's checked iterators): neither is noexcept, so
+// a bad_alloc propagates instead of ending the process.
+TEST(ObjectStream, MakingAndRestartingMayThrow) {
+  using blfx::detail::container_reader;
+  using blfx::detail::object_stream;
+  EXPECT_FALSE((std::is_nothrow_constructible_v<object_stream, container_reader, const blfx::reader_options&>));
+  EXPECT_FALSE(noexcept(std::declval<object_stream&>().restart(std::declval<container_reader>())));
 }

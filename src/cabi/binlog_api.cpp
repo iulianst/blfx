@@ -2,8 +2,8 @@
 // §17, §18): opening and closing handles, the writer's setters, writing
 // objects (with the memory-to-disk conversion of memory_form.hpp),
 // flushing, peeking, skipping, reading and freeing objects
-// (read_state.hpp), seeking by time, statistics and reading the comment
-// attributes.
+// (read_state.hpp), seeking by time, statistics and setting and reading the
+// comment attributes.
 //
 // Every function that uses its handle looks it up in the registry
 // (handles.hpp) and refuses one the registry does not hold (BLReadObject,
@@ -25,6 +25,7 @@
 #include "read_state.hpp"
 
 #include <blfx/file_info.hpp>
+#include <blfx/metadata.hpp>
 #include <blfx/object.hpp>
 #include <blfx/options.hpp>
 #include <blfx/reader.hpp>
@@ -72,6 +73,21 @@ public:
   seeking_scope(const seeking_scope&) = delete;
   seeking_scope& operator=(const seeking_scope&) = delete;
   ~seeking_scope() { entry_.seeking.store(std::thread::id{}); }
+
+private:
+  handle_entry& entry_;
+};
+
+// The same for a metadata enumeration (`enumerating`): its callback's calls
+// on the handle fail at once.
+class enumerating_scope {
+public:
+  explicit enumerating_scope(handle_entry& entry) noexcept : entry_(entry) {
+    entry_.enumerating.store(std::this_thread::get_id());
+  }
+  enumerating_scope(const enumerating_scope&) = delete;
+  enumerating_scope& operator=(const enumerating_scope&) = delete;
+  ~enumerating_scope() { entry_.enumerating.store(std::thread::id{}); }
 
 private:
   handle_entry& entry_;
@@ -439,7 +455,8 @@ bool give_text(const blfx::comment_attribute& a, const std::vector<std::byte>& p
 // A malformed attribute never matches, the empty name included. Names are
 // compared after conversion, so invalid units compare as the U+FFFD they
 // become: a `name` holding U+FFFD, or two names that differ only in their
-// invalid units, match the first such attribute in file order.
+// invalid units, match the first such attribute in the listed (sorted)
+// order.
 bool name_is(const blfx::comment_attribute& a, std::wstring_view name) {
   const std::optional<std::uint64_t> units = wide_units_of(a, a.name);
   if (!units || *units != name.size()) {  // no units: malformed
@@ -450,6 +467,132 @@ bool name_is(const blfx::comment_attribute& a, std::wstring_view name) {
                              std::span<std::byte>(reinterpret_cast<std::byte*>(converted.data()),
                                                   converted.size() * sizeof(wchar_t)));
   return converted == name;
+}
+
+// The attributes a handle lists (format-notes §18), in this order: on a
+// read handle, the file's (tail().comment_attributes(): those with a key,
+// sorted by it, then the malformed ones and those with no key) merged with
+// the attributes set on the handle (`own`, sorted by the same key), an own
+// attribute standing in for the file's of the same key, then the file's
+// with no key; on a write handle, the attributes set so far alone (`own`).
+// Nothing is allocated: the keys are compared in place.
+struct attribute_listing {
+  std::span<const blfx::comment_attribute> file;
+  const blfx::detail::attribute_store* own = nullptr;
+
+  [[nodiscard]] bool own_empty() const noexcept { return own == nullptr || own->empty(); }
+
+  // Calls visit(attribute) for each in the listed order until it returns
+  // true; returns whether one did.
+  template <class Visit>
+  bool each(Visit&& visit) const {
+    using store_iterator = blfx::detail::attribute_store::const_iterator;
+    store_iterator it{};
+    store_iterator end{};
+    if (own != nullptr) {
+      it = own->begin();
+      end = own->end();
+    }
+    std::size_t i = 0;
+    while (i < file.size()) {
+      const blfx::comment_attribute& f = file[i];
+      // The file's attributes with no key are last in its list: from the
+      // first of them on, the merge is over.
+      const std::optional<int> order =
+          f.malformed ? std::nullopt
+                      : blfx::detail::compare_attribute_key(
+                            f.name, f.width, it != end ? std::u16string_view(it->first) : std::u16string_view());
+      if (!order) {
+        break;
+      }
+      if (it == end || *order < 0) {
+        if (visit(f)) {
+          return true;
+        }
+        ++i;
+        continue;
+      }
+      if (*order == 0) {
+        ++i;  // the attribute set on the handle replaces the file's
+      }
+      if (visit(it->second)) {
+        return true;
+      }
+      ++it;
+    }
+    for (; it != end; ++it) {
+      if (visit(it->second)) {
+        return true;
+      }
+    }
+    for (; i < file.size(); ++i) {
+      if (visit(file[i])) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  [[nodiscard]] std::size_t count() const {
+    if (own_empty()) {
+      return file.size();
+    }
+    std::size_t n = 0;
+    (void)each([&n](const blfx::comment_attribute&) {
+      ++n;
+      return false;
+    });
+    return n;
+  }
+
+  // The attribute at `index` in the listed order; null past the end.
+  [[nodiscard]] const blfx::comment_attribute* at(std::uint64_t index) const {
+    if (own_empty()) {
+      return index < file.size() ? &file[static_cast<std::size_t>(index)] : nullptr;
+    }
+    const blfx::comment_attribute* found = nullptr;
+    std::uint64_t k = 0;
+    (void)each([&](const blfx::comment_attribute& a) {
+      if (k++ == index) {
+        found = &a;
+        return true;
+      }
+      return false;
+    });
+    return found;
+  }
+};
+
+// What `e` lists: a write handle's attributes set so far, or a read
+// handle's file attributes and those set on it.
+attribute_listing listing_of(handle_entry& e) {
+  if (e.write) {
+    return attribute_listing{{}, blfx::detail::writer_access::pending_attributes(*e.write)};
+  }
+  return attribute_listing{e.read->tail().comment_attributes(), &e.own_attributes};
+}
+
+// `text` (the platform's wchar_t units) as UTF-16 code units: copied as
+// they are where wchar_t is 2 bytes (unpaired surrogates included), else
+// converted, each character above U+FFFF becoming a surrogate pair; empty
+// when a 4-byte unit has no UTF-16 form (a surrogate value or a value above
+// U+10FFFF), the conversion rule of type-118 writes (format-notes §14).
+std::optional<std::u16string> utf16_of(std::wstring_view text) {
+  const auto bytes = std::as_bytes(std::span<const wchar_t>(text.data(), text.size()));
+  if constexpr (wchar_width == 2) {
+    std::u16string out(text.size(), u'\0');
+    std::memcpy(out.data(), bytes.data(), bytes.size());
+    return out;
+  } else {
+    const std::optional<std::uint64_t> units = blfx::detail::count_valid({bytes, wchar_width}, 2);
+    if (!units) {
+      return std::nullopt;
+    }
+    std::u16string out(static_cast<std::size_t>(*units), u'\0');
+    (void)blfx::detail::convert_into({bytes, wchar_width}, 2,
+                                     std::as_writable_bytes(std::span<char16_t>(out.data(), out.size())));
+    return out;
+  }
 }
 
 }  // namespace
@@ -716,12 +859,46 @@ int BLFX_CALL BLFlushFileBuffers(BLHANDLE handle, uint32_t flags) {
 }
 
 int BLFX_CALL BLSetCommentAttributeString(BLHANDLE handle, const wchar_t* name, const wchar_t* value) {
-  // Comment attributes are not written in this release (docs/format-notes.md
-  // §18): every call fails, on any handle.
-  (void)handle;
-  (void)name;
-  (void)value;
-  return 0;
+  if (name == nullptr || value == nullptr) {
+    return 0;
+  }
+  return with_entry(handle, handle_kind::any, [&](handle_entry& e) {
+    // The text at width 2 on every platform, as the reference library 5.9
+    // writes it (format-notes §15, §18).
+    std::optional<std::u16string> n = utf16_of(name);
+    std::optional<std::u16string> v = utf16_of(value);
+    if (!n || !v) {
+      return false;
+    }
+    if (e.write) {
+      return e.write->set_comment_attribute(*n, *v).has_value();
+    }
+    // A read handle keeps the attribute itself, the file untouched; its key
+    // is the name's UTF-16 code units, attribute_key() of its width-2 text.
+    blfx::comment_attribute a;
+    a.width = 2;
+    const auto name_bytes = std::as_bytes(std::span<const char16_t>(n->data(), n->size()));
+    const auto value_bytes = std::as_bytes(std::span<const char16_t>(v->data(), v->size()));
+    a.name.assign(name_bytes.begin(), name_bytes.end());
+    a.value.assign(value_bytes.begin(), value_bytes.end());
+    e.own_attributes.insert_or_assign(std::move(*n), std::move(a));
+    return true;
+  });
+}
+
+// BLWriteMetadata (BINLOG manual §2.29; format-notes §12.1, §18): the
+// writer's write_metadata. A null pointer, a length of 0 or of 2^24 and
+// more (checked before the span is made), a read handle, a version field
+// below 4010600, the tail cap, a busy, closed or failed writer: 0, nothing
+// written. Any type byte is accepted, before and after objects.
+int BLFX_CALL BLWriteMetadata(BLHANDLE handle, const char* data, uint32_t length, uint8_t type) {
+  if (data == nullptr || length == 0 || length >= (uint32_t{1} << 24)) {
+    return 0;
+  }
+  return with_entry(handle, handle_kind::writer, [&](handle_entry& e) {
+    const std::span<const std::byte> document{reinterpret_cast<const std::byte*>(data), length};
+    return e.write->write_metadata(document, type).has_value();
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -816,6 +993,37 @@ int BLFX_CALL BLSeekTime(BLHANDLE handle, uint64_t timestampNs, void* argument,
   });
 }
 
+// BLEnumMetadata (BINLOG manual §2.30; docs/format-notes.md §15, §18): the
+// enumeration over the read handle's reader (its source and what its open
+// kept), the reader's read state untouched. Each document goes to the
+// callback in its own buffer of length + 1 bytes with a NUL after the
+// document, freed when the callback returns. 1 whatever the enumeration
+// met (as the reference library returns), 0 for a write handle or a null
+// callback, and, through with_entry, when an allocation fails.
+int BLFX_CALL BLEnumMetadata(BLHANDLE handle, BLEnumMetadataCallback callback, void* context) {
+  if (callback == nullptr) {
+    return 0;
+  }
+  return with_entry(handle, handle_kind::reader, [&](handle_entry& e) {
+    // While it runs, a call on this handle from the callback fails at once.
+    const enumerating_scope scope(e);
+    struct target {
+      BLEnumMetadataCallback callback;
+      void* context;
+    } to{callback, context};
+    const auto visit = [](void* p, const blfx::metadata_document& d) -> bool {
+      const target& t = *static_cast<const target*>(p);
+      const std::size_t n = d.data.size();  // below 2^24
+      auto copy = std::make_unique_for_overwrite<char[]>(n + 1);
+      std::memcpy(copy.get(), d.data.data(), n);
+      copy[n] = '\0';
+      return t.callback(copy.get(), static_cast<uint32_t>(n), d.type, t.context) != 0;
+    };
+    (void)blfx::detail::reader_access::for_each_metadata(*e.read, &to, visit);
+    return true;
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Statistics and comment attributes
 // ---------------------------------------------------------------------------
@@ -832,8 +1040,8 @@ int BLFX_CALL BLGetNumCommentAttributes(BLHANDLE handle, uint32_t* count) {
   if (count == nullptr) {
     return 0;
   }
-  return with_entry(handle, handle_kind::reader, [&](handle_entry& e) {
-    const auto n = e.read->tail().comment_attributes().size();
+  return with_entry(handle, handle_kind::any, [&](handle_entry& e) {
+    const std::size_t n = listing_of(e).count();
     constexpr std::size_t most = std::numeric_limits<std::uint32_t>::max();
     *count = static_cast<std::uint32_t>(n < most ? n : most);
     return true;
@@ -844,10 +1052,12 @@ int BLFX_CALL BLGetCommentAttributeName(BLHANDLE handle, uint32_t index, wchar_t
   if (sizeInBytes == nullptr) {
     return 0;
   }
-  return with_entry(handle, handle_kind::reader, [&](handle_entry& e) {
-    // File order, the reverse of the order set (format-notes §15).
-    const auto attributes = e.read->tail().comment_attributes();
-    if (index >= attributes.size()) {
+  return with_entry(handle, handle_kind::any, [&](handle_entry& e) {
+    // The index is the attribute's place in the listed order: ascending
+    // UTF-16 code units of the name, one per name, malformed ones last
+    // (format-notes §15, §18), on a write handle as on a read handle.
+    const blfx::comment_attribute* a = listing_of(e).at(index);
+    if (a == nullptr) {
       // As the reference library (format-notes §18): the size set to 0, or
       // left as it was when no buffer is given.
       if (name != nullptr) {
@@ -855,8 +1065,7 @@ int BLFX_CALL BLGetCommentAttributeName(BLHANDLE handle, uint32_t index, wchar_t
       }
       return false;
     }
-    const blfx::comment_attribute& a = attributes[index];
-    return give_text(a, a.name, name, sizeInBytes);
+    return give_text(*a, a->name, name, sizeInBytes);
   });
 }
 
@@ -865,17 +1074,38 @@ int BLFX_CALL BLGetCommentAttributeString(BLHANDLE handle, const wchar_t* name, 
   if (name == nullptr || sizeInBytes == nullptr) {
     return 0;
   }
-  return with_entry(handle, handle_kind::reader, [&](handle_entry& e) {
+  return with_entry(handle, handle_kind::any, [&](handle_entry& e) {
     const std::wstring_view wanted(name);
-    // The first attribute in file order with that name; a malformed one
+    // The first attribute in the listed order with that name (each name is
+    // listed once; only names that differ in invalid units can match the
+    // same `wanted`, format-notes §18); a malformed one
     // (empty by index) never matches, not even the empty name. An unknown
     // name returns 0 with *sizeInBytes set to 0 and nothing written to the
     // buffer, or with *sizeInBytes left as it was when no buffer is given,
-    // as the reference library does (format-notes §18).
-    for (const blfx::comment_attribute& a : e.read->tail().comment_attributes()) {
-      if (name_is(a, wanted)) {
-        return give_text(a, a.value, value, sizeInBytes);
+    // as the reference library does (format-notes §18). The same on a
+    // write handle.
+    // A read handle's own attribute of that name answers first: it is the
+    // one the caller set (another can match `wanted` only through invalid
+    // units of the file's).
+    const blfx::comment_attribute* found = nullptr;
+    for (const auto& own : e.own_attributes) {
+      if (name_is(own.second, wanted)) {
+        found = &own.second;
+        break;
       }
+    }
+    (void)listing_of(e).each([&](const blfx::comment_attribute& a) {
+      if (found != nullptr) {
+        return true;
+      }
+      if (name_is(a, wanted)) {
+        found = &a;
+        return true;
+      }
+      return false;
+    });
+    if (found != nullptr) {
+      return give_text(*found, found->value, value, sizeInBytes);
     }
     if (value != nullptr) {
       *sizeInBytes = 0;

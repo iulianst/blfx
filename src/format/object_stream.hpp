@@ -82,8 +82,8 @@ struct decoded_header {
 
 // A closing tail that open() found valid (docs/format-notes.md §15), as the
 // object stream needs it: where it lies, and what a read of the whole file
-// finds after 0x48 (the tail container's payload, then the final
-// container's), known from open()'s reading of those containers.
+// finds after 0x48 (the tail region's joined payload, then the final
+// region's), known from open()'s reading of those regions.
 struct claimed_tail {
   std::uint64_t tail_offset = 0;   // 0x48
   std::uint64_t file_end = 0;      // the file's size
@@ -104,7 +104,7 @@ struct framed_object {
 
 class object_stream {
 public:
-  object_stream(container_reader containers, const reader_options& options) noexcept;
+  object_stream(container_reader containers, const reader_options& options);
   object_stream(object_stream&&) noexcept = default;
   object_stream& operator=(object_stream&&) noexcept = default;
   object_stream(const object_stream&) = delete;
@@ -147,11 +147,23 @@ public:
   // container, which must be the one at `container_offset` (a validated seek
   // index entry, docs/format-notes.md §16): loads that container, before
   // anything else is read. False, the stream then at its end, when the
-  // container reader gives no container, another one, or a payload of at
-  // most `offset` bytes. From here on stream offsets count from that
+  // container reader gives no container, another one, or a payload of
+  // fewer than `offset` bytes. At `offset` equal to the payload's size the
+  // whole payload is consumed and the first object is framed from the
+  // containers after it (none left: the stream ends there, with nothing
+  // framed). From here on stream offsets count from that
   // payload's start and object indices from the object at `offset`, and
   // every error is flagged index_relative.
   [[nodiscard]] result<bool> start_inside(std::uint64_t container_offset, std::uint64_t offset);
+  // Makes this a fresh stream over `containers`, with the same options:
+  // every byte held, the carry, a replay, a pending container error, the
+  // state, offsets, indices, flags and the tail claim are dropped as if the
+  // stream had just been made; only the assembly buffer's allocation is
+  // kept, so that a stream restarted for each entry of a metadata
+  // enumeration (docs/format-notes.md §15) does not allocate per entry.
+  // Not noexcept: the reader parts it makes can allocate (a debug build's
+  // checked iterators); a throw leaves the stream as it was.
+  void restart(container_reader containers);
   // The stream is at its end: frame() gives false from now on.
   [[nodiscard]] bool ended() const noexcept { return state_ == state::ended; }
   // Puts the stream at its end (after an error the reader returns); a
@@ -163,6 +175,9 @@ public:
 
   // Positions the recovery search examined so far.
   [[nodiscard]] std::uint64_t search_positions() const noexcept { return search_positions_; }
+  // The payload bytes its container reader yielded so far, when that is a
+  // strict region reader (container_reader::payload_yielded()).
+  [[nodiscard]] std::uint64_t payload_yielded() const noexcept { return containers_.payload_yielded(); }
 
   // The tail claim (docs/format-notes.md §15). It falls only when an object
   // that starts before 0x48 and runs past it comes back whole when read on

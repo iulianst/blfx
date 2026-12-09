@@ -33,12 +33,21 @@
 //    object types added in 2026, the unit-wise text compare, the bytes
 //    compared after a timestamp peek, and that no compared header time case
 //    reaches an exact offset of 2^63 ns.
+// 8. The seek index entry editor of the end-of-container seek rows and the
+//    entries it makes (followed or not by blfx's seek as the list says).
+// 9. The count of a closed file's tail and final regions' containers and
+//    objects.
 #include "oracle_inputs.hpp"
 
 #include "../cabi/cabi_files.hpp"
 #include "blf_builder.hpp"
+#include "seek_file.hpp"
+#include "tail_file.hpp"
 
 #include <blfx/binlog_compat.h>
+#include <blfx/file_info.hpp>
+#include <blfx/io.hpp>
+#include <blfx/reader.hpp>
 
 #include <gtest/gtest.h>
 
@@ -48,6 +57,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -953,4 +963,83 @@ TEST(OracleInputs, StartTime2Cases) {
     }
   }
   EXPECT_EQ(not_on_linux, 1u);
+}
+
+// 8. The end-of-container seek edits (docs/format-notes.md §16), applied to
+//    the series as both libraries lay it out (a stream flush after 1000
+//    objects: container A of 56000 bytes, B of 1120), with the libraries'
+//    own entry (B, 0) at 1001 ms, at levels 0 and 6: the editor sets the
+//    first entry, the containers and the region's lengths stay readable,
+//    and blfx's seek to 500.5 ms follows an entry that names an object
+//    (object 1000) and scans for any other (object 500).
+TEST(OracleInputs, EndOfContainerEdits) {
+  const auto series = oracle::end_of_container_series();
+  ASSERT_EQ(series.size(), 1020u);
+  constexpr std::uint64_t ms = 1000000;
+  for (const int level : {0, 6}) {
+    SCOPED_TRACE(level);
+    std::vector<std::vector<std::byte>> objects;
+    for (const auto& e : series) {
+      objects.push_back(e.bytes);
+    }
+    blfx::test::indexed_file f(objects, 56000, level);
+    f.close({blfx::test::index_object({f.point(oracle::end_of_container_flush_after, 1001 * ms)}),
+             blfx::test::tail_v1_object()});
+    const auto containers = oracle::data_containers(f.bytes());
+    ASSERT_EQ(containers.size(), 2u);
+    EXPECT_EQ(containers[0].payload, 56000u);
+    EXPECT_EQ(containers[1].payload, 1120u);
+    EXPECT_FALSE(oracle::with_first_index_entry(blfx::test::one_container_file(objects), 0, 0, 0));
+    for (const auto& edit : oracle::end_of_container_edits()) {
+      SCOPED_TRACE(edit.name);
+      const auto& c = containers[edit.in_first ? 0 : 1];
+      const auto offset = static_cast<std::uint32_t>(c.payload + (edit.past_end ? 1 : 0));
+      const auto edited = oracle::with_first_index_entry(f.bytes(), 500 * ms, c.offset, offset);
+      ASSERT_TRUE(edited);
+      const std::uint64_t tail_at = le(*edited, 0x48, 8);
+      ASSERT_EQ(tail_at, le(f.bytes(), 0x48, 8));
+      EXPECT_EQ(le(*edited, 0x10, 8), edited->size());
+      const auto walked = blfx::test::walk_file(*edited);
+      ASSERT_TRUE(walked.clean) << walked.problem;
+      const auto& tail = walked.containers.at(2);
+      ASSERT_EQ(tail.offset, tail_at);
+      EXPECT_EQ(le(tail.payload, 56, 8), 500 * ms);
+      EXPECT_EQ(le(tail.payload, 64, 8), c.offset);
+      EXPECT_EQ(le(tail.payload, 72, 4), offset);
+      auto opened = blfx::reader::open(blfx::make_memory_source(*edited));
+      ASSERT_TRUE(opened.has_value());
+      blfx::reader r = std::move(opened).value();
+      ASSERT_EQ(r.info().tail, blfx::tail_status::valid);
+      auto s = r.seek_time(500 * ms + ms / 2);
+      ASSERT_TRUE(s.has_value() && s.value());
+      auto v = r.next();
+      ASSERT_TRUE(v.has_value() && v.value().has_value());
+      const auto got = v.value()->bytes();
+      EXPECT_EQ(std::vector<std::byte>(got.begin(), got.end()), objects[edit.followed ? 1000 : 500]);
+    }
+  }
+}
+
+// 9. The region count of a closed file: the standard tail file with its
+//    tail region in three containers (two type-115 objects) and its final
+//    region in six (two attributes), stored and compressed; none for a
+//    file whose 0x48 is 0.
+TEST(OracleInputs, RegionCounts) {
+  for (const int level : {0, 6}) {
+    SCOPED_TRACE(level);
+    blfx::test::tail_file_options o;
+    o.tail_region = blfx::test::region_options{{30, 50}, level, {}, std::nullopt, 0};
+    o.final_region = blfx::test::region_options{{10, 20, 15, 25, 30}, level, {}, std::nullopt, 0};
+    const blfx::test::tail_file f(o);
+    const auto counts = oracle::count_regions(f.bytes());
+    ASSERT_TRUE(counts);
+    EXPECT_EQ(counts->tail_containers, 3u);
+    EXPECT_EQ(counts->tail_objects, 2u);
+    EXPECT_EQ(counts->final_containers, 6u);
+    EXPECT_EQ(counts->final_objects, 2u);
+  }
+  const blfx::test::tail_file plain;
+  blfx::test::blf_builder b = plain.builder;
+  b.set_tail_pointers(0, 0, 0);
+  EXPECT_FALSE(oracle::count_regions(b.bytes()));
 }

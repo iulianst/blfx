@@ -123,7 +123,8 @@ void expect_same_file(const std::vector<std::byte>& got, const std::vector<std::
 // only copy: the write ends the current container, the sink's vector grows
 // to a new block and frees the one the object lies in. At level 0 the
 // stored container holds the object verbatim; the level may change before
-// the second write (the container it crosses into is then compressed).
+// the second write (the container it ends and the one it crosses into are
+// then compressed).
 TEST(SinkAlias, MemorySinkObjectFromItsOwnBytes) {
   for (const int level_after : {0, 6}) {
     SCOPED_TRACE(level_after);

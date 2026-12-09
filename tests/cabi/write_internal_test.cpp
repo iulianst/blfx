@@ -334,7 +334,7 @@ TEST(CabiWriteInternal, EarlierContainerBytesNeverReachTheNextObject) {
     ASSERT_NE(h, BLINVALID_HANDLE_VALUE);
     EXPECT_EQ(BLWriteObject(h, reinterpret_cast<VBLObjectHeaderBase*>(&second)), 1);
     ASSERT_EQ(BLCloseHandle(h), 1);
-    const auto walked = blfx::test::walk_file(file_bytes(path));
+    const auto walked = blfx::test::walk_file(blfx::test::data_region(file_bytes(path)));
     ASSERT_TRUE(walked.clean) << walked.problem;
     ASSERT_EQ(walked.containers.size(), 1u);
     alone = walked.containers[0].payload;
@@ -351,7 +351,7 @@ TEST(CabiWriteInternal, EarlierContainerBytesNeverReachTheNextObject) {
   fill_with_ff(h);
   EXPECT_EQ(BLWriteObject(h, reinterpret_cast<VBLObjectHeaderBase*>(&second)), 1);
   ASSERT_EQ(BLCloseHandle(h), 1);
-  const auto walked = blfx::test::walk_file(file_bytes(path));
+  const auto walked = blfx::test::walk_file(blfx::test::data_region(file_bytes(path)));
   ASSERT_TRUE(walked.clean) << walked.problem;
   ASSERT_EQ(walked.containers.size(), 2u);
   // The precondition: the object is the first of the second container, and

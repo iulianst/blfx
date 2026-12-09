@@ -16,8 +16,15 @@
 namespace blfx {
 
 // What the reader made of the header's closing-tail claim: 0x48 the tail
-// container's offset, 0x50 its length and 0x54 the final container's
-// length, each with its pad (docs/format-notes.md §15). The checks run in
+// region's offset, 0x50 its length and 0x54 the final region's length
+// (docs/format-notes.md §15). Each region is one or more containers, each
+// followed by its pad of osz mod 4 bytes, the lengths counting the pads;
+// the reference library cuts a region into containers of 131072 payload
+// bytes. A region's containers are walked from its start by their sizes
+// and pads alone (16 bytes read per container) and must take exactly its
+// length: a container that would end past it, a pad that would, a missing
+// pad, or any bytes at a step that are not a container header (all-zero
+// bytes too few for one included) refuse the region. The checks run in
 // this order; the first that fails is reported, and
 // file_info::tail_check_offset names the file offset concerned:
 // - none: 0x48 is zero, no tail is claimed. Offset 0.
@@ -31,17 +38,25 @@ namespace blfx {
 //   for one, or a size below 32). Offset: where that header was looked for.
 // - not_a_boundary: the walk stepped past 0x48 without landing on it.
 //   Offset: the container whose size and pad step past it.
-// - bad_tail_container: 0x50 is below 32, or the container at 0x48 does not
-//   take exactly 0x50 bytes with its pad, or its payload cannot be read
-//   under the reader's caps, or it holds anything but whole objects of
-//   type 115 (none at all is accepted), or the copies of its objects would
-//   need more than the payload cap, each costing its size plus 128 bytes.
-//   Offset: the value of 0x48.
+// - bad_tail_container: 0x50 is below 32 (a tail region holds at least one
+//   container), or the containers from 0x48 do not take exactly 0x50 bytes
+//   with their pads, or their payloads cannot be read under the reader's
+//   caps (their payloads together at most the payload cap), or they hold
+//   anything but whole objects of type 115 (none at all is accepted; an
+//   object crossing the region's end refuses it, whatever follows; after
+//   the last object up to 15 zero bytes are accepted, 16 or more refuse
+//   it), or the
+//   copies of its objects would need more than the payload cap, each
+//   costing its size plus 128 bytes. Offset: the value of 0x48.
 // - size_mismatch: 0x48 + 0x50 + 0x54 is not the file's size, and neither
 //   is 0x48 + 0x50 with 0x54 above 0. Offset: 0x48 + 0x50.
-// - bad_final_container: the container at 0x48 + 0x50 does not take
-//   exactly 0x54 bytes with its pad, cannot be read, holds anything but
-//   whole objects of type 65, or its copies and attributes would need more
+// - bad_final_container: the containers from 0x48 + 0x50 do not take
+//   exactly 0x54 bytes with their pads, cannot be read (their payloads
+//   together at most the payload cap), hold anything but whole objects of
+//   type 65 (an object crossing the region's end refuses it; after the
+//   last object up to 15 zero bytes are accepted, 16 or more refuse it), or
+//   the
+//   region's copies and attributes would need more
 //   than the payload cap, each attribute costing its object's size plus
 //   128 + 128 bytes plus its text (its size minus 48, when above 48).
 //   Offset: 0x48 + 0x50.
@@ -58,13 +73,13 @@ namespace blfx {
 // come back from next() as ordinary objects.
 // A claim open() accepted falls only when an object that starts before
 // 0x48 and runs past it comes back whole when read on past 0x48: its end
-// lies within the payload bytes of the tail and final containers, which
-// open() read. The rule is the same with return_tail_objects either way.
+// lies within the payload bytes of the tail and final regions (their
+// containers' payloads joined, in file order), which open() read. The rule is the same with return_tail_objects either way.
 // (A read that started at a seek-index entry never makes the claim fall
 // itself; reader::seek_time says how such a read is decided and ends.)
 // The reader then reads on to the file's end exactly as a read of the whole
 // file does, so that object comes back whole and everything after it as
-// data, the tail and final containers' objects included; rewind() reads
+// data, the tail and final regions' objects included; rewind() reads
 // the whole file too. From then on the status is not_a_boundary with the
 // value of 0x48 as its offset, and tail() reports nothing. Anything else
 // before 0x48 (bytes that cannot start such an object, an object whose size
@@ -110,7 +125,7 @@ struct file_info {
   tail_status tail;                 // what the reader made of the tail claim
   std::uint64_t tail_check_offset;  // the file offset `tail` names
   // Objects next() and skip() have passed so far, a valid tail's objects
-  // (the tail and final containers', which return_tail_objects returns)
+  // (the tail and final regions', which return_tail_objects returns)
   // excluded; once the claim is refuted they are data and count.
   std::uint64_t objects_read;
   // Header 0x58, 0x5C, 0x25 and 0x26 as the file holds them (zero in files

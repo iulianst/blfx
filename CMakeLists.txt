@@ -197,6 +197,7 @@ endif()
 add_library(blfx::blfx ALIAS blfx)
 
 target_sources(blfx PRIVATE
+  src/api/metadata.cpp
   src/api/object_view.cpp
   src/api/reader.cpp
   src/api/reader_peek.cpp
@@ -208,9 +209,11 @@ target_sources(blfx PRIVATE
   src/format/file_header.cpp
   src/format/inner_padding.cpp
   src/format/last_object_time.cpp
+  src/format/metadata_scan.cpp
   src/format/object_stream.cpp
   src/format/object_writer.cpp
   src/format/seek_index.cpp
+  src/format/seek_index_writer.cpp
   src/format/tail.cpp
   src/format/zlib_codec.cpp
   src/io/file_sink_registry.cpp

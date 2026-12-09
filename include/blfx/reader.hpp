@@ -26,8 +26,8 @@
 // (blfx/object.hpp).
 //
 // The closing tail: a file closed by the reference library ends with a
-// tail container of type-115 objects and a final container of comment
-// attributes, located by the header's 0x48, 0x50 and 0x54. That location
+// tail region of type-115 objects and a final region of comment
+// attributes (each one or more containers), located by the header's 0x48, 0x50 and 0x54. That location
 // is a claim: open() checks it (file_info::tail, blfx/file_info.hpp) and
 // uses it only when every check passes. Then next() stops before the tail
 // (with return_tail_objects, it returns the tail's objects once the data
@@ -68,7 +68,7 @@ struct tail_access;
 struct reader_access;
 }
 
-// One comment attribute: a type-65 object of the final container whose
+// One comment attribute: a type-65 object of the final region whose
 // text is `name NUL value NUL` in the writing library's wide characters,
 // 2 or 4 bytes each (docs/format-notes.md §14, §15). `name` and `value`
 // hold the units as the file holds them, terminators left out, and `width`
@@ -92,14 +92,14 @@ struct comment_attribute {
 };
 
 // What open() kept from a valid closing tail (empty otherwise): the tail
-// container's type-115 objects in file order, owned copies carrying the
-// anomalies next() would give them, and the comment attributes in file
-// order (the reference library lists them in the reverse order of
-// setting). Reading it reads no file bytes and invalidates no view. When a
-// later read refutes the claim (file_info::tail turns not_a_boundary), both
-// lists read empty from then on; the copies themselves stay where they
-// are until the reader is destroyed, so a span or reference taken from
-// them before stays valid.
+// region's type-115 objects in file order, owned copies carrying the
+// anomalies next() would give them, and the comment attributes sorted by
+// name, one per name, malformed ones after them, in file order
+// (comment_attributes() below). Reading it reads no file bytes and
+// invalidates no view. When a later read refutes the claim
+// (file_info::tail turns not_a_boundary), both lists read empty from then
+// on; the copies themselves stay where they are until the reader is
+// destroyed, so a span or reference taken from them before stays valid.
 class BLFX_API tail_info {
 public:
   std::span<const object> objects() const noexcept;
@@ -113,6 +113,16 @@ public:
   // once the claim is refuted; an index that is no longer used still counts
   // as decoded.
   bool index_decoded() const noexcept;
+  // Whether the tail's version-1 type-115 objects list at least one
+  // metadata document (blfx/metadata.hpp: for_each_metadata then follows
+  // the list). False once the claim is refuted.
+  bool metadata_index_decoded() const noexcept;
+  // The final region's comment attributes as the reference library lists
+  // them: in ascending order of the name's UTF-16 code units (a name held
+  // in 4-byte units compared as its UTF-16 form), one per name (of objects
+  // with the same name, the later in the file is kept); malformed ones,
+  // and 4-byte names holding a unit of surrogate value or above U+10FFFF,
+  // after them in file order (docs/format-notes.md §15).
   std::span<const comment_attribute> comment_attributes() const noexcept;
 
 private:
@@ -120,6 +130,7 @@ private:
   std::vector<object> objects_;
   std::vector<comment_attribute> attributes_;
   bool index_decoded_ = false;
+  bool metadata_index_decoded_ = false;
   bool dropped_ = false;  // the claim was refuted after open()
 };
 

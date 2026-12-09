@@ -269,6 +269,22 @@ own C functions).
   below the millisecond, but binlog 5.9.2 stores larger values and adds
   them to the last-object time when the last object has a time offset,
   and so does blfx (§2, §3).
+- **`BLWriteMetadata`** writes a metadata document in binlog's form, in
+  chunks of at most 2048 bytes listed in the closing tail, but refuses
+  one of 2^24 bytes or more, a writer whose version field is below
+  4010600, and a document that would make the closing tail larger than
+  blfx's own reader accepts by default (about 962,000 documents in all),
+  which binlog accepts (the C++
+  writer's `write_metadata` does the same; `blfx/metadata.hpp` names the
+  document types).
+- **`BLEnumMetadata`** lists the documents as the reference library
+  finds them: the closing tail's entries in their order (all of them, not
+  only the first 124 the reference library reads), else the type-65
+  objects of source 2 at the start of the data, up to the first object of
+  another type. It refuses entries that name no document, where the
+  reference library read past them, bounds the work a hostile file can
+  cause, and returns 1 for any file it could open (C++:
+  `blfx::for_each_metadata` returns the error) (§12.1, §15, §18).
 - **External logging providers** are not supported: a create function
   given a non-empty provider string fails, and the host string is ignored
   (§18).
@@ -277,9 +293,22 @@ own C functions).
   so that readers which look at it accept blfx's files. It does not claim
   that binlog wrote the file. The C++ writer's `version_field` option sets
   another value.
-- **No closing tail is written.** blfx reads a file's closing tail, with
-  its seek index and comment attributes, but writes neither: setting a
-  comment attribute returns 0 (§15, §18).
+- **The closing tail** is written at every clean close, as binlog writes
+  it: a seek index and the list of metadata documents, then the final
+  container(s) holding the comment attributes (§8, §15).
+- **`BLSetCommentAttributeString`** stores an attribute as binlog 5.9.2
+  does: one per name (a later set replaces the value), written at close
+  in ascending order of the names' UTF-16 code units, in 2-byte units on
+  every platform; on a read handle it returns 1 and lists the attribute
+  for that handle only, the file untouched; the attribute getters answer
+  on write handles too. A set is refused (0) for a 4-byte `wchar_t` unit
+  with no 2-byte form, a version field below 4010600, attributes past
+  what blfx's own reader accepts (about 8 MiB of text), or a failed
+  writer. The C++ writer's
+  `set_comment_attribute` does the same; its `wide_char_width = 4` option
+  writes 4-byte text instead, for files meant for binlog 5.5.6 on Linux,
+  which reads attribute text only in 4-byte units (binlog 5.9.2 on Linux
+  only in 2-byte units) (§15, §18).
 
 ---
 
@@ -385,6 +414,14 @@ section given.
     through blfx gets 4-byte units it takes for 2-byte ones: wrong text,
     not a read out of bounds, since blfx writes only within the stated
     sizes. Files are unaffected: blfx writes 2-byte text (§14, §17).
+18. **A seek index entry whose container is real but names no object**
+    (an offset past the container's payload or inside an object, or at
+    the end of the last data container) is not used for the reader's
+    life: a seek that picks it scans from the first object and lands where
+    the exact scan lands. binlog's seek then returned 0 with no object to
+    peek, also for later targets whose search passed that entry. An entry
+    at the end of a container whose next data container starts with an
+    object is used by both (§16).
 
 Two cautions that are not differences (§21): the C interface's
 `BLExtFrameDataPtr(p)` macro adds the CAN FD extension offset to the

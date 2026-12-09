@@ -101,11 +101,29 @@ struct walk_stop {
   std::uint64_t offset = 0;
 };
 
+class work_meter;
+class container_cache;
+struct container_slot;
+
+// What a metadata enumeration's readers report to and borrow from
+// (docs/format-notes.md §15; work_meter.hpp, container_cache.hpp). Either may
+// be null.
+struct reader_hooks {
+  // Counts each zlib container's declared length before it is inflated, and
+  // the payload each load yields; refuses (errc::too_large) an inflation
+  // that does not fit. Reads are counted by the metering source the reader
+  // is given, not here.
+  work_meter* meter = nullptr;
+  // Serves containers already loaded at their offset, keeps each container
+  // loaded, records the furthest position reached, and lends its buffers.
+  container_cache* cache = nullptr;
+};
+
 class container_reader {
 public:
   // A reader of the containers in [header_length, data_end) of `source`,
   // which must outlive it. data_end is the end of the data region: the file
-  // size, or the tail container's offset once a tail is recognised. A header
+  // size, or the tail region's offset (0x48) once a tail is recognised. A header
   // length above 144 is accepted only when a container header starts there,
   // or, in recovery mode, when the recovery search finds one at or after it
   // within the data region (else errc::bad_header); below 144 is
@@ -121,6 +139,33 @@ public:
   // or beyond 2^63, is errc::invalid_argument.
   [[nodiscard]] static result<container_reader> open_region(byte_source& source, std::uint64_t start,
                                                             std::uint64_t data_end, const reader_options& options);
+  // The same, reporting to and borrowing from `hooks` (both must outlive
+  // the reader): a metadata enumeration's reader (docs/format-notes.md §15).
+  // With a cache, next() first serves a container the cache holds at the
+  // current position (reading and counting nothing, the position moving to
+  // its successor), and fills the cache's least recently used slot with
+  // each container it loads; the payload it returns is the slot's, valid
+  // until that slot is refilled, which is never before the next call of
+  // next(). Every position the reader reaches is recorded in the cache.
+  [[nodiscard]] static result<container_reader> open_region(byte_source& source, std::uint64_t start,
+                                                            std::uint64_t data_end, const reader_options& options,
+                                                            const reader_hooks& hooks);
+  // A strict reader of the containers that make up exactly [start, end) of
+  // `source`: a closing tail's region (docs/format-notes.md §15). It steps
+  // from a container only by its size and its pad (size mod 4 bytes), with
+  // none of the scan's leniencies: a pad reaching past `end`, a container
+  // whose step passes `end`, and bytes at a step that are not a container
+  // header, too few for one (all-zero ones included) or a size below 32,
+  // are each an error that ends it. Strict whatever options.recovery says.
+  // The payload bytes its containers yield together (a stored container's
+  // stored bytes, a zlib container's declared length) are capped at
+  // `total_payload_cap`: a container that would yield more than what is
+  // left of it is refused before any of its bytes is read or inflated.
+  // walk_to() steps by the same rule. The same argument checks as
+  // open_region().
+  [[nodiscard]] static result<container_reader> open_strict_region(byte_source& source, std::uint64_t start,
+                                                                   std::uint64_t end, const reader_options& options,
+                                                                   std::uint64_t total_payload_cap);
 
   container_reader(container_reader&&) noexcept = default;
   container_reader& operator=(container_reader&&) noexcept = default;
@@ -166,11 +211,17 @@ public:
   // docs/format-notes.md §15). False, changing nothing, otherwise.
   [[nodiscard]] bool extend_to(std::uint64_t end) noexcept;
 
+  // A strict region reader's payload bytes yielded so far by the
+  // containers next() returned (stored bytes read, zlib bytes inflated);
+  // 0 for any other reader.
+  [[nodiscard]] std::uint64_t payload_yielded() const noexcept { return yielded_; }
+
   // Walks the container headers from the current position towards
   // `target` (at least that position, at most the data end), reading each
   // container's first 16 bytes and no payload, and stepping to the next
   // container by the same rules as next() (its pad, or a missing pad;
-  // docs/format-notes.md §4). Strict in every recovery mode, and nothing is
+  // docs/format-notes.md §4; a strict region's own rule, open_strict_region()).
+  // Strict in every recovery mode, and nothing is
   // kept per container: memory is the same for any number of containers.
   // Only an error the source reports is an error (a target outside the
   // region aside). Leaves the reader where the walk stopped.
@@ -194,15 +245,27 @@ private:
   // (before a throw); positions the scan stepped over are below the mark too,
   // but are never examined.
   void count_positions(std::uint64_t from, std::uint64_t to) noexcept;
-  // Fills payload_ for the container at `offset`, or returns the payload error.
-  result<void> extract(std::uint64_t offset, std::uint32_t osz, std::uint16_t method,
-                       std::uint32_t declared_length);
+  // Fills `payload` for the container at `offset` (its compressed bytes go
+  // through `compressed`), or returns the payload error.
+  result<void> extract(std::uint64_t offset, std::uint32_t osz, std::uint16_t method, std::uint32_t declared_length,
+                       scratch_buffer& payload, scratch_buffer& compressed);
+  // A position reached: recorded in the hooks' cache.
+  void reached() noexcept;
+  // Tells the cache, if any, that the chain ends at `offset`.
+  void chain_ends_at(std::uint64_t offset) noexcept;
+  // The container the hooks' cache holds at pos_, served (true); false when
+  // it holds none there.
+  bool serve_cached(std::optional<container_info>& out) noexcept;
 
   byte_source* source_;
   std::uint64_t pos_;
   std::uint64_t data_end_;
   std::uint64_t payload_cap_;
   bool recover_;
+  // open_strict_region(): the strict steps and the total payload cap.
+  bool strict_ = false;
+  std::uint64_t total_cap_ = 0;
+  std::uint64_t yielded_ = 0;  // at most total_cap_ in a strict reader
   bool done_ = false;
   std::uint64_t positions_ = 0;
   // The count's high-water mark: no position below it is counted again. Not
@@ -216,6 +279,7 @@ private:
   // search that resumes inside it reads nothing again.
   scratch_buffer scan_;
   std::uint64_t window_start_ = 0;
+  reader_hooks hooks_;
 };
 
 }  // namespace blfx::detail

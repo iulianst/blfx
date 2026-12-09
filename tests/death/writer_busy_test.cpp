@@ -199,7 +199,7 @@ TEST(ContainerSlotDeathTest, CommitAfterHeldMovedAborts) {
     blfx::test::failing_sink sink(std::make_shared<blfx::test::sink_state>());
     const blfx::detail::payload_slot slot = c.slot(100);
     (void)c.put(sink, blfx::test::make_object(86, 40, 1), 0);
-    c.commit(slot, 0);
+    c.commit(slot);
     std::exit(0);
   };
   EXPECT_DEATH(stale_commit(), "blfx: internal error: an object built in place was committed to a slot the container "

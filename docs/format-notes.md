@@ -114,9 +114,9 @@ little-endian. A time is eight 16-bit fields: year, month, day of week
 | 0x26 | 2 | UTC offset in minutes, signed, east positive (start time 2) |
 | 0x28 | 16 | measurement start time |
 | 0x38 | 16 | last object time (§3) |
-| 0x48 | 8 | file offset of the tail container (§15) |
-| 0x50 | 4 | length of the tail container, its padding included |
-| 0x54 | 4 | length of the final container, its padding included |
+| 0x48 | 8 | file offset of the tail region (§15) |
+| 0x50 | 4 | length of the tail region: the sum over its containers, their padding included |
+| 0x54 | 4 | length of the final region: the sum over its containers, their padding included |
 | 0x58 | 4 | nanoseconds of the start time below its millisecond (start time 2) |
 | 0x5C | 4 | nanoseconds of the last object time below its millisecond (start time 2) |
 | 0x60 | 48 | zero |
@@ -820,13 +820,33 @@ whatever it wrote next, so a file it never closed lacked its last pad and
 its reader could not read it (§4, §5); blfx's unclosed files end with a
 whole, padded container. Level 0 stores the payload; levels 1 to 9 write one
 zlib stream (zlib's default window and memory level, so the stream's
-header bytes follow the level as in §4); a higher level acts as 9. A
-container is written at the level in force when its first byte was placed:
-a new level takes effect from the next container, and a container already
-holding bytes keeps its level. The header's level byte holds the last level
-set, at most 9 (§2). Which container the observed library compressed at a
-level set after objects were written was not observed; its header byte
-held the last level set. blfx needs zlib 1.2.12 or later: blfx resets one
+header bytes follow the level as in §4); a higher level acts as 9. Each
+container is compressed at the level in force when it is written, not when
+its first byte was placed, as the observed library does: a new level
+applies to the container already holding bytes too. The header's level
+byte holds the last level set, at most 9 (§2). Observed: 3000 CAN messages
+written at level 0, the level then set to 6 and 3000 more written gave a
+stored container, then two zlib ones, the first of them holding messages
+written before the change; the reverse (level 6, then 0) gave zlib, then
+two stored containers; a level set right after the last object applied to
+the last data container and to the tail and final containers; the seek
+index entries were the same in every case (Windows x64 and Linux x86-64,
+both library versions). One case still differs in bytes: blfx writes a
+container that an object or its pad fills exactly at once, at the level in
+force then, while the observed library holds a full container until its
+next write, a flush or the close (observed, see Flushing below), and then
+compresses it at the level in force at that moment (observed, both
+versions, Linux x86-64 and 64-bit Windows: 1000 objects filling the first
+container exactly, the level changed 0 -> 6, 6 -> 0 or 1 -> 9, then a
+write, a flush or the close; the library wrote that container at the new
+level, blfx at the old one). So a level set right after an exact fill
+applies, in blfx, from the next container on. That container's method and
+compressed size differ from the observed library's, and with its size
+every later file offset: the later containers', 0x48, and the container
+offsets of the seek entries naming a later container (an entry naming
+that container itself is unchanged). The later containers are at the new level in
+both, with the same declared lengths; with the level set back before the
+next write both write the same methods. blfx reads either form. blfx needs zlib 1.2.12 or later: blfx resets one
 zlib stream and sets the next container's level on it, and zlib 1.2.11,
 on such a level change right after a reset, wrote a flush into the
 previous container's output, so the streams it made after that did not
@@ -834,21 +854,44 @@ inflate (levels 6, 1, 6, 9, 2 in turn: the second, third and fifth were
 refused). Inside the stream each object is followed by the inner pad of
 its type (§7).
 
-**Rewrite at close.** close() writes the last container (when it holds any
-byte) and rewrites all 144 header bytes in place: 0x10 the file length,
-0x18 144 plus 32 plus the uncompressed payload length of each container
-(pads not counted), 0x20 the number of objects the writer accepted (every
-object it wrote, unknown types and caller-written type 115 included; an
-object it refused is not counted), the application values and level byte
-as last set, 0x28 the
-start time exactly as set (zeros when none), 0x38 by §3, and 0x48..0x57
-zero: blfx writes no tail container and no final container. The observed
-library, at close, appends a tail container and a final container and points
-0x48..0x57 at them; its reader, given a closed file from which both were
-removed and whose 0x48..0x57 were zeroed, read every object. 0x20 is kept
+**Close.** close() writes the current container even when it is empty
+(payload length 0: 32 bytes at level 0; at levels 1 to 9 the zlib stream
+of no bytes, method 2, 40 bytes with zlib at level 6), except right after
+a container that ended exactly full, which stands for it. It then writes
+the closing tail as the observed library does (§15): the tail region (the
+seek index's version-0 objects and the version-1 objects listing the
+metadata documents, one of 60 bytes with none, all type 115, at the level
+in force at close, cut into containers of 131072 payload bytes as the
+data is) and the final region (the comment attributes set, §15, cut the
+same way; one empty container with none), and rewrites all 144 header bytes in place: 0x10 the file
+length, 0x18 144 plus 32 plus the uncompressed payload length of each
+container, the tail's and the final one's included (pads not counted),
+0x20 the number of objects the writer accepted (every object it wrote,
+unknown types, caller-written type 115 and each chunk of a metadata
+document included; an object it refused is not counted; the tail's own
+objects are not), the application values
+and level byte as last set, 0x28 the start time exactly as set (zeros
+when none), 0x38 by §3, 0x48 the tail region's first container, 0x50 and
+0x54 the lengths of the tail and final regions with their pads. Every
+field the observed library leaves unspecified is written 0 (container
++18, +20, +28; an entry's last 4 bytes; an attribute object's +44). Each tail object's header is
+LOBJ, header size 32, version 1, type 115, client 0, with the flags and
+timestamp of the last object written of 32 bytes or more (0 and 0 when
+none), as the observed library writes them. A file with no object is the
+header, an empty data container at 0x90, the tail container (payload
+116 bytes: the two objects without entries) and an empty final container,
+356 bytes at level 0 (0x10 = 0x18 = 356, 0x48 = 0xB0, 0x50 = 148, 0x54 =
+32, 0x20 = 0), the observed library's no-object file. No tail is written
+by a writer that failed (below), nor with a version field below 4010600,
+whose 0x48 readers ignore (§15); close() then writes no empty container
+either and 0x48..0x57 stay zero, as before blfx wrote tails. A failed
+writer's comment attributes are therefore not written: those set before
+the failure are named in close()'s error (as lost, or, when the tail's
+bytes could be neither cut nor zeroed, as not part of the file's closing
+tail), and a set after it is refused with the writer's failure; with a
+version field below 4010600 a set is refused too (§15). 0x20 is kept
 in 64 bits and written saturated at 2^32 - 1 (reasoning; a file of more
 objects was not observed).
-A file with no object is the header alone (0x10 = 0x18 = 144, 0x20 = 0).
 After the rewrite close() flushes the sink and closes a file the writer
 opened itself. For blfx's own file sinks (create_file_sink() and the files
 the writer opens) that flush ends with the operating system's sync to
@@ -857,12 +900,54 @@ of these steps that failed; every later failed step (the header rewrite,
 the flush, closing the file) is named in its message.
 
 **Flushing.** A flush with bit 0 (flag 1) writes the current container
-now, with its pad, so the next object starts a new container; with bit 1
+now, with its pad, so the next object starts a new container; an empty one
+is written as an empty container, as the observed library does, except
+right after a container that ended exactly full (the observed library
+holds a full container until its next write, so that flush writes it and
+no empty one; blfx writes a full container at once and marks it); with bit 1
 (flag 2) it flushes the sink. The observed library, given flag 1, closed the
 container but wrote it only with its next write; with flag 2 alone the file
 grew only by the pending pad of the previous container; with 1 and 2 it
 closed and wrote the container. Writing the container at once differs only
 in when the bytes reach the file, not in what the closed file holds.
+
+**Metadata documents.** write_metadata (C: BLWriteMetadata) writes a
+document as the observed library does (§12.1): its bytes in chunks of at
+most 2048, each a type-65 object of source 2, placed in the stream like
+any object, and the place of its first byte listed once in the tail's
+version-1 objects (§15). Each chunk counts in 0x20 (observed: an object,
+a 6000-byte document and an object gave 0x20 = 5) and is the last object
+written: a document written last gives the bare start time at 0x38 and 0
+at 0x5C (its flags 0, §3), and the tail objects' headers then carry flags
+0 and timestamp 0 (observed). Chunks are not counted in the seek index's
+placement (observed: a three-chunk document between objects shifted no
+entry) and add no key (theirs is 0). A document whose first chunk follows
+a container that ended exactly full is listed at (that container, 131072),
+as an object is (observed with documents of one and of several chunks);
+one whose first chunk crosses a container's end at the container of its
+first byte (observed: first chunks placed at payload offsets 131040 and
+131068 gave (0x90, 131040) and (0x90, 131068)). blfx
+refuses, writing nothing: an empty document; one
+of 2^24 bytes or more, whose length would reach the type byte of +36 (the
+observed library accepted it, kept the low 24 bits of the length, and its
+enumeration returned the first 2048 bytes); a writer whose version field
+is below 4010600, which writes no tail to list it; and a document that
+would make the tail cost more than blfx's reader accepts with its default
+options (§15: each tail object's bytes plus 128, at most 16 MiB), counted
+with the seek index at its largest (1000 entries in 13 objects, 24,632
+bytes and 26,296 with their costs, since later objects may still grow it)
+and the version-1 objects exactly (about 962,000 documents). The observed
+library writes any number of documents, but neither of its versions opens
+a file holding 125 or more (§15); blfx writes such files, and its
+reader opens them and reads their objects with the tail found valid,
+and lists the documents back (`blfx::for_each_metadata`, §15,
+"Enumerating metadata documents").
+No other limit applies. A document whose chunks do not fit the room left
+in the current container is copied first, into a buffer the writer keeps,
+so that its bytes may lie in memory the sink changes when a container is
+written (a memory_sink's own bytes); the document list grows by doubling.
+An I/O error partway leaves the writer failed and the chunks before it in
+the file as data, listed nowhere.
 
 **A failed flush.** When the sink's flush fails, the writer is failed as
 after a failed write (later writes and flushes return that error), but
@@ -903,6 +988,31 @@ counted; one whose pad alone was lost is), and 0x38 from the last of those
 objects, or as for no object when none is (§3). An exception thrown by the
 sink or by an allocation while a call is writing is treated the same way.
 A sink that cannot be cut back keeps the torn container; the error says so.
+
+**A failure while the tail is written.** close() records where the data
+ends before it writes the tail. An error or a throw while it writes the
+tail or final region, or a failed header rewrite after them, cuts the sink
+back to that end, and the header written describes the data alone
+(0x48..0x57 zero, 0x10 the data's end, 0x18 over the data containers);
+close() names "writing the closing tail" (or the rewrite's error, and, when
+writing the tail-less header fails too, "rewriting the file header after
+the cut"). A throw after a good header rewrite (from the sink's flush)
+keeps the tail. A sink that cannot be cut back has every byte from the
+data's end to the furthest byte a region container's write reached for
+(its pad included) overwritten with zeros: the containers it wrote whole
+and also the one whose write failed, of which any part may have reached
+the file (the zeros past the sink's size are appended, so the sink then
+ends there; a custom sink that cannot be cut back may so grow by up to one
+container of zeros, after which a strict read ends with corrupt_container
+at the data's end). blfx's reader then does not return them as data (other
+readers: not traced); when that overwrite fails too, 0x10
+is written 0, which is informational only (a reader reports the file not
+closed and its length 0; the writer's statistics report file_length 0,
+closed), and blfx's reader still reads to the end, returning the kept
+containers left whole as data: an accepted residual of a sink whose cut
+and write_at both fail after a failed close. A destructor or move
+assignment whose close() throws calls close() once more, which finishes
+the file this way.
 
 Established by: the observed library's side by the snapshots of §2 and §4
 (the file's length and first bytes after creation, setters, objects,
@@ -1635,6 +1745,20 @@ Further facts blfx relies on:
   blfx takes. The raw value is kept as well. The 2026 table prints the
   text length member as "TextLength"; it is the mTextLength the interface
   names (§17).
+- Type 65 with source 2 (BL_APPTEXT_METADATA, §3.21) is a chunk of a
+  metadata document (manual §2.29). The observed library writes a
+  document of L bytes as ceil(L / 2048) consecutive objects: chunk k
+  (from 0) holds +36 = (L - 2048k) | type << 24 (the bytes from that chunk
+  on in the low 24 bits, the document's type in the top byte), +40 =
+  min(2048, L - 2048k), +44..+47 not specified (they differed between
+  the library versions; blfx writes 0), then that chunk's bytes; header
+  size 32, version 1, flags 0, client index 0, object version 0,
+  timestamp 0; the osz mod 4 pad after it. So 2047 bytes are one object
+  of 2095 bytes, 2048 one of 2096, and 2049 bytes of type 5 two: (+36
+  0x05000801, +40 2048, 2096 bytes) and (0x05000001, 1, 49). Every type
+  byte is accepted. Only documents its metadata call writes are listed in
+  the tail (§15); a type-65 object of source 2 written as an object is
+  data, listed nowhere. blfx writes them the same way (§8).
 - Text parts (types 65, 92, 96, 128, and the names of 6 to 9 and 72) are 8-bit
   characters of an encoding the documents do not name; blfx keeps them as
   bytes. No terminator is stored: a length does not count one.
@@ -2817,18 +2941,26 @@ libraries.
 ## 15. Tail container, seek index and comment attributes
 
 **What the reference library writes at close.** After the data containers
-it appends two more containers, compressed at the same level as the data:
+it appends two more regions, compressed at the same level as the data:
 
-1. The **tail container**. Its file offset goes to header field 0x48 and its
-   length, the pad after it included, to 0x50. It holds type-115 objects
-   only: one or more with object version 0 (a seek index), then one with
-   object version 1. Each copies the flags and the time stamp of the last
-   object the caller wrote.
-2. The **final container**. Its length, pad included, goes to 0x54. It holds
-   one type-65 object per comment attribute the caller set, or nothing when
-   none was set.
+1. The **tail region**. Its file offset goes to header field 0x48 and its
+   length to 0x50. It holds type-115 objects only: one or more with object
+   version 0 (a seek index), then one with object version 1. Each copies
+   the flags and the time stamp of the last object the caller wrote.
+2. The **final region**. Its length goes to 0x54. It holds one type-65
+   object per comment attribute the caller set, or nothing when none was
+   set.
 
-In every closed file 0x48 + 0x50 + 0x54 equalled the file's length (§2).
+Each region is one or more containers: the library cuts it, as it cuts
+the data, into containers of at most 131072 uncompressed payload bytes,
+an object running across a cut, and each container is followed by its pad
+of osz mod 4 bytes (not a pad to a 4-byte boundary); 0x50 and 0x54 are
+the sums of the region's containers with their pads. A region of up to
+131072 payload bytes is one container (the common case: a tail of a few
+thousand entries, a few short attributes). At level 6 every container is
+compressed on its own and declares its own length (131072, the last one
+less). In every closed file 0x48 + 0x50 + 0x54 equalled the file's length
+(§2).
 Type-115 objects are followed by no inner pad, type-65 objects by osz mod 4
 pad bytes (§7). The type-115 objects are kept as they are; those that are
 a seek index of the layout below are also decoded (§16 says how blfx uses
@@ -2877,9 +3009,22 @@ values in real logs). Files of up to 1000 objects have a first object of
 56 bytes and no entry. In the files the library wrote, and in real logs, every entry
 named the start of an object, the container offsets did not decrease and
 each was a data container's start, and the timestamps did not decrease.
-The version-1 object that follows had a 28-byte body in the synthetic files
-(76 in real logs) and is not decoded; zeroing it changed no read or seek
-(observed with the Linux library only).
+The version-1 objects that follow list the metadata documents (§12.1), in
+the order written: the first has a 28-byte body prefix (bytes 0..13 and
+18..19 zero, bytes 14..15 hold 12 + 16n, bytes 16..17 hold 12, bytes
+20..23 the number of documents in the file, bytes 24..27 hold 16) and at
+most 124 entries, so it is 60 bytes with no document and 2044 full; every
+later one has a 16-byte prefix (bytes 14..15 hold 16n, the rest zero) and
+at most 125 entries (2048 bytes full). An entry is the file offset of the
+data container holding the document's first byte (8 bytes, also beyond 4
+GiB), its offset in that container's uncompressed payload (4 bytes) and 4
+bytes that are not specified. The library wrote this form for any number
+of documents (124 to 5000 tried), but a file with a second version-1
+object, or one version-1 object of more than 124 entries, opened in
+neither library version (the open threw std::bad_alloc out of the
+library after unbounded memory growth, or crashed): each reads at most
+124 documents. Zeroing the version-1 body changed no read or
+seek (observed with the Linux library only).
 
 blfx decodes, from a tail found valid, the version-0 type-115 objects (the
 others are passed over) as one list: the first must have the first form
@@ -2902,19 +3047,194 @@ bound no file field sets. Every type-115 object is kept as it is either
 way. tail().index_decoded() says whether an index was decoded; the
 entries are not exposed.
 
+**Enumerating metadata documents** (`blfx::for_each_metadata`,
+`BLEnumMetadata`). Observed: the reference library follows the version-1
+entries in their order, reads at most 124 of them, delivers an entry
+named twice twice, and delivers the type-65 object of source 2 an entry
+names whether or not it was written as a document; it read past objects
+where blfx refuses (below). Without entries it delivered the type-65
+objects of source 2 at the start of the data, stopping at the first
+object of another type (also with a cut tail, an empty list and a
+version field of 4010599). blfx reads the same way, with these rules:
+
+- *Modes.* Entry mode when the tail's claim stands now (valid or
+  final_container_missing, not refuted by a later read) and the version-1
+  objects give at least one entry; otherwise leading-run mode: one
+  sequential pass from the data region's first object (the data region
+  while a claim stands, else the whole file), where a type-65 object of
+  source 2 starts a document, one of another source is passed over, and
+  the pass stops, without an error, at the first object of another type,
+  at the end, at a framing error or at a damaged container. A type-65
+  object of source 2 that fails the chunk checks below is passed over
+  too. tail().metadata_index_decoded() says whether entry mode applies at
+  open.
+- *The list.* Version-1 objects are the type-115 objects with header size
+  32, header version 1 and object version 1, in tail order. The first
+  holds entries from +60, every later one from +48; the count is
+  ⌊(bytes 14..15) / 16⌋ but never more than the object holds ((size − 60)
+  / 16 or (size − 48) / 16, compared before anything is subtracted), and
+  no entry is read past its object. A first one under 60 bytes means no
+  list (leading-run mode); a later one under 48 bytes gives no entries and
+  the list goes on. All entries are read (the split form of 125 documents
+  and more too).
+- *Each entry,* framed on its own (a fresh stream; nothing carried from
+  the entry before), is refused, the next one still read, unless: (1) its
+  container offset lies in [header length, 0x48); (2) a strict walk of
+  container headers from the nearest container boundary already known
+  (the header's end, the furthest position a read of the call reached,
+  the two cached containers and their successors) lands exactly on it;
+  an entry at or past a place where a walk or a load found no usable
+  container header is refused without a read; (3) its payload offset is
+  at most the payload's length (equal names the first byte of the
+  containers after it); (4) an object is framed exactly there, in strict
+  mode whatever the reader's recovery mode, under the reader's caps,
+  ending before 0x48; (5) that object is type 65, at least 48 bytes, of
+  source 2; (6) its +40 text length t has 1 ≤ t and 48 + t ≤ its size,
+  compared in 64 bits.
+- *Chains.* While a chunk's +36 (low 24 bits) exceeds its +40, the next
+  object must be a chunk passing checks 5 and 6, else the document is not
+  delivered. The document is the chunks' texts joined, of the last chunk's
+  type (the byte at +39). A chain reaching 2^24 bytes, or one running into
+  0x48 or the end, is not delivered. The C++ API flags
+  `object_flags::malformed` when the first +36 differs from the total, a
+  later chunk's from the bytes from it on, or the chunks' types differ;
+  the reference library delivered such chains the same way (a chain may
+  take a following document as its next chunk, which its own entry then
+  delivers again).
+- *The work bound.* A call counts the bytes it reads (R), the declared
+  lengths of the zlib containers it loads, counted before each inflation
+  whether it succeeds or not (I), the bytes of the objects it frames (F)
+  and the payload bytes its loads yield (Y). With D the data region's
+  size, R may reach 2·D + 16 MiB, I 1032·D + 16 MiB (zlib's largest
+  output per input byte), F Y + 16 MiB, all saturating at 2^64 − 1. The
+  first count past its allowance ends the call with errc::too_large ("the
+  metadata enumeration's work bound was reached"), the documents found
+  before delivered, a document whose last step was refused not. The two
+  most recently used containers are kept, keyed by file offset, so an
+  honest file is read about once. An error the source reports, whatever
+  its code, ends the call with that error, after the documents found
+  before it: a source error in the look past a document whose bytes were
+  all read (the next container's header) comes after that document's
+  delivery. A version-1 object is recognised from its first 24 bytes
+  (type, header size, header version, object version at +22), so a
+  shorter-than-32-byte type-115 object reading 32, 1 and 1 counts as the
+  first one, and being under 60 bytes means no list.
+
+**What blfx writes.** blfx's writer writes the tail as the library above
+does (§8): the same two forms, at most 83 entries per object, the
+version-1 objects in the two forms above (60 bytes with no document; the
+split form for 125 documents and more, which blfx reads and the library
+does not; each entry's last 4 bytes 0), the region cut into containers of
+131072 payload bytes when it is larger, the same placement (every object the
+writer accepts is counted, any type and size, objects under 32 bytes and
+caller-written type 10 and 115 included), the same thinning and doubling,
+and each entry's timestamp the running maximum of the seek keys (§16,
+wrapping as the key does; an object under 32 bytes leaves it unchanged)
+up to its object. The entry's position is taken before its object is
+placed: the container of its first byte and its offset there. An object
+that falls due right after a container that ended exactly full gets that
+full container and the offset 131072, as the library, which holds a full
+container until its next write, gives it; after a flush in between it gets
+the next container and offset 0. The 4 unspecified bytes are written 0.
+blfx's reader takes such an entry by step 3 of "Using the index" (§16).
+
 **Comment attributes.** A comment attribute is a type-65 object (the
 application text of CAN_and_General §3.21) with flags 0, time stamp 0,
 source 0 (+32), reserved 0 (+36), the text length (+40), four bytes that
-are not specified (+44: not zero in the one sample of the library's own
-attribute objects examined for them), then the text from +48. The text is `name NUL value NUL` in the
+are not specified (+44: not zero, different from one run to the next and
+the same in every attribute object of one file, in the library's own
+files on both versions and platforms: memory it did not initialise), then
+the text from +48. The text is `name NUL value NUL` in the
 library's wide characters (2-byte units from the Windows libraries and the
 Linux library writing 5090200, 4-byte units from the Linux library writing
 5050600; §14), and the text length is its byte count. Both
-libraries store the attributes in the reverse of the order in which they
-were set, and their read interface lists them by index in that same, file,
-order. The library listed the attributes only when the tail was used (below):
-with 0x48 zeroed, it listed none and returned the attribute objects as
-ordinary objects.
+libraries keep one attribute per name and write them in ascending
+ordinal order of the names, unit by unit and case-sensitive (not in the
+order they were set), and their read interface lists them by index in
+that order whatever order the file holds them in: the reader sorts, and
+of two objects with the same name it lists one, the later in the file
+(below). The library listed the attributes only when the tail was used
+(below): with 0x48 zeroed, it listed none and returned the attribute
+objects as ordinary objects.
+
+**Attribute order.** blfx lists the attributes (blfx/reader.hpp,
+tail_info::comment_attributes(), and the C getters, §18) as the reference
+library does: in ascending order of each name's UTF-16 code units,
+compared as unsigned 16-bit values, a proper prefix first; one per name,
+the later object of a name kept. A name held in 4-byte units is compared
+as its UTF-16 form (each unit up to 0xFFFF as itself, each above it as its
+surrogate pair), so one name orders and merges the same at either width,
+in a file that mixes them too. Malformed attributes, and 4-byte names
+holding a surrogate value or a unit above 0x10FFFF (which have no UTF-16
+form; the width rule of §14 never gives such text width 4, so no file
+blfx reads gives one, and the rule keeps the order defined for every
+input), have no key: they follow every keyed one,
+in file order, and are never merged. The sort is stable and costs
+O(n log n) comparisons, each bounded by the shorter name; n is bounded by
+check 7's copy bound below. Observed: names set as Zeta, Alpha, Mid came
+out Alpha, Mid, Zeta; b, B, a, A, _, 1, ab, Ab came out 1, A, Ab, B, _, a,
+ab, b, in the file and by index, on both library versions on Windows
+x64 and Linux x86-64; the same name set twice or more gave one object
+holding the last value. Files whose attribute objects were reordered or
+renamed by hand (sizes unchanged) were still listed in name order, and of
+two objects with one name the later one's value was listed, once. Names
+U+FF01, U+1F600, U+E000, U+D7FF and "Z", set in that order, came out Z,
+U+D7FF, U+1F600, U+E000, U+FF01 from every library writing 2-byte text
+(UTF-16 code-unit order: U+1F600 is held as D83D DE00), and Z, U+D7FF,
+U+E000, U+FF01, U+1F600 from the Linux library writing 5050600, which
+holds 4-byte text and orders by code point. blfx keeps the UTF-16 order at
+both widths, so for that library's files it can list such names in
+another order than that library does (names mixing U+E000..U+FFFF with
+characters above U+FFFF only). The earlier reading that the libraries
+store attributes "in the reverse of the order in which they were set" came
+from pairs that happened to be set in descending name order.
+
+**Attributes blfx writes.** writer::set_comment_attribute and, on a write
+handle, BLSetCommentAttributeString (§18) store an attribute; close()
+writes the stored ones into the final region as the reference library
+does: one type-65 object per name, a later set of a name replacing its
+value, in the order above (each name's key; for the text blfx writes that
+is the name's UTF-16 code units as given), each object followed by its
+osz mod 4 pad, the region cut at 131072 payload bytes like the data, at
+the level in force at close, an empty container when none is set. Each
+object: header size 32, version 1, flags, client index, object version
+and time stamp 0, source 0 (+32), 0 (+36), the text's byte count (+40),
+0 (+44: the reference library leaves these bytes unspecified), then
+`name NUL value NUL` at the writer's width (2 by default, as the library
+writing 5090200 on both platforms; 4 with wide_char_width 4, as the Linux
+library writing 5050600). At width 2 the units are written as given,
+unpaired surrogates included; at width 4 a surrogate pair becomes one
+unit and an unpaired surrogate refuses the set. A name or value holding
+U+0000 is refused (it would split the text), and so is a set while the
+version field is below 4010600 (no tail would carry it) or once the
+writer has failed (it writes no tail); the refusals are checked in the
+order version field, U+0000, invalid unit, bound. An empty name or
+value is written (`NUL v NUL`, `n NUL NUL`, `NUL NUL`). Attributes are
+not objects of the file: 0x20, 0x38, 0x5C and the tail objects' flags
+and time stamp ignore them; 0x18 counts the final region's containers as
+any. Bound: blfx refuses the set that would make its own reader, with its
+default options, refuse the final region (check 7 below): over the
+attributes after the set, each attribute's object (osz, without its pad)
+plus 128 plus 128 plus its text (osz - 48) bytes must stay within the
+default payload cap of 16 MiB, a set of a stored name measured without
+the object it replaces; that is about 8 MiB of text. blfx writes no
+other limit. Observed (both library versions, Linux x86-64 and 64-bit
+Windows, level 0 unless named): "N1" = "V1" and "Name2" = "Value-2" gave
+one final container of 168 bytes (objects of 60 and 76); N = A then N = BB
+gave one object, N = BB; an empty name, an empty value and both were
+written as above (osz 52 for both empty); a null name or value returned
+0 and stored nothing; sets before objects, after objects, after a stream
+flush and with no object at all were all written; one value of 70,000
+characters (a one-character name) gave final containers of 131072 and
+8,984 bytes, 10,000 attributes six containers, every set returning 1 and
+every value read back whole; 0x20 did not count attributes and the tail
+objects carried the last object's flags and time stamp, not an
+attribute's. The Linux library writing 5090200, given a 4-byte unit that
+has no UTF-16 form (a surrogate value, one above 0x10FFFF), threw an
+exception out of the setter and the process ended; blfx refuses the set
+(returns 0) instead. A character above 0xFFFF was stored as its surrogate
+pair, and that library's value call then gave a size one unit larger than
+the text.
 
 **How the reference reader uses the tail.** With a version field (0x08) of
 4010600 or more the reader uses 0x48:
@@ -2949,55 +3269,92 @@ information:
    looks for the next container) and keeps nothing per container, so a file of many
    small containers costs time, not memory; it is strict in every recovery
    mode.
-5. 0x50 is at least 32, the container at 0x48 takes exactly 0x50 bytes with
-   its pad, its payload is read under the reader's caps (§4), and it holds
-   whole type-115 objects and nothing else, or nothing at all (else
-   bad_tail_container). The objects are kept as copies; their bytes plus a
-   fixed 128 bytes per copy must stay within the payload cap, so that a
+5. 0x50 is at least 32 (a tail region holds at least one container), the
+   containers from 0x48 take exactly 0x50 bytes with their pads (the region
+   walk below), their payloads are read under the reader's caps (§4) and,
+   joined, hold whole type-115 objects and nothing else, or nothing at all,
+   the last object followed by nothing or by up to 15 zero bytes before the
+   region's end; 16 or more refuse it (else bad_tail_container).
+   The objects are kept as copies; their bytes plus a fixed 128 bytes per
+   copy, over the whole region, must stay within the payload cap, so that a
    payload of many tiny objects cannot cost several times its size (else
    bad_tail_container too). The figure is the same in every build, so the
    status does not depend on the build.
 6. Either 0x48 + 0x50 + 0x54 is the file's size (the complete case), or 0x54
    is above 0 and 0x48 + 0x50 is (the final container alone missing); else
    size_mismatch.
-7. In the complete case with 0x54 above 0, the container at 0x48 + 0x50
-   takes exactly 0x54 bytes with its pad and holds whole type-65 objects and
-   nothing else, within the same bound for its copies, each attribute
-   costing its object's bytes, 128 + 128 bytes, and its text (the object's
-   size minus 48) (else bad_final_container).
+7. In the complete case with 0x54 above 0, the containers from 0x48 + 0x50
+   take exactly 0x54 bytes with their pads and hold whole type-65 objects
+   and nothing else, the last followed by nothing or by up to 15 zero bytes
+   before the region's end (16 or more refuse it), within the same
+   bound for its copies over the whole region, each attribute costing its
+   object's bytes, 128 + 128 bytes, and its text (the object's size minus
+   48) (else bad_final_container).
 
 An error the source reports while these checks read the file is not a
 check that fails: opening the file fails with that error.
 
-When every check passes the tail is valid (or valid with the final container
+**The region walk (checks 5 and 7).** Each region is read three times,
+always in strict mode. First its container headers are walked from its
+start: each step reads 16 bytes, which must be a container header with a
+size of at least 32, and moves by the size and the pad, osz + osz mod 4
+summed in 64 bits; the walk must land exactly on the region's end. Unlike
+the scan of the data (§4), a region takes no missing pad and no stray
+padding: a container or a pad that would end past the region's end, a pad
+that is missing (the next container found at the unpadded end), and bytes
+at a step that are not a container header or too few for one (all-zero
+bytes included) each refuse the region. An empty container inside a region
+is a container like any other. The walk reads no payload and keeps nothing
+per container. Then the payload is read, container by container at exactly
+the walk's steps: once for its size and its first 16 bytes (what a read of
+the whole file finds after 0x48, which the claim rule below uses), then
+once for the objects, which are framed across the region's containers and
+may cross their cuts but not the region's end: an object cut by the end
+refuses the region, even when the next region's bytes would complete it.
+In each of the two payload passes the containers together yield at most
+the payload cap (16 MiB by default): a container that would yield more
+than what is left of it (a stored container its stored bytes, whatever its
++24 declares; a zlib container its declared length, which it must inflate
+to exactly) is refused before any of its bytes is read or inflated, so a
+region of many containers that each inflate to the cap costs one cap per
+pass, never more. No region the reference library writes is refused by
+this bound before the copy bound of checks 5 and 7, which is stricter for
+any payload of whole objects. A file whose regions are one container each
+is checked exactly as before.
+
+When every check passes the tail is valid (or valid with the final region
 missing, then without attributes): reading stops at 0x48, and the tail's
-objects and the comment attributes are kept, in file order, apart from the
+objects (in file order) and the comment attributes (in name order, above)
+are kept apart from the
 objects read. An option returns them as well: the data region is read
 exactly as without it, and once that read has ended, cleanly or with the
-error that ends it, the tail container's objects and then the final
-container's come back in file order, as kept, and the count of objects read
+error that ends it, the tail region's objects and then the final
+region's come back in file order, every one (the final region's are
+objects, not the sorted attribute list), and the count of objects read
 leaves them out. When any check fails
 the whole file is read, the claimed tail's objects come back as ordinary
 objects, and a damaged or cut file loses nothing a scan can still find. A
 type-115 object among the data is data and is always returned. A copy
 (blfx::copy) from a reader opened with that option writes the tail's
-objects into the new file as data objects, in its own containers: the copy
-has no closing tail of its own (blfx writes none, §8).
+objects into the new file as data objects, in its own containers, counted
+and indexed as any other: the copy gets its own closing tail over what it
+writes when it is closed (§8).
 
 The checks cannot see every false claim: the last data container may end
 inside an object whose remaining bytes happen to form the tail container's
 type-115 objects. A claim open() accepted falls only when an object that
 starts before 0x48 and runs past it comes back whole when read on past
 0x48: its end lies within the payload bytes of the tail and final
-containers, which open() read (their size, and their first 16 bytes for a
-header cut by 0x48). The rule is the same with the option either way. Such
+regions, which open() read (their containers' payloads joined in file
+order: their size, and their first 16 bytes, read across the containers,
+for a header cut by 0x48). The rule is the same with the option either way. Such
 an object is the one a read of the whole file frames at the frame position,
 at a start the padding tolerance (§7) takes, or at any position the
 recovery search tries; the reader judges it from the bytes before 0x48 and
 those payload bytes, and reads past 0x48 only once it does. Then the reader
 reads on to the file's end exactly as a read of the
 whole file does: the cut object comes back whole, everything after it as
-data, the tail and final containers' objects included. The fall is recorded
+data, the tail and final regions' objects included. The fall is recorded
 when that object is framed with the payload at 0x48 loaded, or read whole;
 from then on the status is not_a_boundary at 0x48 and the kept tail reports
 nothing. Anything else before 0x48 leaves the claim standing: bytes that
@@ -3031,8 +3388,8 @@ errc::truncated names that position.
 An attribute's text is checked against its object: its length must not
 reach past the object's end, and its width is found by the rule of §14.
 Text that fails either is kept as a malformed attribute holding the raw
-bytes the object holds; the tail stays valid. blfx does not write comment
-attributes, nor a tail (§8).
+bytes the object holds; the tail stays valid. blfx's writer never writes
+a malformed attribute (it refuses U+0000, above).
 
 Established by: files were written through the documented API with known
 objects (from a few to several thousand small objects, stored and
@@ -3041,7 +3398,8 @@ x86-64) and their last containers decoded by hand: the tail container's offset a
 the final container's length matched 0x48, 0x50 and 0x54, the sum matched
 the file length, and the type-115 objects carried the last object's flags
 and time stamp. Attributes set as two short name-value pairs appeared as two
-type-65 objects in the final container, the later one first, with a text
+type-65 objects in the final container, the later one first (its name was
+the lower: the name order above), with a text
 length of 24 for a 2-character name and value in 4-byte characters on Linux
 (the library writing 5050600; the one writing 5090200 gave 12, in 2-byte
 characters).
@@ -3054,6 +3412,21 @@ and read back through the documented API, counting the objects returned and
 the attributes listed. A structure-only check of real measurement logs
 agreed: a tail container of type-115 objects and a final container holding
 a type-65 object, 0x48 + 0x50 + 0x54 equal to the file's length.
+
+Regions of several containers: files written through the documented API
+with 20,000 metadata documents of 8 bytes (a tail of 327,796 payload
+bytes), with one comment attribute whose value is 70,000 characters, and
+with 10,000 attributes, on Windows x64 and Linux x86-64 and at levels 0
+and 6, had their last containers decoded by hand: the tail region was
+three containers of 131072, 131072 and 65,652 uncompressed bytes, the
+long attribute's final region two (131072 and 8,984 bytes, 2-byte text),
+the 10,000 attributes' six (five of 131072 bytes and one of 24,640);
+objects ran across the cuts; at level 6 the containers had sizes not a
+multiple of 4 and each was followed by osz mod 4 pad bytes, counted in
+0x50 and 0x54; and each library listed its own files' attributes back,
+the long value whole. A tail of 7,000 documents (114,804 bytes) was one
+container. An exact 131072-byte fill of the final region ended it with no
+further container.
 
 The index: files of 1000 to 3000000 CAN, CAN FD 64 and Ethernet objects
 (1 ms apart, flags 2; one set with flags 1), stored and compressed, were
@@ -3097,6 +3470,12 @@ computed by a function of its own: object_header::timestamp_ns() still
 gives no value on that overflow (§9), and the two are kept apart on
 purpose. The wrap feeds a comparison and a reported value only; it never
 sizes, offsets or indexes anything.
+
+**Metadata documents have key 0.** A document's chunks (§12.1) carry flags
+0 and timestamp 0, so a seek treats each as an object with key 0, as any
+other object with those fields: in [CAN 1 ms][document][CAN 3 ms] a
+target of 0 lands on the first CAN object and one of 2 ms on the 3-ms
+object; in [document][CAN 1 ms] a target of 0 lands on the document.
 
 **Where a seek lands.** On the first object, in file order, whose key is
 at or after the target; timestamps are not assumed sorted (in a file of 1
@@ -3192,8 +3571,25 @@ timings showed that object's entries unused but the later objects' entries
 still in use (a 250-s target in a 300-s file sought fast; inferred from
 the timing).
 
+An object offset equal to its container's payload length names the first
+byte of the next data container. The library writes such an entry itself
+for an object that starts right after an exactly full container of 131072
+bytes (the full container and 131072, not the next container and 0), and
+it follows such an entry at the end of a container of any length: in a
+file of 1000 CAN messages, a stream flush (ending a container A of 56,000
+bytes) and 20 more, with the entry edited to name (A, 56000) and its
+timestamp lowered below the target, the seek landed on the first object of
+the next container, as for the library's own (next container, 0) entry; so
+it did at levels 0 and 6, with both library versions, on Linux x86-64 and
+64-bit Windows. One byte more, (A, 56001), and the last data container's
+length (no data container after it) made the seek return 0 with nothing to
+peek, and so did every later target whose search passed that entry (no
+scan instead); a target before the entry was still found.
+
 **Using the index.** Without a decoded index, or with seek_options::exact,
-the seek scans from the first object. With one, it takes the entry the
+the seek scans from the first object. An index blfx's writer wrote (§15)
+holds the running maximum, as the reference library's does, and is
+followed exactly as the library's is. With one, it takes the entry the
 reference library takes (above), and checks it before use:
 1. its container offset lies in the data region, after the header and
    before the tail;
@@ -3201,7 +3597,10 @@ reference library takes (above), and checks it before use:
    keeping nothing per container, from the nearest entry checked before
    at or before it (else from the header's end) lands exactly on it, by
    the scan's own pad rules (§4);
-3. that container's payload is longer than the entry's object offset;
+3. that container's payload is at least as long as the entry's object
+   offset; an offset equal to its length names the first byte of the data
+   containers after it (empty ones contribute nothing), and with no data
+   container after it before 0x48 no object is framed (step 4 fails);
 4. an object is framed exactly there without error, and its header read;
 5. reading that object's frame and header does not run past 0x48 into the
    tail in a way that would make the claim fall (below; an object whose
@@ -3215,10 +3614,11 @@ without walking, and later walks start at the nearest checked container at
 or before theirs, found by a binary search; one that fails is marked, and
 every seek that picks it scans from the first object, while the other
 entries stay in use. Where the reference library returns 0 for an entry
-whose container is real but whose object offset names no object, blfx
-scans from the first object instead and lands where the full scan lands; so
-too where a first index object whose bytes 14..15 were 0 made it return 0
-(blfx then has no index). Both are deliberate differences: a damaged index
+whose container is real but whose object offset names no object (also for
+a later target whose search passes that entry), blfx scans from the first
+object instead and lands where the full scan lands; so too where a first
+index object whose bytes 14..15 were 0 made it return 0 (blfx then has no
+index). Both are deliberate differences: a damaged index
 never hides the answer. The first
 entry at or after the target is found by a binary search over the running
 maximum of the entries' timestamps, computed once when the tail is
@@ -3928,9 +4328,10 @@ reading and for writing; no file was created), and the host string changed
 nothing: blfx does what was observed.
 
 **Closing.** Closing a write handle finishes the file as blfx's writer
-does (§8) and returns 1 when that succeeded, else 0. When an allocation
-failure interrupts the writer's close, the call returns 0 and destroys the
-writer before it returns, whose destructor closes it once more: the file
+does (§8), its closing tail included, and returns 1 when that succeeded,
+else 0. When an allocation failure interrupts the writer's close, the call
+returns 0 and destroys the writer before it returns, whose destructor
+calls close() once more, and again when that call throws too: the file
 may then be finished all the same, so a 0 means the close was not
 confirmed, not that the file was left unfinished; either way the file is
 released when the call returns. Closing a read handle
@@ -4123,17 +4524,59 @@ it does for the other flags: on a writer that has failed (an earlier write
 or flush could not be done) the call returns 0. It returns 0 on a read
 handle.
 
-**Comment attributes.** Setting one always returns 0 (blfx writes none,
-§15). The attribute count of a read handle is the number of attributes in
-the file's final container (§15). The reference library returned 1 with a
+**Metadata documents.** BLWriteMetadata (manual §2.29) writes a document
+through the writer's write_metadata (§8, §12.1): any type byte, before and
+after objects (the reference library wrote documents written after
+objects there, in the stream, §8), and returns 1. It returns 0, writing
+nothing, for a null data pointer, a length of 0, a read handle, a length
+of 2^24 or more (the reference library returned 1 and kept the low 24
+bits of the length, §8), a writer whose
+version field is below 4010600, a document past the tail's cap (§8), and
+a failed or closing writer.
+
+BLEnumMetadata (manual §2.30) lists a read handle's documents as §15
+describes, through the handle's reader: its source and the tail copies
+its open kept (entry mode only while the claim stands). Each document
+goes to the callback in a buffer of length + 1 bytes, a NUL after the
+document (not counted in the length), valid during that call only, with
+its type and the caller's context; a callback returning 0 stops the
+call. It returns 0 for a write handle or a null callback, and 1
+otherwise, also when entries name no document, a container is damaged,
+the source fails or the work bound is reached: the reference library's
+call has no error to report, and blfx's C++ API returns those errors.
+The handle's read position, an object a peek announced (the next read
+returns it) and objects read before are untouched. While it runs, a call
+on the same handle from its callback, BLCloseHandle and BLEnumMetadata
+included, returns 0 at once and does nothing, as from a seek's callback
+(§16). The callback has the C convention on 32-bit Windows (§20).
+
+**Comment attributes.** BLSetCommentAttributeString with a null name or
+value returns 0. On a write handle it is the writer's set (§15): the text
+is converted from the platform's wchar_t to 2-byte units (Windows: copied
+as it is; Linux: each character above 0xFFFF as its surrogate pair, and a
+unit with no UTF-16 form refuses the set), stored, and written at close;
+it returns 0 for a refused set and while the writer is busy, closed or
+failed (nothing stored). On a read handle it returns 1, as the
+reference library does (both versions, Linux x86-64 and 64-bit Windows):
+the attribute is kept by the handle only, with the same conversion, and
+listed by its getters in name order with the file's, replacing the file's
+attribute of that name; the file is not changed (observed: its bytes the
+same before and after the handle was closed). It is listed also when the
+file has no tail or its tail check fails (observed: the reference library
+listed such sets for all three), and after a claim falls (§15) the
+handle's own sets stay listed while the file's go. The attribute count is
+the number of attributes listed. The reference library returned 1 with a
 count of 0 for a file holding two attributes; blfx returns the real count
-(a deliberate difference). On a write handle the count call returns 0.
+(a deliberate difference). The getters
+below answer on a write handle too, from the attributes set so far, with
+the same rules, as the reference library does.
 
 The reference library gives an attribute's name by index and its value by
 name, each into a wide-character buffer whose size in bytes the caller
-passes and gets back. Observed: the index order is the reverse of the
-order the attributes were set, which is the order the file holds them
-(§15); a buffer too small returned 0 with the size set to the bytes
+passes and gets back. Observed: the index order is the ascending name
+order of §15, which is the order the library writes them in, and which
+it keeps for a file whose objects were reordered by hand; a buffer too
+small returned 0 with the size set to the bytes
 needed, the terminator included (6 for a two-character name on 64-bit
 Windows); an index past the last attribute returned 0 with the size set
 to 0; a value came back with its byte size, the terminator included. A
@@ -4154,7 +4597,8 @@ it. The calls take and return wchar_t units: 4 bytes on Linux for both
 versions (the library writing 5090200 stores 2-byte text in its files,
 §14, but exchanges 4-byte units through these calls), 2 on Windows.
 
-blfx gives the names in file order and the values by exact name, both in
+blfx gives the names in the name order of §15 (one per name; malformed
+attributes last, in file order) and the values by exact name, both in
 the platform's wchar_t (2 bytes on Windows, 4 on Linux), converted from
 the width the file holds by the one converter of §14 (each invalid unit
 one U+FFFD). Sizes are bytes and count the terminator. When the size
@@ -4167,14 +4611,15 @@ nothing to the buffer; with no buffer they return 0 and leave the size as
 it was. Both as the reference library does. With no buffer and a known
 name or index, blfx sets the size to the bytes needed (a size probe
 callers can rely on) where the reference library left it as it was: a
-deliberate difference. Of two attributes with the same name, the
-first in file order gives the value. Names are compared after the
-conversion, so each invalid unit compares as the U+FFFD it becomes: a name
-given with U+FFFD in it finds an attribute whose name held an invalid
-unit there, and of attributes whose names differ only in their invalid
-units, the first in file order answers for all of them. A malformed
-attribute (§15) counts and keeps its index, and gives an empty name: the
-name call for its index answers as for any name of no characters (with a
+deliberate difference. Two objects with the same name are listed once,
+the later in the file (§15), whose value is given. Names are compared
+after the conversion, so each invalid unit compares as the U+FFFD it
+becomes: a name given with U+FFFD in it finds an attribute whose name
+held an invalid unit there, and of attributes whose names differ only in
+their invalid units (each listed: their keys differ), the first in the
+listed order answers for all of them. A malformed attribute (§15) counts,
+is listed after the named ones, and gives an empty name: the name call
+for its index answers as for any name of no characters (with a
 size of at least one wchar_t and a buffer, the terminator alone, return 1
 and the size set to one wchar_t; otherwise 0 with that size), so that a
 caller enumerating the names with a size probe and a retry at the size
@@ -4698,7 +5143,10 @@ from a second list in the same module-definition file, so they too
 resolve by their plain names only. BLCreateFileEx3W and
 BLSetMeasurementStartTime2, which the library writing 5050600 does not have
 (§19, §18), are exported the same way from the first list (no 32-bit
-library writing 5090200 was available to compare with).
+library writing 5090200 was available to compare with), and so is
+BLWriteMetadata, which the 32-bit library writing 5050600 has as a
+standard-call function (observed: with the stack pointer compared before
+and after each call, the function removed its 16 argument bytes).
 
 **Doubles.** On this target a function that returns a double by value
 returns it on the x87 register stack, and loading a signalling NaN there
@@ -4813,9 +5261,9 @@ reference interface of the library writing 5090200 (the one writing
 
 **Manual functions the interface of the library writing 5050600 lacks.**
 The manual describes four: BLCreateFileEx3W (manual §2.8) and
-BLSetMeasurementStartTime2 (§2.20), which blfx provides (§19, §18), and
-BLWriteMetadata (§2.29) and BLEnumMetadata (§2.30), which blfx does not
-provide. Observed
+BLSetMeasurementStartTime2 (§2.20) and BLWriteMetadata (§2.29), which
+blfx provides (§19, §18, §12.1), and BLEnumMetadata (§2.30), which blfx
+also provides (§15, §18). Observed
 against the manual:
 
 - BLCreateFileEx3W, which only the library writing 5090200 has: the manual

@@ -6,11 +6,29 @@
 // object placed, and over the objects whose last byte lies in a container
 // already written whole, which is what a file cut back to its last whole
 // container holds (format-notes §8).
+//
+// Beside the count, it keeps the seek index the closing tail holds
+// (seek_index_writer.hpp): every object counted is counted there too, and
+// a due object's place is sampled before any of its bytes is placed, so
+// that an object crossing a container's end gets the container of its
+// first byte. It also keeps a full-ended mark: set when an object or its
+// pad fills a container exactly, which is then written at once, with that
+// container's offset; cleared by the next object and by a container ended
+// for a flush. While it is set, the next object's first byte follows a
+// full container, and its place is (that container, 131072), as the
+// reference library writes it (format-notes §15).
+//
+// It also keeps the metadata document list the closing tail holds: the
+// place of each document's first chunk, in the order written. A chunk is
+// counted and is a last object like any object, but is not counted in the
+// seek index's ordinal (seek_index_writer.hpp).
 #ifndef BLFX_SRC_FORMAT_OBJECT_WRITER_HPP
 #define BLFX_SRC_FORMAT_OBJECT_WRITER_HPP
 
 #include "container_writer.hpp"
 #include "last_object_time.hpp"
+#include "seek_index_writer.hpp"
+#include "../internal_error.hpp"
 
 #include <blfx/error.hpp>
 #include <blfx/io.hpp>
@@ -119,10 +137,10 @@ public:
 
   // Places a checked object and its inner pad. Full containers are written
   // on the way, and a container the object (or its pad) fills is written
-  // before the call returns; a container started here takes `level`. On an
-  // error, or a throw from the sink, the containers written before it stay
-  // written and the objects that end in them counted; nothing after
-  // good_end() counts.
+  // before the call returns, each at `level`, the level in force now
+  // (container_writer::put). On an error, or a throw from the sink, the
+  // containers written before it stay written and the objects that end in
+  // them counted; nothing after good_end() counts.
   //
   // The object's bytes are read during the put and its header right after
   // it, before the pad's put, so they must stay as they are across every
@@ -147,10 +165,89 @@ public:
       grow_tail(n);
     }
   }
+  // Copies `bytes` into the buffer reserve_copy() has grown (at least
+  // bytes.size(): a blfx bug otherwise, the process aborts) and returns the
+  // copy, valid until the next write_copied(), keep_copy() or a
+  // reserve_copy() that grows the buffer (grow_tail()). A metadata
+  // document is read from there when it does not fit the room left, so that
+  // no byte of it is read after the sink was first called.
+  [[nodiscard]] std::span<const std::byte> keep_copy(std::span<const std::byte> bytes);
+
+  // A metadata document's chunk (a checked type-65 object of 32 bytes or
+  // more, in memory this writer's owner keeps out of any sink's reach),
+  // placed as write_owned() places an object, counted in the header's
+  // object count and as its last object, its flags and timestamp the tail
+  // objects' headers' (seek_index_writer.hpp), but not counted in the seek
+  // index. `place` gets the place of its first byte, sampled before it is
+  // placed: after a container filled exactly (the full-ended mark), that
+  // container's offset and 131072. Errors and throws as for write_owned().
+  result<void> write_metadata_chunk(byte_sink& sink, std::span<const std::byte> chunk, int level,
+                                    object_place& place);
+  // Whether one more metadata document keeps the closing tail within what
+  // blfx's reader accepts with its default options (tail_cost()).
+  [[nodiscard]] bool document_fits_tail() const noexcept {
+    return tail_cost(static_cast<std::uint64_t>(documents_.size()) + 1) <= max_tail_cost;
+  }
+  // Makes room in the document list for one more entry, so that
+  // add_document() allocates nothing: when it is full, its capacity
+  // doubles (16 at first). std::bad_alloc propagates, changing nothing.
+  void reserve_document();
+  // Appends a document's place to the list. Its room must have been made
+  // by reserve_document() (a blfx bug otherwise: the process aborts).
+  void add_document(const object_place& place) noexcept;
+  [[nodiscard]] std::span<const object_place> documents() const noexcept { return documents_; }
+  // Test hook: appends `n` copies of the last document's entry (nothing
+  // with no document), so that the tail cap can be reached without writing
+  // that many documents. std::bad_alloc propagates.
+  void append_documents_for_testing(std::size_t n);
+
   // The payload bytes the current container can still take.
   [[nodiscard]] std::size_t room() const noexcept { return containers_.room(); }
-  // Writes the current container (at its own level) when it holds any byte.
-  result<void> end_container(byte_sink& sink);
+  // Writes the current container at `level` when it holds any byte.
+  // When it holds none: nothing without `even_if_empty`; with it, an empty
+  // container at `level` (container_writer::end_container), except right
+  // after an object or pad filled a container exactly (the full-ended
+  // mark): that full container, already written, stands for it, so nothing
+  // is written (format-notes §8). Every call with `even_if_empty` clears
+  // the mark.
+  result<void> end_container(byte_sink& sink, int level, bool even_if_empty);
+
+  // The closing tail region (seek_index_writer.hpp): its objects placed
+  // from the current container's start (nothing may be held: a blfx bug
+  // otherwise, the process aborts), cut into containers of 131072 payload
+  // bytes as the data is (many documents make it several), then the
+  // region's last container written, each container at `level`. Nothing is counted, indexed or
+  // settled, and nothing is allocated. Errors and throws as for
+  // end_container (the containers written before stay written).
+  result<void> write_tail_region(byte_sink& sink, int level);
+  // The final region (format-notes §15): the bytes `fill(put)` gives
+  // `put(std::span<const std::byte>)`, in order, placed from the current
+  // container's start (nothing may be held: a blfx bug otherwise, the
+  // process aborts), cut into containers of 131072 payload bytes as the
+  // data is, then the region's last container written, each at `level`.
+  // With no byte placed that is one empty container; bytes filling k
+  // containers exactly make k containers and no empty one after them.
+  // `fill` returns the first error `put` returns (or its own); a throw
+  // propagates. Nothing is counted, indexed or settled, and nothing is
+  // allocated here. Errors and throws as for end_container (the containers
+  // written before stay written).
+  template <class Fill>
+  result<void> write_final_region(byte_sink& sink, int level, Fill&& fill) {
+    if (containers_.held() != 0) {
+      internal_error("the final region was started with bytes held");
+    }
+    full_ended_ = false;
+    auto r = fill([this, &sink, level](std::span<const std::byte> piece) -> result<void> {
+      return containers_.put(sink, piece, level);
+    });
+    if (!r) {
+      return r;
+    }
+    return containers_.end_container(sink, level, true);
+  }
+
+  // The seek index kept so far.
+  [[nodiscard]] const index_builder& index() const noexcept { return index_; }
 
   // Room for an object of `n` bytes built in place in the current container
   // (container_writer::slot): empty when it does not fit there.
@@ -170,6 +267,8 @@ public:
   [[nodiscard]] object_tally placed() const noexcept;
 
   [[nodiscard]] std::uint64_t good_end() const noexcept { return containers_.good_end(); }
+  // container_writer::attempted_end().
+  [[nodiscard]] std::uint64_t attempted_end() const noexcept { return containers_.attempted_end(); }
   [[nodiscard]] std::size_t held() const noexcept { return containers_.held(); }
   // 32 plus the uncompressed payload length, summed over the containers
   // written whole (format-notes §2).
@@ -183,7 +282,7 @@ public:
 private:
   // Not noexcept: tail_ is made here, and a debug standard library (MSVC's)
   // allocates for an empty vector.
-  explicit object_writer(container_writer containers);
+  object_writer(container_writer containers, index_builder index);
   // container_writer::put or end_container, settling on every way out: a
   // container written before a later one in the same call failed or threw
   // commits the objects that end in it.
@@ -196,15 +295,39 @@ private:
   // writes a container the object or its pad fills. Defined (forced
   // inline) in object_writer.cpp, the only file that calls it.
   inline result<void> place_rest(byte_sink& sink, std::uint32_t size, std::uint32_t type, const last_object& last,
-                          int level);
+                          int level, const object_place& place);
+  // Writes the current container at `level` when it holds any byte,
+  // settling on every way out as put_settled() does.
+  result<void> end_settled(byte_sink& sink, int level);
+  // A container the object or its pad filled exactly: written now, at
+  // `level`, and the full-ended mark set with its offset when the write
+  // succeeds.
+  result<void> end_full(byte_sink& sink, int level);
+  // Before an object is placed: its place when it is due (else a place
+  // never read), and the full-ended mark cleared.
+  [[nodiscard]] object_place take_place() noexcept {
+    object_place place{};
+    if (index_.due()) {
+      place = full_ended_ ? object_place{full_ended_at_, static_cast<std::uint32_t>(container_payload_size)}
+                          : object_place{containers_.good_end(), static_cast<std::uint32_t>(containers_.held())};
+    }
+    full_ended_ = false;
+    return place;
+  }
   void grow_tail(std::size_t n);
 
   container_writer containers_;
   object_tally committed_;
   object_tally pending_;  // placed, last byte not yet in a container written whole
   std::uint64_t pending_end_ = 0;  // stream offset just past the last pending object's last byte
-  // write_copied()'s copy of the part of an object past room().
+  index_builder index_;
+  bool full_ended_ = false;          // the full-ended mark (see the class comment)
+  std::uint64_t full_ended_at_ = 0;  // the full container's file offset while it is set
+  // write_copied()'s copy of the part of an object past room(), and
+  // keep_copy()'s copy of a metadata document.
   std::vector<std::byte> tail_;
+  // The metadata documents' places, in the order written.
+  std::vector<object_place> documents_;
 };
 
 }  // namespace blfx::detail

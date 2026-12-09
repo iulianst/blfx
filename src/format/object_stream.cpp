@@ -112,10 +112,22 @@ std::size_t decode_header_into(object_header& header, std::span<const std::byte>
   return object_base_header_size;
 }
 
-object_stream::object_stream(container_reader containers, const reader_options& options) noexcept
+object_stream::object_stream(container_reader containers, const reader_options& options)
     : containers_(std::move(containers)),
       max_object_size_(options.max_object_size),
       recover_(options.recovery == recovery_mode::recover) {}
+
+void object_stream::restart(container_reader containers) {
+  reader_options options;
+  options.max_object_size = static_cast<std::size_t>(max_object_size_);
+  options.recovery = recover_ ? recovery_mode::recover : recovery_mode::strict;
+  // Made first: a throw from the construction leaves this stream as it
+  // was, its buffer and capacity together.
+  object_stream fresh(std::move(containers), options);
+  fresh.buf_ = std::move(buf_);
+  fresh.buf_capacity_ = buf_capacity_;
+  *this = std::move(fresh);
+}
 
 std::size_t object_stream::buffered() const noexcept {
   return (carry_end_ - carry_begin_) + (cur_.size() - cur_pos_);
@@ -663,8 +675,11 @@ result<bool> object_stream::start_inside(std::uint64_t container_offset, std::ui
     return fail(std::move(next).error());
   }
   const auto& got = next.value();
-  // The offset is checked against the payload's size before it is used.
-  if (!got || got->file_offset != container_offset || offset >= got->payload.size()) {
+  // The offset is checked against the payload's size before it is used. An
+  // offset equal to the size names the first byte of the containers after
+  // this one (docs/format-notes.md §16): the whole payload is consumed and
+  // the first object is framed from them.
+  if (!got || got->file_offset != container_offset || offset > got->payload.size()) {
     state_ = state::ended;
     return false;
   }
@@ -675,7 +690,7 @@ result<bool> object_stream::start_inside(std::uint64_t container_offset, std::ui
   cur_origin_ = origin{got->file_offset, got->length_mismatch};
   compressed_seen_ = got->method != method_stored;
   relative_ = true;
-  consume(static_cast<std::size_t>(offset));  // offset < the payload's size, a size_t
+  consume(static_cast<std::size_t>(offset));  // offset <= the payload's size, a size_t
   return true;
 }
 

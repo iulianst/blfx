@@ -20,6 +20,7 @@
 #include <blfx/error.hpp>
 #include <blfx/io.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -64,12 +65,11 @@ public:
   ~container_writer() = default;
 
   // Copies `bytes` into the current container. When the container is full
-  // and bytes remain, it is written first (see end_container). A container
-  // takes `level` when its first byte is placed and keeps it until it is
-  // written, so a new level takes effect from the next container
-  // (format-notes §8). On an error the bytes placed before it stay placed
-  // and the container that failed stays held, whole; nothing past
-  // good_end() counts.
+  // and bytes remain, it is written first, at `level` (see end_container):
+  // a container is compressed at the level in force when it is written, not
+  // when its first byte was placed (format-notes §8). On an error the bytes
+  // placed before it stay placed and the container that failed stays held,
+  // whole; nothing past good_end() counts.
   result<void> put(byte_sink& sink, std::span<const std::byte> bytes, int level);
 
   // The room for an object of `n` bytes built in place, right after the
@@ -84,19 +84,22 @@ public:
   // it.
   [[nodiscard]] payload_slot slot(std::size_t n) const noexcept;
   // Takes the object built in `slot` (from slot(), nothing placed since) as
-  // placed: the container takes `level` when the object is its first byte,
-  // and held() moves past it. A slot that is not this container's current
-  // one (held() moved, or past the room) is a bug in blfx: the process
-  // aborts, nothing taken.
-  void commit(const payload_slot& slot, int level) noexcept;
+  // placed: held() moves past it. A slot that is not this container's
+  // current one (held() moved, or past the room) is a bug in blfx: the
+  // process aborts, nothing taken.
+  void commit(const payload_slot& slot) noexcept;
 
-  // Writes the current container, with its pad, when it holds any byte;
-  // nothing when it is empty. It is written at its own level (see put):
-  // level 0 stores the payload (method 0); levels 1 to 9 compress it
-  // (method 2); a level above 9 acts as 9. An error changes nothing here
-  // (the container stays held; the sink may hold torn bytes past
-  // good_end()). A throw from the sink changes nothing here either.
-  result<void> end_container(byte_sink& sink);
+  // Writes the current container, with its pad, at `level` when it holds
+  // any byte; when it is empty, nothing, or with `even_if_empty` an empty
+  // container at `level` (a container of payload length 0: at level 0 the
+  // 32-byte header alone, at levels 1 to 9 the zlib stream of no bytes;
+  // format-notes §8). Level 0 stores the payload (method 0); levels 1 to 9
+  // compress it (method 2); a level above 9 acts as 9. The level has no
+  // default: every caller passes the level in force when it writes. An
+  // error changes nothing here (the container stays held; the sink may hold
+  // torn bytes past good_end()). A throw from the sink changes nothing here
+  // either.
+  result<void> end_container(byte_sink& sink, int level, bool even_if_empty = false);
 
   [[nodiscard]] bool full() const noexcept { return held_ == container_payload_size; }
   [[nodiscard]] std::size_t held() const noexcept { return held_; }
@@ -106,6 +109,9 @@ public:
   // The file offset just after the last container (and its pad) written
   // whole.
   [[nodiscard]] std::uint64_t good_end() const noexcept { return good_end_; }
+  // The furthest file offset a container write reached for, its pad
+  // included, whether the write succeeded or not (at least good_end()).
+  [[nodiscard]] std::uint64_t attempted_end() const noexcept { return std::max(attempted_end_, good_end_); }
   // The sum of 32 plus the uncompressed payload length over the containers
   // written whole (their pads not counted; format-notes §2).
   [[nodiscard]] std::uint64_t containers_size() const noexcept { return containers_size_; }
@@ -124,8 +130,8 @@ private:
   std::size_t image_size_ = 0;
   deflater zlib_;
   std::size_t held_ = 0;
-  int level_ = 0;  // the held container's level, taken with its first byte
   std::uint64_t good_end_ = 0;
+  std::uint64_t attempted_end_ = 0;
   std::uint64_t containers_size_ = 0;
   std::uint64_t stream_written_ = 0;
 };

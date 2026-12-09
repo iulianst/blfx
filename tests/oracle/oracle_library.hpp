@@ -13,6 +13,7 @@
 
 #include <blfx/binlog_compat.h>
 
+#include <cstdint>
 #include <string>
 
 namespace blfx::test::oracle {
@@ -33,6 +34,7 @@ namespace blfx::test::oracle {
   X(write_object, BLWriteObject)                                \
   X(flush_file_buffers, BLFlushFileBuffers)                     \
   X(set_comment_attribute_string, BLSetCommentAttributeString)  \
+  X(write_metadata, BLWriteMetadata)                            \
   X(peek_object, BLPeekObject)                                  \
   X(peek_timestamp, BLPeekTimestamp)                            \
   X(skip_object, BLSkipObject)                                  \
@@ -40,6 +42,7 @@ namespace blfx::test::oracle {
   X(read_object, BLReadObject)                                  \
   X(free_object, BLFreeObject)                                  \
   X(seek_time, BLSeekTime)                                      \
+  X(enum_metadata, BLEnumMetadata)                              \
   X(get_file_statistics, BLGetFileStatistics)                   \
   X(get_file_statistics_ex, BLGetFileStatisticsEx)              \
   X(get_num_comment_attributes, BLGetNumCommentAttributes)      \
@@ -51,6 +54,9 @@ namespace blfx::test::oracle {
 // in a second phase, after the version probe has found 5090200; null in
 // the base set's api and on the other version.
 #define BLFX_ORACLE_FUNCTIONS_59(X)   X(set_measurement_start_time_2, BLSetMeasurementStartTime2)
+
+// The metadata callback, as the oracle tests spell it.
+using metadata_callback = BLEnumMetadataCallback;
 
 struct api {
 #define BLFX_ORACLE_MEMBER(member, function) decltype(&function) member = nullptr;

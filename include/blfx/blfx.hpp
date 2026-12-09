@@ -9,6 +9,7 @@
 #include <blfx/io.hpp>
 #include <blfx/object.hpp>
 #include <blfx/object_header.hpp>
+#include <blfx/metadata.hpp>
 #include <blfx/object_type.hpp>
 #include <blfx/options.hpp>
 #include <blfx/reader.hpp>

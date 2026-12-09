@@ -4,6 +4,8 @@
 
 #include "../bytes/checked.hpp"
 #include "../result_util.hpp"
+#include "container_cache.hpp"
+#include "work_meter.hpp"
 #include "zlib_codec.hpp"
 
 #include <blfx/endian.hpp>
@@ -208,6 +210,64 @@ result<container_reader> container_reader::open_region(byte_source& source, std:
   return container_reader(source, start, data_end, options);
 }
 
+result<container_reader> container_reader::open_region(byte_source& source, std::uint64_t start,
+                                                       std::uint64_t data_end, const reader_options& options,
+                                                       const reader_hooks& hooks) {
+  auto reader = open_region(source, start, data_end, options);
+  if (reader) {
+    reader.value().hooks_ = hooks;
+  }
+  return reader;
+}
+
+void container_reader::reached() noexcept {
+  if (hooks_.cache != nullptr) {
+    hooks_.cache->reached(pos_);
+  }
+}
+
+void container_reader::chain_ends_at(std::uint64_t offset) noexcept {
+  if (hooks_.cache != nullptr) {
+    hooks_.cache->chain_ends_at(offset);
+  }
+}
+
+bool container_reader::serve_cached(std::optional<container_info>& out) noexcept {
+  if (hooks_.cache == nullptr) {
+    return false;
+  }
+  container_slot* slot = hooks_.cache->find(pos_);
+  if (slot == nullptr) {
+    return false;
+  }
+  hooks_.cache->touch(*slot);
+  container_info info;
+  info.file_offset = slot->key;
+  info.object_size = slot->object_size;
+  info.method = slot->method;
+  info.declared_length = slot->declared_length;
+  info.length_mismatch = slot->length_mismatch;
+  info.payload = slot->payload.view();
+  out = info;
+  pos_ = slot->successor;
+  reached();
+  return true;
+}
+
+result<container_reader> container_reader::open_strict_region(byte_source& source, std::uint64_t start,
+                                                              std::uint64_t end, const reader_options& options,
+                                                              std::uint64_t total_payload_cap) {
+  auto reader = open_region(source, start, end, options);
+  if (!reader) {
+    return reader;
+  }
+  container_reader& r = reader.value();
+  r.recover_ = false;
+  r.strict_ = true;
+  r.total_cap_ = total_payload_cap;
+  return reader;
+}
+
 result<walk_stop> container_reader::walk_to(std::uint64_t target) {
   if (target < pos_ || target > data_end_) {
     return fail(errc::invalid_argument, "the walk's target lies outside the region");
@@ -219,7 +279,11 @@ result<walk_stop> container_reader::walk_to(std::uint64_t target) {
     const std::uint64_t offset = pos_;
     std::array<std::byte, base_header_size> head{};
     if (data_end_ - offset < base_header_size) {
+      chain_ends_at(offset);
       return walk_stop{walk_stop::kind::damaged, offset};
+    }
+    if (hooks_.meter != nullptr) {
+      hooks_.meter->header_step();
     }
     auto read = source_->read_at(offset, head);
     if (!read) {
@@ -227,11 +291,22 @@ result<walk_stop> container_reader::walk_to(std::uint64_t target) {
     }
     const std::uint32_t osz = load_le<std::uint32_t>(head, off_object_size).value_or(0);
     if (!is_container_header(head) || osz < container_header_size) {
+      chain_ends_at(offset);
       return walk_stop{walk_stop::kind::damaged, offset};
     }
     // offset < target <= data end, so neither sum below wraps.
     if (osz > target - offset) {
       return walk_stop{walk_stop::kind::passed, offset};
+    }
+    if (strict_) {
+      // A strict region steps by the size and the pad only; a pad that
+      // reaches past the target steps past it.
+      if (osz % 4 > target - offset - osz) {
+        return walk_stop{walk_stop::kind::passed, offset};
+      }
+      pos_ = offset + osz + osz % 4;
+      reached();
+      continue;
     }
     auto next_pos = next_position(offset, osz);
     if (!next_pos) {
@@ -241,6 +316,7 @@ result<walk_stop> container_reader::walk_to(std::uint64_t target) {
       return walk_stop{walk_stop::kind::passed, offset};
     }
     pos_ = next_pos.value();
+    reached();
   }
   return walk_stop{walk_stop::kind::landed, target};
 }
@@ -274,6 +350,15 @@ result<std::uint64_t> container_reader::next_position(std::uint64_t offset, std:
   // offset + osz <= data end was checked, so this sum does not wrap.
   const std::uint64_t end = offset + osz;
   const auto padded_end = pad_end(end, osz, data_end_);
+  if (strict_) {
+    // A strict region: the pad must be there, and the next container starts
+    // right after it, whatever the bytes there hold (next() checks them).
+    if (!padded_end) {
+      return fail(errc::corrupt_container,
+                  "the pad of the container at " + hex(offset) + " runs past the region's end", offset);
+    }
+    return *padded_end;
+  }
   if (!padded_end) {
     // The pad reaches past the data end: missing (a file whose writer never
     // closed it) or partly written. The bytes left are this container's pad,
@@ -354,10 +439,22 @@ void container_reader::count_positions(std::uint64_t from, std::uint64_t to) noe
 }
 
 result<void> container_reader::extract(std::uint64_t offset, std::uint32_t osz, std::uint16_t method,
-                                       std::uint32_t declared_length) {
+                                       std::uint32_t declared_length, scratch_buffer& payload,
+                                       scratch_buffer& compressed_buffer) {
   // osz >= 32 was checked.
   const std::uint64_t data_bytes = std::uint64_t{osz} - container_header_size;
   const std::uint64_t data_offset = offset + container_header_size;
+  if (strict_) {
+    // What this container yields, whatever +24 declares for a stored one;
+    // compared with what is left of the total, never subtracted from it
+    // first (yielded_ <= total_cap_ holds).
+    const std::uint64_t yields = method == method_stored ? data_bytes : std::uint64_t{declared_length};
+    if (yields > total_cap_ - yielded_) {
+      return fail(errc::corrupt_container,
+                  "the region's containers yield more than " + std::to_string(total_cap_) + " payload bytes",
+                  offset);
+    }
+  }
   if (method == method_stored) {
     if (data_bytes > payload_cap_) {
       return fail(errc::corrupt_container,
@@ -365,7 +462,11 @@ result<void> container_reader::extract(std::uint64_t offset, std::uint32_t osz, 
                       std::to_string(payload_cap_),
                   offset);
     }
-    return source_->read_at(data_offset, payload_.prepare(static_cast<std::size_t>(data_bytes)));
+    auto read = source_->read_at(data_offset, payload.prepare(static_cast<std::size_t>(data_bytes)));
+    if (read && strict_) {
+      yielded_ += data_bytes;
+    }
+    return read;
   }
   if (method != method_zlib) {
     return fail(errc::unsupported_compression,
@@ -382,14 +483,22 @@ result<void> container_reader::extract(std::uint64_t offset, std::uint32_t osz, 
                     std::to_string(payload_cap_),
                 offset);
   }
-  const std::span<std::byte> compressed = compressed_.prepare(static_cast<std::size_t>(data_bytes));
+  const std::span<std::byte> compressed = compressed_buffer.prepare(static_cast<std::size_t>(data_bytes));
   auto read = source_->read_at(data_offset, compressed);
   if (!read) {
     return read;
   }
-  const inflate_result r = inflate_exact(compressed, payload_.prepare(declared_length));
+  // An enumeration's meter counts the most this inflation may write, before
+  // it runs, whether it then succeeds or fails (work_meter.hpp).
+  if (hooks_.meter != nullptr && !hooks_.meter->count_inflate(declared_length)) {
+    return fail(errc::too_large, "the enumeration's work bound was reached", offset);
+  }
+  const inflate_result r = inflate_exact(compressed, payload.prepare(declared_length));
   if (r != inflate_result::ok) {
     return fail(errc::corrupt_container, std::string("container at ") + hex(offset) + ": " + describe(r, declared_length), offset);
+  }
+  if (strict_) {
+    yielded_ += declared_length;
   }
   return {};
 }
@@ -397,6 +506,9 @@ result<void> container_reader::extract(std::uint64_t offset, std::uint32_t osz, 
 result<std::optional<container_info>> container_reader::next() {
   if (done_) {
     return std::optional<container_info>{};
+  }
+  if (std::optional<container_info> cached; serve_cached(cached)) {
+    return cached;
   }
   const std::uint64_t offset = pos_;
 
@@ -425,13 +537,24 @@ result<std::optional<container_info>> container_reader::next() {
       done_ = true;
       return fail(std::move(read).error());
     }
-    if (all_zero(tail)) {
+    if (all_zero(tail) && !strict_) {
       done_ = true;
       return std::optional<container_info>{};
     }
+    if (strict_) {
+      auto err = fail(errc::corrupt_container,
+                      std::to_string(left) + " bytes after the last container of the region, too few for one", offset);
+      done_ = true;
+      chain_ends_at(offset);
+      return err;
+    }
     auto err = fail(errc::truncated, std::to_string(left) + " non-zero bytes after the last container", offset);
     done_ = true;
+    chain_ends_at(offset);
     return err;
+  }
+  if (hooks_.meter != nullptr) {
+    hooks_.meter->header_step();
   }
   auto read = source_->read_at(offset, std::span<std::byte>{head.data(), base_header_size});
   if (!read) {
@@ -460,6 +583,7 @@ result<std::optional<container_info>> container_reader::next() {
       }
     } else {
       done_ = true;
+      chain_ends_at(offset);
     }
     return err;
   }
@@ -481,6 +605,7 @@ result<std::optional<container_info>> container_reader::next() {
     }
     auto err = fail(errc::truncated, "container of " + std::to_string(osz) + " bytes is cut by the data end", offset);
     done_ = true;
+    chain_ends_at(offset);
     return err;
   }
   read = source_->read_at(offset + base_header_size,
@@ -500,8 +625,13 @@ result<std::optional<container_info>> container_reader::next() {
     return fail(std::move(next_pos).error());
   }
 
-  // The payload.
-  auto extracted = extract(offset, osz, method, declared_length);
+  // The payload: into the cache's least recently used slot, invalidated
+  // first and made valid only once the payload is whole, else into this
+  // reader's own buffer.
+  container_slot* slot = hooks_.cache != nullptr ? &hooks_.cache->take_for_fill() : nullptr;
+  auto extracted = slot != nullptr ? extract(offset, osz, method, declared_length, slot->payload,
+                                             hooks_.cache->compressed())
+                                   : extract(offset, osz, method, declared_length, payload_, compressed_);
   if (!extracted) {
     const errc code = extracted.error().code;
     // A container that frames correctly but whose payload fails is stepped
@@ -520,9 +650,24 @@ result<std::optional<container_info>> container_reader::next() {
   info.object_size = osz;
   info.method = method;
   info.declared_length = declared_length;
-  // payload_ was filled in full by the read or the inflate that succeeded.
-  info.payload = payload_.view();
+  // The payload buffer was filled in full by the read or the inflate that
+  // succeeded.
+  info.payload = slot != nullptr ? slot->payload.view() : payload_.view();
   info.length_mismatch = method == method_stored && std::uint64_t{declared_length} != info.payload.size();
+  if (slot != nullptr) {
+    slot->key = offset;
+    slot->object_size = osz;
+    slot->method = method;
+    slot->declared_length = declared_length;
+    slot->length_mismatch = info.length_mismatch;
+    slot->successor = pos_;
+    slot->valid = true;
+    hooks_.cache->touch(*slot);
+  }
+  if (hooks_.meter != nullptr) {
+    hooks_.meter->yielded(info.payload.size());
+  }
+  reached();
   return std::optional<container_info>{info};
 }
 

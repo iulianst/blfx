@@ -241,7 +241,7 @@ result<std::optional<object_stream>> seek_index::check(std::size_t i, const inde
     return place.watch != nullptr && place.watch->failures() != failures_before;
   };
   // Inside the data region: at or after the header, before its end (never
-  // the tail container at 0x48 itself).
+  // the tail region's first container at 0x48 itself).
   if (e.container_offset < place.header_length || e.container_offset >= place.data_end) {
     return none{};
   }

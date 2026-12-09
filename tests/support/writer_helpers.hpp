@@ -51,6 +51,97 @@ inline sink_writer make_sink_writer(const blfx::writer_options& options = {}, bo
   return s;
 }
 
+// A writer over `sink`, whose storage is `state`; throws when create() fails.
+inline sink_writer make_sink_writer_over(std::shared_ptr<sink_state> state, std::unique_ptr<blfx::byte_sink> sink,
+                                         const blfx::writer_options& options = {}) {
+  sink_writer s;
+  s.state = std::move(state);
+  auto made = blfx::writer::create(std::move(sink), options);
+  if (!made) {
+    throw std::runtime_error("writer::create failed: " + made.error().message);
+  }
+  s.w.emplace(std::move(made).value());
+  return s;
+}
+
+// The parts of a closed file (docs/format-notes.md §8, §15): the data region
+// [0, 0x48), then the tail region (0x50 bytes) and the final region (0x54
+// bytes) the header's 0x48, 0x50 and 0x54 name. A file whose 0x48 is 0 (no
+// tail: a failed writer, a version field below 4010600, or a file never
+// closed) is all data. Throws std::runtime_error when the three fields do
+// not describe the file exactly (0x48 below 144 or past the end, or 0x48 +
+// 0x50 + 0x54 other than its size).
+struct closed_file_parts {
+  std::vector<std::byte> data;
+  std::vector<std::byte> tail;
+  std::vector<std::byte> final_region;
+  bool has_tail = false;
+};
+
+inline closed_file_parts closed_parts(const std::vector<std::byte>& file) {
+  if (file.size() < 144) {
+    throw std::runtime_error("closed_parts: shorter than the file header");
+  }
+  const std::uint64_t at = read_le(file, 0x48, 8);
+  const std::uint64_t tail = read_le(file, 0x50, 4);
+  const std::uint64_t fin = read_le(file, 0x54, 4);
+  closed_file_parts p;
+  if (at == 0) {
+    if (tail != 0 || fin != 0) {
+      throw std::runtime_error("closed_parts: 0x50 or 0x54 set without 0x48");
+    }
+    p.data = file;
+    return p;
+  }
+  const std::uint64_t size = file.size();
+  if (at < 144 || at > size || tail > size - at || fin != size - at - tail) {
+    throw std::runtime_error("closed_parts: 0x48, 0x50 and 0x54 do not describe the file");
+  }
+  const auto a = static_cast<std::ptrdiff_t>(at);
+  const auto t = static_cast<std::ptrdiff_t>(at + tail);
+  p.data.assign(file.begin(), file.begin() + a);
+  p.tail.assign(file.begin() + a, file.begin() + t);
+  p.final_region.assign(file.begin() + t, file.end());
+  p.has_tail = true;
+  return p;
+}
+
+// closed_parts(file).data.
+inline std::vector<std::byte> data_region(const std::vector<std::byte>& file) { return closed_parts(file).data; }
+
+// The data region past the 144-byte header: the data containers.
+inline std::vector<std::byte> data_containers(const std::vector<std::byte>& file) {
+  const std::vector<std::byte> d = data_region(file);
+  return std::vector<std::byte>(d.begin() + 144, d.end());
+}
+
+// Empty when `file` is a closed file holding no object, as a writer with no
+// object accepted writes it at close (docs/format-notes.md §8): 0x20 = 0, a
+// data region of one empty container (payload length 0, at any level), a
+// closing tail and a final region; else what differs.
+inline std::string no_object_file_problem(const std::vector<std::byte>& file) {
+  closed_file_parts p;
+  try {
+    p = closed_parts(file);
+  } catch (const std::exception& e) {
+    return e.what();
+  }
+  if (!p.has_tail) {
+    return "no closing tail";
+  }
+  if (read_le(file, 0x20, 4) != 0) {
+    return "0x20 is not 0";
+  }
+  const walked_file w = walk_file(p.data);
+  if (!w.clean) {
+    return "data region: " + w.problem;
+  }
+  if (w.containers.size() != 1 || w.containers[0].declared_length != 0) {
+    return "the data region is not one empty container";
+  }
+  return {};
+}
+
 // Writes `object` (all its bytes) through object_view::from_bytes.
 inline blfx::result<void> write_bytes(blfx::writer& w, const std::vector<std::byte>& object) {
   auto view = blfx::object_view::from_bytes(object);

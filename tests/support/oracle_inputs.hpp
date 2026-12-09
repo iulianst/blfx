@@ -219,6 +219,79 @@ struct start_time_2_case {
 
 std::vector<start_time_2_case> start_time_2_cases();
 
+// The end-of-container seek file (docs/format-notes.md §16): 1020 CAN
+// messages (type 86, 56 bytes, flags 2) at 1, 2, ... ms. Each writer
+// flushes the stream (BL_FLUSH_STREAM) after the first
+// end_of_container_flush_after of them, so data container A holds those
+// (56000 bytes) and container B, the last data container, the other 20.
+inline constexpr std::size_t end_of_container_flush_after = 1000;
+std::vector<object_entry> end_of_container_series();
+
+// 1000 application-text objects of source 0 (type 65; 768 of 132 bytes
+// and 232 of 128, so they fill a container's 131072 bytes exactly), then
+// exact_fill_cans CAN messages at 1, 2, ... ms with mID 0, 1, ...: the
+// 1000th object, the first CAN, falls due for a seek index entry right
+// after the full container (docs/format-notes.md §15).
+inline constexpr std::size_t exact_fill_cans = 10;
+std::vector<object_entry> exact_fill_series();
+
+// 32 application-text objects of source 0 (type 65) of 4096 bytes each,
+// which fill a container's 131072 bytes exactly (no pad: 4096 is a
+// multiple of 4): a metadata document written right after them has its
+// first chunk right after the full container (docs/format-notes.md §15).
+std::vector<object_entry> document_fill_series();
+
+// One edit of that file's first seek index entry: its key set to 500 ms and
+// its place to container A or B with an object offset of the container's
+// payload length (+ 1 when `past_end`). `followed`: the entry names an
+// object (the first of the container after it), so a seek to 500.5 ms that
+// starts at it lands on object 1000; every other one names none.
+struct end_of_container_edit {
+  std::string name;
+  bool in_first = true;
+  bool past_end = false;
+  bool followed = false;
+};
+
+std::vector<end_of_container_edit> end_of_container_edits();
+
+// A closed file's data containers, before 0x48 (all of them when 0x48 is
+// 0): each one's file offset and its payload's length (stored, or as
+// inflated). Empty when a container does not decode (blf_builder.hpp,
+// walk_file()).
+struct data_container {
+  std::uint64_t offset = 0;
+  std::uint64_t payload = 0;
+};
+
+std::vector<data_container> data_containers(const std::vector<std::byte>& file);
+
+// `file`, a closed file whose tail region starts with a version-0 seek
+// index object holding at least one entry (docs/format-notes.md §15), with
+// that first entry's timestamp, container offset and object offset set as
+// given. The tail region's containers are made again around the edited
+// payload, cut where they were cut, each with its method (a zlib one
+// compressed again, at level 6), and 0x50 and 0x10 set to the new lengths;
+// the data and final regions are kept byte for byte. Empty for a file
+// that is not of that form.
+std::optional<std::vector<std::byte>> with_first_index_entry(const std::vector<std::byte>& file,
+                                                             std::uint64_t timestamp, std::uint64_t container,
+                                                             std::uint32_t offset);
+
+// The containers and the objects of a closed file's tail region (0x48,
+// 0x50) and final region (0x54), counted by walking the containers and
+// framing the joined payloads by each object's size field, type-65 objects
+// followed by their pad (docs/format-notes.md §7, §15). Empty when a
+// container does not decode or the regions do not frame.
+struct region_counts {
+  std::size_t tail_containers = 0;
+  std::size_t tail_objects = 0;
+  std::size_t final_containers = 0;
+  std::size_t final_objects = 0;
+};
+
+std::optional<region_counts> count_regions(const std::vector<std::byte>& file);
+
 }  // namespace blfx::test::oracle
 
 #endif

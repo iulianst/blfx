@@ -1,26 +1,34 @@
 // blfx::writer (blfx/writer.hpp): the provisional header, the object stream
 // in containers, failure handling and the header rewrite at close
 // (docs/format-notes.md §8).
+#include <blfx/endian.hpp>
 #include <blfx/reader.hpp>
 #include <blfx/writer.hpp>
 
 #include "../format/file_header.hpp"
 #include "../format/last_object_time.hpp"
 #include "../format/object_writer.hpp"
+#include "../format/tail.hpp"
+#include "../internal_error.hpp"
 #include "../io/closing_sink.hpp"
 #include "../io/file_sink_registry.hpp"
 #include "../result_util.hpp"
+#include "../types/wide.hpp"
+#include "attribute_store.hpp"
 #include "writer_access.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -50,6 +58,32 @@ namespace blfx {
 namespace {
 
 constexpr int max_level = 9;  // a higher level acts as 9 (format-notes §4)
+
+// A metadata document (format-notes §12.1): shorter than 2^24 bytes (its
+// length shares +36 with its type), written in chunks of at most 2048 text
+// bytes, each after a 48-byte head (the object header and +32..+47).
+constexpr std::size_t max_metadata_document = std::size_t{1} << 24;
+constexpr std::size_t metadata_chunk_text = 2048;
+constexpr std::size_t metadata_chunk_head = 48;
+
+// A comment attribute's object (format-notes §15): a 48-byte head (the
+// object header, source +32, +36, the text's byte count +40, +44..+47),
+// then the text `name NUL value NUL`.
+constexpr std::uint64_t attribute_head = 48;
+
+// The bytes of an attribute's object, its pad not counted.
+std::uint64_t attribute_object_size(std::uint64_t name_units, std::uint64_t value_units, int width) noexcept {
+  return attribute_head + (name_units + value_units + 2) * static_cast<std::uint64_t>(width);
+}
+
+// What an attribute object of `size` bytes costs against the payload cap of
+// blfx's own reader when it reads the final region back (tail.cpp: the
+// object's bytes, a copy of each kind, and the name and value text copied
+// out of it, at most size - 48 bytes). The same constants as that check, so
+// that the two cannot drift.
+std::uint64_t attribute_cost(std::uint64_t size) noexcept {
+  return size + detail::object_copy_cost + detail::attribute_copy_cost + (size - attribute_head);
+}
 
 error invalid_state(const char* what) { return error{errc::invalid_state, 0, 0, 0, false, what}; }
 
@@ -126,7 +160,7 @@ struct writer::impl {
   // is.
   detail::closing_sink* sync_target;
   bool sync_on_close = true;        // set_sync_on_close()
-  int level;                        // the last level set (containers take it as they start)
+  int level;                        // the last level set (each container is written at the level in force then)
   detail::object_writer objects;
 
   // The first I/O error, or an exception that interrupted a call (whose
@@ -161,6 +195,45 @@ struct writer::impl {
   bool closed = false;
   std::optional<error> close_error;  // what close() returned, kept for a second call
   file_info final_info{};
+
+  // The closing tail (format-notes §8, §15). The stage moves only forward:
+  // none until close() starts the regions (a writer that never failed, with
+  // a version field from 4010600); regions while the tail and final
+  // regions are written; written once both are; on_disk once the header
+  // naming them is written; cut from regions or written when the sink is
+  // cut back (set before the truncate is tried). Regions are written only
+  // from none, so a close() made again never writes them.
+  enum class tail_stage : unsigned char { none, regions, written, on_disk, cut };
+  tail_stage stage = tail_stage::none;
+  // The end of the data (the last data container with its pad) and its
+  // containers' 32 + payload sum, recorded before the regions start: the
+  // file a cut leaves, and the header that describes it.
+  std::uint64_t data_end = 0;
+  std::uint64_t data_containers_size = 0;
+  // 0x48, 0x50, 0x54 once the regions are written.
+  std::uint64_t tail_offset = 0;
+  std::uint32_t tail_length = 0;
+  std::uint32_t final_length = 0;
+  // In the cut stage, what became of the region containers written whole
+  // past data_end: pending (no truncate tried yet), cut (the sink was cut
+  // back: final), zeroed (the cut failed and every byte of them was
+  // overwritten with zeros), kept (the cut failed and so did that
+  // overwrite, which stopped after removal_done of removal_bytes bytes,
+  // with removal_error). It moves only pending -> kept -> zeroed -> cut,
+  // or skips ahead.
+  enum class tail_removal : unsigned char { pending, cut, zeroed, kept };
+  tail_removal removal = tail_removal::pending;
+  std::uint64_t removal_bytes = 0;
+  std::uint64_t removal_done = 0;
+  std::optional<error> removal_error;
+
+  // The comment attributes set (set_comment_attribute), one per name, in
+  // the order close() writes them into the final region; their text is
+  // already at the file's width. attributes_cost is the sum of
+  // attribute_cost() over them: what blfx's own reader charges for the
+  // final region against its default payload cap.
+  detail::attribute_store attributes;
+  std::uint64_t attributes_cost = 0;
 
   // Whether the writer is busy, as one word every busy check reads
   // (is_busy(), ready()):
@@ -334,27 +407,136 @@ struct writer::impl {
   };
 
 
+  // Where a cut leaves the sink: the recorded data end once the regions
+  // have started (and in the cut stage), else the end of the last
+  // container written whole.
+  [[nodiscard]] std::uint64_t cut_end() const noexcept {
+    return stage == tail_stage::regions || stage == tail_stage::written || stage == tail_stage::cut
+               ? data_end
+               : objects.good_end();
+  }
+
   // The error a failed writer reports.
   error failure() const {
     error e = failed_by_exception || !first_error
-                  ? error{errc::io_error, objects.good_end(), 0, 0, false,
-                          "a write was interrupted by an exception"}
+                  ? error{errc::io_error, cut_end(), 0, 0, false, "a write was interrupted by an exception"}
                   : *first_error;
-    if (truncate_error) {
-      e.message += "; truncating the sink to the last whole container (" + std::to_string(objects.good_end()) +
+    if (truncate_error && !(stage == tail_stage::cut && removal == tail_removal::cut)) {
+      e.message += "; truncating the sink to the last whole container (" + std::to_string(cut_end()) +
                    " bytes) failed: " + truncate_error->message;
+      if (stage == tail_stage::cut && removal == tail_removal::zeroed && removal_bytes != 0) {
+        e.message += "; the " + std::to_string(removal_bytes) + " bytes after it were overwritten or filled with zeros";
+      } else if (stage == tail_stage::cut && removal == tail_removal::kept) {
+        e.message += "; overwriting the " + std::to_string(removal_bytes) + " bytes after it with zeros failed (" +
+                     std::to_string(removal_done) +
+                     " written): " + (removal_error ? removal_error->message : std::string("no error recorded"));
+      }
     }
     return e;
   }
 
+  // Cuts the sink back to cut_end(). In the cut stage (entered here from
+  // regions or written, before the truncate is called, so that a throw
+  // from it leaves the stage set and the next try cuts to the same end) a
+  // cut made is final, and a cut that fails (an error or a throw) leaves
+  // the region containers written whole past data_end overwritten with
+  // zeros instead (zero_regions), so that no reader takes them for data.
+  // The truncate's throw is rethrown after that; a throw from the
+  // overwrite replaces it.
   void try_truncate() {
-    auto r = sink->truncate(objects.good_end());
-    truncated = r.has_value();
-    if (truncated) {
-      truncate_error.reset();
-    } else {
-      truncate_error = std::move(r).error();
+    if (stage == tail_stage::regions || stage == tail_stage::written) {
+      stage = tail_stage::cut;
     }
+    if (stage != tail_stage::cut) {
+      auto r = sink->truncate(objects.good_end());
+      truncated = r.has_value();
+      if (truncated) {
+        truncate_error.reset();
+      } else {
+        truncate_error = std::move(r).error();
+      }
+      return;
+    }
+    if (removal == tail_removal::cut) {
+      // Cut already: nothing was written past data_end since.
+      truncated = true;
+      truncate_error.reset();
+      return;
+    }
+    try {
+      auto r = sink->truncate(data_end);
+      if (r) {
+        removal = tail_removal::cut;
+        truncated = true;
+        truncate_error.reset();
+        return;
+      }
+      truncated = false;
+      truncate_error = std::move(r).error();
+    } catch (...) {
+      truncated = false;
+      zero_regions();
+      throw;
+    }
+    zero_regions();
+  }
+
+  // After a cut that failed in the cut stage: overwrites [data_end, the
+  // furthest byte a region container's write reached for) with zeros,
+  // forward from data_end, in chunks of a static zero block (nothing
+  // allocated): through write_at up to the sink's size, then through
+  // write() past it, over the bytes a failed write may have put in the file
+  // past the sink's size (a whole container and its pad included). The
+  // sink then ends at that byte. Done once (zeroed is final until a cut);
+  // after a stop (kept) a later call resumes where it stopped.
+  void zero_regions() {
+    if (removal == tail_removal::zeroed || removal == tail_removal::cut) {
+      return;
+    }
+    if (removal == tail_removal::pending) {
+      const std::uint64_t live_end = objects.attempted_end();
+      removal_bytes = live_end > data_end ? live_end - data_end : 0;
+      removal_done = 0;
+    }
+    // Set before any write: a stop or a throw below leaves it.
+    removal = tail_removal::kept;
+    static constexpr std::array<std::byte, 4096> zeros{};
+    while (removal_done < removal_bytes) {
+      const std::uint64_t at = data_end + removal_done;
+      const std::uint64_t size = sink->size();
+      if (at > size) {
+        // The sink ends before the bytes to overwrite (it shrank): an
+        // append would land elsewhere. Stopped.
+        removal_error = error{errc::io_error, at, 0, 0, false, "the sink ends before the bytes to overwrite"};
+        return;
+      }
+      std::uint64_t n64 = std::min<std::uint64_t>(zeros.size(), removal_bytes - removal_done);
+      if (at < size) {
+        n64 = std::min(n64, size - at);
+      }
+      const auto n = static_cast<std::size_t>(n64);
+      std::optional<error> stopped;
+      try {
+        const auto chunk = std::span<const std::byte>{zeros}.first(n);
+        // Past the sink's size (it ends at `at` there: every byte before was
+        // overwritten or filled with zeros), write() appends.
+        auto w = at < size ? sink->write_at(at, chunk) : sink->write(chunk);
+        if (!w) {
+          stopped = std::move(w).error();
+        }
+      } catch (...) {
+        removal_error =
+            error{errc::io_error, data_end + removal_done, 0, 0, false, "the write was interrupted by an exception"};
+        throw;
+      }
+      if (stopped) {
+        removal_error = std::move(stopped);
+        return;
+      }
+      removal_done += n;
+    }
+    removal = tail_removal::zeroed;
+    removal_error.reset();
   }
 
   // An I/O error: the writer is failed, and the sink is cut back to the end
@@ -419,7 +601,13 @@ struct writer::impl {
   }
 
   // The header as close() writes it now (with_held: the current container's
-  // payload counted in 0x18, as statistics() reports it).
+  // payload counted in 0x18, as statistics() reports it). While the regions
+  // are written, and after a cut, it describes the data alone (the
+  // recorded data end, tail fields 0; 0x10 = 0 when region bytes were kept,
+  // which only tells a reader the file was not closed cleanly); once the
+  // regions are written, the whole file with 0x48, 0x50 and 0x54; before
+  // close() starts them (a preview), the data written so far, tail fields
+  // 0 (format-notes §8).
   detail::raw_header header(bool with_held) const noexcept {
     detail::raw_header h;
     h.version_field = options.version_field;
@@ -428,14 +616,24 @@ struct writer::impl {
     h.application_minor = options.application_minor;
     h.application_build = options.application_build;
     h.compression_level = header_level(level);
-    h.file_length = objects.good_end();
+    const bool recorded = stage == tail_stage::regions || stage == tail_stage::cut;
+    if (recorded) {
+      h.file_length = stage == tail_stage::cut && removal == tail_removal::kept ? 0 : data_end;
+    } else {
+      h.file_length = objects.good_end();
+    }
     // 144 plus 32 plus the uncompressed payload of each container; the pads
     // are not counted (format-notes §2). Neither sum can reach 2^64.
     // These sums wrap only in the case container_writer describes (more
     // than about 4 PiB of containers written).
-    h.uncompressed_size = detail::file_header_size + objects.containers_size();
-    if (with_held && (!failed || held_kept) && objects.held() != 0) {
+    h.uncompressed_size = detail::file_header_size + (recorded ? data_containers_size : objects.containers_size());
+    if (with_held && stage == tail_stage::none && (!failed || held_kept) && objects.held() != 0) {
       h.uncompressed_size += detail::container_header_size + objects.held();
+    }
+    if (stage == tail_stage::written || stage == tail_stage::on_disk) {
+      h.tail_offset = tail_offset;
+      h.tail_length = tail_length;
+      h.final_length = final_length;
     }
     const detail::object_tally t = tally();
     h.object_count = detail::header_object_count(t.count);
@@ -452,9 +650,84 @@ struct writer::impl {
         detail::last_object_stamp_of(options.measurement_start, options.measurement_start_ns, t.last);
     h.last_object_time = last.time;
     h.last_object_time_ns = last.time_ns;
-    return h;  // tail fields zero: no tail is written (format-notes §8)
+    return h;
+  }
+
+  // The tail region, then the final region, each at the level in force now
+  // (format-notes §8, §15). Called by close() in the regions stage, with
+  // nothing held; on success the tail fields are set and the stage is
+  // written. An error is returned as the sink gave it; a throw propagates.
+  result<void> write_regions() {
+    tail_offset = objects.good_end();
+    auto r = objects.write_tail_region(*sink, level);
+    if (!r) {
+      return r;
+    }
+    const std::uint64_t final_offset = objects.good_end();
+    r = objects.write_final_region(*sink, level, [this](const auto& put) { return put_attributes(put); });
+    if (!r) {
+      return r;
+    }
+    // Both fit 32 bits: the tail region's objects stay within the tail cap
+    // (write_metadata refuses a document past it: at most 16 MiB of
+    // payload, up to about 128 containers), and the final region's within
+    // the attribute bound (set_comment_attribute refuses a set past it:
+    // below 16 MiB of payload). A blfx bug otherwise: the process aborts
+    // rather than write a wrapped length.
+    const std::uint64_t tail_bytes = final_offset - tail_offset;
+    const std::uint64_t final_bytes = objects.good_end() - final_offset;
+    constexpr std::uint64_t most = std::numeric_limits<std::uint32_t>::max();
+    if (tail_bytes > most || final_bytes > most) {
+      detail::internal_error("a closing tail region of 2^32 bytes or more");
+    }
+    tail_length = static_cast<std::uint32_t>(tail_bytes);
+    final_length = static_cast<std::uint32_t>(final_bytes);
+    stage = tail_stage::written;
+    return {};
+  }
+
+  // The final region's bytes (format-notes §15): one type-65 object per
+  // attribute, in the store's order (ascending UTF-16 code units of the
+  // name), each given to `put` piecewise (its head built here, its name and
+  // value from the store, the terminators and the pad from a block of
+  // zeros), so nothing is allocated. Each object: header size 32, version
+  // 1, +16..+31 zero (flags, client index, object version, timestamp),
+  // source +32 0, +36 0, +40 the text's byte count, +44..+47 0, the text
+  // `name NUL value NUL` at the file's width, then osz mod 4 pad bytes.
+  // Returns the first error `put` returns.
+  template <class Put>
+  result<void> put_attributes(const Put& put) const {
+    static constexpr std::array<std::byte, 4> zeros{};
+    for (const auto& entry : attributes) {
+      const comment_attribute& a = entry.second;
+      const auto unit = static_cast<std::size_t>(a.width);
+      const std::uint64_t text = a.name.size() + a.value.size() + 2 * unit;
+      // Within the attribute bound: far below 2^32.
+      const auto size = static_cast<std::uint32_t>(attribute_head + text);
+      std::array<std::byte, attribute_head> head{};
+      // Every offset lies inside the array: the stores cannot fail.
+      (void)store_le<std::uint32_t>(head, 0, 0x4A424F4Cu);  // "LOBJ"
+      (void)store_le<std::uint16_t>(head, 4, 32);
+      (void)store_le<std::uint16_t>(head, 6, 1);
+      (void)store_le<std::uint32_t>(head, 8, size);
+      (void)store_le<std::uint32_t>(head, 12, detail::attribute_object_type);
+      (void)store_le<std::uint32_t>(head, 40, static_cast<std::uint32_t>(text));
+      const std::span<const std::byte> terminator = std::span<const std::byte>{zeros}.first(unit);
+      for (const std::span<const std::byte> piece :
+           {std::span<const std::byte>{head}, std::span<const std::byte>{a.name}, terminator,
+            std::span<const std::byte>{a.value}, terminator, std::span<const std::byte>{zeros}.first(size % 4)}) {
+        auto r = put(piece);
+        if (!r) {
+          return r;
+        }
+      }
+    }
+    return {};
   }
 };
+
+static_assert(detail::max_tail_cost < std::numeric_limits<std::uint32_t>::max() / 2,
+              "a tail within the cap, in containers of 131072 bytes, keeps 0x50 within 32 bits");
 
 // Out of line: the refusal is the rare path of every write.
 error writer::impl::state_error() const {
@@ -594,6 +867,9 @@ file_info info_from(const detail::raw_header& h, std::uint64_t sink_size, bool c
   fi.time_zone_flags = h.time_zone_flags;
   fi.utc_offset_minutes = h.utc_offset_minutes;
   fi.time_zone = detail::time_zone_of(h);
+  fi.tail_offset = h.tail_offset;
+  fi.tail_length = h.tail_length;
+  fi.final_length = h.final_length;
   return fi;
 }
 
@@ -613,12 +889,7 @@ writer& writer::operator=(writer&& other) noexcept {
     busy_writer_abort();
   }
   if (this != &other) {
-    if (impl_ && !impl_->closed) {
-      try {
-        (void)close();
-      } catch (...) {
-      }
-    }
+    close_for_good();
     impl_ = std::move(other.impl_);
   }
   return *this;
@@ -627,6 +898,22 @@ writer& writer::operator=(writer&& other) noexcept {
 writer::~writer() {
   if (impl_ && impl_->is_busy()) {
     busy_writer_abort();
+  }
+  close_for_good();
+}
+
+// A close() that throws is called once more, its second throw swallowed: an
+// interrupted close is finished as far as it can be (a throw while the
+// closing tail or the header was written leaves the cut and the tail-less
+// header to the second call; format-notes §8).
+void writer::close_for_good() noexcept {
+  if (!impl_ || impl_->closed) {
+    return;
+  }
+  try {
+    (void)close();
+    return;
+  } catch (...) {
   }
   if (impl_ && !impl_->closed) {
     try {
@@ -906,20 +1193,197 @@ result<void> writer::set_measurement_start(const system_time& start, std::uint32
   return {};
 }
 
-result<void> writer::set_comment_attribute(std::u16string_view, std::u16string_view) {
+result<void> writer::set_comment_attribute(std::u16string_view name, std::u16string_view value) {
   if (!impl_) {
     return detail::fail(invalid_state(moved_from));
   }
-  if (impl_->is_busy()) {
+  impl& s = *impl_;
+  if (s.is_busy()) {
     return detail::fail(invalid_state(busy_text));
   }
-  if (impl_->closed) {
+  if (s.closed) {
     return detail::fail(invalid_state(already_closed));
   }
-  if (impl_->finished) {
+  if (s.finished) {
     return detail::fail(invalid_state(closing));
   }
-  return detail::fail(errc::not_supported, "comment attributes are not written in this release");
+  // A failed writer writes no closing tail: the set is refused with its
+  // failure, nothing stored.
+  if (s.failed) {
+    return detail::fail(s.failure());
+  }
+  // Refusals in this order: the version field, U+0000, an invalid unit,
+  // the bound.
+  // Only a closing tail carries attributes, and readers use it only from
+  // this version field on (format-notes §15).
+  if (s.options.version_field < detail::min_tail_version) {
+    return detail::fail(errc::invalid_argument,
+                        "a version field below 4010600: no closing tail would hold the comment attribute");
+  }
+  // The text is `name NUL value NUL`: a NUL inside either would split it.
+  if (name.find(u'\0') != std::u16string_view::npos || value.find(u'\0') != std::u16string_view::npos) {
+    return detail::fail(errc::invalid_argument, "a comment attribute's name or value holds U+0000");
+  }
+  // At width 2 the units are written as given, unpaired surrogates
+  // included; at width 4 each surrogate pair becomes one unit, and an
+  // unpaired surrogate, which has no 4-byte form, is refused (as the C
+  // interface refuses type-118 text it must convert; format-notes §14).
+  const int width = s.options.wide_char_width;
+  const auto name_bytes = std::as_bytes(std::span<const char16_t>{name.data(), name.size()});
+  const auto value_bytes = std::as_bytes(std::span<const char16_t>{value.data(), value.size()});
+  std::uint64_t name_units = name.size();
+  std::uint64_t value_units = value.size();
+  if (width == 4) {
+    const auto n = detail::count_valid({name_bytes, 2}, 4);
+    const auto v = detail::count_valid({value_bytes, 2}, 4);
+    if (!n || !v) {
+      return detail::fail(errc::invalid_argument,
+                          "a comment attribute's name or value holds an unpaired surrogate, which 4-byte text cannot "
+                          "hold");
+    }
+    name_units = *n;
+    value_units = *v;
+  }
+  // The bound: what blfx's default reader charges for the final region it
+  // reads back, its payload cap (format-notes §15). A part longer than the
+  // cap in units is past it whatever the rest, which also keeps the sums
+  // below from wrapping.
+  const std::uint64_t cap = reader_options{}.max_container_payload;
+  const auto past_bound = [&]() {
+    return detail::fail(errc::invalid_argument,
+                        "the comment attributes' copies would pass blfx's default reader's payload cap of " +
+                            std::to_string(cap) + " bytes");
+  };
+  if (name_units > cap || value_units > cap) {
+    return past_bound();
+  }
+  // The attributes after this set, a set of a stored name measured without
+  // the object it replaces.
+  const std::uint64_t cost = attribute_cost(attribute_object_size(name_units, value_units, width));
+  const auto replaced = s.attributes.find(name);
+  std::uint64_t others = s.attributes_cost;
+  if (replaced != s.attributes.end()) {
+    const comment_attribute& old = replaced->second;
+    const auto old_unit = static_cast<std::uint64_t>(old.width);
+    others -= attribute_cost(attribute_object_size(old.name.size() / old_unit, old.value.size() / old_unit, old.width));
+  }
+  if (cost > cap || others > cap - cost) {
+    return past_bound();
+  }
+  // Everything that allocates comes before the store changes: a bad_alloc
+  // leaves the writer as it was. The store's key is the name's UTF-16 code
+  // units as given, which is attribute_key() of the text stored at either
+  // width (at width 4 a character above U+FFFF keys as its pair again), so
+  // the order written is the order the reader lists (format-notes §15).
+  comment_attribute a;
+  a.width = width;
+  const auto unit = static_cast<std::size_t>(width);
+  a.name.resize(static_cast<std::size_t>(name_units) * unit);
+  a.value.resize(static_cast<std::size_t>(value_units) * unit);
+  if (width == 4) {
+    (void)detail::convert_into({name_bytes, 2}, 4, a.name);
+    (void)detail::convert_into({value_bytes, 2}, 4, a.value);
+  } else {
+    std::copy(name_bytes.begin(), name_bytes.end(), a.name.begin());
+    std::copy(value_bytes.begin(), value_bytes.end(), a.value.begin());
+  }
+  if (replaced != s.attributes.end()) {
+    replaced->second = std::move(a);  // no allocation: the vectors are moved
+  } else {
+    s.attributes.emplace(std::u16string(name), std::move(a));
+  }
+  s.attributes_cost = others + cost;
+  return {};
+}
+
+result<void> writer::write_metadata(std::span<const std::byte> document, std::uint8_t type) {
+  if (!impl_) {
+    return detail::fail(invalid_state(moved_from));
+  }
+  impl& s = *impl_;
+  if (!s.ready()) {
+    return detail::fail(s.state_error());
+  }
+  const std::size_t length = document.size();
+  if (length == 0) {
+    return detail::fail(errc::invalid_argument, "a metadata document needs at least one byte");
+  }
+  if (length >= max_metadata_document) {
+    return detail::fail(errc::invalid_argument, "a metadata document of " + std::to_string(length) +
+                                                    " bytes; at most 16777215 (its length shares a field with its "
+                                                    "type)");
+  }
+  if (s.options.version_field < detail::min_tail_version) {
+    return detail::fail(errc::invalid_argument,
+                        "a version field below 4010600: no closing tail would list the metadata document");
+  }
+  if (!s.objects.document_fits_tail()) {
+    return detail::fail(errc::invalid_argument,
+                        "one more metadata document would make the closing tail larger than blfx's reader accepts "
+                        "with its default options");
+  }
+  // Busy while the sink may be called (as in write_encoded).
+  const impl::busy_scope scope(s);
+  // The document list's room, then, when the document's chunks do not fit
+  // the room left in the current container (so a container ends while it is
+  // placed, and the sink's write may change or free memory the document
+  // lies in, as a memory_sink's own bytes), a copy of the document read
+  // from then on. Both before anything is placed, outside guarded(): a
+  // bad_alloc leaves the writer as it was.
+  s.objects.reserve_document();
+  std::uint64_t encoded = 0;  // the chunks' bytes with their pads: below 2^25
+  for (std::size_t at = 0; at < length; at += metadata_chunk_text) {
+    const std::uint64_t chunk = metadata_chunk_head + std::min(metadata_chunk_text, length - at);
+    encoded += chunk + chunk % 4;
+  }
+  std::span<const std::byte> text = document;
+  if (encoded > s.objects.room()) {
+    s.objects.reserve_copy(length);
+    text = s.objects.keep_copy(document);
+  }
+  return s.guarded([&]() -> result<void> {
+    // Each chunk built here (the writer's own memory, out of any sink's
+    // reach) and written as a type-65 object of source 2 (format-notes
+    // §12.1): header size 32, version 1, flags 0, client 0, object version
+    // 0, timestamp 0; +32 = 2; +36 = the bytes from this chunk on, the type
+    // in the top byte; +40 = this chunk's length; +44..+47 = 0.
+    std::array<std::byte, metadata_chunk_head + metadata_chunk_text> chunk{};
+    detail::object_place first{};
+    for (std::size_t at = 0; at < length; at += metadata_chunk_text) {
+      const std::size_t n = std::min(metadata_chunk_text, length - at);
+      const auto size = static_cast<std::uint32_t>(metadata_chunk_head + n);
+      const auto remaining = static_cast<std::uint32_t>(length - at);  // below 2^24
+      // Every offset lies inside the array: the stores cannot fail.
+      (void)store_le<std::uint32_t>(chunk, 0, 0x4A424F4Cu);  // "LOBJ"
+      (void)store_le<std::uint16_t>(chunk, 4, 32);
+      (void)store_le<std::uint16_t>(chunk, 6, 1);
+      (void)store_le<std::uint32_t>(chunk, 8, size);
+      (void)store_le<std::uint32_t>(chunk, 12, detail::attribute_object_type);
+      (void)store_le<std::uint32_t>(chunk, 16, 0);
+      (void)store_le<std::uint16_t>(chunk, 20, 0);
+      (void)store_le<std::uint16_t>(chunk, 22, 0);
+      (void)store_le<std::uint64_t>(chunk, 24, 0);
+      (void)store_le<std::uint32_t>(chunk, 32, 2);
+      (void)store_le<std::uint32_t>(chunk, 36, remaining | (std::uint32_t{type} << 24));
+      (void)store_le<std::uint32_t>(chunk, 40, static_cast<std::uint32_t>(n));
+      (void)store_le<std::uint32_t>(chunk, 44, 0);
+      std::memcpy(chunk.data() + metadata_chunk_head, text.data() + at, n);
+      detail::object_place place{};
+      auto r = s.objects.write_metadata_chunk(*s.sink, std::span<const std::byte>{chunk}.first(size), s.level, place);
+      if (!r) {
+        return detail::fail(s.on_io_error(std::move(r).error()));
+      }
+      if (at == 0) {
+        first = place;
+      }
+    }
+    s.objects.add_document(first);
+    return {};
+  });
+}
+
+result<void> writer::write_metadata(std::string_view document, std::uint8_t type) {
+  return write_metadata(std::as_bytes(std::span<const char>{document.data(), document.size()}), type);
 }
 
 result<void> writer::flush(flush_mode mode) {
@@ -935,7 +1399,9 @@ result<void> writer::flush(flush_mode mode) {
   const impl::busy_scope scope(s);
   return s.guarded([&]() -> result<void> {
     if ((bits & static_cast<unsigned>(flush_mode::container)) != 0) {
-      auto r = s.objects.end_container(*s.sink);
+      // The open container even when it is empty, except right after an
+      // object filled one exactly (format-notes §8).
+      auto r = s.objects.end_container(*s.sink, s.level, true);
       if (!r) {
         return detail::fail(s.on_io_error(std::move(r).error()));
       }
@@ -1002,16 +1468,21 @@ result<void> writer::close() {
     if (!s.finished) {
       // 1. The last container, with its pad (format-notes §8); also after a
       // failed flush, which tore nothing and kept it (its write error, if
-      // any, is named in the message).
+      // any, is named in the message). A writer that writes the closing
+      // tail writes it even when it is empty, except right after an object
+      // filled one exactly, as the reference library does (format-notes
+      // §8); any other writes it only when it holds bytes.
       std::optional<error> held_error;
+      const bool tail_due = !s.failed && s.stage == impl::tail_stage::none &&
+                            s.options.version_field >= detail::min_tail_version;
       if (!s.failed) {
-        auto r = s.objects.end_container(*s.sink);
+        auto r = s.objects.end_container(*s.sink, s.level, tail_due);
         if (!r) {
           (void)s.on_io_error(std::move(r).error());
         }
       } else if (s.held_kept) {
         s.held_kept = false;  // tried once: a throw below drops it with the cut
-        auto r = s.objects.end_container(*s.sink);
+        auto r = s.objects.end_container(*s.sink, s.level, false);
         if (!r) {
           held_error = std::move(r).error();
           s.try_truncate();
@@ -1021,10 +1492,46 @@ result<void> writer::close() {
         // more, so that the header below describes the file.
         s.try_truncate();
       }
+      // The closing tail (format-notes §8, §15): by a writer that has not
+      // failed, with a version field from which readers use it. The data's
+      // end is recorded first: an error or throw while the regions are
+      // written cuts the sink back to it (try_truncate), and the header
+      // below then describes the data alone.
+      if (tail_due && !s.failed) {
+        s.data_end = s.objects.good_end();
+        s.data_containers_size = s.objects.containers_size();
+        s.stage = impl::tail_stage::regions;
+        auto r = s.write_regions();
+        if (!r) {
+          error e = std::move(r).error();
+          e.message = "writing the closing tail failed: " + e.message;
+          (void)s.on_io_error(std::move(e));
+        }
+      }
       // 3. The header, rewritten in place: after a failure it describes the
       // containers before the failure and the objects they hold whole.
-      const detail::raw_header h = s.header(false);
+      detail::raw_header h = s.header(false);
       auto rewritten = s.sink->write_at(0, detail::serialise_file_header(h));
+      bool rewrite_noted = true;  // a failed rewrite is named below
+      std::optional<error> after_cut_error;
+      if (rewritten) {
+        if (s.stage == impl::tail_stage::written) {
+          s.stage = impl::tail_stage::on_disk;
+        }
+      } else if (s.stage == impl::tail_stage::written) {
+        // The tail is down but the header naming it is not: the sink is cut
+        // back to the data (the rewrite's error is the writer's failure
+        // now, not named again below), and the header that describes the
+        // cut file written once more, since the failed write may have torn
+        // the header on disk.
+        (void)s.on_io_error(std::move(rewritten).error());
+        rewrite_noted = false;
+        h = s.header(false);
+        auto again = s.sink->write_at(0, detail::serialise_file_header(h));
+        if (!again) {
+          after_cut_error = std::move(again).error();
+        }
+      }
       // 4. Flush: blfx's own file sink through flush_for_close(), which
       // skips the operating system's sync when set_sync_on_close(false) was
       // called; any other sink through its flush(), as always.
@@ -1037,12 +1544,33 @@ result<void> writer::close() {
       std::optional<error> outcome;
       if (s.failed) {
         outcome = s.failure();
+        // Only a closing tail carries them: unless it is on disk (a failure
+        // after the header naming it was written), they are lost. When the
+        // tail's bytes could be neither cut nor zeroed, they stay in the
+        // sink, past the file the header describes.
+        if (!s.attributes.empty() && s.stage != impl::tail_stage::on_disk) {
+          const bool kept =
+              s.stage == impl::tail_stage::cut && s.removal == impl::tail_removal::kept;
+          outcome->message += "; the " + std::to_string(s.attributes.size()) + " comment attribute(s) set " +
+                              (kept ? "are not part of the file's closing tail" : "were not written");
+        }
+        // Only the closing tail lists the documents (format-notes §15):
+        // without it, those of their chunks that are still in the data
+        // (the cut after a failure can drop some) read as type-65 objects.
+        if (!s.objects.documents().empty() && s.stage != impl::tail_stage::on_disk) {
+          outcome->message += "; the " + std::to_string(s.objects.documents().size()) +
+                              " metadata document(s) written are not listed (any of their chunks still in the "
+                              "data read as type-65 objects)";
+        }
       }
       if (held_error) {
         note_step(outcome, std::move(*held_error), "writing the container a failed flush kept");
       }
-      if (!rewritten) {
+      if (rewrite_noted && !rewritten) {
         note_step(outcome, std::move(rewritten).error(), "rewriting the file header");
+      }
+      if (after_cut_error) {
+        note_step(outcome, std::move(*after_cut_error), "rewriting the file header after the cut");
       }
       if (!flushed) {
         note_step(outcome, std::move(flushed).error(), "flushing the sink");
@@ -1142,6 +1670,16 @@ void writer_access::count_more_objects(writer& w, std::uint64_t n) noexcept {
   if (w.impl_) {
     w.impl_->objects.count_more_for_testing(n);
   }
+}
+
+void writer_access::append_metadata_entries_for_testing(writer& w, std::size_t n) {
+  if (w.impl_) {
+    w.impl_->objects.append_documents_for_testing(n);
+  }
+}
+
+const attribute_store* writer_access::pending_attributes(const writer& w) noexcept {
+  return w.impl_ ? &w.impl_->attributes : nullptr;
 }
 
 }  // namespace detail

@@ -129,7 +129,7 @@ TEST(TypedWriteHostile, ShortEncodeLeavesZeros) {
     fill_container_with_ff(*s);
     ASSERT_TRUE(s->write(short_object).has_value());
     ASSERT_TRUE(s->close().has_value());
-    const auto walked = walk_file(s.bytes());
+    const auto walked = walk_file(blfx::test::data_region(s.bytes()));
     ASSERT_TRUE(walked.clean) << walked.problem;
     ASSERT_EQ(walked.containers.size(), 2u);
     // The precondition: the first container's bytes under the object and its
@@ -324,7 +324,7 @@ TEST(TypedWriteHostile, SizeFieldOtherThanEncodedSizeRefused) {
   EXPECT_EQ(s->statistics().object_count, 0u);
   EXPECT_EQ(s->statistics().uncompressed_size, 144u);
   ASSERT_TRUE(s->close().has_value());
-  EXPECT_EQ(s.bytes().size(), 144u);
+  EXPECT_EQ(blfx::test::no_object_file_problem(s.bytes()), "");
 }
 
 // 7. An encoded size above the 64 MiB cap (errc::invalid_argument) or below
@@ -486,7 +486,7 @@ TEST(TypedWriteHostile, ShortEncodeWithLeavesZeros) {
     fill_container_with_ff(*s);
     ASSERT_TRUE(s->write(short_object).has_value());
     ASSERT_TRUE(s->close().has_value());
-    const auto walked = walk_file(s.bytes());
+    const auto walked = walk_file(blfx::test::data_region(s.bytes()));
     ASSERT_TRUE(walked.clean) << walked.problem;
     ASSERT_EQ(walked.containers.size(), 2u);
     const std::vector<std::byte>& first = walked.containers[0].payload;
@@ -556,7 +556,7 @@ TEST(TypedWriteHostile, IgnoredRefusalWritesNothing) {
   EXPECT_EQ(r.error().message, seen[0].error().message);
   EXPECT_EQ(s->statistics().object_count, 0u);
   ASSERT_TRUE(s->close().has_value());
-  EXPECT_EQ(s.bytes().size(), 144u);
+  EXPECT_EQ(blfx::test::no_object_file_problem(s.bytes()), "");
 }
 
 // 7. An object whose size field (196) is not the size asked for (200) is
@@ -569,7 +569,7 @@ TEST(TypedWriteHostile, EncodeWithSizeFieldMismatchRefused) {
   EXPECT_EQ(r.error().code, errc::invalid_object);
   EXPECT_EQ(s->statistics().object_count, 0u);
   ASSERT_TRUE(s->close().has_value());
-  EXPECT_EQ(s.bytes().size(), 144u);
+  EXPECT_EQ(blfx::test::no_object_file_problem(s.bytes()), "");
 }
 
 // 8. An encode_with that throws after its request: the exception reaches the
@@ -651,7 +651,7 @@ TEST(TypedWriteHostile, SmallRequestsRefused) {
     EXPECT_EQ(r.error().code, errc::invalid_object);
     EXPECT_EQ(s->statistics().object_count, 0u);
     ASSERT_TRUE(s->close().has_value());
-    EXPECT_EQ(s.bytes().size(), 144u);
+    EXPECT_EQ(blfx::test::no_object_file_problem(s.bytes()), "");
   }
 }
 

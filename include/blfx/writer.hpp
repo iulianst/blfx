@@ -6,8 +6,12 @@
 // into log containers of 131072 uncompressed bytes, each followed by the
 // inner pad its type needs; a full container is compressed and written,
 // with its own pad, before write() returns. close() writes the last
-// container and rewrites the header with the file's statistics
-// (docs/format-notes.md §8).
+// container, then the closing tail (a seek index over the objects written
+// and the list of metadata documents, then the final region of comment
+// attributes, each region one or more containers) as the
+// reference library writes it, and
+// rewrites the header with the file's statistics and the tail's place
+// (docs/format-notes.md §8, §15).
 //
 // Errors are values. An I/O error from the sink makes the writer failed:
 // the sink is cut back, inside the failing call, to the end of the last
@@ -191,8 +195,11 @@ public:
   writer& operator=(writer&& other) noexcept;
   writer(const writer&) = delete;
   writer& operator=(const writer&) = delete;
-  // Calls close() when it has not been called; errors and exceptions are
-  // swallowed (call close() to see them).
+  // Calls close() when it has not been called, and once more when that
+  // close() threw (the second call finishes the file: see close()); errors
+  // and exceptions, the second throw included, are swallowed (call close()
+  // to see them). The move assignment closes the writer assigned to the
+  // same way.
   ~writer();
 
   // Writes the object's bytes as they are, then its type's inner pad.
@@ -263,9 +270,10 @@ public:
   // written. errc::invalid_state for a closed, closing or moved-from writer,
   // and while the writer is busy writing an object (see the top of this
   // file). A
-  // negative level is errc::invalid_argument. A new level takes
-  // effect from the next container: a container already holding bytes is
-  // written at the level in force when its first byte was placed.
+  // negative level is errc::invalid_argument. A new level applies to every
+  // container written from then on, also one already holding bytes, as the
+  // reference library does. A container that an object (or its pad) filled
+  // exactly was written when it filled, at the level in force then.
   result<void> set_application(std::uint8_t id, std::uint8_t major, std::uint8_t minor, std::uint8_t build);
   result<void> set_compression_level(int level);
   // The start alone: it also clears the start's nanoseconds and time zone,
@@ -281,8 +289,54 @@ public:
   // wins whole. Errors: as set_measurement_start(start).
   result<void> set_measurement_start(const system_time& start, std::uint32_t start_ns,
                                      std::optional<time_zone_info> zone = std::nullopt);
-  // Comment attributes are not written in this release: errc::not_supported.
+  // Stores a comment attribute, written at close() into the final
+  // container(s) (docs/format-notes.md §15), one per name: a later set of
+  // the same name replaces the value. Written in ascending order of the
+  // name's UTF-16 code units. Takes effect at close(), also after objects
+  // were written. Errors: errc::invalid_argument, nothing stored, for a
+  // name or value holding U+0000, an invalid unit when it must be
+  // converted, a writer whose version field is below 4010600, or a set
+  // that would pass the limit below (checked in that order); the writer's
+  // state (moved-from, closed, closing, busy) as set_measurement_start(start);
+  // a failed writer: its failure, nothing stored.
+  // The limit: the final region's copies, measured as blfx's default reader
+  // measures them when it reads the file back (each attribute: its object's
+  // bytes, 256, and its name and value text bytes), stay within that
+  // reader's payload cap of 16 MiB (about 8 MiB of text). The text is
+  // written at writer_options::wide_char_width: at 2 the units as given
+  // (unpaired surrogates included), at 4 each character as one unit (a
+  // surrogate pair joined; an unpaired surrogate is the invalid unit
+  // above). An empty name or value is accepted. A writer that fails before
+  // close() writes no closing tail: the attributes set before the failure
+  // are lost, and close()'s error says so.
   result<void> set_comment_attribute(std::u16string_view name, std::u16string_view value);
+
+  // Writes `document` as a metadata document (blfx/metadata.hpp;
+  // docs/format-notes.md §12.1, §15): its bytes, as they are, in chunks of
+  // at most 2048 bytes, each a type-65 object of source 2 with flags 0 and
+  // time stamp 0, its +36 the bytes from that chunk on with `type` in the
+  // top byte, its +40 that chunk's length, +44..+47 zero, padded as every
+  // type 65; and the place of its first byte listed once in the closing
+  // tail, which close() writes. Accepted before and after objects. Each
+  // chunk counts as an object in the header's object count and is the last
+  // object written (a document written last gives the bare start as the
+  // last object time), but none moves the seek index's placement. Any
+  // type byte is accepted. errc::invalid_argument, writing nothing, for an
+  // empty document, one of 2^24 bytes or more (its length shares +36 with
+  // its type), a writer whose version field is below 4010600 (no closing
+  // tail would list it), and a document that would make the closing tail
+  // larger than blfx's reader accepts with its default options (about
+  // 962,000 documents in all); the writer's state (busy included) and I/O
+  // errors as write(), an I/O error partway leaving the chunks before it in
+  // the file as data. The bytes are read during the call only, and may lie
+  // anywhere, even in memory the sink changes or frees when it is written
+  // to: a document whose chunks do not fit the room left in the current
+  // container is copied first, into a buffer the writer keeps. The list of
+  // documents grows by doubling (16 bytes per document) and that buffer to
+  // the largest such document, the only allocations (std::bad_alloc then
+  // leaves the writer as it was).
+  result<void> write_metadata(std::span<const std::byte> document, std::uint8_t type);
+  result<void> write_metadata(std::string_view document, std::uint8_t type);
 
   // Whether close() has the operating system write the file to disk (fsync
   // on POSIX, FlushFileBuffers on Windows) before it returns: on by default.
@@ -300,7 +354,10 @@ public:
   // writing an object (see the top of this file).
   result<void> set_sync_on_close(bool on);
 
-  // flush_mode bits; other bits are ignored. errc::invalid_state for a
+  // flush_mode bits; other bits are ignored. flush_mode::container writes
+  // the current container, an empty one included (payload length 0), except
+  // right after a container that ended full, which stands for it
+  // (docs/format-notes.md §8). errc::invalid_state for a
   // closed, closing or moved-from writer, and while the writer is busy
   // writing an object (see the top of this file); a failed writer's error.
   result<void> flush(flush_mode mode);
@@ -310,8 +367,13 @@ public:
   // values, the level, the start and last object times. file_length is the
   // bytes written so far (the header and the containers written whole;
   // compressed sizes are known only once written), actual_file_size the
-  // sink's size, closed whether close() has run. After close(), and while
-  // the writer is closing (see above), it is the header written. All zero
+  // sink's size, closed whether close() has run; tail_offset, tail_length
+  // and final_length are 0 and the closing tail is not counted until close()
+  // writes it. After close(), and while the writer is closing (see above),
+  // it is the header written, its tail fields included. After a close()
+  // that could neither cut the sink back nor overwrite the tail bytes it
+  // kept with zeros, the header written has file_length 0 (closed stays
+  // true; docs/format-notes.md §8). All zero
   // on a moved-from writer. A call made from the sink's size() while
   // statistics() asks it is refused (see the top of this file).
   // statistics() calls may run at the same time as each other, on other
@@ -319,13 +381,23 @@ public:
   // not at the same time as a call that changes the writer.
   file_info statistics() const;
 
-  // Writes the current container, rewrites the header, flushes the sink (for
+  // Writes the current container when it holds bytes, then, unless the
+  // writer failed or its version field is below 4010600, the closing tail
+  // (only then is an empty current container written too, except right
+  // after a container that ended full; docs/format-notes.md §8): the
+  // seek index and metadata document list region and the final region of
+  // the comment attributes set (one empty container with none;
+  // docs/format-notes.md §8, §15); a failure there cuts the sink back to the data's end (or,
+  // when the sink cannot be cut, overwrites the bytes written past it with
+  // zeros) and writes a header without the tail. Then it rewrites the
+  // header, flushes the sink (for
   // blfx's own file sinks, with the operating system's sync unless
   // set_sync_on_close(false) was called) and closes a file the writer
   // opened. Returns the first I/O error the writer met, else the first
   // error of the header rewrite, the flush or the file's closing, with
-  // every later failure of these steps (and a failed truncate) named in its
-  // message; else success. A second call does nothing and
+  // every later failure of these steps (and a failed truncate, and comment
+  // attributes left unwritten by a failure) named in its message; else
+  // success. A second call does nothing and
   // returns the first call's result. errc::invalid_state, closing nothing,
   // for a moved-from writer and while the writer is busy writing an object
   // (see the top of this file).
@@ -335,6 +407,9 @@ private:
   friend struct detail::writer_access;
   struct impl;
   explicit writer(std::unique_ptr<impl> state) noexcept;
+  // The destructor's and the move assignment's close: close(), and once
+  // more when it threw; nothing escapes.
+  void close_for_good() noexcept;
   // A typed struct as write_typed() calls it: the struct and a function that
   // encodes it into `out`.
   struct encoder_ref {
@@ -384,8 +459,14 @@ private:
 // containers, the compression level and the header values are the writer's
 // own). A reader opened with reader_options::return_tail_objects also
 // returns its closing tail's objects (the seek index, the comment
-// attributes): they are written as data objects, and the copy has no
-// closing tail of its own (docs/format-notes.md §8, §15). Stops at the
+// attributes): they are written as data objects, and the copy gets its
+// own closing tail over what it writes when `to` is closed
+// (docs/format-notes.md §8, §15). The source's comment attributes are not
+// set on `to` (with return_tail_objects their objects are copied as data,
+// as above). The chunks of the source's metadata
+// documents are copied as plain type-65 objects, not listed in the copy's
+// tail, as the reference library does with such objects written one by
+// one: the copy lists no document. Stops at the
 // first error of either side and returns it; the objects before it are
 // written. A type-10 object stops the copy with
 // errc::invalid_object unless `to` allows container objects; an object

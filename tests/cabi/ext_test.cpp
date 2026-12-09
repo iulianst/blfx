@@ -130,6 +130,54 @@ TEST(CabiExt, SetSyncOnCloseFromASeekCallback) {
   EXPECT_EQ(BLCloseHandle(h), 1);
 }
 
+namespace {
+
+struct metadata_reentry {
+  BLHANDLE handle = nullptr;
+  int count = 0;
+  int answer = -1;
+};
+
+int BLFX_CALLBACK_CALL write_metadata_back_in(void* argument, float) {
+  auto* r = static_cast<metadata_reentry*>(argument);
+  if (r->count++ == 0) {
+    r->answer = BLWriteMetadata(r->handle, "doc", 3, 1);
+  }
+  return 0;
+}
+
+}  // namespace
+
+// BLWriteMetadata from a seek's progress callback, on the handle being
+// sought (docs/format-notes.md §18): 0 at once, without waiting for the
+// handle the seek holds; the seek goes on. Run on a thread of its own
+// under a deadline, as above.
+TEST(CabiWrite, MetadataFromASeekCallback) {
+  scratch_dir dir;
+  const auto p = dir / "seek.blf";
+  blfx::test::write_file(p, blfx::test::one_container_file({blfx::test::ns_object(1 * ms, 1),
+                                                            blfx::test::ns_object(2 * ms, 2)}));
+  const auto before = blfx::test::file_bytes(p);
+  BLHANDLE h = BLCreateFile(narrow(p).c_str(), read_mode);
+  ASSERT_NE(h, BLINVALID_HANDLE_VALUE);
+  metadata_reentry r;
+  r.handle = h;
+  std::packaged_task<int()> seek([&] { return BLSeekTime(h, 2 * ms, &r, write_metadata_back_in, 0); });
+  std::future<int> result = seek.get_future();
+  std::thread seeker(std::move(seek));
+  if (result.wait_for(std::chrono::seconds(30)) != std::future_status::ready) {
+    std::fputs("CabiWrite.MetadataFromASeekCallback: the seek did not return within 30 s\n", stderr);
+    std::fflush(stderr);
+    std::_Exit(3);
+  }
+  seeker.join();
+  EXPECT_EQ(result.get(), 1);
+  EXPECT_GE(r.count, 1);
+  EXPECT_EQ(r.answer, 0);
+  EXPECT_EQ(BLCloseHandle(h), 1);
+  EXPECT_EQ(blfx::test::file_bytes(p), before);
+}
+
 #if BLFX_TEST_INTERNAL
 
 // The option reaches the writer: a write handle's close syncs its file once

@@ -52,6 +52,19 @@
 //   or no buffer, nothing written, 0 returned and the size set to the bytes
 //   needed; an index past the last attribute, and an unknown name, return
 //   0 with the size 0, or with the size unchanged when no buffer is given;
+// - the kept tail lists its attributes by name (§15): the names' UTF-16
+//   keys strictly ascending, then every attribute without one;
+// - an attributes call with arg bit 4 first sets one attribute from a
+//   table on the read handle (names the tail files hold, the empty name,
+//   one above U+FFFF, units with no UTF-16 form): 0 for a null name or
+//   value and for a unit with no UTF-16 form, else 1; the handle then
+//   lists the tail's attributes merged with its own by key (its own
+//   standing in for the tail's of the same name), then the tail's without
+//   a key, and the getters follow the size rules above over that list;
+// - when the session made such sets, they are made again on a write handle
+//   over a memory sink: the same results; its getters list exactly the
+//   sets made (one per name, the last value, in key order) under the same
+//   rules; and the file it writes lists the same attributes when read back;
 // - the close succeeds and leaves no block and no read record behind. The
 //   session holds the handle's entry, so a block the close did not free is
 //   still owned by it and the leak checker would not report it: only the
@@ -59,12 +72,14 @@
 #include "cabi/handles.hpp"
 #include "cabi/memory_form.hpp"
 #include "types/type_table.hpp"
+#include "types/wide.hpp"
 
 #include "fuzz_support.hpp"
 
 #include <blfx/binlog_compat.h>
 #include <blfx/io.hpp>
 #include <blfx/reader.hpp>
+#include <blfx/writer.hpp>
 
 #include <sanitizer/allocator_interface.h>
 
@@ -74,6 +89,7 @@
 #include <cstdint>
 #include <cstring>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -245,6 +261,81 @@ struct expected_attribute {
   bool operator==(const expected_attribute&) const = default;
 };
 
+// The attribute sets the session makes: (name, value) in the platform's
+// wchar_t, from these code points (each a wchar_t; units above 0xFFFF only
+// where wchar_t is 4 bytes).
+std::wstring wide_of(std::initializer_list<std::uint32_t> units) {
+  std::wstring out;
+  for (const std::uint32_t u : units) {
+    out.push_back(static_cast<wchar_t>(u));
+  }
+  return out;
+}
+std::vector<std::pair<std::wstring, std::wstring>> set_table() {
+  std::vector<std::pair<std::wstring, std::wstring>> t = {
+      {L"N1", L"Z"},      {L"AB", L""},        {L"", L"e"},          {L"ab", L"second"},
+      {L"K", L"k"},       {wide_of({0xE000}), L"p"}, {L"N1", L"again"}, {L"cd", wide_of({0xD800})},
+  };
+  if constexpr (sizeof(wchar_t) == 4) {
+    t.emplace_back(wide_of({0x1F600, 'x'}), L"s");
+    t.emplace_back(wide_of({0x110000}), L"v");
+    t.emplace_back(wide_of({'q', 0xDFFF}), L"v");
+  } else {
+    t.emplace_back(wide_of({0xD83D, 0xDE00, 'x'}), L"s");
+    t.emplace_back(wide_of({0xDBFF}), L"v");
+  }
+  return t;
+}
+
+// `text` as UTF-16 code units, as the setter converts it: empty when a unit
+// has no UTF-16 form (only where wchar_t is 4 bytes; a 2-byte wchar_t is
+// copied as it is).
+std::optional<std::u16string> utf16_of(const std::wstring& text) {
+  std::u16string out;
+  for (const wchar_t c : text) {
+    const auto u = static_cast<std::uint32_t>(c);
+    if constexpr (sizeof(wchar_t) == 4) {
+      if ((u >= 0xD800 && u <= 0xDFFF) || u > 0x10FFFF) {
+        return std::nullopt;
+      }
+      if (u > 0xFFFF) {
+        out.push_back(static_cast<char16_t>(0xD800 + ((u - 0x10000) >> 10)));
+        out.push_back(static_cast<char16_t>(0xDC00 + ((u - 0x10000) & 0x3FF)));
+        continue;
+      }
+    }
+    out.push_back(static_cast<char16_t>(u));
+  }
+  return out;
+}
+
+// A sink writing into a memory_sink the caller keeps, so that the bytes
+// outlive the writer the handle's close destroys.
+class forwarding_sink final : public blfx::byte_sink {
+public:
+  explicit forwarding_sink(blfx::memory_sink& to) : to_(to) {}
+  blfx::result<void> write(std::span<const std::byte> b) override { return to_.write(b); }
+  blfx::result<void> write_at(std::uint64_t at, std::span<const std::byte> b) override { return to_.write_at(at, b); }
+  blfx::result<void> flush() override { return to_.flush(); }
+  blfx::result<void> truncate(std::uint64_t n) override { return to_.truncate(n); }
+  std::uint64_t size() const noexcept override { return to_.size(); }
+
+private:
+  blfx::memory_sink& to_;
+};
+
+// The attribute a set of (name, value) stores, text at width 2, as the
+// getters list it.
+expected_attribute stored_attribute(const std::u16string& name, const std::u16string& value) {
+  blfx::comment_attribute a;
+  a.width = 2;
+  const auto n = std::as_bytes(std::span<const char16_t>(name.data(), name.size()));
+  const auto v = std::as_bytes(std::span<const char16_t>(value.data(), value.size()));
+  a.name.assign(n.begin(), n.end());
+  a.value.assign(v.begin(), v.end());
+  return {wide_name(a), wide_value(a), false};
+}
+
 class session {
 public:
   session(BLHANDLE h, std::shared_ptr<handle_entry> entry) : h_(h), entry_(std::move(entry)) {}
@@ -262,7 +353,12 @@ public:
         case 5: seek(arg); break;
         case 6: read(size_for(arg), true); break;
         default:
-          if ((arg & 16u) != 0) {
+          if ((arg & 8u) != 0) {
+            enumerate_metadata(arg);
+          } else if ((arg & 16u) != 0) {
+            if ((arg & 4u) != 0) {
+              set_attribute(arg);
+            }
             attributes();
           } else {
             statistics();
@@ -272,12 +368,38 @@ public:
     }
   }
 
+  // BLEnumMetadata: 1 on a read handle; each copy holds a NUL after the
+  // document; the callback stops after (arg & 7) + 1 documents; a pending
+  // peek stays pending.
+  void enumerate_metadata(unsigned arg) {
+    bool pending = false;
+    {
+      const std::lock_guard<std::mutex> lock(entry_->mutex);
+      pending = entry_->reading.pending.has_value();
+    }
+    unsigned left = (arg & 7u) + 1;
+    check(BLEnumMetadata(h_, &session::on_document, &left) == 1);
+    const std::lock_guard<std::mutex> lock(entry_->mutex);
+    check(entry_->reading.pending.has_value() == pending);
+  }
+  static int BLFX_CALLBACK_CALL on_document(const char* data, uint32_t length, uint8_t, void* context) {
+    check(data != nullptr && data[length] == '\0');
+    blfx::fuzz::touch(std::span<const std::byte>(reinterpret_cast<const std::byte*>(data), length));
+    unsigned& left = *static_cast<unsigned*>(context);
+    return --left != 0 ? 1 : 0;
+  }
+
   void close() {
     check(BLCloseHandle(h_) == 1);
-    const std::lock_guard<std::mutex> lock(entry_->mutex);
-    check(entry_->reading.blocks.empty());
-    check(entry_->reading.read_records.empty());
-    check(!entry_->reading.pending.has_value());
+    {
+      const std::lock_guard<std::mutex> lock(entry_->mutex);
+      check(entry_->reading.blocks.empty());
+      check(entry_->reading.read_records.empty());
+      check(!entry_->reading.pending.has_value());
+    }
+    if (!sets_made_.empty()) {
+      write_handle_sets();
+    }
   }
 
 private:
@@ -525,14 +647,102 @@ private:
     }
   }
 
-  // The attributes the reader's kept tail holds now, in file order.
+  // The attributes the reader's kept tail holds now, in the listed order,
+  // which must be the name order (format-notes §15): the keyed ones
+  // (blfx::detail::attribute_key of the raw name at its width) strictly
+  // ascending, so one per name, and every one without a key (malformed, or
+  // a width-4 name with no UTF-16 form) after them.
+  // Then merged with the attributes set on the handle (own_, by key): an
+  // own one stands in for the tail's of the same key; the tail's without a
+  // key follow.
   std::vector<expected_attribute> kept_attributes() {
     const std::lock_guard<std::mutex> lock(entry_->mutex);
-    std::vector<expected_attribute> out;
+    std::vector<std::pair<std::u16string, expected_attribute>> keyed;
+    std::vector<expected_attribute> unkeyed;
+    std::optional<std::u16string> previous;
     for (const blfx::comment_attribute& a : entry_->read->tail().comment_attributes()) {
-      out.push_back({wide_name(a), wide_value(a), a.malformed});
+      const std::optional<std::u16string> key =
+          a.malformed ? std::nullopt : blfx::detail::attribute_key(a.name, a.width);
+      if (!key) {
+        unkeyed.push_back({wide_name(a), wide_value(a), a.malformed});
+      } else {
+        check(unkeyed.empty());
+        check(!previous || *previous < *key);
+        previous = key;
+        keyed.emplace_back(*key, expected_attribute{wide_name(a), wide_value(a), a.malformed});
+      }
     }
+    std::vector<expected_attribute> out;
+    auto own = own_.begin();
+    for (const auto& [key, a] : keyed) {
+      for (; own != own_.end() && own->first < key; ++own) {
+        out.push_back(own->second);
+      }
+      if (own != own_.end() && own->first == key) {
+        out.push_back(own->second);
+        ++own;
+      } else {
+        out.push_back(a);
+      }
+    }
+    for (; own != own_.end(); ++own) {
+      out.push_back(own->second);
+    }
+    out.insert(out.end(), unkeyed.begin(), unkeyed.end());
     return out;
+  }
+
+  // One set from set_table() on the read handle (the entry chosen by `arg`
+  // and the sets made so far): 1, and kept by key, unless a unit has no
+  // UTF-16 form (0). A null name or value: 0.
+  void set_attribute(unsigned arg) {
+    const auto table = set_table();
+    const auto& [name, value] = table[((arg & 3u) + 3 * sets_made_.size()) % table.size()];
+    check(BLSetCommentAttributeString(h_, nullptr, value.c_str()) == 0);
+    check(BLSetCommentAttributeString(h_, name.c_str(), nullptr) == 0);
+    const std::optional<std::u16string> n = utf16_of(name);
+    const std::optional<std::u16string> v = utf16_of(value);
+    const int r = BLSetCommentAttributeString(h_, name.c_str(), value.c_str());
+    check(r == (n && v ? 1 : 0));
+    if (r == 1) {
+      own_[*n] = stored_attribute(*n, *v);
+    }
+    sets_made_.emplace_back(name, value);
+  }
+
+  // The sets made, made again on a write handle over a memory sink (as
+  // BLCreateFile registers one over a file): the same results; its getters
+  // list own_ (one per name, the last value, in key order); the file it
+  // writes lists the same when read back.
+  void write_handle_sets() {
+    auto& registry = blfx::detail::cabi::registry();
+    const auto value = registry.take_value();
+    check(value.has_value());
+    registry.reserve(*value);
+    blfx::memory_sink bytes;
+    auto made = blfx::writer::create(std::make_unique<forwarding_sink>(bytes), blfx::writer_options{});
+    check(made.has_value());
+    auto entry = std::make_shared<handle_entry>();
+    entry->write.emplace(std::move(made).value());
+    check(registry.commit(*value, std::move(entry)));
+    const auto w = reinterpret_cast<BLHANDLE>(*value);
+    for (const auto& [name, text] : sets_made_) {
+      const bool valid = utf16_of(name).has_value() && utf16_of(text).has_value();
+      check(BLSetCommentAttributeString(w, name.c_str(), text.c_str()) == (valid ? 1 : 0));
+    }
+    std::vector<expected_attribute> listed;
+    for (const auto& entry_pair : own_) {
+      listed.push_back(entry_pair.second);
+    }
+    check_attribute_calls(w, listed);
+    check(BLCloseHandle(w) == 1);
+    auto r = blfx::reader::open(blfx::make_memory_source(bytes.bytes()));
+    check(r.has_value());
+    std::vector<expected_attribute> back;
+    for (const blfx::comment_attribute& a : r.value().tail().comment_attributes()) {
+      back.push_back({wide_name(a), wide_value(a), a.malformed});
+    }
+    check(back == listed);
   }
 
   // One attribute call, `call(buffer or null, size pointer)`, at each size
@@ -589,30 +799,43 @@ private:
 
   void attributes() {
     const std::vector<expected_attribute> kept = kept_attributes();
-    guarded count(4);
-    check(BLGetNumCommentAttributes(h_, reinterpret_cast<std::uint32_t*>(count.data())) == 1);
-    check(count.guard_intact());
-    std::uint32_t n = 0;
-    std::memcpy(&n, count.data(), 4);
-    check(n == kept.size());
-    // The calls below read only the kept tail: they are made in full once
-    // for each list of attributes the tail holds (it changes only when a
-    // read refutes the claim), and the count alone otherwise.
+    // The calls below read only the kept tail and the handle's own sets:
+    // they are made in full once for each list of attributes these give (it
+    // changes only when a read refutes the claim or a set is made), and the
+    // count alone otherwise.
     if (attributes_checked_ && kept == last_checked_) {
+      check_count(h_, kept);
       return;
     }
     attributes_checked_ = true;
     last_checked_ = kept;
+    check_attribute_calls(h_, kept);
+  }
 
-    // Names by index, in file order (a malformed attribute's is empty), and
-    // indices past the last.
+  // The count on `h`: 1, and the number of attributes `kept` lists.
+  void check_count(BLHANDLE h, const std::vector<expected_attribute>& kept) {
+    guarded count(4);
+    check(BLGetNumCommentAttributes(h, reinterpret_cast<std::uint32_t*>(count.data())) == 1);
+    check(count.guard_intact());
+    std::uint32_t n = 0;
+    std::memcpy(&n, count.data(), 4);
+    check(n == kept.size());
+  }
+
+  // Every attribute call on `h` against `kept`, the list it must give.
+  void check_attribute_calls(BLHANDLE h, const std::vector<expected_attribute>& kept) {
+    check_count(h, kept);
+    const auto n = static_cast<std::uint32_t>(kept.size());
+
+    // Names by index, in the listed order (a malformed attribute's is
+    // empty), and indices past the last.
     std::vector<std::uint32_t> indices;
     for (std::uint32_t i = 0; i < n && i < 8; ++i) {
       indices.push_back(i);
     }
     indices.insert(indices.end(), {n, n + 1, UINT32_MAX});
     for (const std::uint32_t i : indices) {
-      const auto call = [&](wchar_t* out, std::uint32_t* bytes) { return BLGetCommentAttributeName(h_, i, out, bytes); };
+      const auto call = [&](wchar_t* out, std::uint32_t* bytes) { return BLGetCommentAttributeName(h, i, out, bytes); };
       if (i < n) {
         text_call(call, kept[i].name, std::nullopt);
       } else {
@@ -620,9 +843,10 @@ private:
       }
     }
 
-    // Values by name: each name held (the first in file order with it
-    // answers; a malformed attribute is never found), the empty name and a
-    // name no attribute holds.
+    // Values by name: each name held (the first in the listed order with it
+    // answers: names that differ only in invalid units convert alike; a
+    // malformed attribute is never found), the empty name and a name no
+    // attribute holds.
     std::vector<std::wstring> names;
     for (std::size_t i = 0; i < kept.size() && names.size() < 8; ++i) {
       if (!kept[i].malformed) {
@@ -640,14 +864,14 @@ private:
         }
       }
       const auto call = [&](wchar_t* out, std::uint32_t* bytes) {
-        return BLGetCommentAttributeString(h_, name.c_str(), out, bytes);
+        return BLGetCommentAttributeString(h, name.c_str(), out, bytes);
       };
       text_call(call, value, 0u);
     }
     // No name: 0, nothing changed.
     guarded size(4);
     const auto size_before = size.snapshot();
-    check(BLGetCommentAttributeString(h_, nullptr, nullptr, reinterpret_cast<std::uint32_t*>(size.data())) == 0);
+    check(BLGetCommentAttributeString(h, nullptr, nullptr, reinterpret_cast<std::uint32_t*>(size.data())) == 0);
     check(size.same_as(size_before));
   }
 
@@ -662,6 +886,9 @@ private:
   std::set<std::uintptr_t> read_addresses_;
   bool attributes_checked_ = false;
   std::vector<expected_attribute> last_checked_;
+  // The attributes set on the read handle, by key, and every set made.
+  std::map<std::u16string, expected_attribute> own_;
+  std::vector<std::pair<std::wstring, std::wstring>> sets_made_;
 };
 
 // Registers a read handle over `bytes`, as BLCreateFile registers one over

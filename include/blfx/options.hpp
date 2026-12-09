@@ -40,8 +40,8 @@ struct reader_options {
   std::size_t max_object_size = 64u << 20;         // largest object read, in bytes
   std::size_t max_container_payload = 16u << 20;   // largest container payload, in bytes
   recovery_mode recovery = recovery_mode::strict;  // what a damaged container or object does
-  // true: a valid closing tail's objects (the tail container's type-115
-  // objects, then the final container's attribute objects) are returned by
+  // true: a valid closing tail's objects (the tail region's type-115
+  // objects, then the final region's attribute objects) are returned by
   // next() too, after the data. The data region is read exactly as without
   // the option: the same objects, flags and errors, and the claim falls by
   // the same rule (blfx/file_info.hpp, tail_status). Once that read has

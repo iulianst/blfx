@@ -1,7 +1,7 @@
 // Wide-character text (internal; docs/format-notes.md §14): the one
 // converter between 2-byte (UTF-16LE) and 4-byte (UTF-32LE) code units that
-// blfx::wide_text's helpers and the typed encoder use, and the width test
-// of comment-attribute text.
+// blfx::wide_text's helpers and the typed encoder use, the width test
+// of comment-attribute text, and the key that orders attributes by name.
 //
 // Conversion reads the units left to right. In UTF-16 a high surrogate
 // (D800..DBFF) immediately followed, in the same text, by a low surrogate
@@ -23,6 +23,8 @@
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <string>
+#include <string_view>
 
 namespace blfx::detail {
 
@@ -55,6 +57,25 @@ std::uint64_t convert_into(wide_units in, int to_width, std::span<std::byte> out
 // else 2 when its size is a whole, non-zero number of 2-byte units of which
 // exactly two are zero, the last being one; else 0 (malformed).
 [[nodiscard]] int detect_attribute_width(std::span<const std::byte> text) noexcept;
+
+// The key that orders and merges comment attributes by name, on read and on
+// write (docs/format-notes.md §15): the name's UTF-16 code units, compared
+// as unsigned 16-bit values, unit by unit, a proper prefix first
+// (std::u16string's own order; char16_t is unsigned). `units` are the
+// name's bytes at `width`: at width 2 the units as stored, unpaired
+// surrogates included; at width 4 each unit up to U+FFFF as itself and each
+// unit above it as its surrogate pair, so that one name gives one key at
+// either width. Empty (no key) for a width other than 2 or 4, a byte count
+// that is not a whole number of units, and at width 4 a surrogate value or
+// a unit above U+10FFFF. The key has at most as many bytes as `units`.
+[[nodiscard]] std::optional<std::u16string> attribute_key(std::span<const std::byte> units, int width);
+
+// attribute_key(units, width) compared with `key` without making it: below
+// 0, 0 or above 0 as that key orders before, equal to or after `key`; empty
+// when `units` have no key. Allocates nothing (the C getters merge a file's
+// attributes with a handle's own by it on every call).
+[[nodiscard]] std::optional<int> compare_attribute_key(std::span<const std::byte> units, int width,
+                                                       std::u16string_view key) noexcept;
 
 }  // namespace blfx::detail
 

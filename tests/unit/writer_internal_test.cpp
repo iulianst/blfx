@@ -86,7 +86,7 @@ TEST(Writer, RefusesBadSignatureAndOszBelow16) {
   EXPECT_EQ(s->statistics().object_count, 0u);
   EXPECT_EQ(s->statistics().uncompressed_size, 144u);
   ASSERT_TRUE(s->close().has_value());
-  EXPECT_EQ(s.bytes().size(), 144u);
+  EXPECT_EQ(blfx::test::no_object_file_problem(s.bytes()), "");
   // A size field of 16 on a 16-byte object is written.
   auto t = make_sink_writer();
   EXPECT_TRUE(t->write(raw_view(short_object)).has_value());
@@ -299,10 +299,10 @@ TEST(ContainerSlot, AtPayloadOffsetHeldAndOnlyWhenItFits) {
   EXPECT_EQ(c.held(), 40u);  // taking a slot moves nothing
   const auto second = make_object(86, 56, 2);
   std::memcpy(slot.bytes().data(), second.data(), second.size());
-  c.commit(slot, 0);
+  c.commit(slot);
   EXPECT_EQ(c.held(), 96u);
   EXPECT_EQ(c.slot(8).bytes().data(), slot.bytes().data() + 56);
-  ASSERT_TRUE(c.end_container(sink).has_value());
+  ASSERT_TRUE(c.end_container(sink, 0).has_value());
 
   // The stored container: its header, then both objects exactly where they
   // were placed (offset 144 + 32 in the sink: the file header is not here,

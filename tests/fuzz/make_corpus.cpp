@@ -7,11 +7,16 @@
 // and, for every type with a typed struct, again through that struct's
 // encoder, by blfx's own writer: files at every compression level (0 to
 // 9), with 4-byte wide text and the compact CAN FD 64 form, with a
-// container per object, and one file per object. blfx writes no closing
-// tail, no seek index and no comment attributes (docs/format-notes.md §8,
-// §15), so the files that carry them are a writer's file with a tail
-// container and a final container of type-65 attribute objects appended
-// here byte by byte, as §15 describes them (2- and 4-byte text, an empty
+// container per object, and one file per object. blfx writes a closing
+// tail with its own seek index and the comment attributes set on the
+// writer (docs/format-notes.md §8, §15): two files carry attributes set
+// through the writer, at 2- and 4-byte width (a name set twice, an empty
+// name and value, a name above U+FFFF), each read back here as set. The
+// files that carry chosen index entries or hand-made attributes are a
+// tail-less writer's file (version field 4010599) with a tail
+// region and a final region of type-65 attribute objects appended here
+// byte by byte (one container each, or several, stored or compressed), as
+// §15 describes them (2- and 4-byte text, an empty
 // name and an empty value, a name held twice, invalid units, malformed
 // attributes, no attributes, the final container missing), some with a
 // version-0 seek index ahead of the tail's version-1 object (entries naming
@@ -23,6 +28,7 @@
 // valid index that every entry validates on a seek. No real log and no file
 // written by another library is used.
 #include "format/seek_index.hpp"
+#include "format/zlib_codec.hpp"
 #include "types/type_table.hpp"
 #if BLFX_FUZZ_C_ABI
 #include "cabi/memory_form.hpp"
@@ -47,6 +53,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -258,7 +265,7 @@ constexpr std::uint8_t op(unsigned code, unsigned arg) { return static_cast<std:
 // slot (the structure's size less one, 20 and 28 bytes), each freed, the
 // last as a copy.
 std::vector<std::vector<std::uint8_t>> scripts() {
-  std::vector<std::uint8_t> a, b, c, d;
+  std::vector<std::uint8_t> a, b, c, d, e, f;
   for (int i = 0; i < 50; ++i) {
     a.insert(a.end(), {op(0, 0), op(1, 0), op(2, 27), op(4, 0), op(7, 16)});
   }
@@ -273,10 +280,19 @@ std::vector<std::vector<std::uint8_t>> scripts() {
     d.insert(d.end(), {op(0, 0), op(2, 24), op(4, 0), op(0, 0), op(2, 5), op(4, 0), op(0, 0), op(2, 7),
                        op(4, 16), op(4, 0)});
   }
-  for (auto* s : {&a, &b, &c, &d}) {
+  // Metadata enumerations (op 7 with arg bit 8) between peeks and reads.
+  for (int i = 0; i < 30; ++i) {
+    e.insert(e.end(), {op(7, 15), op(0, 0), op(7, 8), op(2, 25), op(7, 9), op(3, 0), op(5, 4), op(7, 12)});
+  }
+  // Attributes set on the read handle (op 7 with arg bits 16 and 4) between
+  // reads, skips and the attribute calls alone.
+  for (int i = 0; i < 25; ++i) {
+    f.insert(f.end(), {op(7, 20), op(0, 0), op(2, 25), op(7, 21), op(3, 0), op(7, 22), op(7, 23), op(7, 16)});
+  }
+  for (auto* s : {&a, &b, &c, &d, &e, &f}) {
     s->resize(std::min<std::size_t>(s->size(), 255));
   }
-  return {a, b, c, d};
+  return {a, b, c, d, e, f};
 }
 
 // ---------------------------------------------------------------------------
@@ -338,6 +354,65 @@ bytes stored_container(const bytes& payload) {
   c.insert(c.end(), payload.begin(), payload.end());
   c.resize(c.size() + (32 + payload.size()) % 4, std::byte{0});
   return c;
+}
+
+// A container holding `payload` at `level`: stored (0), else one zlib
+// stream made by blfx's codec (method 2, its declared length the payload's
+// size); then its pad, object size mod 4 bytes (§4).
+bytes container_at(const bytes& payload, int level) {
+  if (level == 0) {
+    return stored_container(payload);
+  }
+  blfx::detail::deflater z;
+  const auto bound = blfx::detail::deflater::bound(payload.size());
+  if (!bound) {
+    fail("container: payload too long");
+  }
+  bytes stream(static_cast<std::size_t>(*bound));
+  const auto made = z.compress_into(payload, level, stream);
+  if (!made) {
+    fail("container: compression failed");
+  }
+  stream.resize(*made);
+  bytes c(32, std::byte{0});
+  put(c, 0, 0x4A424F4Cu, 4);
+  put(c, 4, 16, 2);
+  put(c, 6, 1, 2);
+  put(c, 8, 32 + stream.size(), 4);
+  put(c, 12, 10, 4);
+  put(c, 16, 2, 2);
+  put(c, 24, payload.size(), 4);
+  c.insert(c.end(), stream.begin(), stream.end());
+  c.resize(c.size() + (32 + stream.size()) % 4, std::byte{0});
+  return c;
+}
+
+// A tail or final region (§15): `payload` cut into containers of
+// pieces[0], pieces[1], ... bytes, the rest in one more (none when nothing
+// is left; one empty container for an empty payload), each at `level`.
+// `count` receives the number of containers.
+bytes region_of(const bytes& payload, const std::vector<std::size_t>& pieces, int level, std::size_t& count) {
+  bytes out;
+  count = 0;
+  std::size_t at = 0;
+  const auto add = [&](std::size_t n) {
+    const bytes part(payload.begin() + static_cast<std::ptrdiff_t>(at),
+                     payload.begin() + static_cast<std::ptrdiff_t>(at + n));
+    const bytes c = container_at(part, level);
+    out.insert(out.end(), c.begin(), c.end());
+    at += n;
+    ++count;
+  };
+  for (const std::size_t n : pieces) {
+    if (n > payload.size() - at) {
+      fail("region: pieces longer than the payload");
+    }
+    add(n);
+  }
+  if (at < payload.size() || count == 0) {
+    add(payload.size() - at);
+  }
+  return out;
 }
 
 // A type-115 object of object version 1 with a 28-byte body (§15), the
@@ -463,15 +538,19 @@ bytes attribute_object(const attribute_text& a) {
 
 enum class final_form { complete, missing };
 
-// `file` (a closed file of blfx's writer: no tail, 0x48..0x57 zero) with a
-// tail container (the `index` objects, then one type-115 object of object
-// version 1; type 115 has no inner pad) and a final container holding
+// `file` (a closed file of blfx's writer with a version field below
+// 4010600, so written with no tail: 0x48..0x57 zero) with a
+// tail region (the `index` objects, then one type-115 object of object
+// version 1; type 115 has no inner pad) and a final region holding
 // `attributes` appended, the header's version field, file length,
 // uncompressed size and 0x48, 0x50 and 0x54 set as §2 and §15 have them.
-// With final_form::missing the final container is cut off, 0x54 still
-// naming it.
+// Each region is one stored container, or cut into containers as
+// `tail_pieces` and `final_pieces` say (region_of()), each at `level`.
+// With final_form::missing the final region is cut off, 0x54 still naming
+// it.
 bytes with_tail(bytes file, const std::vector<attribute_text>& attributes, final_form form,
-                const std::vector<bytes>& index = {}) {
+                const std::vector<bytes>& index = {}, const std::vector<std::size_t>& tail_pieces = {},
+                const std::vector<std::size_t>& final_pieces = {}, int level = 0) {
   bytes final_payload;
   for (const attribute_text& a : attributes) {
     const bytes o = attribute_object(a);
@@ -483,8 +562,10 @@ bytes with_tail(bytes file, const std::vector<attribute_text>& attributes, final
   }
   const bytes last = tail_object(1000000);
   tail_payload.insert(tail_payload.end(), last.begin(), last.end());
-  const bytes tail = stored_container(tail_payload);
-  const bytes final_c = stored_container(final_payload);
+  std::size_t tail_count = 0;
+  std::size_t final_count = 0;
+  const bytes tail = region_of(tail_payload, tail_pieces, level, tail_count);
+  const bytes final_c = region_of(final_payload, final_pieces, level, final_count);
   const std::uint64_t at = file.size();
   file.insert(file.end(), tail.begin(), tail.end());
   if (form == final_form::complete) {
@@ -492,7 +573,8 @@ bytes with_tail(bytes file, const std::vector<attribute_text>& attributes, final
   }
   put(file, 0x08, 5050600, 4);  // a version field from which the tail is used (>= 4010600)
   put(file, 0x10, file.size(), 8);
-  put(file, 0x18, load_at(file, 0x18, 8) + 64 + tail_payload.size() + final_payload.size(), 8);
+  put(file, 0x18,
+      load_at(file, 0x18, 8) + 32 * (tail_count + final_count) + tail_payload.size() + final_payload.size(), 8);
   put(file, 0x48, at, 8);
   put(file, 0x50, tail.size(), 4);
   put(file, 0x54, final_c.size(), 4);
@@ -513,13 +595,49 @@ bytes raw_part(const attribute_text& a, bool value) {
   return text_bytes(part);
 }
 
+// The order in which the reader lists `attributes` (§15, blfx/reader.hpp),
+// as indices into them: the well-formed ones by their names' UTF-16 code
+// units (a 4-byte unit above 0xFFFF as its surrogate pair), one per name,
+// the later in the list kept; then the malformed ones in list order. Every
+// well-formed text built here has a UTF-16 form.
+std::vector<std::size_t> listed_order(const std::vector<attribute_text>& attributes) {
+  std::map<std::u16string, std::size_t> by_name;
+  std::vector<std::size_t> malformed;
+  for (std::size_t i = 0; i < attributes.size(); ++i) {
+    const attribute_text& a = attributes[i];
+    if (a.malformed) {
+      malformed.push_back(i);
+      continue;
+    }
+    std::u16string key;
+    for (const std::uint32_t u : a.units) {
+      if (u == 0) {
+        break;  // the name ends at its terminator
+      }
+      if (a.width == 4 && u > 0xFFFF) {
+        key.push_back(static_cast<char16_t>(0xD800 + ((u - 0x10000) >> 10)));
+        key.push_back(static_cast<char16_t>(0xDC00 + ((u - 0x10000) & 0x3FF)));
+      } else {
+        key.push_back(static_cast<char16_t>(u));
+      }
+    }
+    by_name[key] = i;
+  }
+  std::vector<std::size_t> out;
+  for (const auto& [key, i] : by_name) {
+    out.push_back(i);
+  }
+  out.insert(out.end(), malformed.begin(), malformed.end());
+  return out;
+}
+
 // Opens `file` and fails unless its tail is what it was built to be: its
 // status, the tail container's objects (the `index_objects` and the version-1
 // one), whether a seek index was decoded, and each attribute as the reader
-// must keep it (§15, blfx/reader.hpp): a well-formed one's width, raw name
-// and value units and their conversions (each invalid unit one U+FFFD); a
-// malformed one with width 0, its raw text bytes as its name, no value and
-// empty conversions.
+// must keep it (§15, blfx/reader.hpp), in listed_order(): a well-formed
+// one's width, raw name and value units and their conversions (each
+// invalid unit one U+FFFD); a malformed one with width 0, its raw text
+// bytes as its name, no value and empty conversions.
 void verify_tail(const std::string& name, const bytes& file, const std::vector<attribute_text>& attributes,
                  final_form form, std::size_t index_objects = 0, bool index_decoded = false) {
   auto opened = blfx::reader::open(blfx::make_memory_source(file));
@@ -533,7 +651,8 @@ void verify_tail(const std::string& name, const bytes& file, const std::vector<a
     fail(name + ": tail status " + std::to_string(static_cast<int>(r.info().tail)));
   }
   const auto kept = r.tail().comment_attributes();
-  const std::size_t count = form == final_form::complete ? attributes.size() : 0;
+  const std::vector<std::size_t> order = listed_order(attributes);
+  const std::size_t count = form == final_form::complete ? order.size() : 0;
   if (kept.size() != count || r.tail().objects().size() != 1 + index_objects) {
     fail(name + ": " + std::to_string(kept.size()) + " attributes, " + std::to_string(r.tail().objects().size()) +
          " tail objects");
@@ -542,7 +661,7 @@ void verify_tail(const std::string& name, const bytes& file, const std::vector<a
     fail(name + ": seek index decoded " + std::to_string(r.tail().index_decoded()));
   }
   for (std::size_t i = 0; i < kept.size(); ++i) {
-    const attribute_text& a = attributes[i];
+    const attribute_text& a = attributes[order[i]];
     const blfx::comment_attribute& k = kept[i];
     const bool as_built =
         a.malformed ? k.malformed && k.width == 0 && k.name == text_bytes(a) && k.value.empty() &&
@@ -589,8 +708,9 @@ struct attribute_file {
 std::vector<attribute_file> attribute_files() {
   std::vector<attribute_file> out;
   for (const int width : {2, 4}) {
-    // Two short pairs, an empty value, an empty name, both empty, and a
-    // name held twice (the first answers).
+    // Two short pairs, an empty value, an empty name, both empty (the empty
+    // name held twice), a name held twice (the later is listed), and a name
+    // with characters above 0xFFFF.
     out.push_back({"attributes_w" + std::to_string(width),
                    {text_of(U"ab", U"cd", width), text_of(U"Name", U"", width), text_of(U"", U"value", width),
                     text_of(U"", U"", width), text_of(U"ab", U"second", width),
@@ -718,10 +838,23 @@ int main(int argc, char** argv) {
     for (const int level : {0, 6}) {
       blfx::writer_options wo;
       wo.compression_level = level;
+      wo.version_field = 4010599;  // no tail of the writer's own: with_tail() appends one
       const bytes base = write_file(work / "tail_base.tmp", few, wo, false, false);
       for (const attribute_file& af : attribute_files()) {
         const std::string name = af.name + "_level" + std::to_string(level);
         const bytes file = with_tail(base, af.attributes, af.form);
+        verify_tail(name, file, af.attributes, af.form);
+        files.emplace_back(name, file);
+      }
+      // Regions of several containers, as the reference library writes
+      // them above 131072 bytes (§15), at this level: the tail region (its
+      // version-1 object, 60 bytes) in three containers, the first
+      // attribute file's final region in six, objects crossing the cuts.
+      {
+        const std::vector<attribute_file> afs = attribute_files();
+        const attribute_file& af = afs.front();
+        const std::string name = "regions_level" + std::to_string(level);
+        const bytes file = with_tail(base, af.attributes, af.form, {}, {20, 20}, {10, 30, 5, 40, 25}, level);
         verify_tail(name, file, af.attributes, af.form);
         files.emplace_back(name, file);
       }
@@ -733,6 +866,7 @@ int main(int argc, char** argv) {
     // short, which is not an index of the layout (kept, not decoded).
     blfx::writer_options wo;
     wo.compression_level = 0;
+    wo.version_field = 4010599;  // no tail of the writer's own: with_tail() appends one
     const bytes base = write_file(work / "index_base.tmp", few, wo, false, true);
     const std::vector<index_point> e = entries_of(base);
     if (e.size() != few.size() || e.size() < 2) {
@@ -770,6 +904,113 @@ int main(int argc, char** argv) {
       verify_index("index_two_objects", file, e.size());
       files.emplace_back("index_two_objects", file);
     }
+  }
+  // Comment attributes set through the writer (docs/format-notes.md §15),
+  // at 2- and 4-byte width, after three objects: each file must list them
+  // as set, one per name (the later value), in name order.
+  for (const int width : {2, 4}) {
+    blfx::writer_options wo;
+    wo.compression_level = 0;
+    wo.wide_char_width = width;
+    const std::string name = "attributes_written_w" + std::to_string(width);
+    auto made = blfx::writer::create(work / (name + ".tmp"), wo);
+    if (!made) {
+      fail("writer::create: " + made.error().message);
+    }
+    blfx::writer w = std::move(made).value();
+    for (std::size_t i = 0; i < 3 && i < objects.size(); ++i) {
+      if (!w.write(blfx::object_view::from_bytes(objects[i]).value())) {
+        fail(name + ": write of an object");
+      }
+    }
+    const std::vector<std::pair<std::u16string, std::u16string>> sets = {
+        {u"N1", u"V1"}, {u"Name2", u"Value-2"}, {u"\U0001F600x", u"s"}, {u"", u""}, {u"N1", u"again"}};
+    for (const auto& [set_name, set_value] : sets) {
+      if (!w.set_comment_attribute(set_name, set_value)) {
+        fail(name + ": set_comment_attribute");
+      }
+    }
+    if (!w.close()) {
+      fail(name + ": close");
+    }
+    const bytes file = load(work / (name + ".tmp"));
+    auto r = blfx::reader::open(blfx::make_memory_source(file));
+    if (!r) {
+      fail(name + ": not read back");
+    }
+    const std::vector<std::pair<std::u16string, std::u16string>> listed = {
+        {u"", u""}, {u"N1", u"again"}, {u"Name2", u"Value-2"}, {u"\U0001F600x", u"s"}};
+    const auto kept = r.value().tail().comment_attributes();
+    if (kept.size() != listed.size()) {
+      fail(name + ": " + std::to_string(kept.size()) + " attributes");
+    }
+    for (std::size_t i = 0; i < listed.size(); ++i) {
+      if (kept[i].width != width || kept[i].name_utf16() != listed[i].first ||
+          kept[i].value_utf16() != listed[i].second) {
+        fail(name + ": attribute " + std::to_string(i) + " not read as set");
+      }
+    }
+    files.emplace_back(name, file);
+  }
+  // Metadata documents (docs/format-notes.md §15): a tail listing a few
+  // documents between objects; 125 documents (the list's split form); a
+  // document crossing containers at level 6; and a file without a tail
+  // whose data starts with type-65 objects of source 2 (the leading run).
+  {
+    const auto document = [](std::size_t n, std::uint32_t seed) {
+      bytes d(n);
+      for (std::size_t i = 0; i < n; ++i) {
+        d[i] = static_cast<std::byte>('a' + (seed + i) % 26);
+      }
+      return d;
+    };
+    const auto with_documents = [&](const std::string& name, int level, std::uint32_t version,
+                                    const std::vector<std::size_t>& sizes, bool objects_between) {
+      blfx::writer_options wo;
+      wo.compression_level = level;
+      wo.version_field = version;
+      auto made = blfx::writer::create(work / (name + ".tmp"), wo);
+      if (!made) {
+        fail("writer::create: " + made.error().message);
+      }
+      blfx::writer w = std::move(made).value();
+      for (std::size_t i = 0; i < sizes.size(); ++i) {
+        const bytes d = document(sizes[i], static_cast<std::uint32_t>(i));
+        if (version >= 4010600) {
+          if (!w.write_metadata(std::span<const std::byte>(d), static_cast<std::uint8_t>(i + 1))) {
+            fail("write_metadata");
+          }
+        } else {
+          // A chunk written as an object: type 65, source 2, +36 its
+          // length and type 1, +40 its length.
+          bytes chunk(48 + d.size(), std::byte{0});
+          put(chunk, 0, 0x4A424F4C, 4);
+          put(chunk, 4, 32, 2);
+          put(chunk, 6, 1, 2);
+          put(chunk, 8, chunk.size(), 4);
+          put(chunk, 12, 65, 4);
+          put(chunk, 32, 2, 4);
+          put(chunk, 36, d.size() | (std::uint64_t{1} << 24), 4);
+          put(chunk, 40, d.size(), 4);
+          std::copy(d.begin(), d.end(), chunk.begin() + 48);
+          auto view = blfx::object_view::from_bytes(chunk);
+          if (!view || !w.write(view.value())) {
+            fail("write of a type-65 object");
+          }
+        }
+        if (objects_between && i < objects.size() && !w.write(blfx::object_view::from_bytes(objects[i]).value())) {
+          fail("write of an object between documents");
+        }
+      }
+      if (!w.close()) {
+        fail("close");
+      }
+      files.emplace_back(name, load(work / (name + ".tmp")));
+    };
+    with_documents("metadata_tail", 0, 5050600, {23, 17, 300, 1}, true);
+    with_documents("metadata_125", 0, 5050600, std::vector<std::size_t>(125, 9), false);
+    with_documents("metadata_crossing", 6, 5050600, {5000, 140000, 40}, true);
+    with_documents("metadata_leading_run", 0, 4010599, {12, 30, 7}, false);
   }
   for (const auto& [name, file] : files) {
     save(reader_dir / name, file);

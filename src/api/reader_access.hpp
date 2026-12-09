@@ -6,6 +6,7 @@
 #define BLFX_SRC_API_READER_ACCESS_HPP
 
 #include <blfx/error.hpp>
+#include <blfx/metadata.hpp>
 #include <blfx/reader.hpp>
 
 #include <blfx/object.hpp>
@@ -38,6 +39,8 @@ enum class hooked_seek {
               // started, a verified index entry's object or the first one
 };
 
+struct metadata_scan_probe;
+
 struct reader_access {
   // seek_time(ns) with `hook` called as described above, the default seek
   // options. On a cancel the reader is positioned where the scan started:
@@ -57,6 +60,15 @@ struct reader_access {
   // decoded. A tail object's view is the one next() gives. Never handed to
   // a C++ caller.
   static result<std::optional<object_view>> next_for_read(reader& r);
+
+  // The C interface's BLEnumMetadata (docs/format-notes.md §15, §18): the
+  // metadata enumeration over the reader's own source, from the tail copies
+  // open() kept while the claim stands now (entry mode), else the leading
+  // run of the data region (the whole file once the claim has fallen). The
+  // reader's read state, its pending peek and the views it handed out are
+  // untouched. `probe` (tests) may be null.
+  static result<void> for_each_metadata(reader& r, void* context, metadata_visit_fn visit,
+                                        metadata_scan_probe* probe = nullptr);
 };
 
 }  // namespace blfx::detail
