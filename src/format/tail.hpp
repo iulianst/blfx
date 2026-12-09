@@ -4,7 +4,8 @@
 // data, each one or more containers: the tail region (header 0x48 its
 // offset, 0x50 its length, the sum over its containers with their pads)
 // holding type-115 objects, and the final region (0x54 its length, summed
-// the same way) holding one type-65 object per comment attribute.
+// the same way) holding one type-65 object per comment attribute, in
+// ascending order of the names (order_attributes()).
 // The header's three fields are a claim. check_tail() verifies all of it
 // before the reader uses it, and never makes the reader drop data: a claim
 // that fails any check leaves the whole file as the data region and only
@@ -63,7 +64,9 @@ struct tail_check {
   // statuses), else the file's size.
   std::uint64_t data_end = 0;
   std::vector<object> objects;               // the tail region's, in file order
-  std::vector<comment_attribute> attributes;  // the final region's, in file order
+  // The final region's attributes, sorted by name, one per name
+  // (order_attributes()).
+  std::vector<comment_attribute> attributes;
   // With return_tail_objects: the final region's objects (copies, as
   // `objects`), in file order, which next() returns after the tail's.
   std::vector<object> final_objects;
@@ -108,6 +111,19 @@ struct region_stats {
 // field, a text length past the object, or a text that fails the width
 // test is malformed.
 [[nodiscard]] comment_attribute parse_attribute(std::span<const std::byte> object);
+
+// Orders the attributes as the reference library lists them
+// (docs/format-notes.md §15): those with a key (attribute_key(), from each
+// one's own name and width) first, by a stable sort in ascending key order,
+// of each run of equal keys only the last in the list's order kept (the
+// later object of a name wins); then the malformed ones and those with no
+// key (width-4 units of surrogate value or above U+10FFFF), in the list's
+// order, never merged. O(n log n) key comparisons, each bounded by the
+// shorter name; the keys and the reordering take at most a list of n keys
+// (each no larger than its name), n indices and n attributes besides the
+// list. `compares`, when given, gets the number of key comparisons made
+// (tests).
+void order_attributes(std::vector<comment_attribute>& attributes, std::uint64_t* compares);
 
 // Fills a reader's tail_info (its members are private to blfx).
 struct tail_access {

@@ -1,5 +1,5 @@
 // The closing tail through the public API: a valid tail is hidden from
-// next() and kept in tail(), with its comment attributes in file order; a
+// next() and kept in tail(), with its comment attributes sorted by name; a
 // tail whose final container alone was removed is still valid; the option
 // that returns the tail's objects; type-115 objects in the data region
 // (docs/format-notes.md §14, §15); tail and final regions of several
@@ -71,7 +71,8 @@ std::vector<std::byte> truncated(const std::vector<std::byte>& file, std::size_t
 
 // The standard closed file (788 bytes, tail at 488): next() returns the
 // five data objects only; tail() holds the two type-115 objects and the two
-// attributes in file order ("N1" = "X1", then "AB" = "C", UTF-16).
+// attributes, which the file holds as "N1" = "X1", then "AB" = "C" (UTF-16),
+// listed by name: "AB" first ('A' 0x41 before 'N' 0x4E).
 TEST(Tail, ValidCompleteHidesTailObjects) {
   const tail_file f;
   ASSERT_EQ(f.bytes().size(), 788u);
@@ -90,16 +91,16 @@ TEST(Tail, ValidCompleteHidesTailObjects) {
   EXPECT_FALSE(r.tail().index_decoded());
   const auto attrs = r.tail().comment_attributes();
   ASSERT_EQ(attrs.size(), 2u);
-  EXPECT_FALSE(attrs[0].malformed);
-  EXPECT_EQ(attrs[0].width, 2);
-  EXPECT_EQ(attrs[0].name_utf8(), "N1");
-  EXPECT_EQ(attrs[0].value_utf8(), "X1");
-  EXPECT_EQ(attrs[0].name_utf16(), u"N1");
-  EXPECT_EQ(attrs[0].value_utf32(), U"X1");
-  EXPECT_EQ(attrs[0].name, (std::vector<std::byte>{std::byte{'N'}, std::byte{0}, std::byte{'1'}, std::byte{0}}));
-  EXPECT_EQ(attrs[1].name_utf8(), "AB");
-  EXPECT_EQ(attrs[1].value_utf8(), "C");
-  EXPECT_EQ(attrs[1].value, (std::vector<std::byte>{std::byte{'C'}, std::byte{0}}));
+  EXPECT_FALSE(attrs[1].malformed);
+  EXPECT_EQ(attrs[1].width, 2);
+  EXPECT_EQ(attrs[1].name_utf8(), "N1");
+  EXPECT_EQ(attrs[1].value_utf8(), "X1");
+  EXPECT_EQ(attrs[1].name_utf16(), u"N1");
+  EXPECT_EQ(attrs[1].value_utf32(), U"X1");
+  EXPECT_EQ(attrs[1].name, (std::vector<std::byte>{std::byte{'N'}, std::byte{0}, std::byte{'1'}, std::byte{0}}));
+  EXPECT_EQ(attrs[0].name_utf8(), "AB");
+  EXPECT_EQ(attrs[0].value_utf8(), "C");
+  EXPECT_EQ(attrs[0].value, (std::vector<std::byte>{std::byte{'C'}, std::byte{0}}));
 }
 
 // The final container alone removed (the file ends at 636 = 0x48 + 0x50,
@@ -354,6 +355,40 @@ TEST(Tail, SourceErrorWhileCheckingTailFailsOpen) {
     EXPECT_EQ(r.error().code, blfx::errc::truncated) << from;
     EXPECT_EQ(r.error().message, "the source was cut") << from;
   }
+}
+
+// return_tail_objects returns every object of the final region, in file
+// order, duplicates included, while tail() lists the attributes sorted, one
+// per name. The final region holds "N" = "x", "M" = "m", "N" = "A" (UTF-16,
+// each object 48 + 8 = 56 bytes, no pad): next() gives the data, the two
+// tail objects, then those three objects as they are; tail() lists "M" =
+// "m" and "N" = "A" (the later "N").
+TEST(Tail, ReturnTailObjectsUnmerged) {
+  const auto nx = blfx::test::attribute_object(blfx::test::utf16_bytes(std::u16string_view(u"N\0x\0", 4)));
+  const auto mm = blfx::test::attribute_object(blfx::test::utf16_bytes(std::u16string_view(u"M\0m\0", 4)));
+  const auto na = blfx::test::attribute_object(blfx::test::utf16_bytes(std::u16string_view(u"N\0A\0", 4)));
+  ASSERT_EQ(nx.size(), 56u);
+  std::vector<std::byte> payload;
+  for (const auto* a : {&nx, &mm, &na}) {
+    payload.insert(payload.end(), a->begin(), a->end());
+  }
+  tail_file_options to;
+  to.final_payload = payload;
+  const tail_file f(to);
+  reader_options o;
+  o.return_tail_objects = true;
+  reader r = open(f.bytes(), o);
+  EXPECT_EQ(r.info().tail, tail_status::valid);
+  auto expected = f.data;
+  expected.insert(expected.end(), f.tail.begin(), f.tail.end());
+  expected.insert(expected.end(), {nx, mm, na});
+  EXPECT_EQ(read_all(r), expected);
+  const auto attrs = r.tail().comment_attributes();
+  ASSERT_EQ(attrs.size(), 2u);
+  EXPECT_EQ(attrs[0].name_utf16(), u"M");
+  EXPECT_EQ(attrs[0].value_utf16(), u"m");
+  EXPECT_EQ(attrs[1].name_utf16(), u"N");
+  EXPECT_EQ(attrs[1].value_utf16(), u"A");
 }
 
 namespace {

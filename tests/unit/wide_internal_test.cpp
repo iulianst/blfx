@@ -1,8 +1,9 @@
 // The wide-character converter and the comment-attribute width test
 // (internal; docs/format-notes.md §14): counts before conversion, the
 // conversion's output bytes, the writer's validity count, and which width
-// an attribute's `name NUL value NUL` text is read in. Expected values are
-// written by hand from the rules.
+// an attribute's `name NUL value NUL` text is read in, and the key that
+// orders attributes by name. Expected values are written by hand from the
+// rules.
 #include "types/codec_common.hpp"
 #include "types/wide.hpp"
 
@@ -14,6 +15,7 @@
 #include <initializer_list>
 #include <optional>
 #include <span>
+#include <string>
 #include <vector>
 
 namespace {
@@ -153,3 +155,35 @@ TEST(AttributeWidth, MissingTerminatorsMalformed) {
 }
 
 }  // namespace
+
+// The attribute key (docs/format-notes.md §15): UTF-16 code units. Width 2:
+// the units as stored, an unpaired surrogate included. Width 4: each unit
+// up to U+FFFF as itself, U+1F600 as the pair D83D DE00 (0x1F600 - 0x10000
+// = 0xF600; 0xD800 + (0xF600 >> 10) = 0xD83D; 0xDC00 + (0xF600 & 0x3FF) =
+// 0xDE00), U+10000 as D800 DC00 and U+10FFFF as DBFF DFFF. No key: a
+// width-4 surrogate value or a unit above U+10FFFF, a width other than 2
+// or 4, a byte count that is not whole units. The empty name has the empty
+// key.
+TEST(AttributeWidth, Key) {
+  using blfx::detail::attribute_key;
+  EXPECT_EQ(attribute_key(le({'N', 0xD800, 0xFFFF}, 2), 2), (std::u16string{u'N', 0xD800, 0xFFFF}));
+  EXPECT_EQ(attribute_key(le({0x1F600}, 4), 4), (std::u16string{0xD83D, 0xDE00}));
+  EXPECT_EQ(attribute_key(le({'A', 0xE000, 0x10000, 0x10FFFF, 0xFFFF}, 4), 4),
+            (std::u16string{u'A', 0xE000, 0xD800, 0xDC00, 0xDBFF, 0xDFFF, 0xFFFF}));
+  // One name, one key at either width.
+  EXPECT_EQ(attribute_key(le({'x', 0x1F600}, 4), 4), attribute_key(le({'x', 0xD83D, 0xDE00}, 2), 2));
+  EXPECT_EQ(attribute_key({}, 2), std::u16string());
+  EXPECT_EQ(attribute_key({}, 4), std::u16string());
+  for (const std::uint32_t bad : {0xD800u, 0xDBFFu, 0xDC00u, 0xDFFFu, 0x110000u, 0xFFFFFFFFu}) {
+    SCOPED_TRACE(bad);
+    EXPECT_FALSE(attribute_key(le({'A', bad, 'B'}, 4), 4).has_value());
+  }
+  EXPECT_FALSE(attribute_key(le({'A', 'B'}, 2), 0).has_value());
+  EXPECT_FALSE(attribute_key(le({'A', 'B'}, 2), 3).has_value());
+  std::vector<std::byte> odd = le({'A', 'B'}, 2);
+  odd.push_back(std::byte{0});
+  EXPECT_FALSE(attribute_key(odd, 2).has_value());
+  EXPECT_FALSE(attribute_key(le({'A', 'B', 'C'}, 2), 4).has_value());  // 6 bytes: not whole 4-byte units
+  // Compared as unsigned units: the pair (D83D) sorts before U+E000.
+  EXPECT_LT(*attribute_key(le({0x1F600}, 4), 4), *attribute_key(le({0xE000}, 4), 4));
+}

@@ -455,7 +455,8 @@ bool give_text(const blfx::comment_attribute& a, const std::vector<std::byte>& p
 // A malformed attribute never matches, the empty name included. Names are
 // compared after conversion, so invalid units compare as the U+FFFD they
 // become: a `name` holding U+FFFD, or two names that differ only in their
-// invalid units, match the first such attribute in file order.
+// invalid units, match the first such attribute in the listed (sorted)
+// order.
 bool name_is(const blfx::comment_attribute& a, std::wstring_view name) {
   const std::optional<std::uint64_t> units = wide_units_of(a, a.name);
   if (!units || *units != name.size()) {  // no units: malformed
@@ -907,7 +908,9 @@ int BLFX_CALL BLGetCommentAttributeName(BLHANDLE handle, uint32_t index, wchar_t
     return 0;
   }
   return with_entry(handle, handle_kind::reader, [&](handle_entry& e) {
-    // File order, the reverse of the order set (format-notes §15).
+    // The index is the attribute's place in the sorted list: ascending
+    // UTF-16 code units of the name, one per name, malformed ones last
+    // (format-notes §15).
     const auto attributes = e.read->tail().comment_attributes();
     if (index >= attributes.size()) {
       // As the reference library (format-notes §18): the size set to 0, or
@@ -929,7 +932,9 @@ int BLFX_CALL BLGetCommentAttributeString(BLHANDLE handle, const wchar_t* name, 
   }
   return with_entry(handle, handle_kind::reader, [&](handle_entry& e) {
     const std::wstring_view wanted(name);
-    // The first attribute in file order with that name; a malformed one
+    // The first attribute in the listed order with that name (each name is
+    // listed once; only names that differ in invalid units can match the
+    // same `wanted`, format-notes §18); a malformed one
     // (empty by index) never matches, not even the empty name. An unknown
     // name returns 0 with *sizeInBytes set to 0 and nothing written to the
     // buffer, or with *sizeInBytes left as it was when no buffer is given,

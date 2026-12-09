@@ -3126,11 +3126,46 @@ attribute objects examined for them), then the text from +48. The text is `name 
 library's wide characters (2-byte units from the Windows libraries and the
 Linux library writing 5090200, 4-byte units from the Linux library writing
 5050600; §14), and the text length is its byte count. Both
-libraries store the attributes in the reverse of the order in which they
-were set, and their read interface lists them by index in that same, file,
-order. The library listed the attributes only when the tail was used (below):
-with 0x48 zeroed, it listed none and returned the attribute objects as
-ordinary objects.
+libraries keep one attribute per name and write them in ascending
+ordinal order of the names, unit by unit and case-sensitive (not in the
+order they were set), and their read interface lists them by index in
+that order whatever order the file holds them in: the reader sorts, and
+of two objects with the same name it lists one, the later in the file
+(below). The library listed the attributes only when the tail was used
+(below): with 0x48 zeroed, it listed none and returned the attribute
+objects as ordinary objects.
+
+**Attribute order.** blfx lists the attributes (blfx/reader.hpp,
+tail_info::comment_attributes(), and the C getters, §18) as the reference
+library does: in ascending order of each name's UTF-16 code units,
+compared as unsigned 16-bit values, a proper prefix first; one per name,
+the later object of a name kept. A name held in 4-byte units is compared
+as its UTF-16 form (each unit up to 0xFFFF as itself, each above it as its
+surrogate pair), so one name orders and merges the same at either width,
+in a file that mixes them too. Malformed attributes, and 4-byte names
+holding a surrogate value or a unit above 0x10FFFF (which have no UTF-16
+form; the width rule of §14 never gives such text width 4, so no file
+blfx reads gives one, and the rule keeps the order defined for every
+input), have no key: they follow every keyed one,
+in file order, and are never merged. The sort is stable and costs
+O(n log n) comparisons, each bounded by the shorter name; n is bounded by
+check 7's copy bound below. Observed: names set as Zeta, Alpha, Mid came
+out Alpha, Mid, Zeta; b, B, a, A, _, 1, ab, Ab came out 1, A, Ab, B, _, a,
+ab, b, in the file and by index, on both library versions on Windows
+x64 and Linux x86-64; the same name set twice or more gave one object
+holding the last value. Files whose attribute objects were reordered or
+renamed by hand (sizes unchanged) were still listed in name order, and of
+two objects with one name the later one's value was listed, once. Names
+U+FF01, U+1F600, U+E000, U+D7FF and "Z", set in that order, came out Z,
+U+D7FF, U+1F600, U+E000, U+FF01 from every library writing 2-byte text
+(UTF-16 code-unit order: U+1F600 is held as D83D DE00), and Z, U+D7FF,
+U+E000, U+FF01, U+1F600 from the Linux library writing 5050600, which
+holds 4-byte text and orders by code point. blfx keeps the UTF-16 order at
+both widths, so for that library's files it can list such names in
+another order than that library does (names mixing U+E000..U+FFFF with
+characters above U+FFFF only). The earlier reading that the libraries
+store attributes "in the reverse of the order in which they were set" came
+from pairs that happened to be set in descending name order.
 
 **How the reference reader uses the tail.** With a version field (0x08) of
 4010600 or more the reader uses 0x48:
@@ -3220,11 +3255,13 @@ is checked exactly as before.
 
 When every check passes the tail is valid (or valid with the final region
 missing, then without attributes): reading stops at 0x48, and the tail's
-objects and the comment attributes are kept, in file order, apart from the
+objects (in file order) and the comment attributes (in name order, above)
+are kept apart from the
 objects read. An option returns them as well: the data region is read
 exactly as without it, and once that read has ended, cleanly or with the
 error that ends it, the tail region's objects and then the final
-region's come back in file order, as kept, and the count of objects read
+region's come back in file order, every one (the final region's are
+objects, not the sorted attribute list), and the count of objects read
 leaves them out. When any check fails
 the whole file is read, the claimed tail's objects come back as ordinary
 objects, and a damaged or cut file loses nothing a scan can still find. A
@@ -3292,7 +3329,8 @@ x86-64) and their last containers decoded by hand: the tail container's offset a
 the final container's length matched 0x48, 0x50 and 0x54, the sum matched
 the file length, and the type-115 objects carried the last object's flags
 and time stamp. Attributes set as two short name-value pairs appeared as two
-type-65 objects in the final container, the later one first, with a text
+type-65 objects in the final container, the later one first (its name was
+the lower: the name order above), with a text
 length of 24 for a 2-character name and value in 4-byte characters on Linux
 (the library writing 5050600; the one writing 5090200 gave 12, in 2-byte
 characters).
@@ -4451,9 +4489,10 @@ count of 0 for a file holding two attributes; blfx returns the real count
 
 The reference library gives an attribute's name by index and its value by
 name, each into a wide-character buffer whose size in bytes the caller
-passes and gets back. Observed: the index order is the reverse of the
-order the attributes were set, which is the order the file holds them
-(§15); a buffer too small returned 0 with the size set to the bytes
+passes and gets back. Observed: the index order is the ascending name
+order of §15, which is the order the library writes them in, and which
+it keeps for a file whose objects were reordered by hand; a buffer too
+small returned 0 with the size set to the bytes
 needed, the terminator included (6 for a two-character name on 64-bit
 Windows); an index past the last attribute returned 0 with the size set
 to 0; a value came back with its byte size, the terminator included. A
@@ -4474,7 +4513,8 @@ it. The calls take and return wchar_t units: 4 bytes on Linux for both
 versions (the library writing 5090200 stores 2-byte text in its files,
 §14, but exchanges 4-byte units through these calls), 2 on Windows.
 
-blfx gives the names in file order and the values by exact name, both in
+blfx gives the names in the name order of §15 (one per name; malformed
+attributes last, in file order) and the values by exact name, both in
 the platform's wchar_t (2 bytes on Windows, 4 on Linux), converted from
 the width the file holds by the one converter of §14 (each invalid unit
 one U+FFFD). Sizes are bytes and count the terminator. When the size
@@ -4487,14 +4527,15 @@ nothing to the buffer; with no buffer they return 0 and leave the size as
 it was. Both as the reference library does. With no buffer and a known
 name or index, blfx sets the size to the bytes needed (a size probe
 callers can rely on) where the reference library left it as it was: a
-deliberate difference. Of two attributes with the same name, the
-first in file order gives the value. Names are compared after the
-conversion, so each invalid unit compares as the U+FFFD it becomes: a name
-given with U+FFFD in it finds an attribute whose name held an invalid
-unit there, and of attributes whose names differ only in their invalid
-units, the first in file order answers for all of them. A malformed
-attribute (§15) counts and keeps its index, and gives an empty name: the
-name call for its index answers as for any name of no characters (with a
+deliberate difference. Two objects with the same name are listed once,
+the later in the file (§15), whose value is given. Names are compared
+after the conversion, so each invalid unit compares as the U+FFFD it
+becomes: a name given with U+FFFD in it finds an attribute whose name
+held an invalid unit there, and of attributes whose names differ only in
+their invalid units (each listed: their keys differ), the first in the
+listed order answers for all of them. A malformed attribute (§15) counts,
+is listed after the named ones, and gives an empty name: the name call
+for its index answers as for any name of no characters (with a
 size of at least one wchar_t and a buffer, the terminator alone, return 1
 and the size set to one wchar_t; otherwise 0 with that size), so that a
 caller enumerating the names with a size probe and a retry at the size

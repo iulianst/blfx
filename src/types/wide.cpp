@@ -149,6 +149,36 @@ int detect_attribute_width(std::span<const std::byte> text) noexcept {
   return 0;
 }
 
+std::optional<std::u16string> attribute_key(std::span<const std::byte> units, int width) {
+  if ((width != 2 && width != 4) || units.size() % static_cast<std::size_t>(width) != 0) {
+    return std::nullopt;
+  }
+  const wide_units in{units, width};
+  const std::size_t n = unit_count(in);
+  std::u16string key;
+  // At width 4 a unit above U+FFFF takes two 2-byte units: still at most
+  // the 4 bytes it came from.
+  key.reserve(width == 4 ? 2 * n : n);
+  for (std::size_t i = 0; i < n; ++i) {
+    const std::uint32_t u = unit_at(in, i);
+    if (width == 2) {
+      key.push_back(static_cast<char16_t>(u));
+      continue;
+    }
+    if (is_surrogate(u) || u > 0x10FFFF) {
+      return std::nullopt;
+    }
+    if (u <= 0xFFFF) {
+      key.push_back(static_cast<char16_t>(u));
+      continue;
+    }
+    const std::uint32_t v = u - 0x10000;
+    key.push_back(static_cast<char16_t>(0xD800 + (v >> 10)));
+    key.push_back(static_cast<char16_t>(0xDC00 + (v & 0x3FF)));
+  }
+  return key;
+}
+
 }  // namespace blfx::detail
 
 namespace blfx {

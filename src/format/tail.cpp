@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <array>
 #include <optional>
+#include <string>
 #include <utility>
 
 namespace blfx::detail {
@@ -133,6 +134,10 @@ result<std::optional<std::vector<object>>> read_region(byte_source& source, std:
   // otherwise cost several times its own size; such a tail is refused, and
   // the whole file is read instead. The array of copies grows
   // geometrically, so its largest allocation stays below twice the cap.
+  // Sorting the attributes afterwards (order_attributes) adds at most a
+  // linear amount per attribute (its key, no larger than its name, an
+  // index and a slot in the reordered array), below the 256 bytes per
+  // attribute already charged here.
   std::uint64_t kept = 0;
   const auto note_pass = [&stream, &object_pass]() noexcept { object_pass += stream.payload_yielded(); };
   for (;;) {
@@ -221,6 +226,53 @@ comment_attribute parse_attribute(std::span<const std::byte> object) {
   return a;
 }
 
+void order_attributes(std::vector<comment_attribute>& attributes, std::uint64_t* compares) {
+  struct keyed {
+    std::u16string key;
+    std::size_t index;
+  };
+  std::vector<keyed> keys;
+  std::vector<std::size_t> unkeyed;
+  keys.reserve(attributes.size());
+  for (std::size_t i = 0; i < attributes.size(); ++i) {
+    const comment_attribute& a = attributes[i];
+    std::optional<std::u16string> key;
+    if (!a.malformed) {
+      key = attribute_key(a.name, a.width);
+    }
+    if (key) {
+      keys.push_back({std::move(*key), i});
+    } else {
+      unkeyed.push_back(i);
+    }
+  }
+  std::uint64_t count = 0;
+  // Stable: of equal keys the earlier in the list stays first, so the last
+  // of each run below is the last in the list.
+  std::stable_sort(keys.begin(), keys.end(), [&count](const keyed& x, const keyed& y) {
+    ++count;
+    return x.key < y.key;
+  });
+  std::vector<comment_attribute> out;
+  out.reserve(keys.size() + unkeyed.size());
+  for (std::size_t i = 0; i < keys.size(); ++i) {
+    if (i + 1 < keys.size()) {
+      ++count;
+      if (keys[i].key == keys[i + 1].key) {
+        continue;  // a later attribute of the same name follows
+      }
+    }
+    out.push_back(std::move(attributes[keys[i].index]));
+  }
+  for (const std::size_t i : unkeyed) {
+    out.push_back(std::move(attributes[i]));
+  }
+  attributes = std::move(out);
+  if (compares != nullptr) {
+    *compares = count;
+  }
+}
+
 result<tail_check> check_tail(byte_source& source, const raw_header& header, std::uint64_t file_size,
                               const reader_options& options) {
   region_stats ignored;
@@ -301,6 +353,7 @@ result<tail_check> check_tail_with_stats(byte_source& source, const raw_header& 
     for (const object& a : *finals.value()) {
       attributes.push_back(parse_attribute(a.view().bytes()));
     }
+    order_attributes(attributes, nullptr);  // final_objects keep every object, in file order
     if (options.return_tail_objects) {
       r.final_objects = std::move(*finals.value());  // counted in the copies' bound with the attributes
     }

@@ -1,7 +1,8 @@
 // Reading the comment attributes through the C interface
-// (docs/format-notes.md §14, §15, §18): names by index in file order (the
-// reverse of the order they were set), values by name, both in the
-// platform's wchar_t (2 bytes on Windows, 4 on Linux) converted by the one
+// (docs/format-notes.md §14, §15, §18): names by index in ascending order
+// of their UTF-16 code units, one per name (the later object of a name
+// wins), malformed ones last; values by name; both in the platform's
+// wchar_t (2 bytes on Windows, 4 on Linux) converted by the one
 // converter whatever width the file holds. Sizes are bytes and count the
 // terminator. A size too small: 0, nothing written, the needed size
 // returned; an index past the end, and an unknown name: 0 and size 0, the
@@ -80,10 +81,10 @@ std::vector<std::byte> file_with(const std::vector<std::vector<std::byte>>& attr
 
 }  // namespace
 
-// The standard tail file holds "N1" = "X1" and then "AB" = "C" at width 2.
-// Index 0 names "N1" (3 units with the terminator: 6 bytes on Windows, 12
-// on Linux), index 1 "AB"; the value of "N1" is "X1", of "AB" "C" (2
-// units). Each call sets the size to the bytes it wrote.
+// The standard tail file holds "N1" = "X1" and then "AB" = "C" at width 2,
+// listed by name: index 0 names "AB" (3 units with the terminator: 6 bytes
+// on Windows, 12 on Linux), index 1 "N1"; the value of "AB" is "C" (2
+// units), of "N1" "X1". Each call sets the size to the bytes it wrote.
 TEST(CabiAttr, Sizes) {
   scratch_dir dir;
   handle h(dir, "t.blf", blfx::test::tail_file().bytes());
@@ -92,7 +93,7 @@ TEST(CabiAttr, Sizes) {
     std::wstring name;
     std::wstring value;
   };
-  for (const name_case& c : {name_case{0, L"N1", L"X1"}, name_case{1, L"AB", L"C"}}) {
+  for (const name_case& c : {name_case{0, L"AB", L"C"}, name_case{1, L"N1", L"X1"}}) {
     SCOPED_TRACE(c.index);
     auto b = filled(16);
     std::uint32_t size = 16 * wchar_size;
@@ -111,13 +112,13 @@ TEST(CabiAttr, Sizes) {
   // An exact size is enough.
   auto b = filled(3);
   std::uint32_t size = 3 * wchar_size;
-  ASSERT_EQ(BLGetCommentAttributeName(h.get(), 0, b.data(), &size), 1);
+  ASSERT_EQ(BLGetCommentAttributeName(h.get(), 1, b.data(), &size), 1);
   EXPECT_EQ(units(b, 3), std::wstring(L"N1") + L'\0');
 }
 
 // A size one byte short of the text and its terminator, and 0: 0, nothing
-// written, the size set to the bytes needed ("N1": 3 units; "X1": 3
-// units). A null buffer gets the needed size too.
+// written, the size set to the bytes needed (index 1, "N1": 3 units; "X1":
+// 3 units). A null buffer gets the needed size too.
 TEST(CabiAttr, TooSmallBuffer) {
   scratch_dir dir;
   handle h(dir, "t.blf", blfx::test::tail_file().bytes());
@@ -126,7 +127,7 @@ TEST(CabiAttr, TooSmallBuffer) {
     SCOPED_TRACE(given);
     auto b = filled(4);
     std::uint32_t size = given;
-    EXPECT_EQ(BLGetCommentAttributeName(h.get(), 0, b.data(), &size), 0);
+    EXPECT_EQ(BLGetCommentAttributeName(h.get(), 1, b.data(), &size), 0);
     EXPECT_EQ(size, needed);
     EXPECT_TRUE(untouched(b));
     size = given;
@@ -135,7 +136,7 @@ TEST(CabiAttr, TooSmallBuffer) {
     EXPECT_TRUE(untouched(b));
   }
   std::uint32_t size = 64;
-  EXPECT_EQ(BLGetCommentAttributeName(h.get(), 0, nullptr, &size), 0);
+  EXPECT_EQ(BLGetCommentAttributeName(h.get(), 1, nullptr, &size), 0);
   EXPECT_EQ(size, needed);
   size = 64;
   EXPECT_EQ(BLGetCommentAttributeString(h.get(), L"N1", nullptr, &size), 0);
@@ -230,12 +231,13 @@ TEST(CabiAttr, BothWidthsConverted) {
   }
 }
 
-// Two attributes with the same name: the value of the first in file order.
-// A malformed attribute (its text lacks its terminators) still counts and
-// keeps its index, and gives an empty name: its name call returns 1 with
-// the terminator alone, the size set to one wchar_t; a size below that, or
-// no buffer, returns 0 with that size and writes nothing. No name finds
-// it, the empty name included (0, size 0).
+// Two attributes with the same name ("K" = "A", a malformed one, "K" =
+// "B"): one is listed, the later in file order, at index 0, and gives "B".
+// A malformed attribute (its text lacks its terminators) still counts, is
+// listed after the named ones (index 1), and gives an empty name: its name
+// call returns 1 with the terminator alone, the size set to one wchar_t; a
+// size below that, or no buffer, returns 0 with that size and writes
+// nothing. No name finds it, the empty name included (0, size 0).
 TEST(CabiAttr, DuplicateAndMalformed) {
   scratch_dir dir;
   const auto first = blfx::test::attribute_object(blfx::test::utf16_bytes(std::u16string(u"K\0A\0", 4)));
@@ -244,11 +246,11 @@ TEST(CabiAttr, DuplicateAndMalformed) {
   handle h(dir, "dup.blf", file_with({first, bad, second}));
   std::uint32_t count = 0;
   ASSERT_EQ(BLGetNumCommentAttributes(h.get(), &count), 1);
-  ASSERT_EQ(count, 3u);
+  ASSERT_EQ(count, 2u);
   auto v = filled(4);
   std::uint32_t size = 4 * wchar_size;
   ASSERT_EQ(BLGetCommentAttributeString(h.get(), L"K", v.data(), &size), 1);
-  EXPECT_EQ(units(v, 2), std::wstring(L"A") + L'\0');
+  EXPECT_EQ(units(v, 2), std::wstring(L"B") + L'\0');
   auto b = filled(4);
   size = 4 * wchar_size;
   EXPECT_EQ(BLGetCommentAttributeName(h.get(), 1, b.data(), &size), 1);
@@ -275,17 +277,53 @@ TEST(CabiAttr, DuplicateAndMalformed) {
     EXPECT_TRUE(untouched(t));
   }
   size = 4 * wchar_size;
-  ASSERT_EQ(BLGetCommentAttributeName(h.get(), 2, b.data(), &size), 1);
+  ASSERT_EQ(BLGetCommentAttributeName(h.get(), 0, b.data(), &size), 1);
   EXPECT_EQ(units(b, 2), std::wstring(L"K") + L'\0');
+  auto past = filled(4);
+  size = 4 * wchar_size;
+  EXPECT_EQ(BLGetCommentAttributeName(h.get(), 2, past.data(), &size), 0);
+  EXPECT_EQ(size, 0u);
+  EXPECT_TRUE(untouched(past));
+}
+
+// The index order is the name order: a file holding "Zeta", "Mid", "Beta",
+// "Alpha" and again "Mid" (values 4, 3, 2, 1, 5) lists Alpha, Beta, Mid,
+// Zeta, the count 4, and "Mid" gives the later object's value, "5".
+TEST(CabiAttr, ListedByName) {
+  scratch_dir dir;
+  std::vector<std::vector<std::byte>> objects;
+  for (const std::u16string_view text :
+       {std::u16string_view(u"Zeta\0" u"4\0", 7), std::u16string_view(u"Mid\0" u"3\0", 6),
+        std::u16string_view(u"Beta\0" u"2\0", 7), std::u16string_view(u"Alpha\0" u"1\0", 8),
+        std::u16string_view(u"Mid\0" u"5\0", 6)}) {
+    objects.push_back(blfx::test::attribute_object(blfx::test::utf16_bytes(text)));
+  }
+  handle h(dir, "order.blf", file_with(objects));
+  std::uint32_t count = 0;
+  ASSERT_EQ(BLGetNumCommentAttributes(h.get(), &count), 1);
+  EXPECT_EQ(count, 4u);
+  const std::wstring want[] = {L"Alpha", L"Beta", L"Mid", L"Zeta"};
+  for (std::uint32_t i = 0; i < 4; ++i) {
+    SCOPED_TRACE(i);
+    auto b = filled(8);
+    std::uint32_t size = 8 * wchar_size;
+    ASSERT_EQ(BLGetCommentAttributeName(h.get(), i, b.data(), &size), 1);
+    EXPECT_EQ(std::wstring(b.data()), want[i]);
+  }
+  auto v = filled(4);
+  std::uint32_t size = 4 * wchar_size;
+  ASSERT_EQ(BLGetCommentAttributeString(h.get(), L"Mid", v.data(), &size), 1);
+  EXPECT_EQ(units(v, 2), std::wstring(L"5") + L'\0');
 }
 
 // Enumeration as a caller writes it: for each index, a size-0 probe for
 // the name's size, then the name with that size, until an index past the
 // end (0 with size 0); then each name's value, probed the same way. A
-// malformed attribute between two valid ones ("N0" = "V0", malformed,
-// "N2" = "V2") gives an empty name and does not end the enumeration, which
-// reaches "N2"; the empty name finds no value (0, size 0). The
-// loop is bounded, so a call that kept answering "too small" ends it.
+// malformed attribute between two valid ones in the file ("N0" = "V0",
+// malformed, "N2" = "V2") is listed after them and gives an empty name;
+// it does not end the enumeration; the empty name finds no value (0, size
+// 0). The loop is bounded, so a call that kept answering "too small" ends
+// it.
 TEST(CabiAttr, MalformedDoesNotStopEnumeration) {
   scratch_dir dir;
   const auto n0 = blfx::test::attribute_object(blfx::test::utf16_bytes(std::u16string(u"N0\0V0\0", 6)));
@@ -307,7 +345,7 @@ TEST(CabiAttr, MalformedDoesNotStopEnumeration) {
     EXPECT_EQ(given, size);
     names.emplace_back(b.data());
   }
-  EXPECT_EQ(names, (std::vector<std::wstring>{L"N0", L"", L"N2"}));
+  EXPECT_EQ(names, (std::vector<std::wstring>{L"N0", L"N2", L""}));
   std::vector<std::wstring> values;
   for (const std::wstring& name : names) {
     std::uint32_t size = 0;
@@ -320,7 +358,7 @@ TEST(CabiAttr, MalformedDoesNotStopEnumeration) {
     ASSERT_EQ(BLGetCommentAttributeString(h.get(), name.c_str(), b.data(), &given), 1);
     values.emplace_back(b.data());
   }
-  EXPECT_EQ(values, (std::vector<std::wstring>{L"V0", L"(none)", L"V2"}));
+  EXPECT_EQ(values, (std::vector<std::wstring>{L"V0", L"V2", L"(none)"}));
 }
 
 // Null size pointers and names fail; a write handle, a closed handle and a

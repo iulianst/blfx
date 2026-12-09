@@ -53,6 +53,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -62,6 +63,7 @@
 #include <functional>
 #include <iostream>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <optional>
 #include <random>
@@ -2445,6 +2447,171 @@ TEST(Oracle, EndOfContainerEntries) {
     }
     const auto cpp = blfx::for_each_metadata(fs::path(path), [](const blfx::metadata_document&) { return true; });
     EXPECT_TRUE(cpp.has_value());
+  }
+}
+
+namespace {
+
+// The comment attributes one library's C getters list for the file at
+// `path`: the names by index, then each name's value (asked by name).
+struct attribute_listing {
+  std::vector<std::wstring> names;
+  std::vector<std::wstring> values;
+  bool ok = false;
+};
+
+attribute_listing list_attributes(const api& a, const std::string& path) {
+  attribute_listing out;
+  handle h(a, path, read_mode);
+  if (!h.open()) {
+    ADD_FAILURE() << "cannot open " << path;
+    return out;
+  }
+  uint32_t count = 0;
+  if (a.get_num_comment_attributes(h.get(), &count) != 1 || count > 64) {
+    ADD_FAILURE() << "the attribute count failed or is above 64: " << count;
+    return out;
+  }
+  constexpr std::size_t units = 64;
+  for (uint32_t i = 0; i < count; ++i) {
+    std::vector<wchar_t> b(units, L'\0');
+    uint32_t size = units * sizeof(wchar_t);
+    if (a.get_comment_attribute_name(h.get(), i, b.data(), &size) != 1) {
+      ADD_FAILURE() << "name " << i << " not given";
+      return out;
+    }
+    out.names.emplace_back(b.data());
+  }
+  for (const std::wstring& name : out.names) {
+    std::vector<wchar_t> b(units, L'\0');
+    uint32_t size = units * sizeof(wchar_t);
+    if (a.get_comment_attribute_string(h.get(), name.c_str(), b.data(), &size) != 1) {
+      ADD_FAILURE() << "a listed name's value not given";
+      return out;
+    }
+    out.values.emplace_back(b.data());
+  }
+  out.ok = true;
+  return out;
+}
+
+// The other library writes a level-0 file with one CAN message and the
+// attributes set in the order given.
+void ref_writes_attributes(const api& ref, const std::string& path,
+                           const std::vector<std::pair<std::wstring, std::wstring>>& sets) {
+  const object_entry can = oracle::end_of_container_series().front();
+  handle h(ref, path, write_mode);
+  ASSERT_TRUE(h.open());
+  ASSERT_EQ(ref.set_write_options(h.get(), 0, 0), 1);
+  oracle::memory_form m = oracle::to_memory(can, 2);
+  ASSERT_EQ(ref.write_object(h.get(), object_of(m)), 1);
+  for (const auto& [name, value] : sets) {
+    ASSERT_EQ(ref.set_comment_attribute_string(h.get(), name.c_str(), value.c_str()), 1);
+  }
+  ASSERT_EQ(h.close(), 1);
+}
+
+}  // namespace
+
+// The attribute order (docs/format-notes.md §15): blfx's getters list the
+// other library's own files as that library does (the count, the names by
+// index, each name's value), for attributes set as Zeta, Alpha, Mid; as b,
+// B, a, A, _, 1, ab, Ab; the same name twice and three times; and names
+// U+FF01, U+1F600, U+E000, U+D7FF, Z. For the last, a library writing
+// 4-byte text orders by code point where blfx keeps UTF-16 order (a
+// documented difference): there only the names and values are compared,
+// not their order. Then the test edits a level-0 file of four attributes
+// of equal size (Alfa, Beta, Mida, Zeta, values 1 to 4): the objects in
+// reverse order, and the first object's name overwritten with the last's
+// (two objects named Zeta): both libraries list each edited file alike.
+TEST(Oracle, AttributeOrderMatchesReference) {
+  BLFX_REQUIRE_REFERENCE(ref);
+  BLFX_REQUIRE_EXPECTATIONS(x, ref);
+  using sets = std::vector<std::pair<std::wstring, std::wstring>>;
+  struct order_case {
+    std::string name;
+    sets attributes;
+    bool code_point_differs;  // above U+FFFF mixed with U+E000..U+FFFF
+  };
+  const std::vector<order_case> cases = {
+      {"zam", {{L"Zeta", L"1"}, {L"Alpha", L"2"}, {L"Mid", L"3"}}, false},
+      {"case",
+       {{L"b", L"1"}, {L"B", L"2"}, {L"a", L"3"}, {L"A", L"4"}, {L"_", L"5"}, {L"1", L"6"}, {L"ab", L"7"},
+        {L"Ab", L"8"}},
+       false},
+      {"twice", {{L"N", L"A"}, {L"N", L"BB"}, {L"M", L"x"}, {L"N", L"CCC"}}, false},
+      {"wide", {{L"\uFF01", L"1"}, {L"\U0001F600", L"2"}, {L"\uE000", L"3"}, {L"\uD7FF", L"4"}, {L"Z", L"5"}}, true},
+  };
+  for (const order_case& c : cases) {
+    SCOPED_TRACE(c.name);
+    const std::string path = path_of("attr_order_" + c.name + ".blf");
+    ASSERT_NO_FATAL_FAILURE(ref_writes_attributes(ref, path, c.attributes));
+    const attribute_listing theirs = list_attributes(ref, path);
+    const attribute_listing mine = list_attributes(own(), path);
+    ASSERT_TRUE(theirs.ok && mine.ok);
+    if (c.code_point_differs && x.library_width == 4) {
+      std::map<std::wstring, std::wstring> a;
+      std::map<std::wstring, std::wstring> b;
+      for (std::size_t i = 0; i < theirs.names.size(); ++i) {
+        a[theirs.names[i]] = theirs.values[i];
+      }
+      for (std::size_t i = 0; i < mine.names.size(); ++i) {
+        b[mine.names[i]] = mine.values[i];
+      }
+      EXPECT_EQ(mine.names.size(), theirs.names.size());
+      EXPECT_EQ(b, a);
+      continue;
+    }
+    EXPECT_EQ(mine.names, theirs.names);
+    EXPECT_EQ(mine.values, theirs.values);
+  }
+
+  // The edited files.
+  const std::string base = path_of("attr_order_edit.blf");
+  ASSERT_NO_FATAL_FAILURE(
+      ref_writes_attributes(ref, base, {{L"Zeta", L"4"}, {L"Mida", L"3"}, {L"Beta", L"2"}, {L"Alfa", L"1"}}));
+  const std::vector<std::byte> file = bytes_of_file(base);
+  ASSERT_GE(file.size(), 144u);
+  const std::uint64_t final_at = blfx::test::read_le(file, 0x48, 8) + blfx::test::read_le(file, 0x50, 4);
+  const std::uint64_t final_length = blfx::test::read_le(file, 0x54, 4);
+  ASSERT_EQ(final_at + final_length, file.size());
+  ASSERT_GE(final_length, 32u + 48u);
+  // One stored container: its size field (+8) is 32 + the payload.
+  const std::uint64_t container_size = blfx::test::read_le(file, final_at + 8, 4);
+  const std::size_t payload_at = static_cast<std::size_t>(final_at) + 32;
+  const std::uint64_t first_size = blfx::test::read_le(file, payload_at + 8, 4);
+  const std::size_t chunk = static_cast<std::size_t>(first_size + first_size % 4);
+  ASSERT_EQ(container_size - 32, 4 * chunk) << "not one stored container of four equal attribute objects";
+  const std::size_t name_bytes = 4 * static_cast<std::size_t>(x.library_width);
+  std::vector<std::vector<std::byte>> chunks;
+  for (std::size_t k = 0; k < 4; ++k) {
+    const auto from = file.begin() + static_cast<std::ptrdiff_t>(payload_at + k * chunk);
+    chunks.emplace_back(from, from + static_cast<std::ptrdiff_t>(chunk));
+    ASSERT_EQ(blfx::test::read_le(file, payload_at + k * chunk + 8, 4), first_size);
+    ASSERT_EQ(blfx::test::read_le(file, payload_at + k * chunk + 12, 4), 65u);
+  }
+  const auto rebuilt = [&](const std::vector<std::vector<std::byte>>& order) {
+    std::vector<std::byte> out(file.begin(), file.begin() + static_cast<std::ptrdiff_t>(payload_at));
+    for (const auto& c : order) {
+      out.insert(out.end(), c.begin(), c.end());
+    }
+    out.insert(out.end(), file.begin() + static_cast<std::ptrdiff_t>(payload_at + 4 * chunk), file.end());
+    return out;
+  };
+  std::vector<std::vector<std::byte>> reversed(chunks.rbegin(), chunks.rend());
+  std::vector<std::vector<std::byte>> renamed = chunks;
+  std::copy(chunks[3].begin() + 48, chunks[3].begin() + 48 + static_cast<std::ptrdiff_t>(name_bytes),
+            renamed[0].begin() + 48);
+  int n = 0;
+  for (const auto& edited : {rebuilt(reversed), rebuilt(renamed)}) {
+    SCOPED_TRACE(n);
+    const std::string path = path_of("attr_order_edit_" + std::to_string(n++) + ".blf");
+    save_bytes(path, edited);
+    const attribute_listing theirs = list_attributes(ref, path);
+    const attribute_listing mine = list_attributes(own(), path);
+    ASSERT_TRUE(theirs.ok && mine.ok);
+    EXPECT_EQ(mine.names, theirs.names);
+    EXPECT_EQ(mine.values, theirs.values);
   }
 }
 

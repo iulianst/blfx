@@ -93,13 +93,13 @@ struct comment_attribute {
 
 // What open() kept from a valid closing tail (empty otherwise): the tail
 // container's type-115 objects in file order, owned copies carrying the
-// anomalies next() would give them, and the comment attributes in file
-// order (the reference library lists them in the reverse order of
-// setting). Reading it reads no file bytes and invalidates no view. When a
-// later read refutes the claim (file_info::tail turns not_a_boundary), both
-// lists read empty from then on; the copies themselves stay where they
-// are until the reader is destroyed, so a span or reference taken from
-// them before stays valid.
+// anomalies next() would give them, and the comment attributes sorted by
+// name, one per name, malformed ones after them, in file order
+// (comment_attributes() below). Reading it reads no file bytes and
+// invalidates no view. When a later read refutes the claim
+// (file_info::tail turns not_a_boundary), both lists read empty from then
+// on; the copies themselves stay where they are until the reader is
+// destroyed, so a span or reference taken from them before stays valid.
 class BLFX_API tail_info {
 public:
   std::span<const object> objects() const noexcept;
@@ -117,6 +117,12 @@ public:
   // metadata document (blfx/metadata.hpp: for_each_metadata then follows
   // the list). False once the claim is refuted.
   bool metadata_index_decoded() const noexcept;
+  // The final region's comment attributes as the reference library lists
+  // them: in ascending order of the name's UTF-16 code units (a name held
+  // in 4-byte units compared as its UTF-16 form), one per name (of objects
+  // with the same name, the later in the file is kept); malformed ones,
+  // and 4-byte names holding a unit of surrogate value or above U+10FFFF,
+  // after them in file order (docs/format-notes.md §15).
   std::span<const comment_attribute> comment_attributes() const noexcept;
 
 private:

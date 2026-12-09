@@ -51,6 +51,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -587,13 +588,49 @@ bytes raw_part(const attribute_text& a, bool value) {
   return text_bytes(part);
 }
 
+// The order in which the reader lists `attributes` (§15, blfx/reader.hpp),
+// as indices into them: the well-formed ones by their names' UTF-16 code
+// units (a 4-byte unit above 0xFFFF as its surrogate pair), one per name,
+// the later in the list kept; then the malformed ones in list order. Every
+// well-formed text built here has a UTF-16 form.
+std::vector<std::size_t> listed_order(const std::vector<attribute_text>& attributes) {
+  std::map<std::u16string, std::size_t> by_name;
+  std::vector<std::size_t> malformed;
+  for (std::size_t i = 0; i < attributes.size(); ++i) {
+    const attribute_text& a = attributes[i];
+    if (a.malformed) {
+      malformed.push_back(i);
+      continue;
+    }
+    std::u16string key;
+    for (const std::uint32_t u : a.units) {
+      if (u == 0) {
+        break;  // the name ends at its terminator
+      }
+      if (a.width == 4 && u > 0xFFFF) {
+        key.push_back(static_cast<char16_t>(0xD800 + ((u - 0x10000) >> 10)));
+        key.push_back(static_cast<char16_t>(0xDC00 + ((u - 0x10000) & 0x3FF)));
+      } else {
+        key.push_back(static_cast<char16_t>(u));
+      }
+    }
+    by_name[key] = i;
+  }
+  std::vector<std::size_t> out;
+  for (const auto& [key, i] : by_name) {
+    out.push_back(i);
+  }
+  out.insert(out.end(), malformed.begin(), malformed.end());
+  return out;
+}
+
 // Opens `file` and fails unless its tail is what it was built to be: its
 // status, the tail container's objects (the `index_objects` and the version-1
 // one), whether a seek index was decoded, and each attribute as the reader
-// must keep it (§15, blfx/reader.hpp): a well-formed one's width, raw name
-// and value units and their conversions (each invalid unit one U+FFFD); a
-// malformed one with width 0, its raw text bytes as its name, no value and
-// empty conversions.
+// must keep it (§15, blfx/reader.hpp), in listed_order(): a well-formed
+// one's width, raw name and value units and their conversions (each
+// invalid unit one U+FFFD); a malformed one with width 0, its raw text
+// bytes as its name, no value and empty conversions.
 void verify_tail(const std::string& name, const bytes& file, const std::vector<attribute_text>& attributes,
                  final_form form, std::size_t index_objects = 0, bool index_decoded = false) {
   auto opened = blfx::reader::open(blfx::make_memory_source(file));
@@ -607,7 +644,8 @@ void verify_tail(const std::string& name, const bytes& file, const std::vector<a
     fail(name + ": tail status " + std::to_string(static_cast<int>(r.info().tail)));
   }
   const auto kept = r.tail().comment_attributes();
-  const std::size_t count = form == final_form::complete ? attributes.size() : 0;
+  const std::vector<std::size_t> order = listed_order(attributes);
+  const std::size_t count = form == final_form::complete ? order.size() : 0;
   if (kept.size() != count || r.tail().objects().size() != 1 + index_objects) {
     fail(name + ": " + std::to_string(kept.size()) + " attributes, " + std::to_string(r.tail().objects().size()) +
          " tail objects");
@@ -616,7 +654,7 @@ void verify_tail(const std::string& name, const bytes& file, const std::vector<a
     fail(name + ": seek index decoded " + std::to_string(r.tail().index_decoded()));
   }
   for (std::size_t i = 0; i < kept.size(); ++i) {
-    const attribute_text& a = attributes[i];
+    const attribute_text& a = attributes[order[i]];
     const blfx::comment_attribute& k = kept[i];
     const bool as_built =
         a.malformed ? k.malformed && k.width == 0 && k.name == text_bytes(a) && k.value.empty() &&
@@ -663,8 +701,9 @@ struct attribute_file {
 std::vector<attribute_file> attribute_files() {
   std::vector<attribute_file> out;
   for (const int width : {2, 4}) {
-    // Two short pairs, an empty value, an empty name, both empty, and a
-    // name held twice (the first answers).
+    // Two short pairs, an empty value, an empty name, both empty (the empty
+    // name held twice), a name held twice (the later is listed), and a name
+    // with characters above 0xFFFF.
     out.push_back({"attributes_w" + std::to_string(width),
                    {text_of(U"ab", U"cd", width), text_of(U"Name", U"", width), text_of(U"", U"value", width),
                     text_of(U"", U"", width), text_of(U"ab", U"second", width),

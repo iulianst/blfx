@@ -52,6 +52,8 @@
 //   or no buffer, nothing written, 0 returned and the size set to the bytes
 //   needed; an index past the last attribute, and an unknown name, return
 //   0 with the size 0, or with the size unchanged when no buffer is given;
+// - the kept tail lists its attributes by name (§15): the names' UTF-16
+//   keys strictly ascending, then every attribute without one;
 // - the close succeeds and leaves no block and no read record behind. The
 //   session holds the handle's entry, so a block the close did not free is
 //   still owned by it and the leak checker would not report it: only the
@@ -59,6 +61,7 @@
 #include "cabi/handles.hpp"
 #include "cabi/memory_form.hpp"
 #include "types/type_table.hpp"
+#include "types/wide.hpp"
 
 #include "fuzz_support.hpp"
 
@@ -548,11 +551,26 @@ private:
     }
   }
 
-  // The attributes the reader's kept tail holds now, in file order.
+  // The attributes the reader's kept tail holds now, in the listed order,
+  // which must be the name order (format-notes §15): the keyed ones
+  // (blfx::detail::attribute_key of the raw name at its width) strictly
+  // ascending, so one per name, and every one without a key (malformed, or
+  // a width-4 name with no UTF-16 form) after them.
   std::vector<expected_attribute> kept_attributes() {
     const std::lock_guard<std::mutex> lock(entry_->mutex);
     std::vector<expected_attribute> out;
+    std::optional<std::u16string> previous;
+    bool unkeyed_seen = false;
     for (const blfx::comment_attribute& a : entry_->read->tail().comment_attributes()) {
+      const std::optional<std::u16string> key =
+          a.malformed ? std::nullopt : blfx::detail::attribute_key(a.name, a.width);
+      if (!key) {
+        unkeyed_seen = true;
+      } else {
+        check(!unkeyed_seen);
+        check(!previous || *previous < *key);
+        previous = key;
+      }
       out.push_back({wide_name(a), wide_value(a), a.malformed});
     }
     return out;
@@ -627,8 +645,8 @@ private:
     attributes_checked_ = true;
     last_checked_ = kept;
 
-    // Names by index, in file order (a malformed attribute's is empty), and
-    // indices past the last.
+    // Names by index, in the listed order (a malformed attribute's is
+    // empty), and indices past the last.
     std::vector<std::uint32_t> indices;
     for (std::uint32_t i = 0; i < n && i < 8; ++i) {
       indices.push_back(i);
@@ -643,9 +661,10 @@ private:
       }
     }
 
-    // Values by name: each name held (the first in file order with it
-    // answers; a malformed attribute is never found), the empty name and a
-    // name no attribute holds.
+    // Values by name: each name held (the first in the listed order with it
+    // answers: names that differ only in invalid units convert alike; a
+    // malformed attribute is never found), the empty name and a name no
+    // attribute holds.
     std::vector<std::wstring> names;
     for (std::size_t i = 0; i < kept.size() && names.size() < 8; ++i) {
       if (!kept[i].malformed) {
