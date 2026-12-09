@@ -843,7 +843,8 @@ level, blfx at the old one). So a level set right after an exact fill
 applies, in blfx, from the next container on. That container's method and
 compressed size differ from the observed library's, and with its size
 every later file offset: the later containers', 0x48, and the container
-offsets in the seek entries. The later containers are at the new level in
+offsets of the seek entries naming a later container (an entry naming
+that container itself is unchanged). The later containers are at the new level in
 both, with the same declared lengths; with the level set back before the
 next write both write the same methods. blfx reads either form. blfx needs zlib 1.2.12 or later: blfx resets one
 zlib stream and sets the next container's level on it, and zlib 1.2.11,
@@ -1001,7 +1002,9 @@ data's end to the furthest byte a region container's write reached for
 (its pad included) overwritten with zeros: the containers it wrote whole
 and also the one whose write failed, of which any part may have reached
 the file (the zeros past the sink's size are appended, so the sink then
-ends there). blfx's reader then does not return them as data (other
+ends there; a custom sink that cannot be cut back may so grow by up to one
+container of zeros, after which a strict read ends with corrupt_container
+at the data's end). blfx's reader then does not return them as data (other
 readers: not traced); when that overwrite fails too, 0x10
 is written 0, which is informational only (a reader reports the file not
 closed and its length 0; the writer's statistics report file_length 0,

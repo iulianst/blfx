@@ -425,7 +425,7 @@ struct writer::impl {
       e.message += "; truncating the sink to the last whole container (" + std::to_string(cut_end()) +
                    " bytes) failed: " + truncate_error->message;
       if (stage == tail_stage::cut && removal == tail_removal::zeroed && removal_bytes != 0) {
-        e.message += "; the " + std::to_string(removal_bytes) + " bytes after it were overwritten with zeros";
+        e.message += "; the " + std::to_string(removal_bytes) + " bytes after it were overwritten or filled with zeros";
       } else if (stage == tail_stage::cut && removal == tail_removal::kept) {
         e.message += "; overwriting the " + std::to_string(removal_bytes) + " bytes after it with zeros failed (" +
                      std::to_string(removal_done) +
@@ -519,7 +519,7 @@ struct writer::impl {
       try {
         const auto chunk = std::span<const std::byte>{zeros}.first(n);
         // Past the sink's size (it ends at `at` there: every byte before was
-        // overwritten or written), write() appends.
+        // overwritten or filled with zeros), write() appends.
         auto w = at < size ? sink->write_at(at, chunk) : sink->write(chunk);
         if (!w) {
           stopped = std::move(w).error();
@@ -1554,12 +1554,13 @@ result<void> writer::close() {
           outcome->message += "; the " + std::to_string(s.attributes.size()) + " comment attribute(s) set " +
                               (kept ? "are not part of the file's closing tail" : "were not written");
         }
-        // The documents' chunks are in the data, but only the closing tail
-        // lists them (format-notes §15): without it they read as type-65
-        // objects, not as documents.
+        // Only the closing tail lists the documents (format-notes §15):
+        // without it, those of their chunks that are still in the data
+        // (the cut after a failure can drop some) read as type-65 objects.
         if (!s.objects.documents().empty() && s.stage != impl::tail_stage::on_disk) {
           outcome->message += "; the " + std::to_string(s.objects.documents().size()) +
-                              " metadata document(s) written are not listed";
+                              " metadata document(s) written are not listed (any of their chunks still in the "
+                              "data read as type-65 objects)";
         }
       }
       if (held_error) {

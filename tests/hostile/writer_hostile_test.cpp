@@ -648,7 +648,8 @@ TEST(WriterHostile, TailKeptBytesZeroed_A) {
   EXPECT_TRUE(contains(r.error().message, "writing the closing tail")) << r.error().message;
   EXPECT_TRUE(contains(r.error().message, "truncating the sink to the last whole container (344 bytes) failed"))
       << r.error().message;
-  EXPECT_TRUE(contains(r.error().message, "the 180 bytes after it were overwritten with zeros")) << r.error().message;
+  EXPECT_TRUE(contains(r.error().message, "the 180 bytes after it were overwritten or filled with zeros"))
+      << r.error().message;
   const auto& f = s.bytes();
   ASSERT_EQ(f.size(), tail_file_end);
   EXPECT_TRUE(all_zero(f, tail_data_end, tail_file_end));
@@ -677,7 +678,7 @@ TEST(WriterHostile, TailKeptBytesZeroed_B) {
   EXPECT_TRUE(contains(r.error().message, "interrupted")) << r.error().message;
   EXPECT_FALSE(contains(r.error().message, "writing the closing tail")) << r.error().message;
   EXPECT_TRUE(contains(r.error().message, "truncating the sink")) << r.error().message;
-  EXPECT_TRUE(contains(r.error().message, "overwritten with zeros")) << r.error().message;
+  EXPECT_TRUE(contains(r.error().message, "overwritten or filled with zeros")) << r.error().message;
   const auto& f = s.bytes();
   EXPECT_TRUE(all_zero(f, tail_data_end, tail_end));
   expect_tailless_header(f, tail_data_end);
@@ -731,7 +732,7 @@ TEST(WriterHostile, TailKeptBytesZeroed_G) {
     ASSERT_FALSE(r.has_value());
     const std::uint64_t end = failing == 2 ? tail_end : tail_file_end + 60;
     EXPECT_TRUE(contains(r.error().message, "the " + std::to_string(end - tail_data_end) +
-                                                " bytes after it were overwritten with zeros"))
+                                                " bytes after it were overwritten or filled with zeros"))
         << r.error().message;
     const auto& f = s.bytes();
     ASSERT_EQ(f.size(), end);
@@ -739,6 +740,121 @@ TEST(WriterHostile, TailKeptBytesZeroed_G) {
     expect_tailless_header(f, tail_data_end);
     EXPECT_EQ(types_read(f, false).types, data_types);
     EXPECT_EQ(types_read(f, true).types, data_types);
+  }
+}
+
+namespace {
+
+// A sink with no working truncate whose failures are scripted: the write()
+// call numbered `append_fails` fails without writing, or throws (before
+// writing with `throw_before`, after writing with `throw_after`);
+// truncate() fails, and
+// with `shrink` first cuts the sink to `shrink` bytes below the size asked.
+class scripted_sink : public blfx::byte_sink {
+public:
+  explicit scripted_sink(std::shared_ptr<blfx::test::sink_state> s) : s_(s), inner_(std::move(s)) {}
+  int append_fails = -1;
+  bool throw_before = false;
+  bool throw_after = false;
+  std::uint64_t shrink = 0;
+  blfx::result<void> write(std::span<const std::byte> d) override {
+    if (s_->writes == append_fails) {
+      if (throw_after) {
+        (void)inner_.write(d);
+        throw std::runtime_error("scripted_sink: write threw after writing");
+      }
+      ++s_->writes;
+      if (throw_before) {
+        throw std::runtime_error("scripted_sink: write threw");
+      }
+      return blfx::test::failed(blfx::error{errc::io_error, 0, 0, 0, false, "scripted_sink: write failed"});
+    }
+    return inner_.write(d);
+  }
+  blfx::result<void> write_at(std::uint64_t o, std::span<const std::byte> d) override { return inner_.write_at(o, d); }
+  blfx::result<void> flush() override { return inner_.flush(); }
+  blfx::result<void> truncate(std::uint64_t n) override {
+    ++s_->truncates;
+    if (shrink != 0 && n >= shrink) {
+      s_->size = n - shrink;
+      s_->bytes.resize(static_cast<std::size_t>(s_->size));
+    }
+    return blfx::test::failed(blfx::error{errc::io_error, n, 0, 0, false, "scripted_sink: truncate failed"});
+  }
+  std::uint64_t size() const noexcept override { return inner_.size(); }
+
+private:
+  std::shared_ptr<blfx::test::sink_state> s_;
+  blfx::test::failing_sink inner_;
+};
+
+}  // namespace
+
+// (h) A truncate that cuts the sink below the data's end and then fails:
+// the bytes to overwrite start past the sink's end, so the overwrite stops
+// at once, appends nothing (an append would land below the data's end) and
+// the removal stays kept; a second close() appends nothing either.
+TEST(WriterHostile, TailKeptBytesZeroed_H) {
+  auto state = std::make_shared<blfx::test::sink_state>();
+  auto owned = std::make_unique<scripted_sink>(state);
+  owned->shrink = 16;
+  auto s = blfx::test::make_sink_writer_over(state, std::move(owned), stored());
+  write_three(*s);
+  s.state->fail_write = 3;  // the final container
+  const auto r = s->close();
+  ASSERT_FALSE(r.has_value());
+  EXPECT_TRUE(contains(r.error().message, "overwriting the 180 bytes after it with zeros failed (0 written): the sink "
+                                          "ends before the bytes to overwrite"))
+      << r.error().message;
+  EXPECT_EQ(s.state->writes, 4);  // header, data, tail, final: no append
+  EXPECT_EQ(s.state->size, tail_data_end - 16);
+  // A second close() appends nothing either.
+  const auto again = s->close();
+  ASSERT_FALSE(again.has_value());
+  EXPECT_TRUE(contains(again.error().message, "the sink ends before the bytes to overwrite")) << again.error().message;
+  EXPECT_EQ(s.state->writes, 4);
+  EXPECT_EQ(s.state->size, tail_data_end - 16);
+}
+
+// (i) The overwrite's append failing: [344, 492) is overwritten in place,
+// then the 32-byte append past the sink's size fails (148 of 180 written).
+// The same append throwing instead, before or after its bytes land: the
+// second close() resumes from the sink's size it finds, so the file ends at
+// 524, zero after 344, whether the first append landed or not (no second
+// append).
+TEST(WriterHostile, TailKeptBytesZeroed_I) {
+  {
+    SCOPED_TRACE("fails");
+    auto state = std::make_shared<blfx::test::sink_state>();
+    auto owned = std::make_unique<scripted_sink>(state);
+    owned->append_fails = 4;
+    auto s = blfx::test::make_sink_writer_over(state, std::move(owned), stored());
+    write_three(*s);
+    s.state->fail_write = 3;
+    const auto r = s->close();
+    ASSERT_FALSE(r.has_value());
+    EXPECT_TRUE(contains(r.error().message, "overwriting the 180 bytes after it with zeros failed (148 written)"))
+        << r.error().message;
+    EXPECT_EQ(s.state->size, tail_end);
+    EXPECT_TRUE(all_zero(s.bytes(), tail_data_end, tail_end));
+  }
+  for (const bool landed : {false, true}) {
+    SCOPED_TRACE(landed ? "throws after writing" : "throws before writing");
+    auto state = std::make_shared<blfx::test::sink_state>();
+    auto owned = std::make_unique<scripted_sink>(state);
+    owned->append_fails = 4;
+    owned->throw_before = !landed;
+    owned->throw_after = landed;
+    auto s = blfx::test::make_sink_writer_over(state, std::move(owned), stored());
+    write_three(*s);
+    s.state->fail_write = 3;
+    EXPECT_THROW((void)s->close(), std::runtime_error);
+    const auto r = s->close();
+    ASSERT_FALSE(r.has_value());
+    EXPECT_EQ(s.state->size, tail_file_end);
+    ASSERT_EQ(s.bytes().size(), tail_file_end);
+    EXPECT_TRUE(all_zero(s.bytes(), tail_data_end, tail_file_end));
+    expect_tailless_header(s.bytes(), tail_data_end);
   }
 }
 
@@ -1033,7 +1149,9 @@ TEST(WriterHostile, UnlistedDocumentsNamed) {
     }
     const auto r = s->close();
     ASSERT_FALSE(r.has_value());
-    EXPECT_EQ(contains(r.error().message, "the 2 metadata document(s) written are not listed"), c != 'c')
+    EXPECT_EQ(contains(r.error().message, "the 2 metadata document(s) written are not listed (any of their chunks "
+                                          "still in the data read as type-65 objects)"),
+              c != 'c')
         << r.error().message;
   }
 }

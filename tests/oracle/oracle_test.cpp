@@ -2043,7 +2043,11 @@ void expect_same_inflated(const std::vector<std::byte>& a, const std::vector<std
     }
     const auto index_of = [&offsets](std::uint64_t at) -> std::uint64_t {
       const auto it = std::find(offsets.begin(), offsets.end(), at);
-      return it == offsets.end() ? UINT64_MAX : static_cast<std::uint64_t>(it - offsets.begin());
+      if (it == offsets.end()) {
+        ADD_FAILURE() << "an entry names " << at << ", where no container starts";
+        return UINT64_MAX;
+      }
+      return static_cast<std::uint64_t>(it - offsets.begin());
     };
     const auto put = [&r](std::size_t at, std::uint64_t v) {
       for (int k = 0; k < 8; ++k) {
