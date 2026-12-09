@@ -32,11 +32,28 @@ using last_object_input = std::optional<last_object>;
 // version is not looked at.
 [[nodiscard]] last_object last_object_from_bytes(std::span<const std::byte> object) noexcept;
 
-// The 16-byte value for 0x38 (docs/format-notes.md §3). All zero when no
-// start time is set, when the start fails the start check, or when the sum
-// reaches 2^63 units of 100 ns; otherwise the date the sum names, whole
-// milliseconds, with the day of week recomputed. With no object written the
-// offset is 0.
+// The header's two last-object fields: 0x38 and 0x5C.
+struct last_object_stamp {
+  system_time time{};          // 0x38
+  std::uint32_t time_ns = 0;   // 0x5C: the nanoseconds below time's millisecond
+};
+
+// 0x38 and 0x5C (docs/format-notes.md §3), from one computation so that
+// their zero cases cannot drift apart. `start_ns` is the start's nanoseconds
+// (header 0x58), any 32-bit value; it joins the last object's offset in
+// nanoseconds before the division to 100-ns units, as the reference library
+// 5.9.2 does. Both fields are zero when no start time is set, when the start
+// fails the start check, or when the sum reaches 2^63 units of 100 ns;
+// otherwise 0x38 is the date the sum names, whole milliseconds, with the day
+// of week recomputed, and 0x5C the start's nanoseconds plus the offset in
+// nanoseconds, modulo 10^6. With no object written, 0x38 is the start alone
+// (the start's nanoseconds not added) and 0x5C is 0.
+[[nodiscard]] last_object_stamp last_object_stamp_of(const std::optional<system_time>& start,
+                                                     std::uint32_t start_ns,
+                                                     const last_object_input& last) noexcept;
+
+// 0x38 alone, for a start without nanoseconds: last_object_stamp_of(start,
+// 0, last).time.
 [[nodiscard]] system_time last_object_time(const std::optional<system_time>& start,
                                            const last_object_input& last) noexcept;
 

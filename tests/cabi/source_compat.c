@@ -609,6 +609,7 @@ void blfx_source_compat_c(void) {
   ok += BLSetApplication(wide, BL_APPID_CANOE, 1, 2, 3);
   ok += BLSetWriteOptions(wide, BL_COMPRESSION_DEFAULT, BL_WRITE_OPTION_IMMEDIATE_STREAM_COMMIT);
   ok += BLSetMeasurementStartTime(wide, start_lp);
+  ok += BLSetMeasurementStartTime2(wide, start_lp, 123456789u, 1, -60, 0);
   ok += BLWriteObject(wide, &base);
   ok += BLFlushFileBuffers(wide, BL_FLUSH_STREAM | BL_FLUSH_FILE);
   ok += BLSetCommentAttributeString(wide, L"name", L"value");
@@ -649,6 +650,8 @@ void blfx_source_compat_c(void) {
     int (BLFX_SC_STDCALL *fn_application)(void*, uint8_t, uint8_t, uint8_t, uint8_t) = BLSetApplication;
     int (BLFX_SC_STDCALL *fn_write_options)(void*, uint32_t, uint32_t) = BLSetWriteOptions;
     int (BLFX_SC_STDCALL *fn_start_time)(void*, SYSTEMTIME*) = BLSetMeasurementStartTime;
+    int (BLFX_SC_STDCALL *fn_start_time_2)(void*, SYSTEMTIME*, uint32_t, uint8_t, int16_t, uint8_t) =
+        BLSetMeasurementStartTime2;
     int (BLFX_SC_STDCALL *fn_statistics)(void*, VBLFileStatistics*) = BLGetFileStatistics;
     int (BLFX_SC_STDCALL *fn_statistics_ex)(void*, VBLFileStatisticsEx*) = BLGetFileStatisticsEx;
     int (BLFX_SC_STDCALL *fn_flush)(void*, uint32_t) = BLFlushFileBuffers;
@@ -672,6 +675,7 @@ void blfx_source_compat_c(void) {
     (void)fn_application;
     (void)fn_write_options;
     (void)fn_start_time;
+    (void)fn_start_time_2;
     (void)fn_statistics;
     (void)fn_statistics_ex;
     (void)fn_flush;

@@ -578,6 +578,26 @@ int BLFX_CALL BLSetMeasurementStartTime(BLHANDLE handle, SYSTEMTIME* startTime) 
   });
 }
 
+// BLSetMeasurementStartTime2 (BINLOG manual §2.20; format-notes §2, §18):
+// any non-zero flag byte counts as set (format-notes §2); daylight saving and
+// the offset only with a valid time zone, as the writer stores them.
+int BLFX_CALL BLSetMeasurementStartTime2(BLHANDLE handle, SYSTEMTIME* startTime, uint32_t startTimeNs,
+                                         uint8_t timezoneInfoValid, int16_t utcOffset, uint8_t isDST) {
+  if (startTime == nullptr) {
+    return 0;
+  }
+  return with_entry(handle, handle_kind::writer, [&](handle_entry& e) {
+    const blfx::system_time t{startTime->wYear,   startTime->wMonth,  startTime->wDayOfWeek,
+                              startTime->wDay,    startTime->wHour,   startTime->wMinute,
+                              startTime->wSecond, startTime->wMilliseconds};
+    std::optional<blfx::time_zone_info> zone;
+    if (timezoneInfoValid != 0) {
+      zone = blfx::time_zone_info{utcOffset, isDST != 0};
+    }
+    return e.write->set_measurement_start(t, startTimeNs, zone).has_value();
+  });
+}
+
 namespace {
 
 // BLWriteObject's fill of a planned disk form (writer_access::fill_ref).
@@ -828,7 +848,11 @@ int BLFX_CALL BLGetCommentAttributeName(BLHANDLE handle, uint32_t index, wchar_t
     // File order, the reverse of the order set (format-notes §15).
     const auto attributes = e.read->tail().comment_attributes();
     if (index >= attributes.size()) {
-      *sizeInBytes = 0;
+      // As the reference library (format-notes §18): the size set to 0, or
+      // left as it was when no buffer is given.
+      if (name != nullptr) {
+        *sizeInBytes = 0;
+      }
       return false;
     }
     const blfx::comment_attribute& a = attributes[index];
@@ -844,12 +868,17 @@ int BLFX_CALL BLGetCommentAttributeString(BLHANDLE handle, const wchar_t* name, 
   return with_entry(handle, handle_kind::reader, [&](handle_entry& e) {
     const std::wstring_view wanted(name);
     // The first attribute in file order with that name; a malformed one
-    // (empty by index) never matches, not even the empty name. An unknown name leaves *sizeInBytes as it
-    // was.
+    // (empty by index) never matches, not even the empty name. An unknown
+    // name returns 0 with *sizeInBytes set to 0 and nothing written to the
+    // buffer, or with *sizeInBytes left as it was when no buffer is given,
+    // as the reference library does (format-notes §18).
     for (const blfx::comment_attribute& a : e.read->tail().comment_attributes()) {
       if (name_is(a, wanted)) {
         return give_text(a, a.value, value, sizeInBytes);
       }
+    }
+    if (value != nullptr) {
+      *sizeInBytes = 0;
     }
     return false;
   });

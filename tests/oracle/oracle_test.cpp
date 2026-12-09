@@ -928,6 +928,64 @@ TEST(Oracle, TimestampPeekAndSeek) {
   }
 }
 
+// BLSetMeasurementStartTime2 (docs/format-notes.md §2, §3): the same calls
+// through both libraries, then the headers compared: 0x24..0x37 (the
+// application build, the time zone flags and offset, the start) and 0x58 on
+// both platforms; 0x38..0x47 and 0x5C with the Windows library, and with
+// the Linux library where the case says so. 0x08 (the version field) is
+// not compared. Only for a library writing 5090200 (the other version has
+// no such function: skipped, naming it); the functions of the second phase
+// are resolved and guarded first.
+TEST(Oracle, HeaderStartTime2) {
+  BLFX_REQUIRE_REFERENCE(ref_base);
+  BLFX_REQUIRE_EXPECTATIONS(x, ref_base);
+  if (!x.has_start_time_2) {
+    GTEST_SKIP() << "the other library writes version 5050600 at header 0x08, which has no "
+                    "BLSetMeasurementStartTime2";
+  }
+  std::string problem;
+  const oracle::loaded_library* lib = oracle::loaded_library::get(problem);
+  ASSERT_NE(lib, nullptr) << problem;
+  const api* ref_ptr = lib->functions_59(problem);
+  ASSERT_NE(ref_ptr, nullptr) << problem;
+  const api& ref = *ref_ptr;
+  for (const auto& c : oracle::start_time_2_cases()) {
+    SCOPED_TRACE(c.name);
+    std::vector<std::vector<unsigned char>> header;
+    for (const api* a : {&own(), &ref}) {
+      const std::string path = path_of(std::string(a == &ref ? "ref" : "blfx") + "_st2_" + c.name + ".blf");
+      {
+        handle h(*a, path, write_mode);
+        ASSERT_TRUE(h.open());
+        SYSTEMTIME start;
+        static_assert(sizeof start == 16 && sizeof c.start == 16, "the 16 bytes of a start time");
+        std::memcpy(&start, &c.start, sizeof start);
+        ASSERT_EQ(a->set_measurement_start_time_2(h.get(), &start, c.ns, c.valid, c.offset, c.dst), 1);
+        if (c.old_setter_after) {
+          ASSERT_EQ(a->set_measurement_start_time(h.get(), &start), 1);
+        }
+        object_entry last;
+        last.bytes = blfx::test::timed_object(c.flags, c.raw, 1, 56);
+        oracle::memory_form m = oracle::to_memory(last, x.library_width);
+        ASSERT_EQ(a->write_object(h.get(), object_of(m)), 1);
+        ASSERT_EQ(h.close(), 1);
+      }
+      header.push_back(read_bytes(path));
+      ASSERT_GE(header.back().size(), 0x60u);
+    }
+    const auto range = [&header](std::size_t i, std::size_t from, std::size_t to) {
+      return std::vector<unsigned char>(header[i].begin() + static_cast<std::ptrdiff_t>(from),
+                                        header[i].begin() + static_cast<std::ptrdiff_t>(to));
+    };
+    EXPECT_EQ(range(0, 0x24, 0x38), range(1, 0x24, 0x38)) << "time zone and start";
+    EXPECT_EQ(range(0, 0x58, 0x5C), range(1, 0x58, 0x5C)) << "start nanoseconds";
+    if (compare_on_windows || c.compare_linux) {
+      EXPECT_EQ(range(0, 0x38, 0x48), range(1, 0x38, 0x48)) << "last object time";
+      EXPECT_EQ(range(0, 0x5C, 0x60), range(1, 0x5C, 0x60)) << "last object time nanoseconds";
+    }
+  }
+}
+
 // A seek with a pending peek, with and without a progress callback, a
 // cancelled one and one past the last object, on the series written by
 // each library: the same result and the same next object.

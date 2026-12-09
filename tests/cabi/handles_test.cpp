@@ -33,6 +33,7 @@ void expect_every_call_fails(BLHANDLE h) {
   EXPECT_EQ(BLSetApplication(h, 1, 2, 3, 4), 0);
   EXPECT_EQ(BLSetWriteOptions(h, 6, 0), 0);
   EXPECT_EQ(BLSetMeasurementStartTime(h, &t), 0);
+  EXPECT_EQ(BLSetMeasurementStartTime2(h, &t, 1, 1, 60, 1), 0);
   EXPECT_EQ(BLFlushFileBuffers(h, 3), 0);
   EXPECT_EQ(BLSetCommentAttributeString(h, L"n", L"v"), 0);
 

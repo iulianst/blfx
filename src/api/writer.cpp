@@ -96,6 +96,14 @@ result<void> check_options(const writer_options& options) {
     return detail::fail(errc::invalid_argument,
                         "wide character width " + std::to_string(options.wide_char_width) + " is not 2 or 4");
   }
+  // No library call sets the start's nanoseconds or time zone without the
+  // start itself (BLSetMeasurementStartTime2 takes all of them).
+  if (!options.measurement_start && options.measurement_start_ns != 0) {
+    return detail::fail(errc::invalid_argument, "start time nanoseconds given without a start time");
+  }
+  if (!options.measurement_start && options.time_zone) {
+    return detail::fail(errc::invalid_argument, "time zone given without a start time");
+  }
   return {};
 }
 
@@ -432,7 +440,18 @@ struct writer::impl {
     const detail::object_tally t = tally();
     h.object_count = detail::header_object_count(t.count);
     h.measurement_start = options.measurement_start.value_or(system_time{});
-    h.last_object_time = detail::last_object_time(options.measurement_start, t.last);
+    // Start time 2 (format-notes §2): the nanoseconds as given; the time
+    // zone's flags and offset only when one is set, daylight saving as bit 1
+    // of 0x25 beside the valid bit 0.
+    h.measurement_start_ns = options.measurement_start_ns;
+    if (options.time_zone) {
+      h.time_zone_flags = static_cast<std::uint8_t>(options.time_zone->daylight_saving ? 0x03u : 0x01u);
+      h.utc_offset_minutes = options.time_zone->utc_offset_minutes;
+    }
+    const detail::last_object_stamp last =
+        detail::last_object_stamp_of(options.measurement_start, options.measurement_start_ns, t.last);
+    h.last_object_time = last.time;
+    h.last_object_time_ns = last.time_ns;
     return h;  // tail fields zero: no tail is written (format-notes §8)
   }
 };
@@ -871,6 +890,19 @@ result<void> writer::set_measurement_start(const system_time& start) {
     return detail::fail(invalid_state(closing));
   }
   impl_->options.measurement_start = start;
+  impl_->options.measurement_start_ns = 0;
+  impl_->options.time_zone.reset();
+  return {};
+}
+
+result<void> writer::set_measurement_start(const system_time& start, std::uint32_t start_ns,
+                                           std::optional<time_zone_info> zone) {
+  auto set = set_measurement_start(start);
+  if (!set) {
+    return set;
+  }
+  impl_->options.measurement_start_ns = start_ns;
+  impl_->options.time_zone = zone;
   return {};
 }
 

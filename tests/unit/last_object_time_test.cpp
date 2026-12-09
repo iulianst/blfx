@@ -23,6 +23,8 @@ namespace {
 using blfx::system_time;
 using blfx::detail::last_object;
 using blfx::detail::last_object_from_bytes;
+using blfx::detail::last_object_stamp;
+using blfx::detail::last_object_stamp_of;
 using blfx::detail::last_object_time;
 
 constexpr std::uint64_t two_63 = std::uint64_t{1} << 63;
@@ -317,4 +319,115 @@ TEST(LastObjectTime, StartCheckByCalendarFields) {
   EXPECT_EQ(with_last(at(30827, 12, 31, 23, 59, 59, 999), 0, 0), "30827-12-31 d5 23:59:59.999");
   EXPECT_EQ(with_last(at(30827, 12, 31, 23, 59, 59, 999), 2, 1'000'000), "30828-01-01 d6 00:00:00.000");
   EXPECT_EQ(with_last(at(30827, 12, 31, 23, 59, 59, 0), 2, 500'000'000), "30827-12-31 d5 23:59:59.500");
+}
+
+// ---------------------------------------------------------------------------
+// The start's nanoseconds (header 0x58) and 0x5C (docs/format-notes.md §3):
+// T = S + (start ns + offset ns) / 100 in 100-ns units, rounded down, so the
+// start's nanoseconds join the offset before the division; 0x5C = (start
+// ns + offset ns) mod 10^6; both zero where 0x38 is. Every expected value
+// was worked by hand (and checked against an independent exact-nanosecond
+// computation); the rows of format-notes §3 are the reference library
+// 5.9.2's observed results.
+
+namespace {
+
+// "<0x38> / <0x5C>" for a last object of 56 bytes.
+std::string stamp(const std::optional<system_time>& start, std::uint32_t start_ns, std::uint32_t flags,
+                  std::uint64_t raw, std::uint64_t size = 56) {
+  const last_object_stamp s = last_object_stamp_of(start, start_ns, last_object{size, flags, raw});
+  return fmt(s.time) + " / " + std::to_string(s.time_ns);
+}
+
+std::string stamp_none(const std::optional<system_time>& start, std::uint32_t start_ns) {
+  const last_object_stamp s = last_object_stamp_of(start, start_ns, std::nullopt);
+  return fmt(s.time) + " / " + std::to_string(s.time_ns);
+}
+
+constexpr std::uint32_t u32_max = 0xFFFF'FFFFu;
+
+// 30827-12-31 23:59:59.999, the latest start that passes the start check:
+// S = 9223149887999990000 units. With start ns 2^32 - 1 (42949672 units and
+// 95 ns), an offset of 100 x (2^63 - 1 - S - 42949672 - 1) + 5 ns puts T at
+// 2^63 - 1 through the carry of 95 + 5 ns.
+const system_time start_top = at(30827, 12, 31, 23, 59, 59, 999, 5);
+constexpr std::uint64_t at_top_with_carry = 22'214'881'183'613'405;     // T = 2^63 - 1
+constexpr std::uint64_t at_top_without_carry = 22'214'881'183'613'504;  // 95 + 4 < 100: T = 2^63 - 1
+
+}  // namespace
+
+// The reference library 5.9.2's rows (format-notes §3) with a start of
+// 2021-03-09 13:14:15.678.
+TEST(LastObjectStamp, ObservedRows) {
+  // Below 100 ns: 999950 + 50 ns reaches the next millisecond; + 49 does not.
+  EXPECT_EQ(stamp(start_2021, 999'950, 2, 50), "2021-03-09 d2 13:14:15.679 / 0");
+  EXPECT_EQ(stamp(start_2021, 999'950, 2, 1'000'050), "2021-03-09 d2 13:14:15.680 / 0");
+  EXPECT_EQ(stamp(start_2021, 999'950, 2, 49), "2021-03-09 d2 13:14:15.678 / 999999");
+  EXPECT_EQ(stamp(start_2021, 999'950, 2, 149), "2021-03-09 d2 13:14:15.679 / 99");
+  EXPECT_EQ(stamp(start_2021, 99, 2, 1), "2021-03-09 d2 13:14:15.678 / 100");
+  EXPECT_EQ(stamp(start_2021, 999'999, 2, 1), "2021-03-09 d2 13:14:15.679 / 0");
+  EXPECT_EQ(stamp(start_2021, 999'950, 1, 5), "2021-03-09 d2 13:14:15.679 / 49950");
+  // 0x5C without start nanoseconds.
+  EXPECT_EQ(stamp(start_2021, 0, 2, 1'000'000), "2021-03-09 d2 13:14:15.679 / 0");
+  EXPECT_EQ(stamp(start_2021, 0, 2, 1'000'123), "2021-03-09 d2 13:14:15.679 / 123");
+  EXPECT_EQ(stamp(start_2021, 0, 1, 123), "2021-03-09 d2 13:14:15.679 / 230000");
+  EXPECT_EQ(stamp(start_2021, 0, 1, 100), "2021-03-09 d2 13:14:15.679 / 0");
+  EXPECT_EQ(stamp(start_2021, 0, 2, (std::uint64_t{1} << 40) + 123), "2021-03-09 d2 13:32:35.189 / 627899");
+  // With 123456789 start nanoseconds.
+  EXPECT_EQ(stamp(start_2021, 123'456'789, 2, 1'000'000), "2021-03-09 d2 13:14:15.802 / 456789");
+  EXPECT_EQ(stamp(start_2021, 123'456'789, 2, 1'000'123), "2021-03-09 d2 13:14:15.802 / 456912");
+  EXPECT_EQ(stamp(start_2021, 123'456'789, 1, 123), "2021-03-09 d2 13:14:15.802 / 686789");
+  EXPECT_EQ(stamp(start_2021, 123'456'789, 2, 5'000'000'123), "2021-03-09 d2 13:14:20.801 / 456912");
+  EXPECT_EQ(stamp(start_2021, 123'456'789, 2, (std::uint64_t{1} << 40) + 123),
+            "2021-03-09 d2 13:32:35.313 / 84688");
+  EXPECT_EQ(stamp(start_2021, u32_max, 2, (std::uint64_t{1} << 40) + 123), "2021-03-09 d2 13:32:39.484 / 595194");
+  EXPECT_EQ(stamp(start_2021, 123'456'789, 1, 500'000'000), "2021-03-09 d2 14:37:35.801 / 456789");
+  // The 32-bit extremes, an object at 1 ms.
+  EXPECT_EQ(stamp(start_2021, 0x7FFF'FFFFu, 2, 1'000'000), "2021-03-09 d2 13:14:17.826 / 483647");
+  EXPECT_EQ(stamp(start_2021, 0x8000'0000u, 2, 1'000'000), "2021-03-09 d2 13:14:17.826 / 483648");
+  EXPECT_EQ(stamp(start_2021, u32_max, 2, 1'000'000), "2021-03-09 d2 13:14:19.973 / 967295");
+}
+
+// No object written: the start alone, the nanoseconds not added, 0x5C 0.
+// A last object that adds no offset (under 32 bytes, or neither unit bit)
+// still has the nanoseconds added: an object was written.
+TEST(LastObjectStamp, NoObjectAndNoOffset) {
+  EXPECT_EQ(stamp_none(start_2021, 123'456'789), "2021-03-09 d2 13:14:15.678 / 0");
+  EXPECT_EQ(stamp_none(start_2021, u32_max), "2021-03-09 d2 13:14:15.678 / 0");
+  EXPECT_EQ(stamp(start_2021, 123'456'789, 0, 5'000'000), "2021-03-09 d2 13:14:15.801 / 456789");
+  EXPECT_EQ(stamp(start_2021, 123'456'789, 2, 999'999'999, 24), "2021-03-09 d2 13:14:15.801 / 456789");
+}
+
+// Every zero case of 0x38 gives 0x5C 0 as well: no start, a start that fails
+// the check (month 13, year 1600), and a sum at 2^63.
+TEST(LastObjectStamp, ZerosTogether) {
+  const std::string none = zeros + " / 0";
+  EXPECT_EQ(stamp(std::nullopt, 123'456'789, 2, 1'000'123), none);
+  EXPECT_EQ(stamp(at(2021, 13, 9, 13, 14, 15, 678), 123'456'789, 2, 1'000'000), none);
+  EXPECT_EQ(stamp(at(1600, 3, 9, 13, 14, 15, 678), 123'456'789, 2, 1'000'000), none);
+  EXPECT_EQ(stamp_none(at(2021, 13, 9, 13, 14, 15, 678), 123'456'789), none);
+  EXPECT_EQ(stamp(start_top, u32_max, 2, at_top_with_carry + 100), none);
+}
+
+// The 2^63 boundary with start ns 2^32 - 1, by value (the sum is a wrapping
+// uint64 by design; no sanitizer reports an unsigned wrap): T = 2^63 - 1 is
+// 30828-09-14 02:48:05.477, a Thursday (+ 95 ns trades the carry for a
+// whole unit: the same T); one unit more gives zeros. The last pair is
+// decided by the carry alone: 95 + 4 ns stay below 100 (T = 2^63 - 1),
+// 95 + 5 reach it (T = 2^63).
+TEST(LastObjectStamp, Boundary2Pow63WithStartNanoseconds) {
+  EXPECT_EQ(stamp(start_top, u32_max, 2, at_top_with_carry), "30828-09-14 d4 02:48:05.477 / 580700");
+  EXPECT_EQ(stamp(start_top, u32_max, 2, at_top_with_carry + 95), "30828-09-14 d4 02:48:05.477 / 580795");
+  EXPECT_EQ(stamp(start_top, u32_max, 2, at_top_without_carry), "30828-09-14 d4 02:48:05.477 / 580799");
+  EXPECT_EQ(stamp(start_top, u32_max, 2, at_top_without_carry + 1), zeros + " / 0");
+  // Without the start's nanoseconds the first row lands 4.294967295 s
+  // earlier.
+  EXPECT_EQ(stamp(start_top, 0, 2, at_top_with_carry), "30828-09-14 d4 02:48:01.182 / 613405");
+}
+
+// Flags bit 0 with the start's nanoseconds: raw 2^64 - 1 x 100 units wraps
+// to start - 10 us, plus 42949672 units and 95 ns: 13:14:19.972; 0x5C from
+// the exact product, (4294967295 + (raw mod 100) x 10000) mod 10^6 = 117295.
+TEST(LastObjectStamp, TenMicrosecondWrapWithStartNanoseconds) {
+  EXPECT_EQ(stamp(start_2021, u32_max, 1, u64_max), "2021-03-09 d2 13:14:19.972 / 117295");
 }

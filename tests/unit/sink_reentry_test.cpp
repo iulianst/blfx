@@ -123,6 +123,8 @@ private:
     log.results.push_back(back.write(small_typed{}));
     log.results.push_back(back.flush(flush_mode::both));
     log.results.push_back(back.set_measurement_start(blfx::system_time{2020, 1, 3, 1, 0, 0, 0, 0}));
+    log.results.push_back(back.set_measurement_start(blfx::system_time{2020, 1, 3, 1, 0, 0, 0, 0}, 5,
+                                                     blfx::time_zone_info{-60, false}));
     log.results.push_back(back.close());
     (void)back.statistics();  // allowed
   }
@@ -274,7 +276,7 @@ TEST_P(SinkReentry, RefusedAndTheFileUnchanged) {
   const outcome armed = run(p, level, true);
   ASSERT_EQ(plain.acted, 0);
   ASSERT_EQ(armed.acted, 1) << "the sink was not called back on this path";
-  ASSERT_EQ(armed.results.size(), 5u);
+  ASSERT_EQ(armed.results.size(), 6u);
   for (std::size_t i = 0; i < armed.results.size(); ++i) {
     if (armed.results[i].has_value()) {
       ADD_FAILURE() << "call " << i << " from the sink was accepted";
@@ -361,7 +363,7 @@ TEST(SinkReentryStatistics, CallsFromSizeAreRefused) {
     log->w = &w;
     const auto before = w.statistics();
     ASSERT_EQ(log->acted, 1) << level;
-    ASSERT_EQ(log->results.size(), 5u) << level;
+    ASSERT_EQ(log->results.size(), 6u) << level;
     for (std::size_t i = 0; i < log->results.size(); ++i) {
       if (log->results[i].has_value()) {
         ADD_FAILURE() << "call " << i << " from size() was accepted";

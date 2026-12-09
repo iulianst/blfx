@@ -14,6 +14,7 @@ set(BLFX_CABI_FUNCTIONS
   BLSetApplication
   BLSetWriteOptions
   BLSetMeasurementStartTime
+  BLSetMeasurementStartTime2
   BLWriteObject
   BLFlushFileBuffers
   BLSetCommentAttributeString

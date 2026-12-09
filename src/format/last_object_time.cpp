@@ -2,8 +2,8 @@
 //
 // Every quantity is a std::uint64_t count of 100-ns units since 1601-01-01
 // 00:00:00.000 in the proleptic Gregorian calendar. The offset and the sum
-// wrap modulo 2^64 on purpose, as the observed files do; they feed only this
-// 16-byte field and never size, offset or index anything.
+// wrap modulo 2^64 on purpose, as the observed files do; they feed only the
+// header's 0x38 and 0x5C and never size, offset or index anything.
 #include "last_object_time.hpp"
 
 #include <blfx/endian.hpp>
@@ -34,6 +34,8 @@ constexpr std::uint64_t units_per_second = 10'000'000;
 constexpr std::uint64_t units_per_day = 864'000'000'000;
 constexpr std::uint64_t ms_per_day = 86'400'000;
 constexpr std::uint64_t two_63 = std::uint64_t{1} << 63;
+constexpr std::uint32_t ns_per_unit = 100;
+constexpr std::uint32_t ns_per_ms = 1'000'000;
 
 constexpr std::uint32_t flag_ten_microseconds = 1u;  // (CAN_and_General §3.1.4)
 constexpr std::uint32_t flag_nanoseconds = 2u;       // (CAN_and_General §3.1.4)
@@ -73,21 +75,33 @@ std::uint64_t start_units(const system_time& s) noexcept {
   return days * units_per_day + seconds * units_per_second + std::uint64_t{s.millisecond} * units_per_ms;
 }
 
-// The offset the last object adds, by the flags' bits: bit 0 gives
-// raw x 10 us = raw x 100 units (modulo 2^64), else bit 1 gives raw ns =
-// raw / 100 units (rounded down), else nothing. An object under 32 bytes
-// carries no timestamp and adds nothing.
-std::uint64_t offset_units(const last_object_input& last) noexcept {
-  if (!last || last->object_size < timed_object_min_size) {
-    return 0;
+// The offset the last object adds, in nanoseconds, held as its parts so that
+// nothing overflows: units = the offset / 100 rounded down (modulo 2^64),
+// below_unit = the offset mod 100, below_ms = the offset mod 10^6. By the
+// flags' bits: bit 0 gives raw x 10 us = raw x 10000 ns (units raw x 100
+// modulo 2^64, below_unit 0, below_ms (raw mod 100) x 10000, both exact),
+// else bit 1 gives raw ns, else nothing. An object under 32 bytes carries no
+// timestamp and adds nothing.
+struct offset_parts {
+  std::uint64_t units = 0;
+  std::uint32_t below_unit = 0;  // 0 to 99
+  std::uint32_t below_ms = 0;    // 0 to 999999
+};
+
+offset_parts offset_of(const last_object& last) noexcept {
+  offset_parts p;
+  if (last.object_size < timed_object_min_size) {
+    return p;
   }
-  if ((last->flags & flag_ten_microseconds) != 0) {
-    return last->timestamp * 100u;  // modulo 2^64 by design
+  if ((last.flags & flag_ten_microseconds) != 0) {
+    p.units = last.timestamp * 100u;  // modulo 2^64 by design
+    p.below_ms = static_cast<std::uint32_t>(last.timestamp % 100u) * 10'000u;
+  } else if ((last.flags & flag_nanoseconds) != 0) {
+    p.units = last.timestamp / 100u;
+    p.below_unit = static_cast<std::uint32_t>(last.timestamp % 100u);
+    p.below_ms = static_cast<std::uint32_t>(last.timestamp % ns_per_ms);
   }
-  if ((last->flags & flag_nanoseconds) != 0) {
-    return last->timestamp / 100u;
-  }
-  return 0;
+  return p;
 }
 
 // The calendar date of t (t < 2^63), truncated to whole milliseconds.
@@ -126,16 +140,35 @@ last_object last_object_from_bytes(std::span<const std::byte> object) noexcept {
   return out;
 }
 
+last_object_stamp last_object_stamp_of(const std::optional<system_time>& start, std::uint32_t start_ns,
+                                       const last_object_input& last) noexcept {
+  if (!start || !start_passes(*start)) {
+    return {};
+  }
+  const std::uint64_t s = start_units(*start);  // below 2^63
+  if (!last) {
+    return {to_system_time(s), 0};  // no object: the start alone (format-notes §3)
+  }
+  // T = S + (start ns + offset ns) / 100, rounded down, in 100-ns units: the
+  // start's nanoseconds join the offset before the division (format-notes §3:
+  // 999950 ns + an offset of 50 ns reach the next millisecond). Taken apart
+  // so that no term overflows: each part's units, plus one unit when the two
+  // remainders below 100 ns reach 100.
+  const offset_parts off = offset_of(*last);
+  const std::uint64_t carry = (start_ns % ns_per_unit) + off.below_unit >= ns_per_unit ? 1u : 0u;
+  const std::uint64_t t = s + start_ns / ns_per_unit + off.units + carry;  // modulo 2^64 by design
+  if (t >= two_63) {
+    return {};
+  }
+  // 0x5C: (start ns + offset ns) mod 10^6. S is whole milliseconds, so this
+  // is the sum's part below its millisecond; each term is below 10^6.
+  const std::uint32_t below_ms = (start_ns % ns_per_ms + off.below_ms) % ns_per_ms;
+  return {to_system_time(t), below_ms};
+}
+
 system_time last_object_time(const std::optional<system_time>& start,
                              const last_object_input& last) noexcept {
-  if (!start || !start_passes(*start)) {
-    return system_time{};
-  }
-  const std::uint64_t t = start_units(*start) + offset_units(last);  // modulo 2^64 by design
-  if (t >= two_63) {
-    return system_time{};
-  }
-  return to_system_time(t);
+  return last_object_stamp_of(start, 0, last).time;
 }
 
 }  // namespace blfx::detail

@@ -742,10 +742,10 @@ TEST(OracleInputs, ExpectationsByLibraryVersion) {
     oracle::library_expectations want;
   };
   const row rows[] = {
-      {5050600, true, {4, 4, 148, 148, true, false}},
-      {5050600, false, {2, 2, 118, 118, true, false}},
-      {5090200, true, {2, 4, 118, 148, false, true}},
-      {5090200, false, {2, 2, 118, 118, false, true}},
+      {5050600, true, {4, 4, 148, 148, true, false, false}},
+      {5050600, false, {2, 2, 118, 118, true, false, false}},
+      {5090200, true, {2, 4, 118, 148, false, true, true}},
+      {5090200, false, {2, 2, 118, 118, false, true, true}},
   };
   for (const auto& r : rows) {
     SCOPED_TRACE(std::to_string(r.version) + (r.linux_library ? " Linux" : " Windows"));
@@ -757,6 +757,7 @@ TEST(OracleInputs, ExpectationsByLibraryVersion) {
     EXPECT_EQ(got->blfx_type118_size, r.want.blfx_type118_size);
     EXPECT_EQ(got->compare_bytes_after_peek, r.want.compare_bytes_after_peek);
     EXPECT_EQ(got->knows_new_types, r.want.knows_new_types);
+    EXPECT_EQ(got->has_start_time_2, r.want.has_start_time_2);
   }
   for (const std::uint32_t version : {0u, 5090201u, 4010600u, 5050601u, 5090199u}) {
     for (const bool linux_library : {true, false}) {
@@ -923,4 +924,33 @@ TEST(OracleInputs, NoComparedHeaderTimeCaseReachesTwoTo63) {
     }
     EXPECT_TRUE(found);
   }
+}
+
+// The start-time-2 cases (docs/format-notes.md §2, §3): unique names; none
+// whose start nanoseconds plus exact time offset (raw x 10000 under flags
+// bit 0, raw under bit 1, compared without overflow) reach 2^63 ns; and
+// 0x38 compared with the Linux library for every case but the month-13
+// start, which that library normalises.
+TEST(OracleInputs, StartTime2Cases) {
+  const auto cases = oracle::start_time_2_cases();
+  ASSERT_FALSE(cases.empty());
+  std::set<std::string> names;
+  std::size_t not_on_linux = 0;
+  for (const auto& c : cases) {
+    SCOPED_TRACE(c.name);
+    EXPECT_TRUE(names.insert(c.name).second) << "the name is used twice";
+    const std::uint64_t limit = std::uint64_t{1} << 63;
+    bool reaches = false;
+    if ((c.flags & 1u) != 0) {
+      reaches = c.raw >= (limit - c.ns + 9999) / 10000;  // raw x 10000 + ns >= 2^63
+    } else if ((c.flags & 2u) != 0) {
+      reaches = c.raw >= limit - c.ns;
+    }
+    EXPECT_FALSE(reaches) << "the start nanoseconds and the offset reach 2^63 ns";
+    if (!c.compare_linux) {
+      ++not_on_linux;
+      EXPECT_EQ(c.start.month, 13u) << "only the month-13 start is left out on Linux";
+    }
+  }
+  EXPECT_EQ(not_on_linux, 1u);
 }

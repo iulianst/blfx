@@ -241,6 +241,8 @@ struct reentering_encode {
     results->push_back(w->set_compression_level(6));
     results->push_back(w->set_application(1, 2, 3, 4));
     results->push_back(w->set_measurement_start(blfx::system_time{2021, 3, 2, 9, 13, 14, 15, 678}));
+    results->push_back(w->set_measurement_start(blfx::system_time{2021, 3, 2, 9, 13, 14, 15, 678}, 123456789,
+                                                blfx::time_zone_info{120, true}));
     results->push_back(w->set_comment_attribute(u"a", u"b"));
     results->push_back(w->close());
     *count_seen = w->statistics().object_count;  // statistics() is allowed
@@ -282,7 +284,7 @@ TEST(TypedWriteHostile, ReenteringCallsAreRefused) {
     const reentering_encode e{&*s.w, &outer, &results, &count_seen};
     const auto r = s->write(e);
     ASSERT_TRUE(r.has_value()) << r.error().message;
-    ASSERT_EQ(results.size(), 9u);
+    ASSERT_EQ(results.size(), 10u);
     for (std::size_t i = 0; i < results.size(); ++i) {
       ASSERT_FALSE(results[i].has_value()) << i;
       EXPECT_EQ(results[i].error().code, errc::invalid_state) << i;
@@ -617,7 +619,7 @@ TEST(TypedWriteHostile, ReenteringCallsFromEncodeWithAreRefused) {
     const reentering_with e{reentering_encode{&*s.w, &outer, &results, &count_seen}};
     const auto r = s->write(e);
     ASSERT_TRUE(r.has_value()) << r.error().message;
-    ASSERT_EQ(results.size(), 9u);
+    ASSERT_EQ(results.size(), 10u);
     for (std::size_t i = 0; i < results.size(); ++i) {
       ASSERT_FALSE(results[i].has_value()) << i;
       EXPECT_EQ(results[i].error().code, errc::invalid_state) << i;

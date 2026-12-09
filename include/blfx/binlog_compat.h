@@ -2533,6 +2533,17 @@ BLFX_C_API int BLFX_CALL BLSetApplication(BLHANDLE handle, uint8_t applicationId
 BLFX_C_API int BLFX_CALL BLSetWriteOptions(BLHANDLE handle, uint32_t compressionLevel,
                                            uint32_t flags);
 BLFX_C_API int BLFX_CALL BLSetMeasurementStartTime(BLHANDLE handle, SYSTEMTIME* startTime);
+/* The start with its nanoseconds and time zone (BINLOG manual section 2.20;
+ * docs/format-notes.md sections 2, 3 and 18): any non-zero
+ * timezoneInfoValid or isDST counts as 1; the UTC offset (minutes, east
+ * positive) and daylight saving are written only with a valid time zone;
+ * startTimeNs is written as given, also 1000000 and above. The later of
+ * this call and BLSetMeasurementStartTime wins whole: that one clears the
+ * nanoseconds and the time zone. A null startTime or a read handle
+ * returns 0. */
+BLFX_C_API int BLFX_CALL BLSetMeasurementStartTime2(BLHANDLE handle, SYSTEMTIME* startTime,
+                                                    uint32_t startTimeNs, uint8_t timezoneInfoValid,
+                                                    int16_t utcOffset, uint8_t isDST);
 BLFX_C_API int BLFX_CALL BLWriteObject(BLHANDLE handle, VBLObjectHeaderBase* object);
 BLFX_C_API int BLFX_CALL BLFlushFileBuffers(BLHANDLE handle, uint32_t flags);
 BLFX_C_API int BLFX_CALL BLSetCommentAttributeString(BLHANDLE handle, const wchar_t* name,
