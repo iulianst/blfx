@@ -26,6 +26,7 @@ set(BLFX_CABI_FUNCTIONS
   BLReadObject
   BLFreeObject
   BLSeekTime
+  BLEnumMetadata
   BLGetFileStatistics
   BLGetFileStatisticsEx
   BLGetNumCommentAttributes

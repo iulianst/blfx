@@ -45,6 +45,7 @@
 #include <blfx/binlog_compat.h>
 #include <blfx/file_info.hpp>
 #include <blfx/io.hpp>
+#include <blfx/metadata.hpp>
 #include <blfx/object.hpp>
 #include <blfx/options.hpp>
 #include <blfx/reader.hpp>
@@ -2171,6 +2172,279 @@ TEST(Oracle, LevelChangeMatchesReference) {
       EXPECT_EQ(a.containers[i].method, b.containers[i].method) << i;
       EXPECT_EQ(a.containers[i].declared_length, b.containers[i].declared_length) << i;
     }
+  }
+}
+
+namespace {
+
+// The documents blfx's BLEnumMetadata lists in the file at `path`, and its
+// return value.
+std::vector<enumerated_document> own_documents(const std::string& path, std::int32_t* result = nullptr) {
+  std::vector<enumerated_document> out;
+  handle h(own(), path, read_mode);
+  if (!h.open()) {
+    ADD_FAILURE() << "blfx cannot open " << path;
+    return out;
+  }
+  const std::int32_t r = own().enum_metadata(h.get(), collect_document, &out);
+  if (result != nullptr) {
+    *result = r;
+  }
+  return out;
+}
+
+void expect_same_documents(const std::vector<enumerated_document>& a, const std::vector<enumerated_document>& b) {
+  ASSERT_EQ(a.size(), b.size());
+  for (std::size_t i = 0; i < a.size(); ++i) {
+    EXPECT_EQ(a[i].type, b[i].type) << i;
+    EXPECT_TRUE(a[i].bytes == b[i].bytes) << i;
+  }
+}
+
+void save_bytes(const std::string& path, const std::vector<std::byte>& bytes) {
+  std::ofstream out(path, std::ios::binary | std::ios::trunc);
+  out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+}
+
+// The offset in `file` of the tail's first version-1 type-115 object (a
+// stored tail container), or 0.
+std::uint64_t first_version_one(const std::vector<std::byte>& file) {
+  const std::uint64_t tail = blfx::test::read_le(file, 0x48, 8);
+  const std::uint64_t length = blfx::test::read_le(file, 0x50, 4);
+  std::uint64_t at = tail + 32;
+  while (at + 32 <= tail + length && at + 32 <= file.size()) {
+    const std::uint64_t osz = blfx::test::read_le(file, at + 8, 4);
+    if (osz < 32) {
+      return 0;
+    }
+    if (blfx::test::read_le(file, at + 12, 4) == 115 && blfx::test::read_le(file, at + 22, 2) == 1) {
+      return at;
+    }
+    at += osz;
+  }
+  return 0;
+}
+
+}  // namespace
+
+// blfx enumerates documents of 2049, 6000 and 2^24 - 1 bytes the other
+// library wrote in chunks, with that library's callbacks (docs/format-notes.md
+// §12.1, §15).
+TEST(Oracle, OwnEnumerationOfReferenceDocuments) {
+  BLFX_REQUIRE_REFERENCE(ref);
+  BLFX_REQUIRE_EXPECTATIONS(x, ref);
+  const std::vector<md_step> steps = {md_can(1000000, 1), md_document(2049, 0x01, 1), md_document(6000, 0x02, 2),
+                                      md_document((std::size_t{1} << 24) - 1, 0x03, 3), md_can(2000000, 2)};
+  for (const int level : {0, 6}) {
+    SCOPED_TRACE(level);
+    const std::string theirs = path_of("md_enum_ref_" + std::to_string(level) + ".blf");
+    ASSERT_NO_FATAL_FAILURE(ref_writes_steps(ref, x.library_width, theirs, level, steps));
+    const auto expected = reference_documents(ref, theirs);
+    ASSERT_EQ(expected.size(), 3u);
+    std::int32_t r = 0;
+    const auto got = own_documents(theirs, &r);
+    EXPECT_EQ(r, 1);
+    ASSERT_NO_FATAL_FAILURE(expect_same_documents(got, expected));
+  }
+}
+
+// The leading run (docs/format-notes.md §15): the other library's [doc][doc]
+// file with its tail cut (0x48..0x57 zeroed) and with an empty version-1
+// list, and synthetic [app2][app0][app2'][CAN] files without a tail and
+// with an empty list: the same callbacks from both libraries.
+TEST(Oracle, LeadingRunMatchesReference) {
+  BLFX_REQUIRE_REFERENCE(ref);
+  BLFX_REQUIRE_EXPECTATIONS(x, ref);
+  std::vector<std::pair<std::string, std::vector<std::byte>>> files;
+  {
+    const std::string theirs = path_of("md_lead_ref.blf");
+    ASSERT_NO_FATAL_FAILURE(
+        ref_writes_steps(ref, x.library_width, theirs, 0, {md_document(40, 0x01, 1), md_document(50, 0x02, 2)}));
+    const auto file = bytes_of_file(theirs);
+    auto cut = file;
+    std::fill(cut.begin() + 0x48, cut.begin() + 0x58, std::byte{0});
+    files.emplace_back("cut", cut);
+    auto empty = file;
+    const std::uint64_t v1 = first_version_one(empty);
+    ASSERT_NE(v1, 0u);
+    empty[static_cast<std::size_t>(v1) + 46] = std::byte{12};
+    empty[static_cast<std::size_t>(v1) + 47] = std::byte{0};
+    files.emplace_back("empty_list", empty);
+  }
+  for (const bool with_tail : {false, true}) {
+    blfx::test::object_options o;
+    o.flags = 0;
+    o.timestamp = 0;
+    std::vector<std::byte> stream;
+    for (const std::uint32_t source : {2u, 0u, 2u}) {
+      std::vector<std::byte> chunk = blfx::test::make_object(65, 48 + 16, source + 1, o);
+      std::fill(chunk.begin() + 32, chunk.begin() + 48, std::byte{0});
+      chunk[32] = static_cast<std::byte>(source);
+      chunk[36] = std::byte{16};
+      chunk[39] = std::byte{1};
+      chunk[40] = std::byte{16};
+      blfx::test::append(stream, chunk);
+    }
+    const VBLCANMessage2 m = tail_can(3000000, 3);
+    std::vector<std::byte> can(sizeof m);
+    std::memcpy(can.data(), &m, sizeof m);
+    blfx::test::append(stream, can);
+    blfx::test::blf_builder b;
+    b.container(stream);
+    if (with_tail) {
+      std::vector<std::byte> tail = blfx::test::make_object(115, 56, 1);
+      std::fill(tail.begin() + 32, tail.end(), std::byte{0});
+      tail[46] = std::byte{8};
+      tail[48] = std::byte{8};
+      tail[50] = std::byte{24};
+      blfx::test::object_options v;
+      v.object_version = 1;
+      v.flags = 0;
+      std::vector<std::byte> list = blfx::test::make_object(115, 60, 2, v);
+      std::fill(list.begin() + 32, list.end(), std::byte{0});
+      list[46] = std::byte{12};
+      list[48] = std::byte{12};
+      list[56] = std::byte{16};
+      blfx::test::append(tail, list);
+      b.add_tail_container(tail);
+      b.set_tail_pointers();
+    }
+    files.emplace_back(with_tail ? "apps_empty_list" : "apps_no_tail", b.bytes());
+  }
+  for (const auto& [name, file] : files) {
+    SCOPED_TRACE(name);
+    const std::string path = path_of("md_lead_" + name + ".blf");
+    save_bytes(path, file);
+    const auto expected = reference_documents(ref, path);
+    std::int32_t r = 0;
+    const auto got = own_documents(path, &r);
+    EXPECT_EQ(r, 1);
+    ASSERT_NO_FATAL_FAILURE(expect_same_documents(got, expected));
+  }
+}
+
+// blfx enumerates the other library's exact-fill files, whose first entry
+// is (0x90, 131072) (the payload's length: the next container's first
+// byte; docs/format-notes.md §15), as that library does.
+TEST(Oracle, OwnEnumerationAfterExactFill) {
+  BLFX_REQUIRE_REFERENCE(ref);
+  BLFX_REQUIRE_EXPECTATIONS(x, ref);
+  const auto series = oracle::document_fill_series();
+  for (const int level : {0, 6}) {
+    SCOPED_TRACE(level);
+    std::vector<md_step> steps;
+    for (const auto& e : series) {
+      steps.push_back(md_entry(e));
+    }
+    steps.push_back(md_document(10, 0x01, 1));
+    steps.push_back(md_document(3000, 0x02, 2));
+    const std::string theirs = path_of("md_fill_enum_ref_" + std::to_string(level) + ".blf");
+    ASSERT_NO_FATAL_FAILURE(ref_writes_steps(ref, x.library_width, theirs, level, steps));
+    const auto expected = reference_documents(ref, theirs);
+    ASSERT_EQ(expected.size(), 2u);
+    const auto got = own_documents(theirs);
+    ASSERT_NO_FATAL_FAILURE(expect_same_documents(got, expected));
+  }
+}
+
+// The other library's document file with its entry edited
+// (docs/format-notes.md §15): the entry as written gives the document in
+// both libraries; one byte past it, and past the payload's length, give no
+// document in blfx, BLEnumMetadata still 1 and for_each_metadata no error.
+TEST(Oracle, EditedEntryRefused) {
+  BLFX_REQUIRE_REFERENCE(ref);
+  BLFX_REQUIRE_EXPECTATIONS(x, ref);
+  const std::string theirs = path_of("md_edit_ref.blf");
+  ASSERT_NO_FATAL_FAILURE(ref_writes_steps(ref, x.library_width, theirs, 0,
+                                           {md_can(1000000, 1), md_can(2000000, 2), md_document(77, 0x05, 1),
+                                            md_can(3000000, 3)}));
+  const auto file = bytes_of_file(theirs);
+  const std::uint64_t v1 = first_version_one(file);
+  ASSERT_NE(v1, 0u);
+  const std::uint64_t container = blfx::test::read_le(file, v1 + 60, 8);
+  const std::uint64_t offset = blfx::test::read_le(file, v1 + 68, 4);
+  const std::uint64_t payload = blfx::test::read_le(file, container + 24, 4);
+  {
+    const auto expected = reference_documents(ref, theirs);
+    ASSERT_EQ(expected.size(), 1u);
+    ASSERT_NO_FATAL_FAILURE(expect_same_documents(own_documents(theirs), expected));
+  }
+  for (const std::uint64_t edited : {offset + 1, payload + 1}) {
+    SCOPED_TRACE(edited);
+    auto changed = file;
+    for (int i = 0; i < 4; ++i) {
+      changed[static_cast<std::size_t>(v1) + 68 + static_cast<std::size_t>(i)] = static_cast<std::byte>((edited >> (8 * i)) & 0xFF);
+    }
+    const std::string path = path_of("md_edit_" + std::to_string(edited) + ".blf");
+    save_bytes(path, changed);
+    std::int32_t r = 0;
+    EXPECT_EQ(own_documents(path, &r).size(), 0u);
+    EXPECT_EQ(r, 1);
+    std::size_t n = 0;
+    const auto e = blfx::for_each_metadata(fs::path(path), [&](const blfx::metadata_document&) {
+      ++n;
+      return true;
+    });
+    EXPECT_TRUE(e.has_value());
+    EXPECT_EQ(n, 0u);
+  }
+}
+
+// End-of-container entries in a file the other library wrote, [CAN x 10]
+// [flush][document] (docs/format-notes.md §15): the entry edited to (A,
+// A's payload length), A the first data container, names the next
+// container's first byte and gives the document in blfx; (B, B's payload
+// length), B the document's container with no data container after it,
+// gives none. BLEnumMetadata returns 1 and for_each_metadata no error.
+TEST(Oracle, EndOfContainerEntries) {
+  BLFX_REQUIRE_REFERENCE(ref);
+  BLFX_REQUIRE_EXPECTATIONS(x, ref);
+  std::vector<md_step> steps;
+  for (std::uint32_t i = 0; i < 10; ++i) {
+    steps.push_back(md_can((i + 1) * 1000000ull, i + 1));
+  }
+  steps.push_back(md_flush());
+  steps.push_back(md_document(90, 0x01, 1));
+  const std::string theirs = path_of("md_eoc_ref.blf");
+  ASSERT_NO_FATAL_FAILURE(ref_writes_steps(ref, x.library_width, theirs, 0, steps));
+  const auto file = bytes_of_file(theirs);
+  const auto expected = reference_documents(ref, theirs);
+  ASSERT_EQ(expected.size(), 1u);
+  const std::uint64_t v1 = first_version_one(file);
+  ASSERT_NE(v1, 0u);
+  const auto containers = oracle::data_containers(file);
+  ASSERT_EQ(containers.size(), 2u);
+  const std::uint64_t a = containers[0].offset;
+  const std::uint64_t b = containers[1].offset;
+  ASSERT_EQ(blfx::test::read_le(file, v1 + 60, 8), b);
+  struct edit {
+    std::uint64_t container;
+    std::uint64_t offset;
+    bool document;
+  };
+  for (const edit& e : {edit{a, containers[0].payload, true}, edit{b, containers[1].payload, false}}) {
+    SCOPED_TRACE(std::to_string(e.container) + ", " + std::to_string(e.offset));
+    auto changed = file;
+    for (int i = 0; i < 8; ++i) {
+      changed[static_cast<std::size_t>(v1) + 60 + static_cast<std::size_t>(i)] =
+          static_cast<std::byte>((e.container >> (8 * i)) & 0xFF);
+    }
+    for (int i = 0; i < 4; ++i) {
+      changed[static_cast<std::size_t>(v1) + 68 + static_cast<std::size_t>(i)] =
+          static_cast<std::byte>((e.offset >> (8 * i)) & 0xFF);
+    }
+    const std::string path = path_of("md_eoc_" + std::to_string(e.container) + ".blf");
+    save_bytes(path, changed);
+    std::int32_t r = 0;
+    const auto got = own_documents(path, &r);
+    EXPECT_EQ(r, 1);
+    if (e.document) {
+      ASSERT_NO_FATAL_FAILURE(expect_same_documents(got, expected));
+    } else {
+      EXPECT_EQ(got.size(), 0u);
+    }
+    const auto cpp = blfx::for_each_metadata(fs::path(path), [](const blfx::metadata_document&) { return true; });
+    EXPECT_TRUE(cpp.has_value());
   }
 }
 

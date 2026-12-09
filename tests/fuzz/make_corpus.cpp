@@ -262,7 +262,7 @@ constexpr std::uint8_t op(unsigned code, unsigned arg) { return static_cast<std:
 // slot (the structure's size less one, 20 and 28 bytes), each freed, the
 // last as a copy.
 std::vector<std::vector<std::uint8_t>> scripts() {
-  std::vector<std::uint8_t> a, b, c, d;
+  std::vector<std::uint8_t> a, b, c, d, e;
   for (int i = 0; i < 50; ++i) {
     a.insert(a.end(), {op(0, 0), op(1, 0), op(2, 27), op(4, 0), op(7, 16)});
   }
@@ -277,10 +277,14 @@ std::vector<std::vector<std::uint8_t>> scripts() {
     d.insert(d.end(), {op(0, 0), op(2, 24), op(4, 0), op(0, 0), op(2, 5), op(4, 0), op(0, 0), op(2, 7),
                        op(4, 16), op(4, 0)});
   }
-  for (auto* s : {&a, &b, &c, &d}) {
+  // Metadata enumerations (op 7 with arg bit 8) between peeks and reads.
+  for (int i = 0; i < 30; ++i) {
+    e.insert(e.end(), {op(7, 15), op(0, 0), op(7, 8), op(2, 25), op(7, 9), op(3, 0), op(5, 4), op(7, 12)});
+  }
+  for (auto* s : {&a, &b, &c, &d, &e}) {
     s->resize(std::min<std::size_t>(s->size(), 255));
   }
-  return {a, b, c, d};
+  return {a, b, c, d, e};
 }
 
 // ---------------------------------------------------------------------------
@@ -854,6 +858,66 @@ int main(int argc, char** argv) {
       verify_index("index_two_objects", file, e.size());
       files.emplace_back("index_two_objects", file);
     }
+  }
+  // Metadata documents (docs/format-notes.md §15): a tail listing a few
+  // documents between objects; 125 documents (the list's split form); a
+  // document crossing containers at level 6; and a file without a tail
+  // whose data starts with type-65 objects of source 2 (the leading run).
+  {
+    const auto document = [](std::size_t n, std::uint32_t seed) {
+      bytes d(n);
+      for (std::size_t i = 0; i < n; ++i) {
+        d[i] = static_cast<std::byte>('a' + (seed + i) % 26);
+      }
+      return d;
+    };
+    const auto with_documents = [&](const std::string& name, int level, std::uint32_t version,
+                                    const std::vector<std::size_t>& sizes, bool objects_between) {
+      blfx::writer_options wo;
+      wo.compression_level = level;
+      wo.version_field = version;
+      auto made = blfx::writer::create(work / (name + ".tmp"), wo);
+      if (!made) {
+        fail("writer::create: " + made.error().message);
+      }
+      blfx::writer w = std::move(made).value();
+      for (std::size_t i = 0; i < sizes.size(); ++i) {
+        const bytes d = document(sizes[i], static_cast<std::uint32_t>(i));
+        if (version >= 4010600) {
+          if (!w.write_metadata(std::span<const std::byte>(d), static_cast<std::uint8_t>(i + 1))) {
+            fail("write_metadata");
+          }
+        } else {
+          // A chunk written as an object: type 65, source 2, +36 its
+          // length and type 1, +40 its length.
+          bytes chunk(48 + d.size(), std::byte{0});
+          put(chunk, 0, 0x4A424F4C, 4);
+          put(chunk, 4, 32, 2);
+          put(chunk, 6, 1, 2);
+          put(chunk, 8, chunk.size(), 4);
+          put(chunk, 12, 65, 4);
+          put(chunk, 32, 2, 4);
+          put(chunk, 36, d.size() | (std::uint64_t{1} << 24), 4);
+          put(chunk, 40, d.size(), 4);
+          std::copy(d.begin(), d.end(), chunk.begin() + 48);
+          auto view = blfx::object_view::from_bytes(chunk);
+          if (!view || !w.write(view.value())) {
+            fail("write of a type-65 object");
+          }
+        }
+        if (objects_between && i < objects.size() && !w.write(blfx::object_view::from_bytes(objects[i]).value())) {
+          fail("write of an object between documents");
+        }
+      }
+      if (!w.close()) {
+        fail("close");
+      }
+      files.emplace_back(name, load(work / (name + ".tmp")));
+    };
+    with_documents("metadata_tail", 0, 5050600, {23, 17, 300, 1}, true);
+    with_documents("metadata_125", 0, 5050600, std::vector<std::size_t>(125, 9), false);
+    with_documents("metadata_crossing", 6, 5050600, {5000, 140000, 40}, true);
+    with_documents("metadata_leading_run", 0, 4010599, {12, 30, 7}, false);
   }
   for (const auto& [name, file] : files) {
     save(reader_dir / name, file);

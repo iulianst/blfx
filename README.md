@@ -274,8 +274,15 @@ own C functions).
   one of 2^24 bytes or more and a writer whose version field is below
   4010600, which binlog accepts (the C++
   writer's `write_metadata` does the same; `blfx/metadata.hpp` names the
-  document types). Reading documents back (`BLEnumMetadata`) is not
-  provided yet (§8, §12.1, §15, §18).
+  document types).
+- **`BLEnumMetadata`** lists the documents as the reference library
+  finds them: the closing tail's entries in their order (all of them, not
+  only the first 124 the reference library reads), else the type-65
+  objects of source 2 at the start of the data, up to the first object of
+  another type. It refuses entries that name no document, where the
+  reference library read past them, bounds the work a hostile file can
+  cause, and returns 1 for any file it could open (C++:
+  `blfx::for_each_metadata` returns the error) (§12.1, §15, §18).
 - **External logging providers** are not supported: a create function
   given a non-empty provider string fails, and the host string is ignored
   (§18).

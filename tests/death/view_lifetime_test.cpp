@@ -7,6 +7,7 @@
 #include "blf_builder.hpp"
 
 #include <blfx/io.hpp>
+#include <blfx/metadata.hpp>
 #include <blfx/object.hpp>
 #include <blfx/objects/can.hpp>
 #include <blfx/reader.hpp>
@@ -155,6 +156,41 @@ TEST(ViewLifetimeDeathTest, TypedDecodeAfterBytesChanged) {
 }
 
 // An owned copy is not tied to the reader: no check fires.
+// A metadata document's span is valid only during its visit
+// (blfx/metadata.hpp): one kept from the first visit and read during the
+// second is caught (BLFX_DEBUG_VIEWS gives each document its own block,
+// freed after the visit).
+void kept_metadata_span() {
+  blfx::test::object_options o;
+  o.flags = 0;
+  o.timestamp = 0;
+  std::vector<std::byte> stream;
+  for (std::uint32_t i = 0; i < 2; ++i) {
+    std::vector<std::byte> chunk = make_object(65, 48 + 20, i + 1, o);
+    for (std::size_t k = 32; k < 48; ++k) {
+      chunk[k] = std::byte{0};
+    }
+    chunk[32] = std::byte{2};   // source 2
+    chunk[36] = std::byte{20};  // 20 bytes from here on
+    chunk[40] = std::byte{20};  // 20 text bytes
+    append(stream, chunk);
+  }
+  blf_builder b;
+  b.container(stream);
+  auto source = blfx::make_memory_source(b.bytes());
+  std::span<const std::byte> kept;
+  (void)blfx::for_each_metadata(*source, [&](const blfx::metadata_document& d) {
+    if (kept.empty()) {
+      kept = d.data;
+    } else {
+      touch(kept);
+    }
+    return true;
+  });
+}
+
+TEST(ViewLifetimeDeathTest, MetadataSpanKept) { EXPECT_DEATH(kept_metadata_span(), "heap-use-after-free"); }
+
 TEST(ViewLifetime, OwnedCopyHasNoStamp) {
   const auto file = two_objects(false);
   blfx::reader r = open(file);

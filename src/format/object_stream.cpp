@@ -117,6 +117,17 @@ object_stream::object_stream(container_reader containers, const reader_options& 
       max_object_size_(options.max_object_size),
       recover_(options.recovery == recovery_mode::recover) {}
 
+void object_stream::restart(container_reader containers) noexcept {
+  reader_options options;
+  options.max_object_size = static_cast<std::size_t>(max_object_size_);
+  options.recovery = recover_ ? recovery_mode::recover : recovery_mode::strict;
+  std::unique_ptr<std::byte[]> kept = std::move(buf_);
+  const std::size_t capacity = buf_capacity_;
+  *this = object_stream(std::move(containers), options);
+  buf_ = std::move(kept);
+  buf_capacity_ = capacity;
+}
+
 std::size_t object_stream::buffered() const noexcept {
   return (carry_end_ - carry_begin_) + (cur_.size() - cur_pos_);
 }

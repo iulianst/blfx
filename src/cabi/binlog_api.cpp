@@ -25,6 +25,7 @@
 #include "read_state.hpp"
 
 #include <blfx/file_info.hpp>
+#include <blfx/metadata.hpp>
 #include <blfx/object.hpp>
 #include <blfx/options.hpp>
 #include <blfx/reader.hpp>
@@ -72,6 +73,21 @@ public:
   seeking_scope(const seeking_scope&) = delete;
   seeking_scope& operator=(const seeking_scope&) = delete;
   ~seeking_scope() { entry_.seeking.store(std::thread::id{}); }
+
+private:
+  handle_entry& entry_;
+};
+
+// The same for a metadata enumeration (`enumerating`): its callback's calls
+// on the handle fail at once.
+class enumerating_scope {
+public:
+  explicit enumerating_scope(handle_entry& entry) noexcept : entry_(entry) {
+    entry_.enumerating.store(std::this_thread::get_id());
+  }
+  enumerating_scope(const enumerating_scope&) = delete;
+  enumerating_scope& operator=(const enumerating_scope&) = delete;
+  ~enumerating_scope() { entry_.enumerating.store(std::thread::id{}); }
 
 private:
   handle_entry& entry_;
@@ -828,6 +844,37 @@ int BLFX_CALL BLSeekTime(BLHANDLE handle, uint64_t timestampNs, void* argument,
     // where the scan started) and an error (the strict reader at its end):
     // 0.
     return sought.has_value() && sought.value() == blfx::detail::hooked_seek::found;
+  });
+}
+
+// BLEnumMetadata (BINLOG manual §2.30; docs/format-notes.md §15, §18): the
+// enumeration over the read handle's reader (its source and what its open
+// kept), the reader's read state untouched. Each document goes to the
+// callback in its own buffer of length + 1 bytes with a NUL after the
+// document, freed when the callback returns. 1 whatever the enumeration
+// met (as the reference library returns), 0 for a write handle or a null
+// callback, and, through with_entry, when an allocation fails.
+int BLFX_CALL BLEnumMetadata(BLHANDLE handle, BLEnumMetadataCallback callback, void* context) {
+  if (callback == nullptr) {
+    return 0;
+  }
+  return with_entry(handle, handle_kind::reader, [&](handle_entry& e) {
+    // While it runs, a call on this handle from the callback fails at once.
+    const enumerating_scope scope(e);
+    struct target {
+      BLEnumMetadataCallback callback;
+      void* context;
+    } to{callback, context};
+    const auto visit = [](void* p, const blfx::metadata_document& d) -> bool {
+      const target& t = *static_cast<const target*>(p);
+      const std::size_t n = d.data.size();  // below 2^24
+      auto copy = std::make_unique_for_overwrite<char[]>(n + 1);
+      std::memcpy(copy.get(), d.data.data(), n);
+      copy[n] = '\0';
+      return t.callback(copy.get(), static_cast<uint32_t>(n), d.type, t.context) != 0;
+    };
+    (void)blfx::detail::reader_access::for_each_metadata(*e.read, &to, visit);
+    return true;
   });
 }
 

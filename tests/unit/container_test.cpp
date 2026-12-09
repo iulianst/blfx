@@ -6,12 +6,18 @@
 #include "container_scan.hpp"
 #include "object_read.hpp"
 #include "writer_helpers.hpp"
+#include "metadata_file.hpp"
+
+#include "format/container_cache.hpp"
+#include "format/container_reader.hpp"
+#include "format/work_meter.hpp"
 
 #include "result_util.hpp"
 
 #include <gtest/gtest.h>
 
 #include <cstddef>
+#include <algorithm>
 #include <cstdint>
 #include <limits>
 #include <optional>
@@ -454,4 +460,55 @@ TEST(Container, EmptyDataContainerRead) {
       EXPECT_EQ(out.objects(), counts[i]);
     }
   }
+}
+
+// The enumeration's container cache through a reader's hooks: a hit reads
+// nothing and serves the slot's payload; a miss fills the least recently
+// used slot; a failed fill leaves that slot invalid.
+TEST(Container, CacheSlots) {
+  blf_builder b;
+  const std::uint64_t c0 = b.container(pattern(100, 1));
+  const std::uint64_t c1 = b.container(pattern(120, 2));
+  const std::uint64_t c2 = b.container(pattern(140, 3));
+  container_options damaged;
+  damaged.method = 2;
+  damaged.declared_length = 100;
+  damaged.data = std::vector<std::byte>(40, std::byte{0x5A});
+  const std::uint64_t c3 = b.container(pattern(100, 4), damaged);
+  blfx::test::logging_source src(b.bytes());
+  const blfx::reader_options options;
+  blfx::detail::work_meter meter(b.bytes().size());
+  blfx::detail::container_cache cache;
+  const blfx::detail::reader_hooks hooks{&meter, &cache};
+  {
+    auto r = blfx::detail::container_reader::open_region(src, 144, b.bytes().size(), options, hooks);
+    ASSERT_TRUE(r);
+    ASSERT_TRUE(r.value().next());
+    ASSERT_TRUE(r.value().next());
+  }
+  ASSERT_NE(cache.find(c0), nullptr);
+  ASSERT_NE(cache.find(c1), nullptr);
+  const std::size_t reads = src.reads.size();
+  {
+    auto r = blfx::detail::container_reader::open_region(src, 144, b.bytes().size(), options, hooks);
+    ASSERT_TRUE(r);
+    auto first = r.value().next();
+    ASSERT_TRUE(first && first.value());
+    EXPECT_EQ(first.value()->file_offset, c0);
+    EXPECT_TRUE(std::equal(first.value()->payload.begin(), first.value()->payload.end(), pattern(100, 1).begin()));
+    auto second = r.value().next();
+    ASSERT_TRUE(second && second.value());
+    EXPECT_EQ(second.value()->file_offset, c1);
+    EXPECT_EQ(src.reads.size(), reads);  // both hits: nothing read
+    auto third = r.value().next();       // a miss: c0's slot, the least recently used
+    ASSERT_TRUE(third && third.value());
+    EXPECT_GT(src.reads.size(), reads);
+    EXPECT_EQ(cache.find(c0), nullptr);
+    EXPECT_NE(cache.find(c1), nullptr);
+    EXPECT_NE(cache.find(c2), nullptr);
+    EXPECT_FALSE(r.value().next());  // c3's inflation fails: c1's slot taken, left invalid
+  }
+  EXPECT_EQ(cache.find(c3), nullptr);
+  EXPECT_EQ(cache.find(c1), nullptr);
+  EXPECT_NE(cache.find(c2), nullptr);
 }

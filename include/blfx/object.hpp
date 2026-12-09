@@ -96,7 +96,8 @@ enum class object_flags : std::uint32_t {
   // form (a system variable's data that is not a whole number of its
   // elements, a MOST50/150 allocation table (type 83) that is not a whole
   // number of 4-byte records); the raw bytes are still delivered
-  // (docs/format-notes.md §12.1, §12.5). Set in a typed struct's anomalies.
+  // (docs/format-notes.md §12.1, §12.5). Set in a typed struct's anomalies,
+  // and in a metadata document's when its chunks disagree (blfx/metadata.hpp).
   malformed = 1u << 7,
   // The object starts in a stored container whose declared length differs
   // from its stored byte count (docs/format-notes.md §4).

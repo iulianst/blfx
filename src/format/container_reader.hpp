@@ -101,6 +101,24 @@ struct walk_stop {
   std::uint64_t offset = 0;
 };
 
+class work_meter;
+class container_cache;
+struct container_slot;
+
+// What a metadata enumeration's readers report to and borrow from
+// (docs/format-notes.md §15; work_meter.hpp, container_cache.hpp). Either may
+// be null.
+struct reader_hooks {
+  // Counts each zlib container's declared length before it is inflated, and
+  // the payload each load yields; refuses (errc::too_large) an inflation
+  // that does not fit. Reads are counted by the metering source the reader
+  // is given, not here.
+  work_meter* meter = nullptr;
+  // Serves containers already loaded at their offset, keeps each container
+  // loaded, records the furthest position reached, and lends its buffers.
+  container_cache* cache = nullptr;
+};
+
 class container_reader {
 public:
   // A reader of the containers in [header_length, data_end) of `source`,
@@ -121,6 +139,17 @@ public:
   // or beyond 2^63, is errc::invalid_argument.
   [[nodiscard]] static result<container_reader> open_region(byte_source& source, std::uint64_t start,
                                                             std::uint64_t data_end, const reader_options& options);
+  // The same, reporting to and borrowing from `hooks` (both must outlive
+  // the reader): a metadata enumeration's reader (docs/format-notes.md §15).
+  // With a cache, next() first serves a container the cache holds at the
+  // current position (reading and counting nothing, the position moving to
+  // its successor), and fills the cache's least recently used slot with
+  // each container it loads; the payload it returns is the slot's, valid
+  // until that slot is refilled, which is never before the next call of
+  // next(). Every position the reader reaches is recorded in the cache.
+  [[nodiscard]] static result<container_reader> open_region(byte_source& source, std::uint64_t start,
+                                                            std::uint64_t data_end, const reader_options& options,
+                                                            const reader_hooks& hooks);
   // A strict reader of the containers that make up exactly [start, end) of
   // `source`: a closing tail's region (docs/format-notes.md §15). It steps
   // from a container only by its size and its pad (size mod 4 bytes), with
@@ -216,9 +245,17 @@ private:
   // (before a throw); positions the scan stepped over are below the mark too,
   // but are never examined.
   void count_positions(std::uint64_t from, std::uint64_t to) noexcept;
-  // Fills payload_ for the container at `offset`, or returns the payload error.
-  result<void> extract(std::uint64_t offset, std::uint32_t osz, std::uint16_t method,
-                       std::uint32_t declared_length);
+  // Fills `payload` for the container at `offset` (its compressed bytes go
+  // through `compressed`), or returns the payload error.
+  result<void> extract(std::uint64_t offset, std::uint32_t osz, std::uint16_t method, std::uint32_t declared_length,
+                       scratch_buffer& payload, scratch_buffer& compressed);
+  // A position reached: recorded in the hooks' cache.
+  void reached() noexcept;
+  // Tells the cache, if any, that the chain ends at `offset`.
+  void chain_ends_at(std::uint64_t offset) noexcept;
+  // The container the hooks' cache holds at pos_, served (true); false when
+  // it holds none there.
+  bool serve_cached(std::optional<container_info>& out) noexcept;
 
   byte_source* source_;
   std::uint64_t pos_;
@@ -242,6 +279,7 @@ private:
   // search that resumes inside it reads nothing again.
   scratch_buffer scan_;
   std::uint64_t window_start_ = 0;
+  reader_hooks hooks_;
 };
 
 }  // namespace blfx::detail

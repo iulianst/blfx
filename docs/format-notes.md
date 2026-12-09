@@ -3027,6 +3027,79 @@ bound no file field sets. Every type-115 object is kept as it is either
 way. tail().index_decoded() says whether an index was decoded; the
 entries are not exposed.
 
+**Enumerating metadata documents** (`blfx::for_each_metadata`,
+`BLEnumMetadata`). Observed: the reference library follows the version-1
+entries in their order, reads at most 124 of them, delivers an entry
+named twice twice, and delivers the type-65 object of source 2 an entry
+names whether or not it was written as a document; it read past objects
+where blfx refuses (below). Without entries it delivered the type-65
+objects of source 2 at the start of the data, stopping at the first
+object of another type (also with a cut tail, an empty list and a
+version field of 4010599). blfx reads the same way, with these rules:
+
+- *Modes.* Entry mode when the tail's claim stands now (valid or
+  final_container_missing, not refuted by a later read) and the version-1
+  objects give at least one entry; otherwise leading-run mode: one
+  sequential pass from the data region's first object (the data region
+  while a claim stands, else the whole file), where a type-65 object of
+  source 2 starts a document, one of another source is passed over, and
+  the pass stops, without an error, at the first object of another type,
+  at the end, at a framing error or at a damaged container. A type-65
+  object of source 2 that fails the chunk checks below is passed over
+  too. tail().metadata_index_decoded() says whether entry mode applies at
+  open.
+- *The list.* Version-1 objects are the type-115 objects with header size
+  32, header version 1 and object version 1, in tail order. The first
+  holds entries from +60, every later one from +48; the count is
+  ⌊(bytes 14..15) / 16⌋ but never more than the object holds ((size − 60)
+  / 16 or (size − 48) / 16, compared before anything is subtracted), and
+  no entry is read past its object. A first one under 60 bytes means no
+  list (leading-run mode); a later one under 48 bytes gives no entries and
+  the list goes on. All entries are read (the split form of 125 documents
+  and more too).
+- *Each entry,* framed on its own (a fresh stream; nothing carried from
+  the entry before), is refused, the next one still read, unless: (1) its
+  container offset lies in [header length, 0x48); (2) a strict walk of
+  container headers from the nearest container boundary already known
+  (the header's end, the furthest position a read of the call reached,
+  the two cached containers and their successors) lands exactly on it;
+  an entry at or past a place where a walk or a load found no usable
+  container header is refused without a read; (3) its payload offset is
+  at most the payload's length (equal names the first byte of the
+  containers after it); (4) an object is framed exactly there, in strict
+  mode whatever the reader's recovery mode, under the reader's caps,
+  ending before 0x48; (5) that object is type 65, at least 48 bytes, of
+  source 2; (6) its +40 text length t has 1 ≤ t and 48 + t ≤ its size,
+  compared in 64 bits.
+- *Chains.* While a chunk's +36 (low 24 bits) exceeds its +40, the next
+  object must be a chunk passing checks 5 and 6, else the document is not
+  delivered. The document is the chunks' texts joined, of the last chunk's
+  type (the byte at +39). A chain reaching 2^24 bytes, or one running into
+  0x48 or the end, is not delivered. The C++ API flags
+  `object_flags::malformed` when the first +36 differs from the total, a
+  later chunk's from the bytes from it on, or the chunks' types differ;
+  the reference library delivered such chains the same way (a chain may
+  take a following document as its next chunk, which its own entry then
+  delivers again).
+- *The work bound.* A call counts the bytes it reads (R), the declared
+  lengths of the zlib containers it loads, counted before each inflation
+  whether it succeeds or not (I), the bytes of the objects it frames (F)
+  and the payload bytes its loads yield (Y). With D the data region's
+  size, R may reach 2·D + 16 MiB, I 1032·D + 16 MiB (zlib's largest
+  output per input byte), F Y + 16 MiB, all saturating at 2^64 − 1. The
+  first count past its allowance ends the call with errc::too_large ("the
+  metadata enumeration's work bound was reached"), the documents found
+  before delivered, a document whose last step was refused not. The two
+  most recently used containers are kept, keyed by file offset, so an
+  honest file is read about once. An error the source reports, whatever
+  its code, ends the call with that error, after the documents found
+  before it: a source error in the look past a document whose bytes were
+  all read (the next container's header) comes after that document's
+  delivery. A version-1 object is recognised from its first 24 bytes
+  (type, header size, header version, object version at +22), so a
+  shorter-than-32-byte type-115 object reading 32, 1 and 1 counts as the
+  first one, and being under 60 bytes means no list.
+
 **What blfx writes.** blfx's writer writes the tail as the library above
 does (§8): the same two forms, at most 83 entries per object, the
 version-1 objects in the two forms above (60 bytes with no document; the
@@ -3290,6 +3363,12 @@ computed by a function of its own: object_header::timestamp_ns() still
 gives no value on that overflow (§9), and the two are kept apart on
 purpose. The wrap feeds a comparison and a reported value only; it never
 sizes, offsets or indexes anything.
+
+**Metadata documents have key 0.** A document's chunks (§12.1) carry flags
+0 and timestamp 0, so a seek treats each as an object with key 0, as any
+other object with those fields: in [CAN 1 ms][document][CAN 3 ms] a
+target of 0 lands on the first CAN object and one of 2 ms on the 3-ms
+object; in [document][CAN 1 ms] a target of 0 lands on the document.
 
 **Where a seek lands.** On the first object, in file order, whose key is
 at or after the target; timestamps are not assumed sorted (in a file of 1
@@ -4348,6 +4427,22 @@ bits of the length, §8), a writer whose
 version field is below 4010600, a document past the tail's cap (§8), and
 a failed or closing writer.
 
+BLEnumMetadata (manual §2.30) lists a read handle's documents as §15
+describes, through the handle's reader: its source and the tail copies
+its open kept (entry mode only while the claim stands). Each document
+goes to the callback in a buffer of length + 1 bytes, a NUL after the
+document (not counted in the length), valid during that call only, with
+its type and the caller's context; a callback returning 0 stops the
+call. It returns 0 for a write handle or a null callback, and 1
+otherwise, also when entries name no document, a container is damaged,
+the source fails or the work bound is reached: the reference library's
+call has no error to report, and blfx's C++ API returns those errors.
+The handle's read position, an object a peek announced (the next read
+returns it) and objects read before are untouched. While it runs, a call
+on the same handle from its callback, BLCloseHandle and BLEnumMetadata
+included, returns 0 at once and does nothing, as from a seek's callback
+(§16). The callback has the C convention on 32-bit Windows (§20).
+
 **Comment attributes.** Setting one always returns 0 (blfx writes none,
 §15). The attribute count of a read handle is the number of attributes in
 the file's final container (§15). The reference library returned 1 with a
@@ -5043,7 +5138,7 @@ reference interface of the library writing 5090200 (the one writing
 The manual describes four: BLCreateFileEx3W (manual §2.8) and
 BLSetMeasurementStartTime2 (§2.20) and BLWriteMetadata (§2.29), which
 blfx provides (§19, §18, §12.1), and BLEnumMetadata (§2.30), which blfx
-does not provide. Observed
+also provides (§15, §18). Observed
 against the manual:
 
 - BLCreateFileEx3W, which only the library writing 5090200 has: the manual

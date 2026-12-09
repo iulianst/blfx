@@ -113,6 +113,10 @@ public:
   // once the claim is refuted; an index that is no longer used still counts
   // as decoded.
   bool index_decoded() const noexcept;
+  // Whether the tail's version-1 type-115 objects list at least one
+  // metadata document (blfx/metadata.hpp: for_each_metadata then follows
+  // the list). False once the claim is refuted.
+  bool metadata_index_decoded() const noexcept;
   std::span<const comment_attribute> comment_attributes() const noexcept;
 
 private:
@@ -120,6 +124,7 @@ private:
   std::vector<object> objects_;
   std::vector<comment_attribute> attributes_;
   bool index_decoded_ = false;
+  bool metadata_index_decoded_ = false;
   bool dropped_ = false;  // the claim was refuted after open()
 };
 

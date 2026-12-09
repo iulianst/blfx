@@ -42,6 +42,7 @@ namespace blfx::test::oracle {
   X(read_object, BLReadObject)                                  \
   X(free_object, BLFreeObject)                                  \
   X(seek_time, BLSeekTime)                                      \
+  X(enum_metadata, BLEnumMetadata)                              \
   X(get_file_statistics, BLGetFileStatistics)                   \
   X(get_file_statistics_ex, BLGetFileStatisticsEx)              \
   X(get_num_comment_attributes, BLGetNumCommentAttributes)      \
@@ -54,32 +55,17 @@ namespace blfx::test::oracle {
 // the base set's api and on the other version.
 #define BLFX_ORACLE_FUNCTIONS_59(X)   X(set_measurement_start_time_2, BLSetMeasurementStartTime2)
 
-// A function both library versions have that blfx's C interface does not
-// declare (docs/format-notes.md §22): its pointer type is spelled here from
-// the argument and result kinds observed in the reference interface and
-// described by the library manual, not from a declaration. Resolved with
-// the base set; blfx_api() leaves it null, and the guard checks only that
-// it lies in the loaded file. X(member, function, type).
-extern "C" {
-typedef std::int32_t(BLFX_CALLBACK_CALL* metadata_callback)(const char* data, std::uint32_t length,
-                                                             std::uint8_t type, void* argument);
-typedef std::int32_t(BLFX_CALL* enum_metadata_function)(void* handle, metadata_callback callback, void* argument);
-}
-
-#define BLFX_ORACLE_FUNCTIONS_REFERENCE_ONLY(X) X(enum_metadata, BLEnumMetadata, enum_metadata_function)
+// The metadata callback, as the oracle tests spell it.
+using metadata_callback = BLEnumMetadataCallback;
 
 struct api {
 #define BLFX_ORACLE_MEMBER(member, function) decltype(&function) member = nullptr;
   BLFX_ORACLE_FUNCTIONS(BLFX_ORACLE_MEMBER)
   BLFX_ORACLE_FUNCTIONS_59(BLFX_ORACLE_MEMBER)
 #undef BLFX_ORACLE_MEMBER
-#define BLFX_ORACLE_TYPED_MEMBER(member, function, type) type member = nullptr;
-  BLFX_ORACLE_FUNCTIONS_REFERENCE_ONLY(BLFX_ORACLE_TYPED_MEMBER)
-#undef BLFX_ORACLE_TYPED_MEMBER
 };
 
-// blfx's own functions (linked statically into the test); the
-// reference-only ones null.
+// blfx's own functions (linked statically into the test).
 api blfx_api();
 
 // The loaded library. Loaded on the first call of library(), never at

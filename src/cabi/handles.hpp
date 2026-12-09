@@ -30,7 +30,9 @@
 // progress callback calling back into it) returns 0 at once, without
 // taking the entry's mutex, which that thread already holds; a close from
 // there leaves the handle open (docs/format-notes.md §16). Calls from other
-// threads wait for the seek as for any call.
+// threads wait for the seek as for any call. A metadata enumeration marks
+// its thread the same way (`enumerating`), for the calls its callback makes
+// (docs/format-notes.md §15, §18).
 #ifndef BLFX_SRC_CABI_HANDLES_HPP
 #define BLFX_SRC_CABI_HANDLES_HPP
 
@@ -66,6 +68,9 @@ struct handle_entry {
   // without the mutex, by a call on this handle before it locks: a call
   // from that thread is the seek's callback calling back in, and fails.
   std::atomic<std::thread::id> seeking{};
+  // The thread running a metadata enumeration on this handle, while it
+  // runs: the same rule as `seeking`, for the enumeration's callback.
+  std::atomic<std::thread::id> enumerating{};
   // A read handle's announced object (read_state.hpp).
   read_state reading;
   // The callback an Ex2 or Ex3W create was given (null for every other

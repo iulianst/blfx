@@ -72,7 +72,8 @@ blfx_add_test_executable(blfx_unit_tests
   unit/sink_alias_test.cpp
   unit/encode_with_test.cpp
   unit/writer_test.cpp
-  unit/writer_tail_test.cpp)
+  unit/writer_tail_test.cpp
+  unit/metadata_test.cpp)
 target_link_libraries(blfx_unit_tests PRIVATE blfx_test_support)
 # The empty zlib container's size is pinned for zlib only (zlib-ng may make
 # another stream of no bytes).
@@ -155,7 +156,8 @@ endif()
 if(NOT BLFX_BUILD_SHARED)
   target_sources(blfx_hostile_tests PRIVATE hostile/file_header_hostile_test.cpp
     hostile/container_hostile_test.cpp hostile/object_hostile_test.cpp
-    hostile/codec_framework_hostile_test.cpp hostile/tail_region_hostile_test.cpp)
+    hostile/codec_framework_hostile_test.cpp hostile/tail_region_hostile_test.cpp
+    hostile/metadata_hostile_test.cpp hostile/metadata_meter_test.cpp)
   target_include_directories(blfx_hostile_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 endif()
 
@@ -227,7 +229,8 @@ if(BLFX_WITH_C_ABI)
   blfx_add_test_executable(blfx_cabi_tests cabi/constants_test.cpp cabi/macro_results_test.cpp
     cabi/header_layout_test.cpp cabi/handles_test.cpp cabi/file_calls_test.cpp cabi/statistics_test.cpp
     cabi/write_test.cpp cabi/read_test.cpp cabi/read_pointer_test.cpp cabi/peek_timestamp_test.cpp
-    cabi/free_test.cpp cabi/seek_test.cpp cabi/attributes_test.cpp cabi/ex2_test.cpp cabi/ext_test.cpp)
+    cabi/free_test.cpp cabi/seek_test.cpp cabi/attributes_test.cpp cabi/ex2_test.cpp cabi/ext_test.cpp
+    cabi/metadata_test.cpp)
   target_link_libraries(blfx_cabi_tests PRIVATE blfx_test_support)
   target_compile_definitions(blfx_cabi_tests PRIVATE BLFX_TEST_COUNTING_NEW=0)
   if(WIN32)
@@ -436,7 +439,7 @@ endif()
 if(NOT BLFX_BUILD_SHARED AND "${BLFX_SANITIZE}" STREQUAL "")
   blfx_add_test_executable(blfx_alloc_tests TEST_PREFIX "alloc." support/counting_new.cpp hostile/io_alloc_test.cpp
     alloc/container_alloc_test.cpp alloc/object_alloc_test.cpp alloc/writer_alloc_test.cpp
-    alloc/tail_alloc_test.cpp alloc/seek_alloc_test.cpp)
+    alloc/tail_alloc_test.cpp alloc/seek_alloc_test.cpp alloc/metadata_alloc_test.cpp)
   target_include_directories(blfx_alloc_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
   target_link_libraries(blfx_alloc_tests PRIVATE blfx_test_support)
   if(BLFX_WITH_C_ABI)

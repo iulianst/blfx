@@ -17,7 +17,9 @@
  * BLINVALID_HANDLE_VALUE on failure; BLReadObject always returns 0;
  * BLSetCommentAttributeString always returns 0 (blfx writes no comment
  * attributes); BLFreeObject returns 0 when it released nothing, which is
- * not an error; and BLCloseHandle returns 0 when the writer's close failed
+ * not an error; BLEnumMetadata returns 1 on a read handle with a callback
+ * also when it stopped at a damaged or unreadable part of the file; and
+ * BLCloseHandle returns 0 when the writer's close failed
  * or was interrupted, the handle being closed all the same (an
  * interrupted close may still have finished the file). Three create
  * functions, BLCreateFileEx2, BLCreateFileEx2W and BLCreateFileEx3W, are
@@ -2589,6 +2591,25 @@ BLFX_C_API int BLFX_CALL BLFreeObject(BLHANDLE handle, VBLObjectHeaderBase* obje
 BLFX_C_API int BLFX_CALL BLSeekTime(BLHANDLE handle, uint64_t timestampNs, void* argument,
                                     int(BLFX_CALLBACK_CALL* callback)(void*, float),
                                     uint16_t periodMs);
+/* The metadata documents of a read handle's file (BINLOG manual section
+ * 2.30; docs/format-notes.md sections 15 and 18), as the reference library
+ * finds them: those the closing tail's list names, in its order, else the
+ * type-65 objects of source 2 at the start of the data. The callback
+ * receives each document in a buffer of length + 1 bytes, the last a NUL
+ * that is not counted in `length`, valid only during that call, the
+ * document's type, and `context`; it returns 0 to stop or anything else to
+ * go on. It is a C callback: it must not throw. Returns 1 on a read handle
+ * with a callback, also when entries name no document, a container is
+ * damaged, the file cannot be read or the enumeration's work bound is
+ * reached (the documents found before are delivered); 0 for a write
+ * handle or a null callback. The handle's read position, an object
+ * announced by BLPeekObject and objects read before are untouched. While
+ * it runs, any function the callback calls on the same handle returns 0 at
+ * once and does nothing (BLCloseHandle included, which leaves the handle
+ * open). */
+typedef int(BLFX_CALLBACK_CALL* BLEnumMetadataCallback)(const char* data, uint32_t length, uint8_t type,
+                                                         void* context);
+BLFX_C_API int BLFX_CALL BLEnumMetadata(BLHANDLE handle, BLEnumMetadataCallback callback, void* context);
 
 /* Statistics and comment attributes. */
 BLFX_C_API int BLFX_CALL BLGetFileStatistics(BLHANDLE handle, VBLFileStatistics* statistics);

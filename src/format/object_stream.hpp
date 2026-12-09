@@ -155,6 +155,13 @@ public:
   // payload's start and object indices from the object at `offset`, and
   // every error is flagged index_relative.
   [[nodiscard]] result<bool> start_inside(std::uint64_t container_offset, std::uint64_t offset);
+  // Makes this a fresh stream over `containers`, with the same options:
+  // every byte held, the carry, a replay, a pending container error, the
+  // state, offsets, indices, flags and the tail claim are dropped as if the
+  // stream had just been made; only the assembly buffer's allocation is
+  // kept, so that a stream restarted for each entry of a metadata
+  // enumeration (docs/format-notes.md §15) does not allocate per entry.
+  void restart(container_reader containers) noexcept;
   // The stream is at its end: frame() gives false from now on.
   [[nodiscard]] bool ended() const noexcept { return state_ == state::ended; }
   // Puts the stream at its end (after an error the reader returns); a

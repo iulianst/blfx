@@ -473,6 +473,14 @@ static int blfx_sc_progress(void* argument, float progress) {
   return progress > 2.0f;
 }
 
+/* A metadata callback as a binlog user writes one. */
+static int blfx_sc_metadata(const char* data, uint32_t length, uint8_t type, void* context) {
+  (void)data;
+  (void)type;
+  (void)context;
+  return length > 0;
+}
+
 /* A switch over object type names, as a binlog user writes one: no two of
  * these names share a value (a duplicate case is a compile error), since the
  * reserved names carry binlog 5.9.2's numbers (5.5.6 gave reserved_4 108,
@@ -621,6 +629,7 @@ void blfx_source_compat_c(void) {
   ok += BLReadObject(handle, &header.mBase);
   ok += BLFreeObject(handle, &header.mBase);
   ok += BLSeekTime(handle, timestamp, NULL, blfx_sc_progress, 100);
+  ok += BLEnumMetadata(handle, blfx_sc_metadata, NULL);
   ok += BLGetFileStatistics(handle, &statistics);
   ok += BLGetFileStatisticsEx(handle, &statistics_ex);
   ok += BLGetNumCommentAttributes(handle, &count);
@@ -662,6 +671,8 @@ void blfx_source_compat_c(void) {
     int (BLFX_SC_STDCALL *fn_attribute_name)(void*, uint32_t, wchar_t*, uint32_t*) = BLGetCommentAttributeName;
     int (BLFX_SC_STDCALL *fn_attribute_string)(void*, const wchar_t*, wchar_t*, uint32_t*) = BLGetCommentAttributeString;
     int (BLFX_SC_STDCALL *fn_peek_timestamp)(void*, const VBLObjectHeaderBase*, uint64_t*) = BLPeekTimestamp;
+    int (BLFX_SC_STDCALL *fn_enum_metadata)(void*, int (*)(const char*, uint32_t, uint8_t, void*), void*) =
+        BLEnumMetadata;
     (void)fn_create;
     (void)fn_create_w;
     (void)fn_create_ex;
@@ -687,6 +698,7 @@ void blfx_source_compat_c(void) {
     (void)fn_attribute_name;
     (void)fn_attribute_string;
     (void)fn_peek_timestamp;
+    (void)fn_enum_metadata;
   }
   (void)ok;
   (void)bytes;

@@ -262,7 +262,9 @@ public:
         case 5: seek(arg); break;
         case 6: read(size_for(arg), true); break;
         default:
-          if ((arg & 16u) != 0) {
+          if ((arg & 8u) != 0) {
+            enumerate_metadata(arg);
+          } else if ((arg & 16u) != 0) {
             attributes();
           } else {
             statistics();
@@ -270,6 +272,27 @@ public:
           break;
       }
     }
+  }
+
+  // BLEnumMetadata: 1 on a read handle; each copy holds a NUL after the
+  // document; the callback stops after (arg & 7) + 1 documents; a pending
+  // peek stays pending.
+  void enumerate_metadata(unsigned arg) {
+    bool pending = false;
+    {
+      const std::lock_guard<std::mutex> lock(entry_->mutex);
+      pending = entry_->reading.pending.has_value();
+    }
+    unsigned left = (arg & 7u) + 1;
+    check(BLEnumMetadata(h_, &session::on_document, &left) == 1);
+    const std::lock_guard<std::mutex> lock(entry_->mutex);
+    check(entry_->reading.pending.has_value() == pending);
+  }
+  static int BLFX_CALLBACK_CALL on_document(const char* data, uint32_t length, uint8_t, void* context) {
+    check(data != nullptr && data[length] == '\0');
+    blfx::fuzz::touch(std::span<const std::byte>(reinterpret_cast<const std::byte*>(data), length));
+    unsigned& left = *static_cast<unsigned*>(context);
+    return --left != 0 ? 1 : 0;
   }
 
   void close() {

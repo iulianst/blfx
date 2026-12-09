@@ -9,6 +9,7 @@
 #include "fuzz_support.hpp"
 
 #include <blfx/io.hpp>
+#include <blfx/metadata.hpp>
 #include <blfx/options.hpp>
 #include <blfx/reader.hpp>
 
@@ -75,6 +76,20 @@ void one_pass(const std::uint8_t* data, std::size_t size, blfx::recovery_mode mo
   std::vector<std::byte> bytes(size);
   for (std::size_t i = 0; i < size; ++i) {
     bytes[i] = static_cast<std::byte>(data[i]);
+  }
+  // The metadata enumeration over its own view of the same bytes: every
+  // document's bytes read (a span past its buffer is caught by the
+  // sanitizer), at most 100,000 documents.
+  {
+    auto source = blfx::make_memory_source(bytes);
+    std::size_t documents = 0;
+    (void)blfx::for_each_metadata(
+        *source,
+        [&](const blfx::metadata_document& d) {
+          blfx::fuzz::touch(d.data);
+          return ++documents < 100000;
+        },
+        ro);
   }
   auto opened = blfx::reader::open(blfx::make_memory_source(std::move(bytes)), ro);
   if (!opened) {

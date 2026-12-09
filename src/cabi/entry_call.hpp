@@ -15,11 +15,13 @@ namespace blfx::detail::cabi {
 
 enum class handle_kind { any, reader, writer };
 
-// Whether this thread is running a seek on `entry`, so that a call on it is
-// the seek's progress callback calling back in (handles.hpp): such a call
-// fails without taking the entry's mutex, which this thread holds.
+// Whether this thread is running a seek or a metadata enumeration on
+// `entry`, so that a call on it is the seek's progress callback or the
+// enumeration's callback calling back in (handles.hpp): such a call fails
+// without taking the entry's mutex, which this thread holds.
 inline bool reentered(const handle_entry& entry) noexcept {
-  return entry.seeking.load() == std::this_thread::get_id();
+  const std::thread::id self = std::this_thread::get_id();
+  return entry.seeking.load() == self || entry.enumerating.load() == self;
 }
 
 // Runs `fn(entry)` on the open entry `handle` names, holding the entry's
@@ -27,8 +29,8 @@ inline bool reentered(const handle_entry& entry) noexcept {
 // `fn`, when the handle names no entry, when the entry is closed, when it
 // is not of `kind` (a reader for handle_kind::reader, a writer for
 // handle_kind::writer), and, without locking, when this thread is running
-// a seek on the entry (a call from the seek's callback); 0 too when `fn`
-// returns false or anything throws. An entry that holds neither a reader
+// a seek or a metadata enumeration on the entry (a call from its
+// callback); 0 too when `fn` returns false or anything throws. An entry that holds neither a reader
 // nor a writer counts as closed whatever its mark says (defence in depth:
 // a handle_kind::any call uses whichever of the two is set).
 template <class F>

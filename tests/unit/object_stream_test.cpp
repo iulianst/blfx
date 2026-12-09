@@ -888,3 +888,48 @@ TEST(ObjectStream, StartInsideAtPayloadEnd) {
     EXPECT_FALSE(none.value());
   }
 }
+
+// restart() after a stream ended in error (a damaged container's barrier):
+// the stream frames as a fresh one over the new containers, at the same
+// position a fresh stream reaches.
+TEST(ObjectStream, RestartIsFresh) {
+  container_options damaged;
+  damaged.method = 2;
+  damaged.declared_length = 56;
+  damaged.data = std::vector<std::byte>(40, std::byte{0x5A});
+  blf_builder bad;
+  bad.container(can(1), damaged);
+  std::vector<std::byte> good_stream;
+  append(good_stream, make_object(300, 100, 2));
+  append(good_stream, can(3));
+  const std::vector<std::byte> good = one_container(good_stream);
+  auto bad_source = blfx::make_memory_source(bad.bytes());
+  auto good_source = blfx::make_memory_source(good);
+  const blfx::reader_options options;
+  auto broken = blfx::detail::container_reader::open(*bad_source, 144, bad.bytes().size(), options);
+  ASSERT_TRUE(broken);
+  blfx::detail::object_stream s(std::move(broken).value(), options);
+  EXPECT_FALSE(s.frame());
+  auto fresh_reader = blfx::detail::container_reader::open(*good_source, 144, good.size(), options);
+  ASSERT_TRUE(fresh_reader);
+  blfx::detail::object_stream fresh(std::move(fresh_reader).value(), options);
+  auto again = blfx::detail::container_reader::open(*good_source, 144, good.size(), options);
+  ASSERT_TRUE(again);
+  s.restart(std::move(again).value());
+  for (int i = 0; i < 2; ++i) {
+    SCOPED_TRACE(i);
+    auto a = s.frame();
+    auto b = fresh.frame();
+    ASSERT_TRUE(a);
+    ASSERT_TRUE(b);
+    ASSERT_TRUE(a.value());
+    EXPECT_EQ(blfx::detail::object_stream_probe::of(s), blfx::detail::object_stream_probe::of(fresh));
+    auto ta = s.take();
+    auto tb = fresh.take();
+    ASSERT_TRUE(ta);
+    ASSERT_TRUE(tb);
+    EXPECT_TRUE(std::equal(ta.value().begin(), ta.value().end(), tb.value().begin(), tb.value().end()));
+    s.release();
+    fresh.release();
+  }
+}
