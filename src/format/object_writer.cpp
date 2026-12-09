@@ -334,11 +334,4 @@ result<void> object_writer::write_tail_region(byte_sink& sink, int level) {
   return containers_.end_container(sink, level, false);
 }
 
-result<void> object_writer::write_final_region(byte_sink& sink, int level) {
-  if (containers_.held() != 0) {
-    internal_error("the final region was started with bytes held");
-  }
-  return containers_.end_container(sink, level, true);
-}
-
 }  // namespace blfx::detail

@@ -855,7 +855,8 @@ the closing tail as the observed library does (§15): the tail region (the
 seek index's version-0 objects and the version-1 objects listing the
 metadata documents, one of 60 bytes with none, all type 115, at the level
 in force at close, cut into containers of 131072 payload bytes as the
-data is) and the final region (one empty container), and rewrites all 144 header bytes in place: 0x10 the file
+data is) and the final region (the comment attributes set, §15, cut the
+same way; one empty container with none), and rewrites all 144 header bytes in place: 0x10 the file
 length, 0x18 144 plus 32 plus the uncompressed payload length of each
 container, the tail's and the final one's included (pads not counted),
 0x20 the number of objects the writer accepted (every object it wrote,
@@ -866,7 +867,7 @@ and level byte as last set, 0x28 the start time exactly as set (zeros
 when none), 0x38 by §3, 0x48 the tail region's first container, 0x50 and
 0x54 the lengths of the tail and final regions with their pads. Every
 field the observed library leaves unspecified is written 0 (container
-+18, +20, +28; an entry's last 4 bytes). Each tail object's header is
++18, +20, +28; an entry's last 4 bytes; an attribute object's +44). Each tail object's header is
 LOBJ, header size 32, version 1, type 115, client 0, with the flags and
 timestamp of the last object written of 32 bytes or more (0 and 0 when
 none), as the observed library writes them. A file with no object is the
@@ -876,7 +877,12 @@ header, an empty data container at 0x90, the tail container (payload
 32, 0x20 = 0), the observed library's no-object file. No tail is written
 by a writer that failed (below), nor with a version field below 4010600,
 whose 0x48 readers ignore (§15); close() then writes no empty container
-either and 0x48..0x57 stay zero, as before blfx wrote tails. 0x20 is kept
+either and 0x48..0x57 stay zero, as before blfx wrote tails. A failed
+writer's comment attributes are therefore not written: those set before
+the failure are named in close()'s error (as lost, or, when the tail's
+bytes could be neither cut nor zeroed, as not part of the file's closing
+tail), and a set after it is refused with the writer's failure; with a
+version field below 4010600 a set is refused too (§15). 0x20 is kept
 in 64 bits and written saturated at 2^32 - 1 (reasoning; a file of more
 objects was not observed).
 After the rewrite close() flushes the sink and closes a file the writer
@@ -3121,8 +3127,10 @@ blfx's reader takes such an entry by step 3 of "Using the index" (§16).
 **Comment attributes.** A comment attribute is a type-65 object (the
 application text of CAN_and_General §3.21) with flags 0, time stamp 0,
 source 0 (+32), reserved 0 (+36), the text length (+40), four bytes that
-are not specified (+44: not zero in the one sample of the library's own
-attribute objects examined for them), then the text from +48. The text is `name NUL value NUL` in the
+are not specified (+44: not zero, different from one run to the next and
+the same in every attribute object of one file, in the library's own
+files on both versions and platforms: memory it did not initialise), then
+the text from +48. The text is `name NUL value NUL` in the
 library's wide characters (2-byte units from the Windows libraries and the
 Linux library writing 5090200, 4-byte units from the Linux library writing
 5050600; §14), and the text length is its byte count. Both
@@ -3166,6 +3174,53 @@ another order than that library does (names mixing U+E000..U+FFFF with
 characters above U+FFFF only). The earlier reading that the libraries
 store attributes "in the reverse of the order in which they were set" came
 from pairs that happened to be set in descending name order.
+
+**Attributes blfx writes.** writer::set_comment_attribute and, on a write
+handle, BLSetCommentAttributeString (§18) store an attribute; close()
+writes the stored ones into the final region as the reference library
+does: one type-65 object per name, a later set of a name replacing its
+value, in the order above (each name's key; for the text blfx writes that
+is the name's UTF-16 code units as given), each object followed by its
+osz mod 4 pad, the region cut at 131072 payload bytes like the data, at
+the level in force at close, an empty container when none is set. Each
+object: header size 32, version 1, flags, client index, object version
+and time stamp 0, source 0 (+32), 0 (+36), the text's byte count (+40),
+0 (+44: the reference library leaves these bytes unspecified), then
+`name NUL value NUL` at the writer's width (2 by default, as the library
+writing 5090200 on both platforms; 4 with wide_char_width 4, as the Linux
+library writing 5050600). At width 2 the units are written as given,
+unpaired surrogates included; at width 4 a surrogate pair becomes one
+unit and an unpaired surrogate refuses the set. A name or value holding
+U+0000 is refused (it would split the text), and so is a set while the
+version field is below 4010600 (no tail would carry it) or once the
+writer has failed (it writes no tail); the refusals are checked in the
+order version field, U+0000, invalid unit, bound. An empty name or
+value is written (`NUL v NUL`, `n NUL NUL`, `NUL NUL`). Attributes are
+not objects of the file: 0x20, 0x38, 0x5C and the tail objects' flags
+and time stamp ignore them; 0x18 counts the final region's containers as
+any. Bound: blfx refuses the set that would make its own reader, with its
+default options, refuse the final region (check 7 below): over the
+attributes after the set, each attribute's object (osz, without its pad)
+plus 128 plus 128 plus its text (osz - 48) bytes must stay within the
+default payload cap of 16 MiB, a set of a stored name measured without
+the object it replaces; that is about 8 MiB of text. blfx writes no
+other limit. Observed (both library versions, Linux x86-64 and 64-bit
+Windows, level 0 unless named): "N1" = "V1" and "Name2" = "Value-2" gave
+one final container of 168 bytes (objects of 60 and 76); N = A then N = BB
+gave one object, N = BB; an empty name, an empty value and both were
+written as above (osz 52 for both empty); a null name or value returned
+0 and stored nothing; sets before objects, after objects, after a stream
+flush and with no object at all were all written; one value of 70,000
+characters (a one-character name) gave final containers of 131072 and
+8,984 bytes, 10,000 attributes six containers, every set returning 1 and
+every value read back whole; 0x20 did not count attributes and the tail
+objects carried the last object's flags and time stamp, not an
+attribute's. The Linux library writing 5090200, given a 4-byte unit that
+has no UTF-16 form (a surrogate value, one above 0x10FFFF), threw an
+exception out of the setter and the process ended; blfx refuses the set
+(returns 0) instead. A character above 0xFFFF was stored as its surrogate
+pair, and that library's value call then gave a size one unit larger than
+the text.
 
 **How the reference reader uses the tail.** With a version field (0x08) of
 4010600 or more the reader uses 0x48:
@@ -3319,8 +3374,8 @@ errc::truncated names that position.
 An attribute's text is checked against its object: its length must not
 reach past the object's end, and its width is found by the rule of §14.
 Text that fails either is kept as a malformed attribute holding the raw
-bytes the object holds; the tail stays valid. blfx does not write comment
-attributes, nor a tail (§8).
+bytes the object holds; the tail stays valid. blfx's writer never writes
+a malformed attribute (it refuses U+0000, above).
 
 Established by: files were written through the documented API with known
 objects (from a few to several thousand small objects, stored and
@@ -4481,11 +4536,26 @@ on the same handle from its callback, BLCloseHandle and BLEnumMetadata
 included, returns 0 at once and does nothing, as from a seek's callback
 (§16). The callback has the C convention on 32-bit Windows (§20).
 
-**Comment attributes.** Setting one always returns 0 (blfx writes none,
-§15). The attribute count of a read handle is the number of attributes in
-the file's final container (§15). The reference library returned 1 with a
+**Comment attributes.** BLSetCommentAttributeString with a null name or
+value returns 0. On a write handle it is the writer's set (§15): the text
+is converted from the platform's wchar_t to 2-byte units (Windows: copied
+as it is; Linux: each character above 0xFFFF as its surrogate pair, and a
+unit with no UTF-16 form refuses the set), stored, and written at close;
+it returns 0 for a refused set and while the writer is busy, closed or
+failed (nothing stored). On a read handle it returns 1, as the
+reference library does (both versions, Linux x86-64 and 64-bit Windows):
+the attribute is kept by the handle only, with the same conversion, and
+listed by its getters in name order with the file's, replacing the file's
+attribute of that name; the file is not changed (observed: its bytes the
+same before and after the handle was closed). It is listed also when the
+file has no tail or its tail check fails (observed: the reference library
+listed such sets for all three), and after a claim falls (§15) the
+handle's own sets stay listed while the file's go. The attribute count is
+the number of attributes listed. The reference library returned 1 with a
 count of 0 for a file holding two attributes; blfx returns the real count
-(a deliberate difference). On a write handle the count call returns 0.
+(a deliberate difference). The getters
+below answer on a write handle too, from the attributes set so far, with
+the same rules, as the reference library does.
 
 The reference library gives an attribute's name by index and its value by
 name, each into a wide-character buffer whose size in bytes the caller

@@ -288,7 +288,26 @@ public:
   // wins whole. Errors: as set_measurement_start(start).
   result<void> set_measurement_start(const system_time& start, std::uint32_t start_ns,
                                      std::optional<time_zone_info> zone = std::nullopt);
-  // Comment attributes are not written in this release: errc::not_supported.
+  // Stores a comment attribute, written at close() into the final
+  // container(s) (docs/format-notes.md §15), one per name: a later set of
+  // the same name replaces the value. Written in ascending order of the
+  // name's UTF-16 code units. Takes effect at close(), also after objects
+  // were written. Errors: errc::invalid_argument, nothing stored, for a
+  // name or value holding U+0000, an invalid unit when it must be
+  // converted, a writer whose version field is below 4010600, or a set
+  // that would pass the limit below (checked in that order); the writer's
+  // state (moved-from, closed, closing, busy) as set_measurement_start(start);
+  // a failed writer: its failure, nothing stored.
+  // The limit: the final region's copies, measured as blfx's default reader
+  // measures them when it reads the file back (each attribute: its object's
+  // bytes, 256, and its name and value text bytes), stay within that
+  // reader's payload cap of 16 MiB (about 8 MiB of text). The text is
+  // written at writer_options::wide_char_width: at 2 the units as given
+  // (unpaired surrogates included), at 4 each character as one unit (a
+  // surrogate pair joined; an unpaired surrogate is the invalid unit
+  // above). An empty name or value is accepted. A writer that fails before
+  // close() writes no closing tail: the attributes set before the failure
+  // are lost, and close()'s error says so.
   result<void> set_comment_attribute(std::u16string_view name, std::u16string_view value);
 
   // Writes `document` as a metadata document (blfx/metadata.hpp;
@@ -365,8 +384,9 @@ public:
   // writer failed or its version field is below 4010600, the closing tail
   // (only then is an empty current container written too, except right
   // after a container that ended full; docs/format-notes.md §8): the
-  // seek index and metadata document list region and an empty final
-  // container (docs/format-notes.md §8, §15); a failure there cuts the sink back to the data's end (or,
+  // seek index and metadata document list region and the final region of
+  // the comment attributes set (one empty container with none;
+  // docs/format-notes.md §8, §15); a failure there cuts the sink back to the data's end (or,
   // when the sink cannot be cut, overwrites the bytes written past it with
   // zeros) and writes a header without the tail. Then it rewrites the
   // header, flushes the sink (for
@@ -374,8 +394,9 @@ public:
   // set_sync_on_close(false) was called) and closes a file the writer
   // opened. Returns the first I/O error the writer met, else the first
   // error of the header rewrite, the flush or the file's closing, with
-  // every later failure of these steps (and a failed truncate) named in its
-  // message; else success. A second call does nothing and
+  // every later failure of these steps (and a failed truncate, and comment
+  // attributes left unwritten by a failure) named in its message; else
+  // success. A second call does nothing and
   // returns the first call's result. errc::invalid_state, closing nothing,
   // for a moved-from writer and while the writer is busy writing an object
   // (see the top of this file).
@@ -439,7 +460,9 @@ private:
 // returns its closing tail's objects (the seek index, the comment
 // attributes): they are written as data objects, and the copy gets its
 // own closing tail over what it writes when `to` is closed
-// (docs/format-notes.md §8, §15). The chunks of the source's metadata
+// (docs/format-notes.md §8, §15). The source's comment attributes are not
+// set on `to` (with return_tail_objects their objects are copied as data,
+// as above). The chunks of the source's metadata
 // documents are copied as plain type-65 objects, not listed in the copy's
 // tail, as the reference library does with such objects written one by
 // one: the copy lists no document. Stops at the

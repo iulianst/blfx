@@ -916,3 +916,103 @@ TEST(WriterHostile, StatisticsDuringTail) {
   EXPECT_EQ(sink->during_write_at->tail_length, 148u);
   EXPECT_EQ(sink->during_write_at->final_length, 32u);
 }
+
+// Comment attributes are written only with a closing tail
+// (docs/format-notes.md §15): a writer that fails writes none, and close()'s
+// error names them as not written: (a) failed before close() (the data
+// container's write fails): a set after the failure is refused with it;
+// (b) the final container's write fails, the sink cut back to the data. (c)
+// Once the header naming the tail is on disk, a later failure (the flush
+// throws) keeps them: the file lists the attribute and the error does not
+// name it.
+TEST(WriterHostile, NoAttributesAfterFailure) {
+  {
+    SCOPED_TRACE("a");
+    auto s = make_sink_writer(stored());
+    write_three(*s);
+    ASSERT_TRUE(s->set_comment_attribute(u"N1", u"V1").has_value());
+    s.state->fail_write = 1;
+    const auto flushed = s->flush(flush_mode::container);
+    ASSERT_FALSE(flushed.has_value());
+    // A set on the failed writer: its failure, nothing stored.
+    const auto later = s->set_comment_attribute(u"M", u"x");
+    ASSERT_FALSE(later.has_value());
+    EXPECT_EQ(later.error().code, flushed.error().code);
+    EXPECT_EQ(later.error().message, flushed.error().message);
+    const auto r = s->close();
+    ASSERT_FALSE(r.has_value());
+    EXPECT_TRUE(contains(r.error().message, "the 1 comment attribute(s) set were not written")) << r.error().message;
+    EXPECT_EQ(read_le(s.bytes(), 0x48, 8), 0u);
+    EXPECT_EQ(read_le(s.bytes(), 0x54, 4), 0u);
+    EXPECT_EQ(s.bytes().size(), 144u);
+  }
+  {
+    SCOPED_TRACE("b");
+    auto s = make_sink_writer(stored());
+    write_three(*s);
+    ASSERT_TRUE(s->set_comment_attribute(u"N1", u"V1").has_value());
+    s.state->fail_write = 3;  // the final container
+    const auto r = s->close();
+    ASSERT_FALSE(r.has_value());
+    EXPECT_TRUE(contains(r.error().message, "writing the closing tail")) << r.error().message;
+    EXPECT_TRUE(contains(r.error().message, "the 1 comment attribute(s) set were not written")) << r.error().message;
+    ASSERT_EQ(s.bytes().size(), tail_data_end);
+    expect_tailless_header(s.bytes(), tail_data_end);
+    EXPECT_EQ(types_read(s.bytes(), false).types, data_types);
+  }
+  {
+    SCOPED_TRACE("c");
+    auto s = make_sink_writer(stored());
+    write_three(*s);
+    ASSERT_TRUE(s->set_comment_attribute(u"N1", u"V1").has_value());
+    s.state->throw_flush_call = 0;
+    EXPECT_THROW((void)s->close(), std::runtime_error);
+    const auto r = s->close();
+    ASSERT_FALSE(r.has_value());
+    EXPECT_FALSE(contains(r.error().message, "comment attribute")) << r.error().message;
+    auto opened = blfx::reader::open(blfx::make_memory_source(s.bytes()));
+    ASSERT_TRUE(opened.has_value());
+    EXPECT_EQ(opened.value().info().tail, blfx::tail_status::valid);
+    EXPECT_EQ(opened.value().tail().comment_attributes().size(), 1u);
+  }
+}
+
+// The accepted residual of a sink whose cut and overwrite both fail, with
+// an attribute in the final container (osz 92 at [492, 584)): the sink has
+// no truncate; the header rewrite after the regions fails (write_at call
+// 0), the overwrite's first write (call 1) writes 16 bytes and fails, the
+// second header rewrite (call 2) works. The region containers are kept,
+// the header tail-less with 0x10 = 0: blfx's reader reports the file not
+// closed (the writer's statistics keep closed); a strict read returns the
+// data objects, then corrupt_container at the data end; a recovering read
+// returns them, then the attribute's type-65 object from the whole final
+// container.
+TEST(WriterHostile, AttributesKeptAfterFailedFill) {
+  auto s = make_sink_writer(stored(), false);
+  write_three(*s);
+  ASSERT_TRUE(s->set_comment_attribute(u"N1", u"V1").has_value());
+  s.state->tear[0] = {0, 0, false};
+  s.state->tear[1] = {1, 16, false};
+  const auto r = s->close();
+  ASSERT_FALSE(r.has_value());
+  EXPECT_TRUE(contains(r.error().message, "overwriting the 240 bytes after it with zeros failed (0 written)"))
+      << r.error().message;
+  EXPECT_TRUE(contains(r.error().message, "the 1 comment attribute(s) set are not part of the file's closing tail"))
+      << r.error().message;
+  const auto& f = s.bytes();
+  ASSERT_EQ(s.state->size, tail_file_end + 60);
+  EXPECT_TRUE(all_zero(f, tail_data_end, tail_data_end + 16));
+  EXPECT_EQ(read_le(f, tail_end, 4), 0x4A424F4Cu);  // the final container, whole
+  expect_tailless_header(f, 0);
+  EXPECT_TRUE(s->statistics().closed);
+  EXPECT_EQ(s->statistics().file_length, 0u);
+  auto opened = blfx::reader::open(blfx::make_memory_source(f));
+  ASSERT_TRUE(opened.has_value());
+  EXPECT_FALSE(opened.value().info().closed);
+  const auto strict = types_read(f, false);
+  EXPECT_EQ(strict.types, data_types);
+  ASSERT_TRUE(strict.first_error.has_value());
+  EXPECT_EQ(*strict.first_error, errc::corrupt_container);
+  EXPECT_EQ(strict.first_error_offset, tail_data_end);
+  EXPECT_EQ(types_read(f, true).types, (std::vector<std::uint32_t>{86, 86, 86, 65}));
+}

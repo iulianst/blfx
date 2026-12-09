@@ -293,8 +293,20 @@ own C functions).
   another value.
 - **The closing tail** is written at every clean close, as binlog writes
   it: a seek index and the list of metadata documents, then the final
-  container (§8, §15). Comment attributes are not written yet: setting one
-  returns 0 (§15, §18).
+  container(s) holding the comment attributes (§8, §15).
+- **`BLSetCommentAttributeString`** stores an attribute as binlog 5.9.2
+  does: one per name (a later set replaces the value), written at close
+  in ascending order of the names' UTF-16 code units, in 2-byte units on
+  every platform; on a read handle it returns 1 and lists the attribute
+  for that handle only, the file untouched; the attribute getters answer
+  on write handles too. A set is refused (0) for a 4-byte `wchar_t` unit
+  with no 2-byte form, a version field below 4010600, attributes past
+  what blfx's own reader accepts (about 8 MiB of text), or a failed
+  writer. The C++ writer's
+  `set_comment_attribute` does the same; its `wide_char_width = 4` option
+  writes 4-byte text instead, for files meant for binlog 5.5.6 on Linux,
+  which reads attribute text only in 4-byte units (binlog 5.9.2 on Linux
+  only in 2-byte units) (§15, §18).
 
 ---
 

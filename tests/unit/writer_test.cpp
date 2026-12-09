@@ -1124,13 +1124,6 @@ TEST(Writer, RefusesObjectAboveReaderCap) {
   EXPECT_FALSE(end.value().has_value());
 }
 
-TEST(Writer, CommentAttributesNotSupported) {
-  auto s = make_sink_writer();
-  auto r = s->set_comment_attribute(u"N", u"V");
-  ASSERT_FALSE(r.has_value());
-  EXPECT_EQ(r.error().code, errc::not_supported);
-}
-
 // A type-71 Ethernet frame of `size` bytes (64 + its payload; type 71 has
 // an inner pad of size mod 4), payload bytes from `seed`.
 struct sized_frame {

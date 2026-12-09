@@ -24,6 +24,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 
 namespace blfx::detail {
 
@@ -68,6 +69,13 @@ std::uint64_t convert_into(wide_units in, int to_width, std::span<std::byte> out
 // that is not a whole number of units, and at width 4 a surrogate value or
 // a unit above U+10FFFF. The key has at most as many bytes as `units`.
 [[nodiscard]] std::optional<std::u16string> attribute_key(std::span<const std::byte> units, int width);
+
+// attribute_key(units, width) compared with `key` without making it: below
+// 0, 0 or above 0 as that key orders before, equal to or after `key`; empty
+// when `units` have no key. Allocates nothing (the C getters merge a file's
+// attributes with a handle's own by it on every call).
+[[nodiscard]] std::optional<int> compare_attribute_key(std::span<const std::byte> units, int width,
+                                                       std::u16string_view key) noexcept;
 
 }  // namespace blfx::detail
 

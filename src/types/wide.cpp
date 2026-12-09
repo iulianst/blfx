@@ -179,6 +179,56 @@ std::optional<std::u16string> attribute_key(std::span<const std::byte> units, in
   return key;
 }
 
+std::optional<int> compare_attribute_key(std::span<const std::byte> units, int width,
+                                         std::u16string_view key) noexcept {
+  if ((width != 2 && width != 4) || units.size() % static_cast<std::size_t>(width) != 0) {
+    return std::nullopt;
+  }
+  const wide_units in{units, width};
+  const std::size_t n = unit_count(in);
+  // At width 4 every unit is checked first: a unit with no UTF-16 form
+  // anywhere in the name leaves it with no key, wherever the keys differ.
+  if (width == 4) {
+    for (std::size_t i = 0; i < n; ++i) {
+      const std::uint32_t u = unit_at(in, i);
+      if (is_surrogate(u) || u > 0x10FFFF) {
+        return std::nullopt;
+      }
+    }
+  }
+  std::size_t k = 0;  // the next unit of `key`
+  // Compares one unit of the name's key with key[k]: 0 when equal (and k
+  // moves on), else the order; a name unit past key's end orders after it.
+  const auto step = [&key, &k](char16_t c) noexcept -> int {
+    if (k == key.size()) {
+      return 1;
+    }
+    const char16_t other = key[k];
+    if (c != other) {
+      return c < other ? -1 : 1;
+    }
+    ++k;
+    return 0;
+  };
+  for (std::size_t i = 0; i < n; ++i) {
+    const std::uint32_t u = unit_at(in, i);
+    int order = 0;
+    if (width == 2 || u <= 0xFFFF) {
+      order = step(static_cast<char16_t>(u));
+    } else {
+      const std::uint32_t v = u - 0x10000;
+      order = step(static_cast<char16_t>(0xD800 + (v >> 10)));
+      if (order == 0) {
+        order = step(static_cast<char16_t>(0xDC00 + (v & 0x3FF)));
+      }
+    }
+    if (order != 0) {
+      return order;
+    }
+  }
+  return k == key.size() ? 0 : -1;  // a proper prefix of `key` orders first
+}
+
 }  // namespace blfx::detail
 
 namespace blfx {

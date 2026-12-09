@@ -13,6 +13,8 @@
 #include "../io/closing_sink.hpp"
 #include "../io/file_sink_registry.hpp"
 #include "../result_util.hpp"
+#include "../types/wide.hpp"
+#include "attribute_store.hpp"
 #include "writer_access.hpp"
 
 #include <algorithm>
@@ -63,6 +65,25 @@ constexpr int max_level = 9;  // a higher level acts as 9 (format-notes §4)
 constexpr std::size_t max_metadata_document = std::size_t{1} << 24;
 constexpr std::size_t metadata_chunk_text = 2048;
 constexpr std::size_t metadata_chunk_head = 48;
+
+// A comment attribute's object (format-notes §15): a 48-byte head (the
+// object header, source +32, +36, the text's byte count +40, +44..+47),
+// then the text `name NUL value NUL`.
+constexpr std::uint64_t attribute_head = 48;
+
+// The bytes of an attribute's object, its pad not counted.
+std::uint64_t attribute_object_size(std::uint64_t name_units, std::uint64_t value_units, int width) noexcept {
+  return attribute_head + (name_units + value_units + 2) * static_cast<std::uint64_t>(width);
+}
+
+// What an attribute object of `size` bytes costs against the payload cap of
+// blfx's own reader when it reads the final region back (tail.cpp: the
+// object's bytes, a copy of each kind, and the name and value text copied
+// out of it, at most size - 48 bytes). The same constants as that check, so
+// that the two cannot drift.
+std::uint64_t attribute_cost(std::uint64_t size) noexcept {
+  return size + detail::object_copy_cost + detail::attribute_copy_cost + (size - attribute_head);
+}
 
 error invalid_state(const char* what) { return error{errc::invalid_state, 0, 0, 0, false, what}; }
 
@@ -205,6 +226,14 @@ struct writer::impl {
   std::uint64_t removal_bytes = 0;
   std::uint64_t removal_done = 0;
   std::optional<error> removal_error;
+
+  // The comment attributes set (set_comment_attribute), one per name, in
+  // the order close() writes them into the final region; their text is
+  // already at the file's width. attributes_cost is the sum of
+  // attribute_cost() over them: what blfx's own reader charges for the
+  // final region against its default payload cap.
+  detail::attribute_store attributes;
+  std::uint64_t attributes_cost = 0;
 
   // Whether the writer is busy, as one word every busy check reads
   // (is_busy(), ready()):
@@ -619,15 +648,16 @@ struct writer::impl {
       return r;
     }
     const std::uint64_t final_offset = objects.good_end();
-    r = objects.write_final_region(*sink, level);
+    r = objects.write_final_region(*sink, level, [this](const auto& put) { return put_attributes(put); });
     if (!r) {
       return r;
     }
     // Both fit 32 bits: the tail region's objects stay within the tail cap
     // (write_metadata refuses a document past it: at most 16 MiB of
-    // payload, up to about 128 containers), and the final region is one empty
-    // container. A blfx bug otherwise: the process aborts rather than write
-    // a wrapped length.
+    // payload, up to about 128 containers), and the final region's within
+    // the attribute bound (set_comment_attribute refuses a set past it:
+    // below 16 MiB of payload). A blfx bug otherwise: the process aborts
+    // rather than write a wrapped length.
     const std::uint64_t tail_bytes = final_offset - tail_offset;
     const std::uint64_t final_bytes = objects.good_end() - final_offset;
     constexpr std::uint64_t most = std::numeric_limits<std::uint32_t>::max();
@@ -637,6 +667,45 @@ struct writer::impl {
     tail_length = static_cast<std::uint32_t>(tail_bytes);
     final_length = static_cast<std::uint32_t>(final_bytes);
     stage = tail_stage::written;
+    return {};
+  }
+
+  // The final region's bytes (format-notes §15): one type-65 object per
+  // attribute, in the store's order (ascending UTF-16 code units of the
+  // name), each given to `put` piecewise (its head built here, its name and
+  // value from the store, the terminators and the pad from a block of
+  // zeros), so nothing is allocated. Each object: header size 32, version
+  // 1, +16..+31 zero (flags, client index, object version, timestamp),
+  // source +32 0, +36 0, +40 the text's byte count, +44..+47 0, the text
+  // `name NUL value NUL` at the file's width, then osz mod 4 pad bytes.
+  // Returns the first error `put` returns.
+  template <class Put>
+  result<void> put_attributes(const Put& put) const {
+    static constexpr std::array<std::byte, 4> zeros{};
+    for (const auto& entry : attributes) {
+      const comment_attribute& a = entry.second;
+      const auto unit = static_cast<std::size_t>(a.width);
+      const std::uint64_t text = a.name.size() + a.value.size() + 2 * unit;
+      // Within the attribute bound: far below 2^32.
+      const auto size = static_cast<std::uint32_t>(attribute_head + text);
+      std::array<std::byte, attribute_head> head{};
+      // Every offset lies inside the array: the stores cannot fail.
+      (void)store_le<std::uint32_t>(head, 0, 0x4A424F4Cu);  // "LOBJ"
+      (void)store_le<std::uint16_t>(head, 4, 32);
+      (void)store_le<std::uint16_t>(head, 6, 1);
+      (void)store_le<std::uint32_t>(head, 8, size);
+      (void)store_le<std::uint32_t>(head, 12, detail::attribute_object_type);
+      (void)store_le<std::uint32_t>(head, 40, static_cast<std::uint32_t>(text));
+      const std::span<const std::byte> terminator = std::span<const std::byte>{zeros}.first(unit);
+      for (const std::span<const std::byte> piece :
+           {std::span<const std::byte>{head}, std::span<const std::byte>{a.name}, terminator,
+            std::span<const std::byte>{a.value}, terminator, std::span<const std::byte>{zeros}.first(size % 4)}) {
+        auto r = put(piece);
+        if (!r) {
+          return r;
+        }
+      }
+    }
     return {};
   }
 };
@@ -1108,20 +1177,107 @@ result<void> writer::set_measurement_start(const system_time& start, std::uint32
   return {};
 }
 
-result<void> writer::set_comment_attribute(std::u16string_view, std::u16string_view) {
+result<void> writer::set_comment_attribute(std::u16string_view name, std::u16string_view value) {
   if (!impl_) {
     return detail::fail(invalid_state(moved_from));
   }
-  if (impl_->is_busy()) {
+  impl& s = *impl_;
+  if (s.is_busy()) {
     return detail::fail(invalid_state(busy_text));
   }
-  if (impl_->closed) {
+  if (s.closed) {
     return detail::fail(invalid_state(already_closed));
   }
-  if (impl_->finished) {
+  if (s.finished) {
     return detail::fail(invalid_state(closing));
   }
-  return detail::fail(errc::not_supported, "comment attributes are not written in this release");
+  // A failed writer writes no closing tail: the set is refused with its
+  // failure, nothing stored.
+  if (s.failed) {
+    return detail::fail(s.failure());
+  }
+  // Refusals in this order: the version field, U+0000, an invalid unit,
+  // the bound.
+  // Only a closing tail carries attributes, and readers use it only from
+  // this version field on (format-notes §15).
+  if (s.options.version_field < detail::min_tail_version) {
+    return detail::fail(errc::invalid_argument,
+                        "a version field below 4010600: no closing tail would hold the comment attribute");
+  }
+  // The text is `name NUL value NUL`: a NUL inside either would split it.
+  if (name.find(u'\0') != std::u16string_view::npos || value.find(u'\0') != std::u16string_view::npos) {
+    return detail::fail(errc::invalid_argument, "a comment attribute's name or value holds U+0000");
+  }
+  // At width 2 the units are written as given, unpaired surrogates
+  // included; at width 4 each surrogate pair becomes one unit, and an
+  // unpaired surrogate, which has no 4-byte form, is refused (as the C
+  // interface refuses type-118 text it must convert; format-notes §14).
+  const int width = s.options.wide_char_width;
+  const auto name_bytes = std::as_bytes(std::span<const char16_t>{name.data(), name.size()});
+  const auto value_bytes = std::as_bytes(std::span<const char16_t>{value.data(), value.size()});
+  std::uint64_t name_units = name.size();
+  std::uint64_t value_units = value.size();
+  if (width == 4) {
+    const auto n = detail::count_valid({name_bytes, 2}, 4);
+    const auto v = detail::count_valid({value_bytes, 2}, 4);
+    if (!n || !v) {
+      return detail::fail(errc::invalid_argument,
+                          "a comment attribute's name or value holds an unpaired surrogate, which 4-byte text cannot "
+                          "hold");
+    }
+    name_units = *n;
+    value_units = *v;
+  }
+  // The bound: what blfx's default reader charges for the final region it
+  // reads back, its payload cap (format-notes §15). A part longer than the
+  // cap in units is past it whatever the rest, which also keeps the sums
+  // below from wrapping.
+  const std::uint64_t cap = reader_options{}.max_container_payload;
+  const auto past_bound = [&]() {
+    return detail::fail(errc::invalid_argument,
+                        "the comment attributes' copies would pass blfx's default reader's payload cap of " +
+                            std::to_string(cap) + " bytes");
+  };
+  if (name_units > cap || value_units > cap) {
+    return past_bound();
+  }
+  // The attributes after this set, a set of a stored name measured without
+  // the object it replaces.
+  const std::uint64_t cost = attribute_cost(attribute_object_size(name_units, value_units, width));
+  const auto replaced = s.attributes.find(name);
+  std::uint64_t others = s.attributes_cost;
+  if (replaced != s.attributes.end()) {
+    const comment_attribute& old = replaced->second;
+    const auto old_unit = static_cast<std::uint64_t>(old.width);
+    others -= attribute_cost(attribute_object_size(old.name.size() / old_unit, old.value.size() / old_unit, old.width));
+  }
+  if (cost > cap || others > cap - cost) {
+    return past_bound();
+  }
+  // Everything that allocates comes before the store changes: a bad_alloc
+  // leaves the writer as it was. The store's key is the name's UTF-16 code
+  // units as given, which is attribute_key() of the text stored at either
+  // width (at width 4 a character above U+FFFF keys as its pair again), so
+  // the order written is the order the reader lists (format-notes §15).
+  comment_attribute a;
+  a.width = width;
+  const auto unit = static_cast<std::size_t>(width);
+  a.name.resize(static_cast<std::size_t>(name_units) * unit);
+  a.value.resize(static_cast<std::size_t>(value_units) * unit);
+  if (width == 4) {
+    (void)detail::convert_into({name_bytes, 2}, 4, a.name);
+    (void)detail::convert_into({value_bytes, 2}, 4, a.value);
+  } else {
+    std::copy(name_bytes.begin(), name_bytes.end(), a.name.begin());
+    std::copy(value_bytes.begin(), value_bytes.end(), a.value.begin());
+  }
+  if (replaced != s.attributes.end()) {
+    replaced->second = std::move(a);  // no allocation: the vectors are moved
+  } else {
+    s.attributes.emplace(std::u16string(name), std::move(a));
+  }
+  s.attributes_cost = others + cost;
+  return {};
 }
 
 result<void> writer::write_metadata(std::span<const std::byte> document, std::uint8_t type) {
@@ -1372,6 +1528,16 @@ result<void> writer::close() {
       std::optional<error> outcome;
       if (s.failed) {
         outcome = s.failure();
+        // Only a closing tail carries them: unless it is on disk (a failure
+        // after the header naming it was written), they are lost. When the
+        // tail's bytes could be neither cut nor zeroed, they stay in the
+        // sink, past the file the header describes.
+        if (!s.attributes.empty() && s.stage != impl::tail_stage::on_disk) {
+          const bool kept =
+              s.stage == impl::tail_stage::cut && s.removal == impl::tail_removal::kept;
+          outcome->message += "; the " + std::to_string(s.attributes.size()) + " comment attribute(s) set " +
+                              (kept ? "are not part of the file's closing tail" : "were not written");
+        }
       }
       if (held_error) {
         note_step(outcome, std::move(*held_error), "writing the container a failed flush kept");
@@ -1486,6 +1652,10 @@ void writer_access::append_metadata_entries_for_testing(writer& w, std::size_t n
   if (w.impl_) {
     w.impl_->objects.append_documents_for_testing(n);
   }
+}
+
+const attribute_store* writer_access::pending_attributes(const writer& w) noexcept {
+  return w.impl_ ? &w.impl_->attributes : nullptr;
 }
 
 }  // namespace detail

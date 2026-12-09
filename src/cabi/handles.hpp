@@ -36,6 +36,7 @@
 #ifndef BLFX_SRC_CABI_HANDLES_HPP
 #define BLFX_SRC_CABI_HANDLES_HPP
 
+#include "../api/attribute_store.hpp"
 #include "read_state.hpp"
 
 #include <blfx/reader.hpp>
@@ -73,6 +74,12 @@ struct handle_entry {
   std::atomic<std::thread::id> enumerating{};
   // A read handle's announced object (read_state.hpp).
   read_state reading;
+  // The comment attributes set on a read handle (BLSetCommentAttributeString;
+  // docs/format-notes.md §18): kept here only, the file untouched, listed by
+  // the handle's getters with the file's, a set name replacing the file's
+  // attribute of that name. Text at width 2. The caller's own calls: no
+  // size comes from a file.
+  attribute_store own_attributes;
   // The callback an Ex2 or Ex3W create was given (null for every other
   // create): kept while the handle is open; blfx never calls it and never
   // releases it, the caller owns it (docs/format-notes.md §19).

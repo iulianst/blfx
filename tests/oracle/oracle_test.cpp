@@ -2615,6 +2615,197 @@ TEST(Oracle, AttributeOrderMatchesReference) {
   }
 }
 
+namespace {
+
+// The comment attributes a handle `h` of library `a` lists: the names by
+// index, then each name's value by name (as list_attributes, on a handle
+// already open, a write handle included).
+attribute_listing list_handle(const api& a, BLHANDLE h) {
+  attribute_listing out;
+  uint32_t count = 0;
+  if (a.get_num_comment_attributes(h, &count) != 1 || count > 64) {
+    ADD_FAILURE() << "the attribute count failed or is above 64: " << count;
+    return out;
+  }
+  constexpr std::size_t units = 64;
+  for (uint32_t i = 0; i < count; ++i) {
+    std::vector<wchar_t> b(units, L'\0');
+    uint32_t size = units * sizeof(wchar_t);
+    if (a.get_comment_attribute_name(h, i, b.data(), &size) != 1) {
+      ADD_FAILURE() << "name " << i << " not given";
+      return out;
+    }
+    out.names.emplace_back(b.data());
+  }
+  for (const std::wstring& name : out.names) {
+    std::vector<wchar_t> b(units, L'\0');
+    uint32_t size = units * sizeof(wchar_t);
+    if (a.get_comment_attribute_string(h, name.c_str(), b.data(), &size) != 1) {
+      ADD_FAILURE() << "a listed name's value not given";
+      return out;
+    }
+    out.values.emplace_back(b.data());
+  }
+  out.ok = true;
+  return out;
+}
+
+// The final region's payload of a level-0 file whose final region is one
+// container, each attribute object's +44..+47 (unspecified in the other
+// library's files) set to 0.
+std::vector<std::byte> masked_final_payload(const std::vector<std::byte>& file) {
+  const std::uint64_t final_at = blfx::test::read_le(file, 0x48, 8) + blfx::test::read_le(file, 0x50, 4);
+  EXPECT_LE(final_at + 32, file.size());
+  if (final_at + 32 > file.size()) {
+    return {};
+  }
+  const std::uint64_t length = blfx::test::read_le(file, final_at + 24, 4);
+  EXPECT_LE(final_at + 32 + length, file.size());
+  if (final_at + 32 + length > file.size()) {
+    return {};
+  }
+  const auto from = file.begin() + static_cast<std::ptrdiff_t>(final_at + 32);
+  std::vector<std::byte> payload(from, from + static_cast<std::ptrdiff_t>(length));
+  std::size_t at = 0;
+  while (at + 48 <= payload.size()) {
+    const auto size = static_cast<std::size_t>(blfx::test::read_le(payload, at + 8, 4));
+    if (size < 48) {
+      ADD_FAILURE() << "an attribute object of " << size << " bytes";
+      break;
+    }
+    std::fill(payload.begin() + static_cast<std::ptrdiff_t>(at + 44),
+              payload.begin() + static_cast<std::ptrdiff_t>(at + 48), std::byte{0});
+    at += size + size % 4;
+  }
+  return payload;
+}
+
+// blfx's C++ writer writes a level-0 file with no object and the attributes
+// set in the order given, at `width`.
+void cpp_writes_attributes(const std::string& path, int width,
+                           const std::vector<std::pair<std::wstring, std::wstring>>& sets) {
+  blfx::writer_options options;
+  options.compression_level = 0;
+  options.wide_char_width = width;
+  auto made = blfx::writer::create(fs::path(path), options);
+  ASSERT_TRUE(made.has_value()) << made.error().message;
+  blfx::writer w = std::move(made).value();
+  const auto utf16 = [](const std::wstring& text) {
+    std::u16string out;
+    for (const wchar_t c : text) {
+      const auto u = static_cast<std::uint32_t>(c);
+      if (u > 0xFFFF) {
+        out.push_back(static_cast<char16_t>(0xD800 + ((u - 0x10000) >> 10)));
+        out.push_back(static_cast<char16_t>(0xDC00 + ((u - 0x10000) & 0x3FF)));
+      } else {
+        out.push_back(static_cast<char16_t>(u));
+      }
+    }
+    return out;
+  };
+  for (const auto& [name, value] : sets) {
+    const auto r = w.set_comment_attribute(utf16(name), utf16(value));
+    ASSERT_TRUE(r.has_value()) << r.error().message;
+  }
+  const auto closed = w.close();
+  ASSERT_TRUE(closed.has_value()) << closed.error().message;
+}
+
+}  // namespace
+
+// Comment attributes blfx writes (docs/format-notes.md §15, §18), each case
+// set by both libraries in the same order ("N1" = "V1" and "Name2" =
+// "Value-2"; the same name twice and three times; Zeta, Alpha, Mid; b, B,
+// a, A, _, 1, ab, Ab; an empty name and an empty value): the other library
+// lists blfx's file (written through blfx's C interface, at 2-byte width;
+// and through its C++ writer at the other library's width) as it lists its
+// own; with 2-byte text, the final region's payload equals the other
+// library's (+44..+47 masked); before the close, blfx's getters on its
+// write handle give what the other library's give on its own; and a set on
+// a read handle of the other library's file gives both libraries the same
+// list, the file unchanged.
+TEST(Oracle, AttributesWrittenMatchReference) {
+  BLFX_REQUIRE_REFERENCE(ref);
+  BLFX_REQUIRE_EXPECTATIONS(x, ref);
+  using sets = std::vector<std::pair<std::wstring, std::wstring>>;
+  const std::vector<std::pair<std::string, sets>> cases = {
+      {"two", {{L"N1", L"V1"}, {L"Name2", L"Value-2"}}},
+      {"twice", {{L"N", L"A"}, {L"N", L"BB"}}},
+      {"thrice", {{L"N", L"A"}, {L"M", L"x"}, {L"N", L"BB"}, {L"N", L"CCC"}}},
+      {"zam", {{L"Zeta", L"1"}, {L"Alpha", L"2"}, {L"Mid", L"3"}}},
+      {"case",
+       {{L"b", L"1"}, {L"B", L"2"}, {L"a", L"3"}, {L"A", L"4"}, {L"_", L"5"}, {L"1", L"6"}, {L"ab", L"7"},
+        {L"Ab", L"8"}}},
+      {"empty", {{L"", L"v"}, {L"n", L""}}},
+      {"both_empty", {{L"", L""}}},
+  };
+  const auto write_with = [](const api& a, const std::string& path, const sets& attributes,
+                             attribute_listing* before_close) {
+    const object_entry can = oracle::end_of_container_series().front();
+    handle h(a, path, write_mode);
+    ASSERT_TRUE(h.open());
+    ASSERT_EQ(a.set_write_options(h.get(), 0, 0), 1);
+    oracle::memory_form m = oracle::to_memory(can, 2);
+    ASSERT_EQ(a.write_object(h.get(), object_of(m)), 1);
+    for (const auto& [name, value] : attributes) {
+      ASSERT_EQ(a.set_comment_attribute_string(h.get(), name.c_str(), value.c_str()), 1);
+    }
+    *before_close = list_handle(a, h.get());
+    ASSERT_EQ(h.close(), 1);
+  };
+  for (const auto& [name, attributes] : cases) {
+    SCOPED_TRACE(name);
+    const std::string theirs_path = path_of("attr_write_ref_" + name + ".blf");
+    attribute_listing theirs_before;
+    ASSERT_NO_FATAL_FAILURE(write_with(ref, theirs_path, attributes, &theirs_before));
+    const attribute_listing theirs = list_attributes(ref, theirs_path);
+    ASSERT_TRUE(theirs.ok && theirs_before.ok);
+    EXPECT_EQ(theirs_before.names, theirs.names);
+    EXPECT_EQ(theirs_before.values, theirs.values);
+
+    // blfx's C interface: 2-byte text, which the other library reads only
+    // where it reads 2-byte text.
+    if (x.library_width == 2) {
+      const std::string mine_path = path_of("attr_write_own_" + name + ".blf");
+      attribute_listing mine_before;
+      ASSERT_NO_FATAL_FAILURE(write_with(own(), mine_path, attributes, &mine_before));
+      EXPECT_EQ(mine_before.names, theirs_before.names);
+      EXPECT_EQ(mine_before.values, theirs_before.values);
+      const attribute_listing read_by_them = list_attributes(ref, mine_path);
+      ASSERT_TRUE(read_by_them.ok);
+      EXPECT_EQ(read_by_them.names, theirs.names);
+      EXPECT_EQ(read_by_them.values, theirs.values);
+      EXPECT_EQ(masked_final_payload(bytes_of_file(mine_path)), masked_final_payload(bytes_of_file(theirs_path)));
+    }
+
+    // blfx's C++ writer at the other library's width.
+    const std::string cpp_path = path_of("attr_write_cpp_" + name + ".blf");
+    ASSERT_NO_FATAL_FAILURE(cpp_writes_attributes(cpp_path, x.library_width, attributes));
+    const attribute_listing cpp = list_attributes(ref, cpp_path);
+    ASSERT_TRUE(cpp.ok);
+    EXPECT_EQ(cpp.names, theirs.names);
+    EXPECT_EQ(cpp.values, theirs.values);
+
+    // A set on a read handle of the other library's file: both list the
+    // same, and the file is unchanged.
+    const std::vector<std::byte> file = bytes_of_file(theirs_path);
+    attribute_listing set_by[2];
+    int k = 0;
+    for (const api* a : {&ref, &own()}) {
+      handle h(*a, theirs_path, read_mode);
+      ASSERT_TRUE(h.open());
+      ASSERT_EQ(a->set_comment_attribute_string(h.get(), L"Ma", L"set"), 1);
+      ASSERT_EQ(a->set_comment_attribute_string(h.get(), attributes.front().first.c_str(), L"replaced"), 1);
+      set_by[k++] = list_handle(*a, h.get());
+      ASSERT_EQ(h.close(), 1);
+    }
+    ASSERT_TRUE(set_by[0].ok && set_by[1].ok);
+    EXPECT_EQ(set_by[1].names, set_by[0].names);
+    EXPECT_EQ(set_by[1].values, set_by[0].values);
+    EXPECT_EQ(bytes_of_file(theirs_path), file);
+  }
+}
+
 int main(int argc, char** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   const int result = RUN_ALL_TESTS();

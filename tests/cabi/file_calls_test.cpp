@@ -60,8 +60,8 @@ TEST(CabiFile, AccessModes) {
   ASSERT_NE(w, BLINVALID_HANDLE_VALUE);
   EXPECT_EQ(BLSetApplication(w, 1, 1, 1, 1), 1);
   count = 7;
-  EXPECT_EQ(BLGetNumCommentAttributes(w, &count), 0);  // not a read handle
-  EXPECT_EQ(count, 7u);
+  EXPECT_EQ(BLGetNumCommentAttributes(w, &count), 1);  // the attributes set: none
+  EXPECT_EQ(count, 0u);
   EXPECT_EQ(BLCloseHandle(w), 1);
   EXPECT_GE(file_bytes(dir / "w.blf").size(), 144u);
 
@@ -353,15 +353,19 @@ TEST(CabiFile, WriteOptionsLevelAbove9) {
   }
 }
 
-// Comment attributes are not written: the setter fails on every handle,
-// and the closed file's final region is one empty container: the closing
-// tail is written, with no attribute object (docs/format-notes.md §2, §8).
-TEST(CabiFile, CommentAttributeSetFails) {
+// Comment attributes set through a write handle are written at close
+// (docs/format-notes.md §15, §18), at level 0 here: "name" = "value" and the empty name with
+// the empty value, a null name or value refused (0). The final container
+// holds the two objects in name order: the empty name first (text 4 bytes,
+// osz 52), then "name" (text 22 bytes, osz 70, 2 pad bytes): 124 payload
+// bytes. A set on a read handle returns 1 and leaves the file as it was.
+TEST(CabiFile, CommentAttributeSet) {
   scratch_dir dir;
   BLHANDLE w = BLCreateFile(narrow(dir / "w.blf").c_str(), write_mode);
   ASSERT_NE(w, BLINVALID_HANDLE_VALUE);
-  EXPECT_EQ(BLSetCommentAttributeString(w, L"name", L"value"), 0);
-  EXPECT_EQ(BLSetCommentAttributeString(w, L"", L""), 0);
+  ASSERT_EQ(BLSetWriteOptions(w, 0, 0), 1);  // stored containers
+  EXPECT_EQ(BLSetCommentAttributeString(w, L"name", L"value"), 1);
+  EXPECT_EQ(BLSetCommentAttributeString(w, L"", L""), 1);
   EXPECT_EQ(BLSetCommentAttributeString(w, nullptr, L"value"), 0);
   EXPECT_EQ(BLSetCommentAttributeString(w, L"name", nullptr), 0);
   EXPECT_EQ(BLCloseHandle(w), 1);
@@ -371,12 +375,16 @@ TEST(CabiFile, CommentAttributeSetFails) {
   const std::uint64_t final_at = tail + le(f, 0x50, 4);
   ASSERT_LE(final_at + 32, f.size());
   EXPECT_EQ(final_at + le(f, 0x54, 4), f.size());
-  EXPECT_EQ(le(f, static_cast<std::size_t>(final_at) + 24, 4), 0u);  // the final container's payload length
+  const auto payload_at = static_cast<std::size_t>(final_at) + 32;
+  EXPECT_EQ(le(f, static_cast<std::size_t>(final_at) + 24, 4), 124u);  // the final container's payload length
+  EXPECT_EQ(le(f, payload_at + 8, 4), 52u);
+  EXPECT_EQ(le(f, payload_at + 52 + 8, 4), 70u);
 
   BLHANDLE r = BLCreateFile(narrow(dir / "w.blf").c_str(), read_mode);
   ASSERT_NE(r, BLINVALID_HANDLE_VALUE);
-  EXPECT_EQ(BLSetCommentAttributeString(r, L"name", L"value"), 0);
+  EXPECT_EQ(BLSetCommentAttributeString(r, L"other", L"value"), 1);
   EXPECT_EQ(BLCloseHandle(r), 1);
+  EXPECT_EQ(file_bytes(dir / "w.blf"), f);
 }
 
 // The attribute count is the file's real count: the hand-assembled file

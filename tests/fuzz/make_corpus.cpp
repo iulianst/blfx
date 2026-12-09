@@ -8,10 +8,12 @@
 // encoder, by blfx's own writer: files at every compression level (0 to
 // 9), with 4-byte wide text and the compact CAN FD 64 form, with a
 // container per object, and one file per object. blfx writes a closing
-// tail with its own seek index but no comment attributes
-// (docs/format-notes.md §8, §15), so the files that carry chosen index
-// entries or attributes are a tail-less writer's file (version field
-// 4010599) with a tail
+// tail with its own seek index and the comment attributes set on the
+// writer (docs/format-notes.md §8, §15): two files carry attributes set
+// through the writer, at 2- and 4-byte width (a name set twice, an empty
+// name and value, a name above U+FFFF), each read back here as set. The
+// files that carry chosen index entries or hand-made attributes are a
+// tail-less writer's file (version field 4010599) with a tail
 // region and a final region of type-65 attribute objects appended here
 // byte by byte (one container each, or several, stored or compressed), as
 // §15 describes them (2- and 4-byte text, an empty
@@ -263,7 +265,7 @@ constexpr std::uint8_t op(unsigned code, unsigned arg) { return static_cast<std:
 // slot (the structure's size less one, 20 and 28 bytes), each freed, the
 // last as a copy.
 std::vector<std::vector<std::uint8_t>> scripts() {
-  std::vector<std::uint8_t> a, b, c, d, e;
+  std::vector<std::uint8_t> a, b, c, d, e, f;
   for (int i = 0; i < 50; ++i) {
     a.insert(a.end(), {op(0, 0), op(1, 0), op(2, 27), op(4, 0), op(7, 16)});
   }
@@ -282,10 +284,15 @@ std::vector<std::vector<std::uint8_t>> scripts() {
   for (int i = 0; i < 30; ++i) {
     e.insert(e.end(), {op(7, 15), op(0, 0), op(7, 8), op(2, 25), op(7, 9), op(3, 0), op(5, 4), op(7, 12)});
   }
-  for (auto* s : {&a, &b, &c, &d, &e}) {
+  // Attributes set on the read handle (op 7 with arg bits 16 and 4) between
+  // reads, skips and the attribute calls alone.
+  for (int i = 0; i < 25; ++i) {
+    f.insert(f.end(), {op(7, 20), op(0, 0), op(2, 25), op(7, 21), op(3, 0), op(7, 22), op(7, 23), op(7, 16)});
+  }
+  for (auto* s : {&a, &b, &c, &d, &e, &f}) {
     s->resize(std::min<std::size_t>(s->size(), 255));
   }
-  return {a, b, c, d, e};
+  return {a, b, c, d, e, f};
 }
 
 // ---------------------------------------------------------------------------
@@ -897,6 +904,53 @@ int main(int argc, char** argv) {
       verify_index("index_two_objects", file, e.size());
       files.emplace_back("index_two_objects", file);
     }
+  }
+  // Comment attributes set through the writer (docs/format-notes.md §15),
+  // at 2- and 4-byte width, after three objects: each file must list them
+  // as set, one per name (the later value), in name order.
+  for (const int width : {2, 4}) {
+    blfx::writer_options wo;
+    wo.compression_level = 0;
+    wo.wide_char_width = width;
+    const std::string name = "attributes_written_w" + std::to_string(width);
+    auto made = blfx::writer::create(work / (name + ".tmp"), wo);
+    if (!made) {
+      fail("writer::create: " + made.error().message);
+    }
+    blfx::writer w = std::move(made).value();
+    for (std::size_t i = 0; i < 3 && i < objects.size(); ++i) {
+      if (!w.write(blfx::object_view::from_bytes(objects[i]).value())) {
+        fail(name + ": write of an object");
+      }
+    }
+    const std::vector<std::pair<std::u16string, std::u16string>> sets = {
+        {u"N1", u"V1"}, {u"Name2", u"Value-2"}, {u"\U0001F600x", u"s"}, {u"", u""}, {u"N1", u"again"}};
+    for (const auto& [set_name, set_value] : sets) {
+      if (!w.set_comment_attribute(set_name, set_value)) {
+        fail(name + ": set_comment_attribute");
+      }
+    }
+    if (!w.close()) {
+      fail(name + ": close");
+    }
+    const bytes file = load(work / (name + ".tmp"));
+    auto r = blfx::reader::open(blfx::make_memory_source(file));
+    if (!r) {
+      fail(name + ": not read back");
+    }
+    const std::vector<std::pair<std::u16string, std::u16string>> listed = {
+        {u"", u""}, {u"N1", u"again"}, {u"Name2", u"Value-2"}, {u"\U0001F600x", u"s"}};
+    const auto kept = r.value().tail().comment_attributes();
+    if (kept.size() != listed.size()) {
+      fail(name + ": " + std::to_string(kept.size()) + " attributes");
+    }
+    for (std::size_t i = 0; i < listed.size(); ++i) {
+      if (kept[i].width != width || kept[i].name_utf16() != listed[i].first ||
+          kept[i].value_utf16() != listed[i].second) {
+        fail(name + ": attribute " + std::to_string(i) + " not read as set");
+      }
+    }
+    files.emplace_back(name, file);
   }
   // Metadata documents (docs/format-notes.md §15): a tail listing a few
   // documents between objects; 125 documents (the list's split form); a

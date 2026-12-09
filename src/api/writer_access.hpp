@@ -2,11 +2,13 @@
 // over a closing sink, made exactly as writer::create(path) makes one over
 // the file it opens, a way to count more objects than a test can write, and
 // the writer's private steps; for the C interface, a write of an object's
-// bytes without a view, and a write of an object it builds in place.
+// bytes without a view, a write of an object it builds in place, and the
+// comment attributes set so far.
 #ifndef BLFX_SRC_API_WRITER_ACCESS_HPP
 #define BLFX_SRC_API_WRITER_ACCESS_HPP
 
 #include "../io/closing_sink.hpp"
+#include "attribute_store.hpp"
 
 #include <blfx/error.hpp>
 #include <blfx/options.hpp>
@@ -69,6 +71,11 @@ struct writer_access {
   // reached with it without writing that many documents. std::bad_alloc
   // propagates.
   static void append_metadata_entries_for_testing(writer& w, std::size_t n);
+  // The comment attributes set on `w` so far (set_comment_attribute), in
+  // the order close() writes them, for the C getters on a write handle;
+  // null on a moved-from writer. Valid until the next call that changes
+  // the writer.
+  static const attribute_store* pending_attributes(const writer& w) noexcept;
 };
 
 }  // namespace blfx::detail

@@ -10,6 +10,7 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
@@ -28,6 +29,15 @@ using blfx::detail::wide_units;
 
 // `values` as little-endian units of `width` bytes.
 std::vector<std::byte> le(std::initializer_list<std::uint32_t> values, int width) {
+  std::vector<std::byte> v;
+  for (const std::uint32_t x : values) {
+    for (int i = 0; i < width; ++i) {
+      v.push_back(static_cast<std::byte>((x >> (8 * i)) & 0xFF));
+    }
+  }
+  return v;
+}
+std::vector<std::byte> le(const std::vector<std::uint32_t>& values, int width) {
   std::vector<std::byte> v;
   for (const std::uint32_t x : values) {
     for (int i = 0; i < width; ++i) {
@@ -186,4 +196,44 @@ TEST(AttributeWidth, Key) {
   EXPECT_FALSE(attribute_key(le({'A', 'B', 'C'}, 2), 4).has_value());  // 6 bytes: not whole 4-byte units
   // Compared as unsigned units: the pair (D83D) sorts before U+E000.
   EXPECT_LT(*attribute_key(le({0x1F600}, 4), 4), *attribute_key(le({0xE000}, 4), 4));
+}
+
+// The in-place comparison agrees with comparing the keys attribute_key()
+// makes: for names at both widths against keys around them (equal, a
+// prefix either way, a unit above or below, the pair against U+E000), its
+// sign is the keys' order; no key: empty, wherever the invalid unit is.
+TEST(AttributeWidth, CompareKey) {
+  using blfx::detail::attribute_key;
+  using blfx::detail::compare_attribute_key;
+  const std::vector<std::vector<std::uint32_t>> names = {
+      {}, {'A'}, {'A', 'B'}, {'B'}, {'a'}, {0xE000}, {0x1F600}, {'x', 0x1F600}, {0xD7FF}, {0xFFFF}};
+  const std::vector<std::u16string> keys = {u"",       u"A",           u"AB",  u"ABC", u"B",
+                                            u"a",      u"\uE000",      u"\U0001F600", u"x\U0001F600",
+                                            u"x\xD83D", u"\xD83D\xDE01", u"\uFFFF"};
+  const auto sign = [](int v) { return (v > 0) - (v < 0); };
+  for (const auto& name : names) {
+    for (const int width : {2, 4}) {
+      if (width == 2 && std::any_of(name.begin(), name.end(), [](std::uint32_t u) { return u > 0xFFFF; })) {
+        continue;
+      }
+      const auto units = le(name, width);
+      const std::optional<std::u16string> made = attribute_key(units, width);
+      ASSERT_TRUE(made.has_value());
+      for (const std::u16string& key : keys) {
+        SCOPED_TRACE(std::to_string(width) + " " + std::to_string(name.size()) + " " + std::to_string(key.size()));
+        const std::optional<int> got = compare_attribute_key(units, width, key);
+        ASSERT_TRUE(got.has_value());
+        EXPECT_EQ(sign(*got), sign(made->compare(key)));
+      }
+    }
+  }
+  for (const std::uint32_t bad : {0xD800u, 0xDFFFu, 0x110000u}) {
+    SCOPED_TRACE(bad);
+    EXPECT_FALSE(compare_attribute_key(le({'A', bad}, 4), 4, u"B").has_value());
+    EXPECT_FALSE(compare_attribute_key(le({'C', bad}, 4), 4, u"B").has_value());
+  }
+  EXPECT_FALSE(compare_attribute_key(le({'A'}, 2), 3, u"A").has_value());
+  std::vector<std::byte> odd = le({'A'}, 2);
+  odd.push_back(std::byte{0});
+  EXPECT_FALSE(compare_attribute_key(odd, 2, u"A").has_value());
 }

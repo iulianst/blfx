@@ -28,6 +28,7 @@
 #include "container_writer.hpp"
 #include "last_object_time.hpp"
 #include "seek_index_writer.hpp"
+#include "../internal_error.hpp"
 
 #include <blfx/error.hpp>
 #include <blfx/io.hpp>
@@ -219,9 +220,31 @@ public:
   // settled, and nothing is allocated. Errors and throws as for
   // end_container (the containers written before stay written).
   result<void> write_tail_region(byte_sink& sink, int level);
-  // The final region: one empty container at `level` (no comment attribute
-  // is written yet).
-  result<void> write_final_region(byte_sink& sink, int level);
+  // The final region (format-notes §15): the bytes `fill(put)` gives
+  // `put(std::span<const std::byte>)`, in order, placed from the current
+  // container's start (nothing may be held: a blfx bug otherwise, the
+  // process aborts), cut into containers of 131072 payload bytes as the
+  // data is, then the region's last container written, each at `level`.
+  // With no byte placed that is one empty container; bytes filling k
+  // containers exactly make k containers and no empty one after them.
+  // `fill` returns the first error `put` returns (or its own); a throw
+  // propagates. Nothing is counted, indexed or settled, and nothing is
+  // allocated here. Errors and throws as for end_container (the containers
+  // written before stay written).
+  template <class Fill>
+  result<void> write_final_region(byte_sink& sink, int level, Fill&& fill) {
+    if (containers_.held() != 0) {
+      internal_error("the final region was started with bytes held");
+    }
+    full_ended_ = false;
+    auto r = fill([this, &sink, level](std::span<const std::byte> piece) -> result<void> {
+      return containers_.put(sink, piece, level);
+    });
+    if (!r) {
+      return r;
+    }
+    return containers_.end_container(sink, level, true);
+  }
 
   // The seek index kept so far.
   [[nodiscard]] const index_builder& index() const noexcept { return index_; }

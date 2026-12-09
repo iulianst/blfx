@@ -361,8 +361,60 @@ TEST(CabiAttr, MalformedDoesNotStopEnumeration) {
   EXPECT_EQ(values, (std::vector<std::wstring>{L"V0", L"V2", L"(none)"}));
 }
 
-// Null size pointers and names fail; a write handle, a closed handle and a
-// value the registry never handed out fail with the size unchanged.
+// A read handle's own set sorting after every key of the file, whose final
+// container also holds a malformed attribute (no key): the file's keyed
+// attributes and the handle's own in name order, then the keyless one.
+TEST(CabiAttr, OwnSetBeforeKeyless) {
+  scratch_dir dir;
+  const auto n0 = blfx::test::attribute_object(blfx::test::utf16_bytes(std::u16string(u"N0\0V0\0", 6)));
+  const auto bad = blfx::test::attribute_object(blfx::test::utf16_bytes(u"KQ"));
+  const auto n2 = blfx::test::attribute_object(blfx::test::utf16_bytes(std::u16string(u"N2\0V2\0", 6)));
+  handle h(dir, "keyless.blf", file_with({n0, bad, n2}));
+  ASSERT_EQ(BLSetCommentAttributeString(h.get(), L"ZZ", L"own"), 1);
+  std::uint32_t count = 0;
+  ASSERT_EQ(BLGetNumCommentAttributes(h.get(), &count), 1);
+  ASSERT_EQ(count, 4u);
+  std::vector<std::wstring> names;
+  for (std::uint32_t i = 0; i < count; ++i) {
+    auto b = filled(16);
+    std::uint32_t size = 16 * wchar_size;
+    ASSERT_EQ(BLGetCommentAttributeName(h.get(), i, b.data(), &size), 1) << i;
+    names.emplace_back(b.data());
+  }
+  EXPECT_EQ(names, (std::vector<std::wstring>{L"N0", L"N2", L"ZZ", L""}));
+  auto b = filled(16);
+  std::uint32_t size = 16 * wchar_size;
+  ASSERT_EQ(BLGetCommentAttributeString(h.get(), L"ZZ", b.data(), &size), 1);
+  EXPECT_EQ(std::wstring(b.data()), L"own");
+}
+
+// A value by name prefers the handle's own attribute: the file holds the
+// name A followed by the unpaired unit D800 (given as A U+FFFD) = "F", the
+// handle sets A U+FFFD = "own"; both are listed (their keys differ), the
+// file's first, and the name A U+FFFD gives "own".
+TEST(CabiAttr, OwnSetAnswersByName) {
+  scratch_dir dir;
+  const std::u16string text{u'A', static_cast<char16_t>(0xD800), u'\0', u'F', u'\0'};
+  handle h(dir, "invalid.blf", file_with({blfx::test::attribute_object(blfx::test::utf16_bytes(text))}));
+  const std::wstring name{L'A', static_cast<wchar_t>(0xFFFD)};
+  ASSERT_EQ(BLSetCommentAttributeString(h.get(), name.c_str(), L"own"), 1);
+  std::uint32_t count = 0;
+  ASSERT_EQ(BLGetNumCommentAttributes(h.get(), &count), 1);
+  ASSERT_EQ(count, 2u);
+  for (std::uint32_t i = 0; i < 2; ++i) {
+    auto b = filled(16);
+    std::uint32_t size = 16 * wchar_size;
+    ASSERT_EQ(BLGetCommentAttributeName(h.get(), i, b.data(), &size), 1) << i;
+    EXPECT_EQ(std::wstring(b.data()), name) << i;
+  }
+  auto b = filled(16);
+  std::uint32_t size = 16 * wchar_size;
+  ASSERT_EQ(BLGetCommentAttributeString(h.get(), name.c_str(), b.data(), &size), 1);
+  EXPECT_EQ(std::wstring(b.data()), L"own");
+}
+
+// Null size pointers and names fail; a closed handle and a value the
+// registry never handed out fail with the size unchanged.
 TEST(CabiAttr, RefusedArguments) {
   scratch_dir dir;
   handle h(dir, "t.blf", blfx::test::tail_file().bytes());
@@ -376,13 +428,253 @@ TEST(CabiAttr, RefusedArguments) {
 
   BLHANDLE w = BLCreateFile(narrow(dir / "w.blf").c_str(), write_mode);
   ASSERT_NE(w, BLINVALID_HANDLE_VALUE);
+  EXPECT_EQ(BLCloseHandle(w), 1);
   for (BLHANDLE x : {w, static_cast<BLHANDLE>(nullptr), BLINVALID_HANDLE_VALUE}) {
     size = 16 * wchar_size;
     EXPECT_EQ(BLGetCommentAttributeName(x, 0, b.data(), &size), 0);
     EXPECT_EQ(BLGetCommentAttributeName(x, 5, b.data(), &size), 0);
     EXPECT_EQ(BLGetCommentAttributeString(x, L"N1", b.data(), &size), 0);
     EXPECT_EQ(size, 16 * wchar_size);
+    EXPECT_EQ(BLSetCommentAttributeString(x, L"N1", L"V"), 0);
   }
-  EXPECT_EQ(BLCloseHandle(w), 1);
   EXPECT_TRUE(untouched(b));
+}
+
+namespace {
+
+// The names a handle lists by index, then each name's value by name.
+struct listing {
+  std::vector<std::wstring> names;
+  std::vector<std::wstring> values;
+};
+
+listing listed(BLHANDLE h) {
+  listing out;
+  std::uint32_t count = 0;
+  EXPECT_EQ(BLGetNumCommentAttributes(h, &count), 1);
+  for (std::uint32_t i = 0; i < count && i < 64; ++i) {
+    auto b = filled(32);
+    std::uint32_t size = 32 * wchar_size;
+    EXPECT_EQ(BLGetCommentAttributeName(h, i, b.data(), &size), 1) << i;
+    out.names.emplace_back(b.data());
+  }
+  for (const std::wstring& name : out.names) {
+    auto b = filled(32);
+    std::uint32_t size = 32 * wchar_size;
+    EXPECT_EQ(BLGetCommentAttributeString(h, name.c_str(), b.data(), &size), 1);
+    out.values.emplace_back(b.data());
+  }
+  return out;
+}
+
+// The standard tail file's data, tail and final region, with the tail
+// claim falling once the data is read: the last data object D ends past
+// 0x48, its first 4 bytes cut before it and the tail object T after them
+// (as Tail.ClaimFallAcrossTailContainers builds it). The final container
+// holds "N1" = "X1" and "AB" = "C".
+std::vector<std::byte> claim_falls_file() {
+  blfx::test::blf_builder b;
+  std::vector<std::byte> a;
+  blfx::test::append(a, blfx::test::make_object(86, 56, 1));
+  blfx::test::append(a, blfx::test::make_object(86, 56, 2));
+  blfx::test::object_options tv;
+  tv.object_version = 0;
+  const auto t = blfx::test::make_object(115, 65564, 7, tv);
+  auto d = blfx::test::make_object(65564, 4 + 65564, 4);
+  std::copy(t.begin(), t.end(), d.begin() + 4);
+  std::vector<std::byte> last;
+  blfx::test::append(last, blfx::test::make_object(86, 56, 3));
+  last.insert(last.end(), d.begin(), d.begin() + 4);
+  b.container(a);
+  b.container(last);
+  b.add_tail_region(t, blfx::test::region_options{{0, 2}, 0, {}, std::nullopt, 0});
+  std::vector<std::byte> fp;
+  blfx::test::append(fp, blfx::test::attribute_object(blfx::test::utf16_bytes(std::u16string_view(u"N1\0X1\0", 6))));
+  blfx::test::append(fp, blfx::test::attribute_object(blfx::test::utf16_bytes(std::u16string_view(u"AB\0C\0", 5))), 2);
+  b.add_final_container(fp);
+  b.set_tail_pointers();
+  return b.bytes();
+}
+
+}  // namespace
+
+// A set on a read handle returns 1 and is listed by that handle's getters
+// in name order with the file's ("N1" = "X1", "AB" = "C"): "B" = "y" goes
+// between them; a set of "N1" replaces the file's value. The file is not
+// changed (its bytes before and after the handle is closed). A file with no
+// tail, and one whose claim falls once the data is read, list the sets
+// alone (after the fall the file's attributes are no longer listed).
+TEST(CabiAttr, ReadHandleSet) {
+  scratch_dir dir;
+  const auto file = blfx::test::tail_file().bytes();
+  {
+    handle h(dir, "t.blf", file);
+    ASSERT_EQ(BLSetCommentAttributeString(h.get(), L"B", L"y"), 1);
+    listing l = listed(h.get());
+    EXPECT_EQ(l.names, (std::vector<std::wstring>{L"AB", L"B", L"N1"}));
+    EXPECT_EQ(l.values, (std::vector<std::wstring>{L"C", L"y", L"X1"}));
+    ASSERT_EQ(BLSetCommentAttributeString(h.get(), L"N1", L"Z"), 1);
+    l = listed(h.get());
+    EXPECT_EQ(l.names, (std::vector<std::wstring>{L"AB", L"B", L"N1"}));
+    EXPECT_EQ(l.values, (std::vector<std::wstring>{L"C", L"y", L"Z"}));
+    ASSERT_EQ(BLSetCommentAttributeString(h.get(), L"0", L""), 1);
+    l = listed(h.get());
+    EXPECT_EQ(l.names, (std::vector<std::wstring>{L"0", L"AB", L"B", L"N1"}));
+  }
+  EXPECT_EQ(blfx::test::file_bytes(dir / "t.blf"), file);
+  {
+    blfx::test::tail_file_options o;
+    o.with_final = false;
+    handle bare(dir, "bare.blf", blfx::test::tail_file(o).bytes());
+    ASSERT_EQ(BLSetCommentAttributeString(bare.get(), L"K", L"v"), 1);
+    const listing l = listed(bare.get());
+    EXPECT_EQ(l.names, (std::vector<std::wstring>{L"K"}));
+    EXPECT_EQ(l.values, (std::vector<std::wstring>{L"v"}));
+  }
+  {
+    handle falls(dir, "falls.blf", claim_falls_file());
+    ASSERT_EQ(BLSetCommentAttributeString(falls.get(), L"K", L"v"), 1);
+    EXPECT_EQ(listed(falls.get()).names, (std::vector<std::wstring>{L"AB", L"K", L"N1"}));
+    VBLObjectHeaderBase base{};
+    int skipped = 0;
+    while (BLSkipObject(falls.get(), &base) == 1 && skipped < 100) {
+      ++skipped;
+    }
+    EXPECT_GT(skipped, 3);
+    const listing l = listed(falls.get());
+    EXPECT_EQ(l.names, (std::vector<std::wstring>{L"K"}));
+    EXPECT_EQ(l.values, (std::vector<std::wstring>{L"v"}));
+  }
+}
+
+// The getters answer on a write handle from the attributes set so far, in
+// name order, with a read handle's size rules: the count, names by index
+// and values by name; an index past the end or an unknown name with a
+// buffer: 0, size 0, the buffer untouched; with no buffer: 0, the size as
+// it was; a known index or name with no buffer: 0, the size needed. The
+// closed file lists the same.
+TEST(CabiAttr, WriteHandleGetters) {
+  scratch_dir dir;
+  const auto path = narrow(dir / "w.blf");
+  BLHANDLE w = BLCreateFile(path.c_str(), write_mode);
+  ASSERT_NE(w, BLINVALID_HANDLE_VALUE);
+  std::uint32_t count = 7;
+  ASSERT_EQ(BLGetNumCommentAttributes(w, &count), 1);
+  EXPECT_EQ(count, 0u);
+  ASSERT_EQ(BLSetCommentAttributeString(w, L"b", L"2"), 1);
+  ASSERT_EQ(BLSetCommentAttributeString(w, L"a", L"1"), 1);
+  ASSERT_EQ(BLSetCommentAttributeString(w, L"b", L"22"), 1);
+  const listing l = listed(w);
+  EXPECT_EQ(l.names, (std::vector<std::wstring>{L"a", L"b"}));
+  EXPECT_EQ(l.values, (std::vector<std::wstring>{L"1", L"22"}));
+  for (const std::uint32_t index : {2u, 0xFFFFFFFFu}) {
+    SCOPED_TRACE(index);
+    auto b = filled(16);
+    std::uint32_t size = 16 * wchar_size;
+    EXPECT_EQ(BLGetCommentAttributeName(w, index, b.data(), &size), 0);
+    EXPECT_EQ(size, 0u);
+    EXPECT_TRUE(untouched(b));
+    size = 64 * wchar_size;
+    EXPECT_EQ(BLGetCommentAttributeName(w, index, nullptr, &size), 0);
+    EXPECT_EQ(size, 64 * wchar_size);
+  }
+  for (const wchar_t* name : {L"c", L"", L"A"}) {
+    SCOPED_TRACE(std::wstring(name).size());
+    auto b = filled(16);
+    std::uint32_t size = 16 * wchar_size;
+    EXPECT_EQ(BLGetCommentAttributeString(w, name, b.data(), &size), 0);
+    EXPECT_EQ(size, 0u);
+    EXPECT_TRUE(untouched(b));
+    size = 64 * wchar_size;
+    EXPECT_EQ(BLGetCommentAttributeString(w, name, nullptr, &size), 0);
+    EXPECT_EQ(size, 64 * wchar_size);
+  }
+  std::uint32_t size = 64 * wchar_size;
+  EXPECT_EQ(BLGetCommentAttributeName(w, 1, nullptr, &size), 0);
+  EXPECT_EQ(size, 2 * wchar_size);
+  size = 64 * wchar_size;
+  EXPECT_EQ(BLGetCommentAttributeString(w, L"b", nullptr, &size), 0);
+  EXPECT_EQ(size, 3 * wchar_size);
+  ASSERT_EQ(BLCloseHandle(w), 1);
+  BLHANDLE r = BLCreateFile(path.c_str(), read_mode);
+  ASSERT_NE(r, BLINVALID_HANDLE_VALUE);
+  const listing back = listed(r);
+  EXPECT_EQ(back.names, l.names);
+  EXPECT_EQ(back.values, l.values);
+  EXPECT_EQ(BLCloseHandle(r), 1);
+}
+
+// A null name or value: 0 on both kinds of handle, nothing stored.
+TEST(CabiAttr, NullArguments) {
+  scratch_dir dir;
+  BLHANDLE w = BLCreateFile(narrow(dir / "w.blf").c_str(), write_mode);
+  ASSERT_NE(w, BLINVALID_HANDLE_VALUE);
+  handle r(dir, "t.blf", blfx::test::tail_file().bytes());
+  for (BLHANDLE h : {w, r.get()}) {
+    EXPECT_EQ(BLSetCommentAttributeString(h, nullptr, L"v"), 0);
+    EXPECT_EQ(BLSetCommentAttributeString(h, L"n", nullptr), 0);
+    EXPECT_EQ(BLSetCommentAttributeString(h, nullptr, nullptr), 0);
+  }
+  std::uint32_t count = 7;
+  ASSERT_EQ(BLGetNumCommentAttributes(w, &count), 1);
+  EXPECT_EQ(count, 0u);
+  ASSERT_EQ(BLGetNumCommentAttributes(r.get(), &count), 1);
+  EXPECT_EQ(count, 2u);
+  EXPECT_EQ(BLCloseHandle(w), 1);
+}
+
+// The text is written in 2-byte units on every platform. Where wchar_t is 4
+// bytes (Linux) a character above U+FFFF becomes a surrogate pair, and a
+// unit with no 2-byte form (a surrogate value, or above U+10FFFF) refuses
+// the set (0, nothing stored), on a write and on a read handle alike; where
+// it is 2 bytes (Windows) the units are copied as they are, an unpaired
+// surrogate included.
+TEST(CabiAttr, SetConversion) {
+  scratch_dir dir;
+  const auto path = narrow(dir / "w.blf");
+  BLHANDLE w = BLCreateFile(path.c_str(), write_mode);
+  ASSERT_NE(w, BLINVALID_HANDLE_VALUE);
+  ASSERT_EQ(BLSetWriteOptions(w, 0, 0), 1);  // stored containers
+  handle r(dir, "t.blf", blfx::test::tail_file().bytes());
+#if defined(_WIN32)
+  const std::wstring smile = {static_cast<wchar_t>(0xD83D), static_cast<wchar_t>(0xDE00)};
+  const std::wstring lone = {static_cast<wchar_t>(0xD800)};
+  for (BLHANDLE h : {w, r.get()}) {
+    EXPECT_EQ(BLSetCommentAttributeString(h, lone.c_str(), L"v"), 1);
+  }
+#else
+  const std::wstring smile = {static_cast<wchar_t>(0x1F600)};
+  const std::wstring bad[] = {{static_cast<wchar_t>(0xD800)}, {static_cast<wchar_t>(0xDFFF)},
+                              {static_cast<wchar_t>(0x110000)}};
+  for (BLHANDLE h : {w, r.get()}) {
+    for (const std::wstring& b : bad) {
+      EXPECT_EQ(BLSetCommentAttributeString(h, b.c_str(), L"v"), 0);
+      EXPECT_EQ(BLSetCommentAttributeString(h, L"n", b.c_str()), 0);
+    }
+  }
+#endif
+  ASSERT_EQ(BLSetCommentAttributeString(w, smile.c_str(), L"s"), 1);
+  ASSERT_EQ(BLSetCommentAttributeString(r.get(), smile.c_str(), L"s"), 1);
+  const listing in_reader = listed(r.get());
+  EXPECT_EQ(in_reader.names.back(), smile);
+  ASSERT_EQ(BLCloseHandle(w), 1);
+  const auto f = blfx::test::file_bytes(dir / "w.blf");
+  const std::uint64_t final_at = blfx::test::read_le(f, 0x48, 8) + blfx::test::read_le(f, 0x50, 4);
+  const auto payload_at = static_cast<std::size_t>(final_at) + 32;
+  // The last object (the smile sorts after every name below U+D800): its
+  // name's units at +48.
+  const auto payload_end =
+      payload_at + static_cast<std::size_t>(blfx::test::read_le(f, static_cast<std::size_t>(final_at) + 24, 4));
+  ASSERT_LE(payload_end, f.size());
+  std::size_t at = payload_at;
+  std::size_t last = at;
+  while (at + 16 <= payload_end) {
+    last = at;
+    const auto size = static_cast<std::size_t>(blfx::test::read_le(f, at + 8, 4));
+    ASSERT_GE(size, 16u);
+    at += size + size % 4;
+  }
+  EXPECT_EQ(blfx::test::read_le(f, last + 48, 2), 0xD83Du);
+  EXPECT_EQ(blfx::test::read_le(f, last + 50, 2), 0xDE00u);
+  EXPECT_EQ(blfx::test::read_le(f, last + 52, 2), 0u);
 }

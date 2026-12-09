@@ -16,6 +16,7 @@
 #include "object_read.hpp"
 #include "writer_helpers.hpp"
 
+#include <blfx/reader.hpp>
 #include <blfx/writer.hpp>
 
 #include <gtest/gtest.h>
@@ -1014,4 +1015,88 @@ TEST(WriterAlloc, MetadataCopyGrowthFailsFirst) {
   ASSERT_TRUE(tail.clean) << tail.problem;
   ASSERT_EQ(tail.stream.size(), 56u + 60u + 2u * 16u);
   EXPECT_EQ(read_le(tail.stream, 56 + 32 + 20, 4), 2u);
+}
+
+// Comment attributes (blfx/writer.hpp, set_comment_attribute): a set
+// allocates (its copy of the text and its place in the writer's store);
+// close() writes them, 1,000 small ones and one value of 70,000 characters
+// across the final region's containers, without allocating (levels 0 and
+// 6).
+TEST(WriterAlloc, CloseWritesAttributesWithoutAllocating) {
+  for (const int level : {0, 6}) {
+    SCOPED_TRACE(level);
+    writer_options o;
+    o.compression_level = level;
+    auto c = make_counted(o);
+    ASSERT_TRUE(c.w.has_value());
+    blfx::writer& w = *c.w;
+    ASSERT_TRUE(blfx::test::write_bytes(w, make_object(86, 56, 1)).has_value());
+    cn::reset();
+    ASSERT_TRUE(w.set_comment_attribute(u"N", u"V").has_value());
+    EXPECT_GT(cn::snapshot().count, 0u);
+    for (int i = 0; i < 1000; ++i) {
+      const std::u16string name = u"a" + std::u16string(1, static_cast<char16_t>(u'0' + i % 10)) +
+                                  std::u16string(1, static_cast<char16_t>(u'A' + i / 10 % 26)) +
+                                  std::u16string(1, static_cast<char16_t>(u'a' + i / 260));
+      ASSERT_TRUE(w.set_comment_attribute(name, u"value").has_value()) << i;
+    }
+    ASSERT_TRUE(w.set_comment_attribute(u"x", std::u16string(70000, u'x')).has_value());
+    const std::uint64_t before = c.sink->size();
+    cn::reset();
+    ASSERT_TRUE(w.close().has_value());
+    const cn::stats s = cn::snapshot();
+    EXPECT_EQ(s.count, 0u);
+    EXPECT_GT(c.sink->size(), before);
+    if (level == 0) {
+      EXPECT_GT(w.statistics().final_length, 140000u);
+    }
+  }
+}
+
+// Each allocation of a set failing in turn: std::bad_alloc propagates and
+// the store is as it was (the earlier value of a name kept); the closed
+// file lists exactly the attributes whose sets returned.
+TEST(WriterAlloc, AttributeSetAllocationFailureStoresNothing) {
+  cn::never_fail_size(debug_proxy_size());
+  int failures_seen = 0;
+  for (int k = 0;; ++k) {
+    SCOPED_TRACE(k);
+    auto state = std::make_shared<blfx::test::sink_state>();
+    writer_options o;
+    o.compression_level = 0;
+    auto made = blfx::writer::create(std::make_unique<blfx::test::failing_sink>(state), o);
+    ASSERT_TRUE(made.has_value());
+    blfx::writer& w = made.value();
+    ASSERT_TRUE(w.set_comment_attribute(u"N", u"old").has_value());
+    const int before = cn::injected_failures();
+    bool threw_new = false;
+    bool threw_replace = false;
+    cn::fail_after(k);
+    try {
+      (void)w.set_comment_attribute(u"M", std::u16string(100, u'm'));
+    } catch (const std::bad_alloc&) {
+      threw_new = true;
+    }
+    try {
+      (void)w.set_comment_attribute(u"N", std::u16string(100, u'n'));
+    } catch (const std::bad_alloc&) {
+      threw_replace = true;
+    }
+    cn::fail_after(-1);
+    if (cn::injected_failures() == before) {
+      EXPECT_FALSE(threw_new || threw_replace);
+      break;
+    }
+    ++failures_seen;
+    ASSERT_TRUE(w.close().has_value());
+    auto r = blfx::reader::open(blfx::make_memory_source(state->bytes));
+    ASSERT_TRUE(r.has_value());
+    const auto attributes = r.value().tail().comment_attributes();
+    ASSERT_EQ(attributes.size(), threw_new ? 1u : 2u);
+    const blfx::comment_attribute& n = attributes.back();
+    EXPECT_EQ(n.name_utf16(), u"N");
+    EXPECT_EQ(n.value_utf16(), threw_replace ? std::u16string(u"old") : std::u16string(100, u'n'));
+  }
+  cn::never_fail_size(0);
+  EXPECT_GT(failures_seen, 0);
 }

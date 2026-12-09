@@ -15,8 +15,7 @@
  * success and 0 on failure, with these exceptions (docs/format-notes.md
  * section 18): the create functions return a handle, or
  * BLINVALID_HANDLE_VALUE on failure; BLReadObject always returns 0;
- * BLSetCommentAttributeString always returns 0 (blfx writes no comment
- * attributes); BLFreeObject returns 0 when it released nothing, which is
+ * BLFreeObject returns 0 when it released nothing, which is
  * not an error; BLEnumMetadata returns 1 on a read handle with a callback
  * also when it stopped at a damaged or unreadable part of the file; and
  * BLCloseHandle returns 0 when the writer's close failed
@@ -2548,6 +2547,17 @@ BLFX_C_API int BLFX_CALL BLSetMeasurementStartTime2(BLHANDLE handle, SYSTEMTIME*
                                                     int16_t utcOffset, uint8_t isDST);
 BLFX_C_API int BLFX_CALL BLWriteObject(BLHANDLE handle, VBLObjectHeaderBase* object);
 BLFX_C_API int BLFX_CALL BLFlushFileBuffers(BLHANDLE handle, uint32_t flags);
+/* A comment attribute (docs/format-notes.md sections 15 and 18). On a write
+ * handle: stored, one per name (a later set of a name replaces its value),
+ * and written at close in 2-byte units on every platform, in ascending
+ * order of the names' UTF-16 code units; 0, nothing stored, for a unit
+ * with no 2-byte form (a 4-byte wchar_t of surrogate value or above
+ * U+10FFFF), a version field below 4010600, a set past the size limit
+ * of the C++ writer's set_comment_attribute, or a busy, closed or failed
+ * writer. On a read handle: 1, the
+ * attribute listed by that handle's getters (a name the file holds
+ * replaced), the file untouched. A null name or value returns 0. The
+ * getters below answer on both kinds of handle. */
 BLFX_C_API int BLFX_CALL BLSetCommentAttributeString(BLHANDLE handle, const wchar_t* name,
                                                      const wchar_t* value);
 /* A metadata document (BINLOG manual section 2.29; docs/format-notes.md
