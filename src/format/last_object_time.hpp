@@ -46,8 +46,9 @@ struct last_object_stamp {
 // fails the start check, or when the sum reaches 2^63 units of 100 ns;
 // otherwise 0x38 is the date the sum names, whole milliseconds, with the day
 // of week recomputed, and 0x5C the start's nanoseconds plus the offset in
-// nanoseconds, modulo 10^6. With no object written, 0x38 is the start alone
-// (the start's nanoseconds not added) and 0x5C is 0.
+// nanoseconds, modulo 10^6. With no object written, or a last object that
+// carries no offset (under 32 bytes, or neither unit bit set in its flags),
+// 0x38 is the start alone (the start's nanoseconds not added) and 0x5C is 0.
 [[nodiscard]] last_object_stamp last_object_stamp_of(const std::optional<system_time>& start,
                                                      std::uint32_t start_ns,
                                                      const last_object_input& last) noexcept;

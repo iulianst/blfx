@@ -133,8 +133,10 @@ struct writer_options {
   bool allow_container_objects = false;
   // The start time's nanoseconds below its millisecond, header 0x58, written
   // as given. Any value is written, 1000000 and above too, and joins the last
-  // object time (0x38, 0x5C) as the reference library 5.9.2 adds it
-  // (docs/format-notes.md section 3). Needs measurement_start: create()
+  // object time (0x38, 0x5C) when the last object has a time offset, as the
+  // reference library 5.9.2 adds it (docs/format-notes.md section 3: not
+  // with no object, nor for a last object with neither time unit bit or
+  // under 32 bytes). Needs measurement_start: create()
   // refuses a non-zero value without one (errc::invalid_argument).
   std::uint32_t measurement_start_ns = 0;
   // The start time's time zone, header 0x25 and 0x26..0x27. Empty: both

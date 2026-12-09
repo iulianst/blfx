@@ -738,7 +738,11 @@ std::vector<start_time_2_case> start_time_2_cases() {
   add("ns_123456789_ten_us_123", 123456789, 1, 120, 0, 1, 123);
   add("ns_123456789_at_2_40", 123456789, 1, 120, 0, 2, (std::uint64_t{1} << 40) + 123);
   add("ns_ffffffff_at_2_40", 0xFFFFFFFFu, 1, 120, 0, 2, (std::uint64_t{1} << 40) + 123);
+  // A last object with neither unit bit: flags 0, and two other values
+  // without bit 0 or bit 1 (format-notes §3).
   add("ns_123456789_flags_0", 123456789, 1, 120, 0, 0, 1 * ms);
+  add("ns_123456789_flags_4", 123456789, 1, 120, 0, 4, 1 * ms);
+  add("ns_123456789_flags_80000000", 123456789, 1, 120, 0, 0x80000000u, 1 * ms);
   // The older call after it clears the nanoseconds and the time zone.
   add("old_setter_after", 123456789, 1, 120, 1, 2, 1 * ms + 123);
   v.back().old_setter_after = true;

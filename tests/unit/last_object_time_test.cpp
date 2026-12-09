@@ -389,13 +389,26 @@ TEST(LastObjectStamp, ObservedRows) {
 }
 
 // No object written: the start alone, the nanoseconds not added, 0x5C 0.
-// A last object that adds no offset (under 32 bytes, or neither unit bit)
-// still has the nanoseconds added: an object was written.
+// A last object that carries no time offset (under 32 bytes, or neither
+// unit bit) gives the same: the reference library 5.9.2, with 123456789
+// start nanoseconds and a 56-byte object of flags 0 at raw 1000000, wrote
+// the bare start (13:14:15.678) and 0 at 0x5C (format-notes §3).
 TEST(LastObjectStamp, NoObjectAndNoOffset) {
   EXPECT_EQ(stamp_none(start_2021, 123'456'789), "2021-03-09 d2 13:14:15.678 / 0");
   EXPECT_EQ(stamp_none(start_2021, u32_max), "2021-03-09 d2 13:14:15.678 / 0");
-  EXPECT_EQ(stamp(start_2021, 123'456'789, 0, 5'000'000), "2021-03-09 d2 13:14:15.801 / 456789");
-  EXPECT_EQ(stamp(start_2021, 123'456'789, 2, 999'999'999, 24), "2021-03-09 d2 13:14:15.801 / 456789");
+  EXPECT_EQ(stamp(start_2021, 123'456'789, 0, 1'000'000), "2021-03-09 d2 13:14:15.678 / 0");
+  for (const std::uint32_t flags : {0u, 4u, 0x8000'0000u}) {
+    SCOPED_TRACE(flags);
+    EXPECT_EQ(stamp(start_2021, 123'456'789, flags, 5'000'000), "2021-03-09 d2 13:14:15.678 / 0");
+    EXPECT_EQ(stamp(start_2021, u32_max, flags, 999'999), "2021-03-09 d2 13:14:15.678 / 0");
+  }
+  for (const std::uint64_t size : {16u, 24u, 31u}) {
+    SCOPED_TRACE(size);
+    EXPECT_EQ(stamp(start_2021, 123'456'789, 2, 999'999'999, size), "2021-03-09 d2 13:14:15.678 / 0");
+    EXPECT_EQ(stamp(start_2021, 999'999, 1, 100, size), "2021-03-09 d2 13:14:15.678 / 0");
+  }
+  // A 32-byte object with a unit bit still adds both.
+  EXPECT_EQ(stamp(start_2021, 123'456'789, 2, 1'000'000, 32), "2021-03-09 d2 13:14:15.802 / 456789");
 }
 
 // Every zero case of 0x38 gives 0x5C 0 as well: no start, a start that fails

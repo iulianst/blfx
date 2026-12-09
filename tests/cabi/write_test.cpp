@@ -1235,8 +1235,8 @@ TEST(CabiWrite, TestStructureNullTextNonZeroLength) {
 
 // ---------------------------------------------------------------------------
 // No byte past the object's size is read: a last object shorter than 32
-// bytes adds nothing to the header's last object time (format-notes §3,
-// §18). Start 2021-03-09 13:14:15.678, a 1.5-ms object, then a 16-byte (or
+// bytes adds nothing to the header's last object time, not even the
+// start's nanoseconds, and gives 0 at 0x5C (format-notes §3, §18). Start 2021-03-09 13:14:15.678, a 1.5-ms object, then a 16-byte (or
 // 24-byte) last object passed as the start of a 64-byte buffer whose bytes
 // past it hold flags 2 at +16 and the timestamp 999999999 at +24 (the
 // 24-byte object holds the flags itself): the time stays 13:14:15.678. The
