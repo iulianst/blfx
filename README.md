@@ -267,7 +267,8 @@ own C functions).
   and `time_zone` options do the same). The nanoseconds are written as
   given, any 32-bit value: Vector's library manual calls them the part
   below the millisecond, but binlog 5.9.2 stores larger values and adds
-  them to the last-object time, and so does blfx (§2, §3).
+  them to the last-object time when the last object has a time offset,
+  and so does blfx (§2, §3).
 - **External logging providers** are not supported: a create function
   given a non-empty provider string fails, and the host string is ignored
   (§18).
@@ -344,8 +345,10 @@ section given.
     normalises where the Windows library gives zeros. For ordinary values
     the two agree (§3).
 12. **A last object shorter than 32 bytes** adds nothing to the start time
-    in that header field, and blfx reads nothing past the object. binlog
-    took a timestamp from the caller's memory past the object (§3).
+    in that header field, not even the start's nanoseconds, and gives 0 as
+    that time's nanoseconds, as an object with flags 0 does; blfx reads
+    nothing past the object. binlog took a timestamp from the caller's
+    memory past the object (§3).
 13. **`BLReadObjectSecure` on a malformed variable-length object** (shorter
     than its fixed part, a length member reaching past the object, or a
     wide-text object whose text fits neither character width exactly)

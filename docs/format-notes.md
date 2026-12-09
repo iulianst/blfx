@@ -245,9 +245,11 @@ Gregorian calendar.
 2. The offset comes from the last object's flags, by **bits** (bit 0 =
    10 µs, bit 1 = ns (CAN_and_General §3.1.4)): bit 0 set gives the raw
    timestamp × 10000 ns (10 µs units); otherwise bit 1 set gives the raw
-   timestamp in ns; with neither bit the offset is 0. Flags 3 and
+   timestamp in ns; with neither bit there is no offset. Flags 3 and
    0xFFFFFFFF behave as 1, 0x80000002 as 2, and 4 and 0x80000000 add
-   nothing.
+   nothing. A last object with no offset (neither bit, or shorter than 32
+   bytes) is treated as no object at all: 0x38 is S alone, without the
+   start's nanoseconds, and 0x5C is 0 (steps 3 and 5 do not apply).
 3. T = (S + ⌊(N + offset) / 100⌋) modulo 2^64, N being the start's
    nanoseconds (0x58, 0 when none were set): the start's nanoseconds join
    the offset in nanoseconds **before** the division. Taken apart so that
@@ -280,15 +282,23 @@ unsigned and land centuries ahead. The result's year is at most 30828.
 together (⌊999950 / 100⌋ + ⌊50 / 100⌋ units would have stayed at .678);
 at 49 ns, .678 and 999999; at 149 ns, .679 and 99; 99 ns and an object at
 1 ns gave .678 and 100; 999950 ns and five 10-µs units gave .679 and
-49950. 0x5C held (N + offset) mod 10^6 in every case, also in files
-without the start-time-2 call: an object at 1 ms + 123 ns gave 123, 123
-10-µs units 230000, 100 of them 0; with 123456789 ns, an object at 1 ms
+49950. 0x5C held (N + offset) mod 10^6 in every case with a unit bit,
+also in files without the start-time-2 call: an object at 1 ms + 123 ns
+gave 123, 123 10-µs units 230000, 100 of them 0; with 123456789 ns, an
+object at 1 ms
 gave .802 and 456789, at 1 ms + 123 ns 456912, at 123 10-µs units 686789,
 at 2^40 + 123 ns 13:32:35.313 and 84688, and with 0xFFFFFFFF ns at 1 ms
-13:14:19.973 and 967295. With no start set, 0x38 and 0x5C were zero; with
-an invalid start (year 1600) both were zero. Offsets of 2^63 ns and more
-were not tried with start nanoseconds; blfx's 0x5C under bit 0 is computed
-from the exact product.
+13:14:19.973 and 967295. With 123456789 ns (time zone valid, UTC+120, no
+daylight saving) and one 56-byte object with flags 0 at raw 1000000, 0x38
+was the start alone, 13:14:15.678, and 0x5C 0, on both platforms, in a
+fresh process and inside one process after other handles had written
+objects: the start's nanoseconds were not added. Flags 4 and 0x80000000
+gave the same bytes. With no start set, 0x38 and 0x5C were zero; with an
+invalid start (year 1600) both were zero. Offsets of 2^63 ns and more were
+not tried with start nanoseconds; blfx's 0x5C under bit 0 is computed from
+the exact product. Short last objects were not tried with start
+nanoseconds; blfx gives them the flags-0 result, since they carry no
+offset either.
 
 **Start check.** The start passes when its year is 1601 to 30827, its
 month 1 to 12, its day 1 to the length of that month (leap years by the
@@ -309,8 +319,9 @@ observed zeros where they fall. It lies 134774 days before 1970-01-01: the
 divisible by 4 from 1604 to 1968, less 1700, 1800 and 1900).
 
 **Short last object.** If the last object is shorter than 32 bytes, it
-carries no timestamp: the offset is 0 and nothing past the object's own
-bytes is read. This is blfx's rule. The observed library instead took the
+carries no timestamp: there is no offset (0x38 is the start alone, 0x5C
+0, as for flags 0) and nothing past the object's own bytes is read. This
+is blfx's rule. The observed library instead took the
 flags and timestamp from the caller's memory past the object, whatever its
 size, so its result for such an object depends on bytes that are not part
 of the file.
@@ -321,9 +332,7 @@ at: versions 0, 4 and 0xFFFF gave the same result as version 1.
 **No object written.** blfx writes the start alone at 0x38, its day of
 week recomputed, or zeros when the start fails the check, and 0 at 0x5C:
 the start's nanoseconds are not added. Without a start time 0x28 and 0x38
-both stay zero. A last object that adds no offset (shorter than 32 bytes,
-or with neither unit bit) still has the start's nanoseconds added: an
-object was written.
+both stay zero.
 The observed library's result here varied between runs: sometimes the
 start, sometimes the start plus the last offset of a file written earlier
 by the same process, sometimes unrelated dates. The reading that fits is
@@ -334,6 +343,15 @@ start nanoseconds: in a fresh process it wrote the start alone and 0 at
 0x5C; after another handle of the same process had written objects, it
 wrote the start plus that handle's last offset plus the nanoseconds, and
 the matching 0x5C, at every try.
+
+**Last object with no offset.** A last object with neither unit bit gets
+the no-object answer: the start alone at 0x38 and 0 at 0x5C. Unlike the
+no-object case, this did not vary: the library writing 5090200, with
+123456789 start nanoseconds, wrote the bare start and 0 for a flags-0
+object in a fresh process and inside one process after other handles had
+written objects, and flags 4 and 0x80000000 gave the same bytes. blfx
+gives a last object shorter than 32 bytes the same answer (not observed
+with start nanoseconds; see the short last object above).
 
 Established by: files were written with a start time of 2021-03-09
 13:14:15.678 (a Tuesday) or a start at the edges of the accepted range,
@@ -4059,7 +4077,8 @@ signature is not "LOBJ", whose size field is below 16, or whose type is 10
   objects 101 and 104 in whatever form the caller's bytes hold, the full
   structure or a shorter form, §13) is written as exactly its size field's
   bytes, as given, and no byte past them is read. So a last object shorter
-  than 32 bytes adds nothing to the header's last object time (§3), where
+  than 32 bytes adds nothing to the header's last object time, not even
+  the start's nanoseconds, and gives 0 at 0x5C (§3), where
   the reference library read flags and a timestamp from the caller's
   memory past the object. Such an object above 64 MiB is refused. The
   object is read twice: its 16-byte base header, for the checks above,

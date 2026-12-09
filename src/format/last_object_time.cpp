@@ -80,19 +80,19 @@ std::uint64_t start_units(const system_time& s) noexcept {
 // below_unit = the offset mod 100, below_ms = the offset mod 10^6. By the
 // flags' bits: bit 0 gives raw x 10 us = raw x 10000 ns (units raw x 100
 // modulo 2^64, below_unit 0, below_ms (raw mod 100) x 10000, both exact),
-// else bit 1 gives raw ns, else nothing. An object under 32 bytes carries no
-// timestamp and adds nothing.
+// else bit 1 gives raw ns. With neither bit, or for an object under 32
+// bytes (which carries no timestamp), there is no offset: empty.
 struct offset_parts {
   std::uint64_t units = 0;
   std::uint32_t below_unit = 0;  // 0 to 99
   std::uint32_t below_ms = 0;    // 0 to 999999
 };
 
-offset_parts offset_of(const last_object& last) noexcept {
-  offset_parts p;
+std::optional<offset_parts> offset_of(const last_object& last) noexcept {
   if (last.object_size < timed_object_min_size) {
-    return p;
+    return std::nullopt;
   }
+  offset_parts p;
   if ((last.flags & flag_ten_microseconds) != 0) {
     p.units = last.timestamp * 100u;  // modulo 2^64 by design
     p.below_ms = static_cast<std::uint32_t>(last.timestamp % 100u) * 10'000u;
@@ -100,6 +100,8 @@ offset_parts offset_of(const last_object& last) noexcept {
     p.units = last.timestamp / 100u;
     p.below_unit = static_cast<std::uint32_t>(last.timestamp % 100u);
     p.below_ms = static_cast<std::uint32_t>(last.timestamp % ns_per_ms);
+  } else {
+    return std::nullopt;
   }
   return p;
 }
@@ -146,15 +148,19 @@ last_object_stamp last_object_stamp_of(const std::optional<system_time>& start, 
     return {};
   }
   const std::uint64_t s = start_units(*start);  // below 2^63
-  if (!last) {
-    return {to_system_time(s), 0};  // no object: the start alone (format-notes §3)
+  // No object, or a last object with no offset (under 32 bytes, or neither
+  // unit bit): the start alone, its nanoseconds not added, and 0 at 0x5C, as
+  // the reference library wrote for a flags-0 object (format-notes §3).
+  const std::optional<offset_parts> offset = last ? offset_of(*last) : std::nullopt;
+  if (!offset) {
+    return {to_system_time(s), 0};
   }
   // T = S + (start ns + offset ns) / 100, rounded down, in 100-ns units: the
   // start's nanoseconds join the offset before the division (format-notes §3:
   // 999950 ns + an offset of 50 ns reach the next millisecond). Taken apart
   // so that no term overflows: each part's units, plus one unit when the two
   // remainders below 100 ns reach 100.
-  const offset_parts off = offset_of(*last);
+  const offset_parts& off = *offset;
   const std::uint64_t carry = (start_ns % ns_per_unit) + off.below_unit >= ns_per_unit ? 1u : 0u;
   const std::uint64_t t = s + start_ns / ns_per_unit + off.units + carry;  // modulo 2^64 by design
   if (t >= two_63) {

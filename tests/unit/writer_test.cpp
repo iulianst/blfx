@@ -17,6 +17,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -1233,6 +1234,32 @@ TEST(Writer, StartTime2ObservedCase) {
     EXPECT_EQ(time_text(read_time(s->bytes(), 0x28)), time_text(start_tuesday));
     EXPECT_EQ(time_text(read_time(s->bytes(), 0x38)), time_text(system_time{2021, 3, 2, 9, 13, 14, 15, 802}));
   }
+}
+
+// A last object with flags 0 carries no time offset (format-notes §3): with
+// a start of 13:14:15.678 and 123456789 ns, a valid time zone of UTC+120
+// without daylight saving, and one 56-byte object of flags 0 at raw 1000000,
+// the reference library 5.9.2 wrote the bare start at 0x38 and 0 at 0x5C.
+TEST(Writer, StartTime2FlagsZeroLastObjectGivesBareStart) {
+  writer_options o;
+  o.measurement_start = start_tuesday;
+  o.measurement_start_ns = 123456789;
+  o.time_zone = blfx::time_zone_info{120, false};
+  auto s = make_sink_writer(o);
+  ASSERT_TRUE(write_bytes(*s, timed_object(86, 56, 0, 1000000)).has_value());
+  EXPECT_EQ(s->statistics().last_object_time_ns, 0u);
+  ASSERT_TRUE(s->close().has_value());
+  const auto& file = s.bytes();
+  ASSERT_GE(file.size(), 0x60u);
+  const std::array<unsigned, 16> expected{0xe5, 0x07, 0x03, 0x00, 0x02, 0x00, 0x09, 0x00,
+                                          0x0d, 0x00, 0x0e, 0x00, 0x0f, 0x00, 0xa6, 0x02};
+  for (std::size_t i = 0; i < expected.size(); ++i) {
+    SCOPED_TRACE(i);
+    EXPECT_EQ(std::to_integer<unsigned>(file[0x38 + i]), expected[i]);
+  }
+  EXPECT_EQ(read_le(file, 0x5C, 4), 0u);
+  EXPECT_EQ(read_le(file, 0x58, 4), 123456789u);
+  EXPECT_EQ(read_le(file, 0x24, 4), 0x00780100u);  // 00 01 78 00
 }
 
 // The start's nanoseconds join the offset before the division to 100-ns
