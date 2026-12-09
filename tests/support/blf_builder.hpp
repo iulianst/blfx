@@ -37,6 +37,22 @@ struct container_options {
   std::byte pad_byte{0};
 };
 
+// A closing tail's region of several containers (blf_builder::add_tail_region,
+// add_final_region): a stream of objects cut into containers.
+struct region_options {
+  // The payload bytes of each container, as split() takes them; the bytes
+  // left after the last piece go in one more container. A 0 is an empty
+  // container.
+  std::vector<std::size_t> pieces;
+  int level = 0;            // every container's level (0 stored, 1..9 zlib) ...
+  std::vector<int> levels;  // ... or the i-th container's, when given (the rest at `level`)
+  // This container written without its pad (osz mod 4 bytes).
+  std::optional<std::size_t> unpadded;
+  // Zero bytes after the last container and its pad, counted in the
+  // region's length.
+  std::size_t trailing_zeros = 0;
+};
+
 class blf_builder {
 public:
   // A file header of max(144, header_length) bytes: "LOGG", the header
@@ -64,6 +80,11 @@ public:
   // each one's offset and its length with its pad; return the offset.
   std::uint64_t add_tail_container(std::span<const std::byte> payload, const container_options& options = {});
   std::uint64_t add_final_container(std::span<const std::byte> payload, const container_options& options = {});
+  // The same for a region of several containers holding `stream` cut as
+  // `options` says; the region's length is every byte from its first
+  // container to the builder's end. Return the containers' offsets.
+  std::vector<std::uint64_t> add_tail_region(std::span<const std::byte> stream, const region_options& options = {});
+  std::vector<std::uint64_t> add_final_region(std::span<const std::byte> stream, const region_options& options = {});
   // Writes the header's tail fields from what was recorded: 0x48 the tail
   // container's offset, 0x50 its length, 0x54 the final container's length
   // (0 for one not added); and 0x10, the file length, as the size now.
@@ -75,6 +96,8 @@ public:
   const std::vector<std::byte>& bytes() const noexcept { return bytes_; }
 
 private:
+  std::vector<std::uint64_t> region(std::span<const std::byte> stream, const region_options& options);
+
   std::vector<std::byte> bytes_;
   std::uint64_t tail_offset_ = 0;
   std::uint32_t tail_length_ = 0;

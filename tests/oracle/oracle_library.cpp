@@ -152,6 +152,17 @@ loaded_library* loaded_library::load(std::string& problem) {
   }
   BLFX_ORACLE_FUNCTIONS(BLFX_ORACLE_RESOLVE)
 #undef BLFX_ORACLE_RESOLVE
+#define BLFX_ORACLE_RESOLVE_TYPED(member, function, type)                                         \
+  {                                                                                                \
+    void* p = symbol(h, #function);                                                                \
+    if (p == nullptr) {                                                                            \
+      problem = std::string("the library has no function named ") + #function;                     \
+      return nullptr;                                                                              \
+    }                                                                                              \
+    lib->functions_.member = function_from<type>(p);                                               \
+  }
+  BLFX_ORACLE_FUNCTIONS_REFERENCE_ONLY(BLFX_ORACLE_RESOLVE_TYPED)
+#undef BLFX_ORACLE_RESOLVE_TYPED
   problem = lib->guard_problem();
   if (!problem.empty()) {
     return nullptr;
@@ -172,6 +183,13 @@ std::string loaded_library::guard_problem() const {
   }
   BLFX_ORACLE_FUNCTIONS(BLFX_ORACLE_GUARD)
 #undef BLFX_ORACLE_GUARD
+  // blfx has none of these: each must lie in the loaded file.
+#define BLFX_ORACLE_GUARD_TYPED(member, function, type)                                           \
+  if (functions_.member == nullptr || !in_library(handle_, address_of(functions_.member))) {       \
+    problem += std::string(#function) + " does not lie in the loaded library; ";                   \
+  }
+  BLFX_ORACLE_FUNCTIONS_REFERENCE_ONLY(BLFX_ORACLE_GUARD_TYPED)
+#undef BLFX_ORACLE_GUARD_TYPED
   return problem;
 }
 

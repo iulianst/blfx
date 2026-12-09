@@ -43,8 +43,11 @@
 #include "seek_file.hpp"
 
 #include <blfx/binlog_compat.h>
+#include <blfx/file_info.hpp>
+#include <blfx/io.hpp>
 #include <blfx/object.hpp>
 #include <blfx/options.hpp>
+#include <blfx/reader.hpp>
 #include <blfx/writer.hpp>
 
 #include <gtest/gtest.h>
@@ -53,7 +56,9 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <cwchar>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <iterator>
 #include <memory>
@@ -1173,6 +1178,234 @@ TEST(Oracle, Ex2CallbackNeverCalled) {
   for (const recorder& r : wide_recorded) {
     EXPECT_EQ(r.messages, 0) << "through the wide Ex2 create (an unobserved leg)";
     EXPECT_EQ(r.events, 0) << "through the wide Ex2 create (an unobserved leg)";
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Tail and final regions of several containers (docs/format-notes.md §15).
+
+namespace {
+
+std::vector<std::byte> bytes_of_file(const std::string& path) {
+  const std::vector<unsigned char> raw = read_bytes(path);
+  std::vector<std::byte> out(raw.size());
+  if (!raw.empty()) {
+    std::memcpy(out.data(), raw.data(), raw.size());
+  }
+  return out;
+}
+
+// What blfx makes of a file the other library wrote: its tail status, the
+// objects next() returns, the tail's objects and the attributes listed.
+struct blfx_view {
+  blfx::tail_status status = blfx::tail_status::none;
+  std::vector<std::vector<std::byte>> objects;
+  std::size_t tail_objects = 0;
+  std::size_t attributes = 0;
+  bool ok = false;
+};
+
+blfx_view blfx_reads(const std::vector<std::byte>& file) {
+  blfx_view v;
+  auto opened = blfx::reader::open(blfx::make_memory_source(file));
+  if (!opened.has_value()) {
+    ADD_FAILURE() << "blfx cannot open the file: " << opened.error().message;
+    return v;
+  }
+  blfx::reader r = std::move(opened).value();
+  v.status = r.info().tail;
+  v.tail_objects = r.tail().objects().size();
+  v.attributes = r.tail().comment_attributes().size();
+  for (;;) {
+    auto o = r.next();
+    if (!o.has_value()) {
+      ADD_FAILURE() << "blfx's read failed: " << o.error().message;
+      return v;
+    }
+    if (!o.value().has_value()) {
+      break;
+    }
+    const auto b = o.value()->bytes();
+    v.objects.emplace_back(b.begin(), b.end());
+  }
+  v.ok = true;
+  return v;
+}
+
+// The other library's attribute count on a file (a file with fewer than
+// 125 metadata documents only: it cannot open one with more).
+int reference_attribute_count(const api& a, const std::string& path) {
+  handle h(a, path, read_mode);
+  if (!h.open()) {
+    ADD_FAILURE() << "cannot open " << path;
+    return -1;
+  }
+  uint32_t count = 0;
+  if (a.get_num_comment_attributes(h.get(), &count) != 1) {
+    ADD_FAILURE() << "the attribute count failed";
+    return -1;
+  }
+  return static_cast<int>(count);
+}
+
+}  // namespace
+
+// The other library writes tails and final regions of several containers;
+// blfx opens its files with a valid tail at levels 0 and 6, returns every
+// data object it wrote (the header's object count) and keeps every object
+// of both regions:
+// - [CAN][20000 metadata documents of 8 bytes][CAN]: a tail of three
+//   containers. The other library cannot open a file with 125 documents or
+//   more, so it is never handed this one; its attribute count is 0 by
+//   construction.
+// - one attribute whose value is 70,000 characters: a final region of two
+//   containers (more at 4-byte text);
+// - 10,000 attributes a00000 to a09999: a final region of six containers.
+// The attribute counts blfx lists are the other library's.
+TEST(Oracle, BlfxReadsReferenceRegions) {
+  BLFX_REQUIRE_REFERENCE(ref);
+  const object_entry can = oracle::end_of_container_series().front();
+  for (const int level : {0, 6}) {
+    SCOPED_TRACE(level);
+    const auto common = [&](const std::string& path, const std::function<void(BLHANDLE)>& body) {
+      handle h(ref, path, write_mode);
+      ASSERT_TRUE(h.open());
+      ASSERT_EQ(ref.set_write_options(h.get(), static_cast<uint32_t>(level), 0), 1);
+      oracle::memory_form m = oracle::to_memory(can, 2);
+      ASSERT_EQ(ref.write_object(h.get(), object_of(m)), 1);
+      body(h.get());
+      ASSERT_EQ(ref.write_object(h.get(), object_of(m)), 1);
+      ASSERT_EQ(h.close(), 1);
+    };
+    struct written {
+      std::string path;
+      std::size_t documents;
+      int attributes;  // -1: asked of the other library
+    };
+    const std::string docs = path_of("regions_docs_" + std::to_string(level) + ".blf");
+    const std::string long_value = path_of("regions_long_" + std::to_string(level) + ".blf");
+    const std::string many = path_of("regions_many_" + std::to_string(level) + ".blf");
+    ASSERT_NO_FATAL_FAILURE(common(docs, [&](BLHANDLE h) {
+      for (std::uint32_t i = 0; i < 20000; ++i) {
+        char doc[8];
+        std::memcpy(doc, &i, sizeof i);
+        std::memset(doc + 4, 'd', 4);
+        ASSERT_EQ(ref.write_metadata(h, doc, 8, 1), 1) << i;
+      }
+    }));
+    ASSERT_NO_FATAL_FAILURE(common(long_value, [&](BLHANDLE h) {
+      const std::wstring value(70000, L'x');
+      ASSERT_EQ(ref.set_comment_attribute_string(h, L"long", value.c_str()), 1);
+    }));
+    ASSERT_NO_FATAL_FAILURE(common(many, [&](BLHANDLE h) {
+      for (int i = 0; i < 10000; ++i) {
+        wchar_t name[8];
+        std::swprintf(name, 8, L"a%05d", i);
+        ASSERT_EQ(ref.set_comment_attribute_string(h, name, L"v"), 1) << i;
+      }
+    }));
+    for (const written& w : {written{docs, 20000, 0}, written{long_value, 0, -1}, written{many, 0, -1}}) {
+      SCOPED_TRACE(w.path);
+      const std::vector<std::byte> file = bytes_of_file(w.path);
+      ASSERT_GE(file.size(), 144u);
+      const auto counts = oracle::count_regions(file);
+      ASSERT_TRUE(counts);
+      const blfx_view v = blfx_reads(file);
+      ASSERT_TRUE(v.ok);
+      EXPECT_EQ(v.status, blfx::tail_status::valid);
+      EXPECT_EQ(v.objects.size(), 2 + w.documents);
+      EXPECT_EQ(v.objects.size(), blfx::test::read_le(file, 0x20, 4)) << "the header's object count";
+      EXPECT_EQ(v.objects.front(), can.bytes);
+      EXPECT_EQ(v.objects.back(), can.bytes);
+      EXPECT_EQ(v.tail_objects, counts->tail_objects);
+      const int listed = w.attributes >= 0 ? w.attributes : reference_attribute_count(ref, w.path);
+      EXPECT_EQ(static_cast<int>(v.attributes), listed);
+      EXPECT_EQ(v.attributes, counts->final_objects);
+      if (w.path == docs) {
+        EXPECT_GE(counts->tail_containers, 3u);
+      } else {
+        EXPECT_GE(counts->final_containers, 2u);
+      }
+    }
+  }
+}
+
+// End-of-container seek index entries (docs/format-notes.md §16) on the
+// other library's own files: [1000 CAN messages][stream flush][20 more],
+// container A of 56000 bytes, B of 1120, levels 0 and 6; the first entry
+// (the library's own (B, 0)) edited to 500 ms at each place of the list.
+// An entry that names an object, (A, A's length), is followed by both
+// libraries: 500.5 ms and 1001 ms land on object 1000, 0 on object 0. The
+// others are refused: blfx lands where the exact scan lands (object 500,
+// object 1000, object 0); the other library's seek returns 0 with nothing
+// to peek for 500.5 ms and 1001 ms, whose search passes the entry, and
+// lands on object 0 for 0.
+TEST(Oracle, EndOfContainerSeekEntries) {
+  BLFX_REQUIRE_REFERENCE(ref);
+  constexpr std::uint64_t ms = 1000000;
+  const auto series = oracle::end_of_container_series();
+  for (const int level : {0, 6}) {
+    SCOPED_TRACE(level);
+    const std::string base = path_of("eoc_base_" + std::to_string(level) + ".blf");
+    {
+      handle h(ref, base, write_mode);
+      ASSERT_TRUE(h.open());
+      ASSERT_EQ(ref.set_write_options(h.get(), static_cast<uint32_t>(level), 0), 1);
+      for (std::size_t i = 0; i < series.size(); ++i) {
+        oracle::memory_form m = oracle::to_memory(series[i], 2);
+        ASSERT_EQ(ref.write_object(h.get(), object_of(m)), 1);
+        if (i + 1 == oracle::end_of_container_flush_after) {
+          ASSERT_EQ(ref.flush_file_buffers(h.get(), BL_FLUSH_STREAM), 1);
+        }
+      }
+      ASSERT_EQ(h.close(), 1);
+    }
+    const std::vector<std::byte> file = bytes_of_file(base);
+    const auto containers = oracle::data_containers(file);
+    ASSERT_EQ(containers.size(), 2u);
+    ASSERT_EQ(containers[0].payload, 56000u);
+    ASSERT_EQ(containers[1].payload, 1120u);
+    for (const auto& edit : oracle::end_of_container_edits()) {
+      SCOPED_TRACE(edit.name);
+      const auto& c = containers[edit.in_first ? 0 : 1];
+      const auto offset = static_cast<std::uint32_t>(c.payload + (edit.past_end ? 1 : 0));
+      const auto edited = oracle::with_first_index_entry(file, 500 * ms, c.offset, offset);
+      ASSERT_TRUE(edited);
+      const std::string path = path_of("eoc_" + edit.name + "_" + std::to_string(level) + ".blf");
+      write_bytes(path, *edited);
+      struct target {
+        std::uint64_t at;
+        std::size_t followed;  // the landing when the entry is followed
+        std::size_t scanned;   // the exact scan's
+        bool passes_entry;     // the search passes the entry
+      };
+      for (const target& t : {target{500 * ms + ms / 2, 1000, 500, true}, target{1001 * ms, 1000, 1000, true},
+                              target{0, 0, 0, false}}) {
+        SCOPED_TRACE(t.at);
+        // blfx: the entry when it names an object, else the exact scan.
+        auto opened = blfx::reader::open(blfx::make_memory_source(*edited));
+        ASSERT_TRUE(opened.has_value());
+        blfx::reader r = std::move(opened).value();
+        ASSERT_EQ(r.info().tail, blfx::tail_status::valid);
+        auto sought = r.seek_time(t.at);
+        ASSERT_TRUE(sought.has_value() && sought.value());
+        auto next = r.next();
+        ASSERT_TRUE(next.has_value() && next.value().has_value());
+        const auto got = next.value()->bytes();
+        EXPECT_EQ(std::vector<std::byte>(got.begin(), got.end()),
+                  series[edit.followed ? t.followed : t.scanned].bytes);
+        // The other library: the same landing when the entry is followed
+        // or not passed; 0 with nothing to peek when a refused entry is.
+        const seek_outcome o = seek_once(ref, path, series, t.at);
+        if (edit.followed || !t.passes_entry) {
+          EXPECT_EQ(o.returned, 1);
+          EXPECT_EQ(o.landed, std::optional<std::size_t>{edit.followed ? t.followed : t.scanned});
+        } else {
+          EXPECT_EQ(o.returned, 0);
+          EXPECT_FALSE(o.landed.has_value());
+        }
+      }
+    }
   }
 }
 

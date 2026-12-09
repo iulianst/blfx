@@ -79,12 +79,12 @@ struct reader::impl {
   std::uint64_t data_end;  // where next() stops: the file's end, or a valid tail's start
   detail::object_stream stream;
   tail_info tail;          // filled by open(); only marked dropped after it, never freed
-  // open() found the tail valid (or valid without its final container), and
+  // open() found the tail valid (or valid without its final region), and
   // no read has refuted the claim since (docs/format-notes.md §15).
   bool claim_held = false;
   detail::claimed_tail claim;  // what open() found at and after 0x48, for each stream
-  // return_tail_objects: the final container's objects (the tail
-  // container's are tail's), and how many of the two lists next() and
+  // return_tail_objects: the final region's objects (the tail
+  // region's are tail's), and how many of the two lists next() and
   // skip() have passed since the data region's read ended.
   std::vector<object> final_objects;
   std::size_t served = 0;
@@ -110,7 +110,7 @@ struct reader::impl {
 
   // With return_tail_objects, once the data region's read has ended (the
   // stream's frame() gave its end) and while the claim stands: the next of
-  // the tail container's objects, then of the final container's, in file
+  // the tail region's objects, then of the final region's, in file
   // order, from the copies open() made; none when all were passed.
   [[nodiscard]] const object* to_serve() const noexcept {
     if (!options.return_tail_objects || !claim_held) {
@@ -254,7 +254,7 @@ struct reader::impl {
     return detail::fail(stream.end_at_claim());
   }
 
-  // The tail's and the final container's objects in the order next()
+  // The tail region's and the final region's objects in the order next()
   // serves them (return_tail_objects, the claim standing): the i-th, or
   // none past the last.
   [[nodiscard]] const object* served_object(std::size_t i) const noexcept {

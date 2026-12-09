@@ -103,6 +103,48 @@ std::uint64_t blf_builder::add_final_container(std::span<const std::byte> payloa
   return at;
 }
 
+std::vector<std::uint64_t> blf_builder::region(std::span<const std::byte> stream, const region_options& o) {
+  std::vector<std::size_t> pieces = o.pieces;
+  std::size_t total = 0;
+  for (const std::size_t n : pieces) {
+    total += n;
+  }
+  if (total > stream.size()) {
+    throw std::out_of_range("blf_builder: pieces longer than the stream");
+  }
+  if (total < stream.size()) {
+    pieces.push_back(stream.size() - total);
+  }
+  std::vector<std::uint64_t> offsets;
+  std::size_t at = 0;
+  for (std::size_t i = 0; i < pieces.size(); ++i) {
+    container_options co;
+    co.level = i < o.levels.size() ? o.levels[i] : o.level;
+    if (o.unpadded && *o.unpadded == i) {
+      co.pad = 0;
+    }
+    offsets.push_back(container(stream.subspan(at, pieces[i]), co));
+    at += pieces[i];
+  }
+  zeros(o.trailing_zeros);
+  return offsets;
+}
+
+std::vector<std::uint64_t> blf_builder::add_tail_region(std::span<const std::byte> stream, const region_options& o) {
+  const std::uint64_t start = bytes_.size();
+  auto offsets = region(stream, o);
+  tail_offset_ = start;
+  tail_length_ = static_cast<std::uint32_t>(bytes_.size() - start);
+  return offsets;
+}
+
+std::vector<std::uint64_t> blf_builder::add_final_region(std::span<const std::byte> stream, const region_options& o) {
+  const std::uint64_t start = bytes_.size();
+  auto offsets = region(stream, o);
+  final_length_ = static_cast<std::uint32_t>(bytes_.size() - start);
+  return offsets;
+}
+
 void blf_builder::set_tail_pointers() {
   set_tail_pointers(tail_offset_, tail_length_, final_length_);
   put_u64(0x10, bytes_.size());

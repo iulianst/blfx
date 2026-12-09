@@ -757,4 +757,152 @@ std::vector<start_time_2_case> start_time_2_cases() {
   return v;
 }
 
+std::vector<object_entry> end_of_container_series() {
+  std::vector<object_entry> out;
+  for (std::uint32_t i = 0; i < 1020; ++i) {
+    out.push_back(can_at("eoc_" + std::to_string(i), (std::uint64_t{i} + 1) * ms, i, i + 100));
+  }
+  return out;
+}
+
+std::vector<end_of_container_edit> end_of_container_edits() {
+  return {{"a_end", true, false, true},
+          {"a_end_plus_1", true, true, false},
+          {"b_end", false, false, false},
+          {"b_end_plus_1", false, true, false}};
+}
+
+namespace {
+
+// The 0x48..0x57 tail fields of a closed file, its regions' bounds checked
+// against its size; empty when they do not hold.
+struct tail_bounds {
+  std::uint64_t tail_at = 0;
+  std::uint64_t final_at = 0;
+  std::uint64_t end = 0;
+};
+
+std::optional<tail_bounds> bounds_of(const std::vector<std::byte>& file) {
+  if (file.size() < 144) {
+    return std::nullopt;
+  }
+  const std::uint64_t at = read_le(file, 0x48, 8);
+  const std::uint64_t tail_length = read_le(file, 0x50, 4);
+  const std::uint64_t final_length = read_le(file, 0x54, 4);
+  if (at < 144 || at > file.size() || file.size() - at != tail_length + final_length) {
+    return std::nullopt;
+  }
+  return tail_bounds{at, at + tail_length, file.size()};
+}
+
+// The objects framed in `payload` by their size fields, type-65 ones
+// followed by their pad; empty when an object does not frame.
+std::optional<std::size_t> objects_in(const std::vector<std::byte>& payload) {
+  std::size_t n = 0;
+  std::uint64_t i = 0;
+  while (i < payload.size()) {
+    if (payload.size() - i < 16 || read_le(payload, i, 4) != 0x4A424F4Cu) {
+      return std::nullopt;
+    }
+    const std::uint64_t osz = read_le(payload, i + 8, 4);
+    const std::uint64_t type = read_le(payload, i + 12, 4);
+    const std::uint64_t pad = type == 65 ? osz % 4 : 0;
+    if (osz < 16 || osz + pad > payload.size() - i) {
+      return std::nullopt;
+    }
+    i += osz + pad;
+    ++n;
+  }
+  return n;
+}
+
+}  // namespace
+
+std::vector<data_container> data_containers(const std::vector<std::byte>& file) {
+  const walked_file w = walk_file(file);
+  if (!w.clean || file.size() < 144) {
+    return {};
+  }
+  const std::uint64_t at = read_le(file, 0x48, 8);
+  std::vector<data_container> out;
+  for (const walked_container& c : w.containers) {
+    if (at == 0 || c.offset < at) {
+      out.push_back({c.offset, c.payload.size()});
+    }
+  }
+  return out;
+}
+
+std::optional<std::vector<std::byte>> with_first_index_entry(const std::vector<std::byte>& file,
+                                                             std::uint64_t timestamp, std::uint64_t container,
+                                                             std::uint32_t offset) {
+  const auto b = bounds_of(file);
+  const walked_file w = walk_file(file);
+  if (!b || !w.clean) {
+    return std::nullopt;
+  }
+  std::vector<std::byte> payload;
+  std::vector<const walked_container*> tail;
+  for (const walked_container& c : w.containers) {
+    if (c.offset >= b->tail_at && c.offset < b->final_at) {
+      tail.push_back(&c);
+      payload.insert(payload.end(), c.payload.begin(), c.payload.end());
+    }
+  }
+  // The first object: a version-0 type-115 object with a 32-byte header of
+  // version 1 and its first form's prefix (8 + 24n at +46, n >= 1), the
+  // first entry at +56 (format-notes §15).
+  if (tail.empty() || payload.size() < 80 || read_le(payload, 0, 4) != 0x4A424F4Cu ||
+      read_le(payload, 4, 2) != 32 || read_le(payload, 6, 2) != 1 || read_le(payload, 12, 4) != 115 ||
+      read_le(payload, 22, 2) != 0 || read_le(payload, 8, 4) < 80 || read_le(payload, 46, 2) < 32) {
+    return std::nullopt;
+  }
+  put_field(payload, 56, timestamp, 8);
+  put_field(payload, 64, container, 8);
+  put_field(payload, 72, offset, 4);
+  blf_builder region;
+  std::size_t at = 0;
+  for (const walked_container* c : tail) {
+    container_options o;
+    o.level = c->method == 0 ? 0 : 6;
+    region.container(std::span<const std::byte>(payload).subspan(at, c->payload.size()), o);
+    at += c->payload.size();
+  }
+  const auto made = region.bytes();
+  std::vector<std::byte> out(file.begin(), file.begin() + static_cast<std::ptrdiff_t>(b->tail_at));
+  out.insert(out.end(), made.begin() + 144, made.end());
+  out.insert(out.end(), file.begin() + static_cast<std::ptrdiff_t>(b->final_at), file.end());
+  put_field(out, 0x50, made.size() - 144, 4);
+  put_field(out, 0x10, out.size(), 8);
+  return out;
+}
+
+std::optional<region_counts> count_regions(const std::vector<std::byte>& file) {
+  const auto b = bounds_of(file);
+  const walked_file w = walk_file(file);
+  if (!b || !w.clean || b->tail_at == 0) {
+    return std::nullopt;
+  }
+  region_counts r;
+  std::vector<std::byte> tail;
+  std::vector<std::byte> fin;
+  for (const walked_container& c : w.containers) {
+    if (c.offset >= b->tail_at && c.offset < b->final_at) {
+      ++r.tail_containers;
+      tail.insert(tail.end(), c.payload.begin(), c.payload.end());
+    } else if (c.offset >= b->final_at) {
+      ++r.final_containers;
+      fin.insert(fin.end(), c.payload.begin(), c.payload.end());
+    }
+  }
+  const auto t = objects_in(tail);
+  const auto f = objects_in(fin);
+  if (!t || !f) {
+    return std::nullopt;
+  }
+  r.tail_objects = *t;
+  r.final_objects = *f;
+  return r;
+}
+
 }  // namespace blfx::test::oracle

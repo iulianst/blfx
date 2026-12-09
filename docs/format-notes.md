@@ -114,9 +114,9 @@ little-endian. A time is eight 16-bit fields: year, month, day of week
 | 0x26 | 2 | UTC offset in minutes, signed, east positive (start time 2) |
 | 0x28 | 16 | measurement start time |
 | 0x38 | 16 | last object time (§3) |
-| 0x48 | 8 | file offset of the tail container (§15) |
-| 0x50 | 4 | length of the tail container, its padding included |
-| 0x54 | 4 | length of the final container, its padding included |
+| 0x48 | 8 | file offset of the tail region (§15) |
+| 0x50 | 4 | length of the tail region: the sum over its containers, their padding included |
+| 0x54 | 4 | length of the final region: the sum over its containers, their padding included |
 | 0x58 | 4 | nanoseconds of the start time below its millisecond (start time 2) |
 | 0x5C | 4 | nanoseconds of the last object time below its millisecond (start time 2) |
 | 0x60 | 48 | zero |
@@ -2817,18 +2817,26 @@ libraries.
 ## 15. Tail container, seek index and comment attributes
 
 **What the reference library writes at close.** After the data containers
-it appends two more containers, compressed at the same level as the data:
+it appends two more regions, compressed at the same level as the data:
 
-1. The **tail container**. Its file offset goes to header field 0x48 and its
-   length, the pad after it included, to 0x50. It holds type-115 objects
-   only: one or more with object version 0 (a seek index), then one with
-   object version 1. Each copies the flags and the time stamp of the last
-   object the caller wrote.
-2. The **final container**. Its length, pad included, goes to 0x54. It holds
-   one type-65 object per comment attribute the caller set, or nothing when
-   none was set.
+1. The **tail region**. Its file offset goes to header field 0x48 and its
+   length to 0x50. It holds type-115 objects only: one or more with object
+   version 0 (a seek index), then one with object version 1. Each copies
+   the flags and the time stamp of the last object the caller wrote.
+2. The **final region**. Its length goes to 0x54. It holds one type-65
+   object per comment attribute the caller set, or nothing when none was
+   set.
 
-In every closed file 0x48 + 0x50 + 0x54 equalled the file's length (§2).
+Each region is one or more containers: the library cuts it, as it cuts
+the data, into containers of at most 131072 uncompressed payload bytes,
+an object running across a cut, and each container is followed by its pad
+of osz mod 4 bytes (not a pad to a 4-byte boundary); 0x50 and 0x54 are
+the sums of the region's containers with their pads. A region of up to
+131072 payload bytes is one container (the common case: a tail of a few
+thousand entries, a few short attributes). At level 6 every container is
+compressed on its own and declares its own length (131072, the last one
+less). In every closed file 0x48 + 0x50 + 0x54 equalled the file's length
+(§2).
 Type-115 objects are followed by no inner pad, type-65 objects by osz mod 4
 pad bytes (§7). The type-115 objects are kept as they are; those that are
 a seek index of the layout below are also decoded (§16 says how blfx uses
@@ -2949,33 +2957,66 @@ information:
    looks for the next container) and keeps nothing per container, so a file of many
    small containers costs time, not memory; it is strict in every recovery
    mode.
-5. 0x50 is at least 32, the container at 0x48 takes exactly 0x50 bytes with
-   its pad, its payload is read under the reader's caps (§4), and it holds
-   whole type-115 objects and nothing else, or nothing at all (else
-   bad_tail_container). The objects are kept as copies; their bytes plus a
-   fixed 128 bytes per copy must stay within the payload cap, so that a
+5. 0x50 is at least 32 (a tail region holds at least one container), the
+   containers from 0x48 take exactly 0x50 bytes with their pads (the region
+   walk below), their payloads are read under the reader's caps (§4) and,
+   joined, hold whole type-115 objects and nothing else, or nothing at all,
+   the last object followed by nothing or by up to 15 zero bytes before the
+   region's end; 16 or more refuse it (else bad_tail_container).
+   The objects are kept as copies; their bytes plus a fixed 128 bytes per
+   copy, over the whole region, must stay within the payload cap, so that a
    payload of many tiny objects cannot cost several times its size (else
    bad_tail_container too). The figure is the same in every build, so the
    status does not depend on the build.
 6. Either 0x48 + 0x50 + 0x54 is the file's size (the complete case), or 0x54
    is above 0 and 0x48 + 0x50 is (the final container alone missing); else
    size_mismatch.
-7. In the complete case with 0x54 above 0, the container at 0x48 + 0x50
-   takes exactly 0x54 bytes with its pad and holds whole type-65 objects and
-   nothing else, within the same bound for its copies, each attribute
-   costing its object's bytes, 128 + 128 bytes, and its text (the object's
-   size minus 48) (else bad_final_container).
+7. In the complete case with 0x54 above 0, the containers from 0x48 + 0x50
+   take exactly 0x54 bytes with their pads and hold whole type-65 objects
+   and nothing else, the last followed by nothing or by up to 15 zero bytes
+   before the region's end (16 or more refuse it), within the same
+   bound for its copies over the whole region, each attribute costing its
+   object's bytes, 128 + 128 bytes, and its text (the object's size minus
+   48) (else bad_final_container).
 
 An error the source reports while these checks read the file is not a
 check that fails: opening the file fails with that error.
 
-When every check passes the tail is valid (or valid with the final container
+**The region walk (checks 5 and 7).** Each region is read three times,
+always in strict mode. First its container headers are walked from its
+start: each step reads 16 bytes, which must be a container header with a
+size of at least 32, and moves by the size and the pad, osz + osz mod 4
+summed in 64 bits; the walk must land exactly on the region's end. Unlike
+the scan of the data (§4), a region takes no missing pad and no stray
+padding: a container or a pad that would end past the region's end, a pad
+that is missing (the next container found at the unpadded end), and bytes
+at a step that are not a container header or too few for one (all-zero
+bytes included) each refuse the region. An empty container inside a region
+is a container like any other. The walk reads no payload and keeps nothing
+per container. Then the payload is read, container by container at exactly
+the walk's steps: once for its size and its first 16 bytes (what a read of
+the whole file finds after 0x48, which the claim rule below uses), then
+once for the objects, which are framed across the region's containers and
+may cross their cuts but not the region's end: an object cut by the end
+refuses the region, even when the next region's bytes would complete it.
+In each of the two payload passes the containers together yield at most
+the payload cap (16 MiB by default): a container that would yield more
+than what is left of it (a stored container its stored bytes, whatever its
++24 declares; a zlib container its declared length, which it must inflate
+to exactly) is refused before any of its bytes is read or inflated, so a
+region of many containers that each inflate to the cap costs one cap per
+pass, never more. No region the reference library writes is refused by
+this bound before the copy bound of checks 5 and 7, which is stricter for
+any payload of whole objects. A file whose regions are one container each
+is checked exactly as before.
+
+When every check passes the tail is valid (or valid with the final region
 missing, then without attributes): reading stops at 0x48, and the tail's
 objects and the comment attributes are kept, in file order, apart from the
 objects read. An option returns them as well: the data region is read
 exactly as without it, and once that read has ended, cleanly or with the
-error that ends it, the tail container's objects and then the final
-container's come back in file order, as kept, and the count of objects read
+error that ends it, the tail region's objects and then the final
+region's come back in file order, as kept, and the count of objects read
 leaves them out. When any check fails
 the whole file is read, the claimed tail's objects come back as ordinary
 objects, and a damaged or cut file loses nothing a scan can still find. A
@@ -2989,15 +3030,16 @@ inside an object whose remaining bytes happen to form the tail container's
 type-115 objects. A claim open() accepted falls only when an object that
 starts before 0x48 and runs past it comes back whole when read on past
 0x48: its end lies within the payload bytes of the tail and final
-containers, which open() read (their size, and their first 16 bytes for a
-header cut by 0x48). The rule is the same with the option either way. Such
+regions, which open() read (their containers' payloads joined in file
+order: their size, and their first 16 bytes, read across the containers,
+for a header cut by 0x48). The rule is the same with the option either way. Such
 an object is the one a read of the whole file frames at the frame position,
 at a start the padding tolerance (§7) takes, or at any position the
 recovery search tries; the reader judges it from the bytes before 0x48 and
 those payload bytes, and reads past 0x48 only once it does. Then the reader
 reads on to the file's end exactly as a read of the
 whole file does: the cut object comes back whole, everything after it as
-data, the tail and final containers' objects included. The fall is recorded
+data, the tail and final regions' objects included. The fall is recorded
 when that object is framed with the payload at 0x48 loaded, or read whole;
 from then on the status is not_a_boundary at 0x48 and the kept tail reports
 nothing. Anything else before 0x48 leaves the claim standing: bytes that
@@ -3054,6 +3096,21 @@ and read back through the documented API, counting the objects returned and
 the attributes listed. A structure-only check of real measurement logs
 agreed: a tail container of type-115 objects and a final container holding
 a type-65 object, 0x48 + 0x50 + 0x54 equal to the file's length.
+
+Regions of several containers: files written through the documented API
+with 20,000 metadata documents of 8 bytes (a tail of 327,796 payload
+bytes), with one comment attribute whose value is 70,000 characters, and
+with 10,000 attributes, on Windows x64 and Linux x86-64 and at levels 0
+and 6, had their last containers decoded by hand: the tail region was
+three containers of 131072, 131072 and 65,652 uncompressed bytes, the
+long attribute's final region two (131072 and 8,984 bytes, 2-byte text),
+the 10,000 attributes' six (five of 131072 bytes and one of 24,640);
+objects ran across the cuts; at level 6 the containers had sizes not a
+multiple of 4 and each was followed by osz mod 4 pad bytes, counted in
+0x50 and 0x54; and each library listed its own files' attributes back,
+the long value whole. A tail of 7,000 documents (114,804 bytes) was one
+container. An exact 131072-byte fill of the final region ended it with no
+further container.
 
 The index: files of 1000 to 3000000 CAN, CAN FD 64 and Ethernet objects
 (1 ms apart, flags 2; one set with flags 1), stored and compressed, were
@@ -3192,6 +3249,21 @@ timings showed that object's entries unused but the later objects' entries
 still in use (a 250-s target in a 300-s file sought fast; inferred from
 the timing).
 
+An object offset equal to its container's payload length names the first
+byte of the next data container. The library writes such an entry itself
+for an object that starts right after an exactly full container of 131072
+bytes (the full container and 131072, not the next container and 0), and
+it follows such an entry at the end of a container of any length: in a
+file of 1000 CAN messages, a stream flush (ending a container A of 56,000
+bytes) and 20 more, with the entry edited to name (A, 56000) and its
+timestamp lowered below the target, the seek landed on the first object of
+the next container, as for the library's own (next container, 0) entry; so
+it did at levels 0 and 6, with both library versions, on Linux x86-64 and
+64-bit Windows. One byte more, (A, 56001), and the last data container's
+length (no data container after it) made the seek return 0 with nothing to
+peek, and so did every later target whose search passed that entry (no
+scan instead); a target before the entry was still found.
+
 **Using the index.** Without a decoded index, or with seek_options::exact,
 the seek scans from the first object. With one, it takes the entry the
 reference library takes (above), and checks it before use:
@@ -3201,7 +3273,10 @@ reference library takes (above), and checks it before use:
    keeping nothing per container, from the nearest entry checked before
    at or before it (else from the header's end) lands exactly on it, by
    the scan's own pad rules (§4);
-3. that container's payload is longer than the entry's object offset;
+3. that container's payload is at least as long as the entry's object
+   offset; an offset equal to its length names the first byte of the data
+   containers after it (empty ones contribute nothing), and with no data
+   container after it before 0x48 no object is framed (step 4 fails);
 4. an object is framed exactly there without error, and its header read;
 5. reading that object's frame and header does not run past 0x48 into the
    tail in a way that would make the claim fall (below; an object whose
@@ -3215,10 +3290,11 @@ without walking, and later walks start at the nearest checked container at
 or before theirs, found by a binary search; one that fails is marked, and
 every seek that picks it scans from the first object, while the other
 entries stay in use. Where the reference library returns 0 for an entry
-whose container is real but whose object offset names no object, blfx
-scans from the first object instead and lands where the full scan lands; so
-too where a first index object whose bytes 14..15 were 0 made it return 0
-(blfx then has no index). Both are deliberate differences: a damaged index
+whose container is real but whose object offset names no object (also for
+a later target whose search passes that entry), blfx scans from the first
+object instead and lands where the full scan lands; so too where a first
+index object whose bytes 14..15 were 0 made it return 0 (blfx then has no
+index). Both are deliberate differences: a damaged index
 never hides the answer. The first
 entry at or after the target is found by a binary search over the running
 maximum of the entries' timestamps, computed once when the tail is

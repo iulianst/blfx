@@ -121,6 +121,22 @@ public:
   // or beyond 2^63, is errc::invalid_argument.
   [[nodiscard]] static result<container_reader> open_region(byte_source& source, std::uint64_t start,
                                                             std::uint64_t data_end, const reader_options& options);
+  // A strict reader of the containers that make up exactly [start, end) of
+  // `source`: a closing tail's region (docs/format-notes.md §15). It steps
+  // from a container only by its size and its pad (size mod 4 bytes), with
+  // none of the scan's leniencies: a pad reaching past `end`, a container
+  // whose step passes `end`, and bytes at a step that are not a container
+  // header, too few for one (all-zero ones included) or a size below 32,
+  // are each an error that ends it. Strict whatever options.recovery says.
+  // The payload bytes its containers yield together (a stored container's
+  // stored bytes, a zlib container's declared length) are capped at
+  // `total_payload_cap`: a container that would yield more than what is
+  // left of it is refused before any of its bytes is read or inflated.
+  // walk_to() steps by the same rule. The same argument checks as
+  // open_region().
+  [[nodiscard]] static result<container_reader> open_strict_region(byte_source& source, std::uint64_t start,
+                                                                   std::uint64_t end, const reader_options& options,
+                                                                   std::uint64_t total_payload_cap);
 
   container_reader(container_reader&&) noexcept = default;
   container_reader& operator=(container_reader&&) noexcept = default;
@@ -166,11 +182,17 @@ public:
   // docs/format-notes.md §15). False, changing nothing, otherwise.
   [[nodiscard]] bool extend_to(std::uint64_t end) noexcept;
 
+  // A strict region reader's payload bytes yielded so far by the
+  // containers next() returned (stored bytes read, zlib bytes inflated);
+  // 0 for any other reader.
+  [[nodiscard]] std::uint64_t payload_yielded() const noexcept { return yielded_; }
+
   // Walks the container headers from the current position towards
   // `target` (at least that position, at most the data end), reading each
   // container's first 16 bytes and no payload, and stepping to the next
   // container by the same rules as next() (its pad, or a missing pad;
-  // docs/format-notes.md §4). Strict in every recovery mode, and nothing is
+  // docs/format-notes.md §4; a strict region's own rule, open_strict_region()).
+  // Strict in every recovery mode, and nothing is
   // kept per container: memory is the same for any number of containers.
   // Only an error the source reports is an error (a target outside the
   // region aside). Leaves the reader where the walk stopped.
@@ -203,6 +225,10 @@ private:
   std::uint64_t data_end_;
   std::uint64_t payload_cap_;
   bool recover_;
+  // open_strict_region(): the strict steps and the total payload cap.
+  bool strict_ = false;
+  std::uint64_t total_cap_ = 0;
+  std::uint64_t yielded_ = 0;  // at most total_cap_ in a strict reader
   bool done_ = false;
   std::uint64_t positions_ = 0;
   // The count's high-water mark: no position below it is counted again. Not

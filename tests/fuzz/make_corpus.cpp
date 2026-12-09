@@ -10,8 +10,9 @@
 // container per object, and one file per object. blfx writes no closing
 // tail, no seek index and no comment attributes (docs/format-notes.md §8,
 // §15), so the files that carry them are a writer's file with a tail
-// container and a final container of type-65 attribute objects appended
-// here byte by byte, as §15 describes them (2- and 4-byte text, an empty
+// region and a final region of type-65 attribute objects appended here
+// byte by byte (one container each, or several, stored or compressed), as
+// §15 describes them (2- and 4-byte text, an empty
 // name and an empty value, a name held twice, invalid units, malformed
 // attributes, no attributes, the final container missing), some with a
 // version-0 seek index ahead of the tail's version-1 object (entries naming
@@ -23,6 +24,7 @@
 // valid index that every entry validates on a seek. No real log and no file
 // written by another library is used.
 #include "format/seek_index.hpp"
+#include "format/zlib_codec.hpp"
 #include "types/type_table.hpp"
 #if BLFX_FUZZ_C_ABI
 #include "cabi/memory_form.hpp"
@@ -340,6 +342,65 @@ bytes stored_container(const bytes& payload) {
   return c;
 }
 
+// A container holding `payload` at `level`: stored (0), else one zlib
+// stream made by blfx's codec (method 2, its declared length the payload's
+// size); then its pad, object size mod 4 bytes (§4).
+bytes container_at(const bytes& payload, int level) {
+  if (level == 0) {
+    return stored_container(payload);
+  }
+  blfx::detail::deflater z;
+  const auto bound = blfx::detail::deflater::bound(payload.size());
+  if (!bound) {
+    fail("container: payload too long");
+  }
+  bytes stream(static_cast<std::size_t>(*bound));
+  const auto made = z.compress_into(payload, level, stream);
+  if (!made) {
+    fail("container: compression failed");
+  }
+  stream.resize(*made);
+  bytes c(32, std::byte{0});
+  put(c, 0, 0x4A424F4Cu, 4);
+  put(c, 4, 16, 2);
+  put(c, 6, 1, 2);
+  put(c, 8, 32 + stream.size(), 4);
+  put(c, 12, 10, 4);
+  put(c, 16, 2, 2);
+  put(c, 24, payload.size(), 4);
+  c.insert(c.end(), stream.begin(), stream.end());
+  c.resize(c.size() + (32 + stream.size()) % 4, std::byte{0});
+  return c;
+}
+
+// A tail or final region (§15): `payload` cut into containers of
+// pieces[0], pieces[1], ... bytes, the rest in one more (none when nothing
+// is left; one empty container for an empty payload), each at `level`.
+// `count` receives the number of containers.
+bytes region_of(const bytes& payload, const std::vector<std::size_t>& pieces, int level, std::size_t& count) {
+  bytes out;
+  count = 0;
+  std::size_t at = 0;
+  const auto add = [&](std::size_t n) {
+    const bytes part(payload.begin() + static_cast<std::ptrdiff_t>(at),
+                     payload.begin() + static_cast<std::ptrdiff_t>(at + n));
+    const bytes c = container_at(part, level);
+    out.insert(out.end(), c.begin(), c.end());
+    at += n;
+    ++count;
+  };
+  for (const std::size_t n : pieces) {
+    if (n > payload.size() - at) {
+      fail("region: pieces longer than the payload");
+    }
+    add(n);
+  }
+  if (at < payload.size() || count == 0) {
+    add(payload.size() - at);
+  }
+  return out;
+}
+
 // A type-115 object of object version 1 with a 28-byte body (§15), the
 // flags and time stamp of the last data object.
 bytes tail_object(std::uint64_t time) {
@@ -464,14 +525,17 @@ bytes attribute_object(const attribute_text& a) {
 enum class final_form { complete, missing };
 
 // `file` (a closed file of blfx's writer: no tail, 0x48..0x57 zero) with a
-// tail container (the `index` objects, then one type-115 object of object
-// version 1; type 115 has no inner pad) and a final container holding
+// tail region (the `index` objects, then one type-115 object of object
+// version 1; type 115 has no inner pad) and a final region holding
 // `attributes` appended, the header's version field, file length,
 // uncompressed size and 0x48, 0x50 and 0x54 set as §2 and §15 have them.
-// With final_form::missing the final container is cut off, 0x54 still
-// naming it.
+// Each region is one stored container, or cut into containers as
+// `tail_pieces` and `final_pieces` say (region_of()), each at `level`.
+// With final_form::missing the final region is cut off, 0x54 still naming
+// it.
 bytes with_tail(bytes file, const std::vector<attribute_text>& attributes, final_form form,
-                const std::vector<bytes>& index = {}) {
+                const std::vector<bytes>& index = {}, const std::vector<std::size_t>& tail_pieces = {},
+                const std::vector<std::size_t>& final_pieces = {}, int level = 0) {
   bytes final_payload;
   for (const attribute_text& a : attributes) {
     const bytes o = attribute_object(a);
@@ -483,8 +547,10 @@ bytes with_tail(bytes file, const std::vector<attribute_text>& attributes, final
   }
   const bytes last = tail_object(1000000);
   tail_payload.insert(tail_payload.end(), last.begin(), last.end());
-  const bytes tail = stored_container(tail_payload);
-  const bytes final_c = stored_container(final_payload);
+  std::size_t tail_count = 0;
+  std::size_t final_count = 0;
+  const bytes tail = region_of(tail_payload, tail_pieces, level, tail_count);
+  const bytes final_c = region_of(final_payload, final_pieces, level, final_count);
   const std::uint64_t at = file.size();
   file.insert(file.end(), tail.begin(), tail.end());
   if (form == final_form::complete) {
@@ -492,7 +558,8 @@ bytes with_tail(bytes file, const std::vector<attribute_text>& attributes, final
   }
   put(file, 0x08, 5050600, 4);  // a version field from which the tail is used (>= 4010600)
   put(file, 0x10, file.size(), 8);
-  put(file, 0x18, load_at(file, 0x18, 8) + 64 + tail_payload.size() + final_payload.size(), 8);
+  put(file, 0x18,
+      load_at(file, 0x18, 8) + 32 * (tail_count + final_count) + tail_payload.size() + final_payload.size(), 8);
   put(file, 0x48, at, 8);
   put(file, 0x50, tail.size(), 4);
   put(file, 0x54, final_c.size(), 4);
@@ -722,6 +789,18 @@ int main(int argc, char** argv) {
       for (const attribute_file& af : attribute_files()) {
         const std::string name = af.name + "_level" + std::to_string(level);
         const bytes file = with_tail(base, af.attributes, af.form);
+        verify_tail(name, file, af.attributes, af.form);
+        files.emplace_back(name, file);
+      }
+      // Regions of several containers, as the reference library writes
+      // them above 131072 bytes (§15), at this level: the tail region (its
+      // version-1 object, 60 bytes) in three containers, the first
+      // attribute file's final region in six, objects crossing the cuts.
+      {
+        const std::vector<attribute_file> afs = attribute_files();
+        const attribute_file& af = afs.front();
+        const std::string name = "regions_level" + std::to_string(level);
+        const bytes file = with_tail(base, af.attributes, af.form, {}, {20, 20}, {10, 30, 5, 40, 25}, level);
         verify_tail(name, file, af.attributes, af.form);
         files.emplace_back(name, file);
       }

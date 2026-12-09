@@ -147,7 +147,7 @@ endif()
 if(NOT BLFX_BUILD_SHARED)
   target_sources(blfx_hostile_tests PRIVATE hostile/file_header_hostile_test.cpp
     hostile/container_hostile_test.cpp hostile/object_hostile_test.cpp
-    hostile/codec_framework_hostile_test.cpp)
+    hostile/codec_framework_hostile_test.cpp hostile/tail_region_hostile_test.cpp)
   target_include_directories(blfx_hostile_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 endif()
 

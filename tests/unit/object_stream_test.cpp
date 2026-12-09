@@ -11,6 +11,7 @@
 #include "format/object_stream.hpp"
 
 #include <blfx/io.hpp>
+#include <blfx/options.hpp>
 
 #include <gtest/gtest.h>
 
@@ -19,6 +20,7 @@
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace blfx::detail {
@@ -827,4 +829,62 @@ TEST(ObjectStream, HeaderBytesInARecoveryReplay) {
   f = s.frame();
   ASSERT_TRUE(f);
   EXPECT_FALSE(f.value());
+}
+
+// start_inside() at an offset equal to its container's payload size names
+// the first byte of the containers after it (docs/format-notes.md §16): the
+// payload is consumed whole and the first object framed is the next
+// container's first, at stream offset = that size. One byte more is refused
+// (false, nothing read past the payload). At the end of the last container
+// it starts and frames nothing. Containers: [two CAN messages, 112 bytes]
+// [empty] [one CAN message], stored and compressed.
+TEST(ObjectStream, StartInsideAtPayloadEnd) {
+  const auto a = can(1);
+  const auto b = can(2);
+  const auto c = can(3);
+  std::vector<std::byte> first;
+  append(first, a);
+  append(first, b);
+  for (const int level : {0, 6}) {
+    SCOPED_TRACE(level);
+    blf_builder f;
+    container_options o;
+    o.level = level;
+    const std::uint64_t c0 = f.container(first, o);
+    f.container({}, o);
+    const std::uint64_t c2 = f.container(c, o);
+    auto source = blfx::make_memory_source(f.bytes());
+    const blfx::reader_options ro;
+    const auto stream_at = [&](std::uint64_t container) {
+      auto containers = blfx::detail::container_reader::open_region(*source, container, f.size(), ro);
+      EXPECT_TRUE(containers.has_value());
+      return blfx::detail::object_stream(std::move(containers).value(), ro);
+    };
+
+    auto at_end = stream_at(c0);
+    auto started = at_end.start_inside(c0, first.size());
+    ASSERT_TRUE(started.has_value());
+    EXPECT_TRUE(started.value());
+    auto framed = at_end.frame();
+    ASSERT_TRUE(framed.has_value());
+    ASSERT_TRUE(framed.value());
+    EXPECT_EQ(at_end.framed().stream_offset, first.size());
+    auto taken = at_end.take();
+    ASSERT_TRUE(taken.has_value());
+    EXPECT_TRUE(std::equal(taken.value().begin(), taken.value().end(), c.begin(), c.end()));
+
+    auto past = stream_at(c0);
+    auto refused = past.start_inside(c0, first.size() + 1);
+    ASSERT_TRUE(refused.has_value());
+    EXPECT_FALSE(refused.value());
+    EXPECT_TRUE(past.ended());
+
+    auto last = stream_at(c2);
+    auto at_last = last.start_inside(c2, c.size());
+    ASSERT_TRUE(at_last.has_value());
+    EXPECT_TRUE(at_last.value());
+    auto none = last.frame();
+    ASSERT_TRUE(none.has_value());
+    EXPECT_FALSE(none.value());
+  }
 }

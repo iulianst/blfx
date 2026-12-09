@@ -1,6 +1,8 @@
 // Synthetic closed BLF files with a closing tail, for the tail tests (tests
 // only; docs/format-notes.md §15). Built by the hand assembler, never by
-// blfx's writer, which writes no tail.
+// blfx's writer, which writes no tail. The tail and final regions may be
+// cut into several containers (tail_file_options::tail_region,
+// final_region); the standard file below has one container each.
 //
 // The standard file, every container stored (level 0), so each offset below
 // is worked by hand:
@@ -80,9 +82,13 @@ inline std::vector<std::byte> attribute_object(std::span<const std::byte> text,
 struct tail_file_options {
   std::optional<std::vector<std::byte>> tail_payload;   // instead of the two type-115 objects
   container_options tail_container;
+  // The tail region cut into several containers as given (instead of the
+  // one tail container; tail_container is then not used).
+  std::optional<region_options> tail_region;
   bool with_final = true;                                // false: no final container (0x54 = 0)
   std::optional<std::vector<std::byte>> final_payload;  // instead of the two attributes
   container_options final_container;
+  std::optional<region_options> final_region;  // as tail_region, for the final region
   // An object put at the end of data container B (with no pad: callers
   // pass an unpadded type), shifting every offset after it.
   std::vector<std::byte> extra_data_object;
@@ -122,7 +128,11 @@ struct tail_file {
     std::vector<std::byte> tp;
     append(tp, tail[0]);
     append(tp, tail[1]);
-    builder.add_tail_container(o.tail_payload ? *o.tail_payload : tp, o.tail_container);
+    if (o.tail_region) {
+      builder.add_tail_region(o.tail_payload ? *o.tail_payload : tp, *o.tail_region);
+    } else {
+      builder.add_tail_container(o.tail_payload ? *o.tail_payload : tp, o.tail_container);
+    }
 
     if (o.with_final) {
       attributes.push_back(attribute_object(utf16_bytes(std::u16string_view(u"N1\0X1\0", 6))));
@@ -130,7 +140,11 @@ struct tail_file {
       std::vector<std::byte> fp;
       append(fp, attributes[0]);     // osz 60: no pad
       append(fp, attributes[1], 2);  // osz 58: 2 pad bytes
-      builder.add_final_container(o.final_payload ? *o.final_payload : fp, o.final_container);
+      if (o.final_region) {
+        builder.add_final_region(o.final_payload ? *o.final_payload : fp, *o.final_region);
+      } else {
+        builder.add_final_container(o.final_payload ? *o.final_payload : fp, o.final_container);
+      }
     }
     builder.set_tail_pointers();
   }

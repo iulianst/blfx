@@ -385,6 +385,14 @@ section given.
     through blfx gets 4-byte units it takes for 2-byte ones: wrong text,
     not a read out of bounds, since blfx writes only within the stated
     sizes. Files are unaffected: blfx writes 2-byte text (§14, §17).
+18. **A seek index entry whose container is real but names no object**
+    (an offset past the container's payload or inside an object, or at
+    the end of the last data container) is not used for the reader's
+    life: a seek that picks it scans from the first object and lands where
+    the exact scan lands. binlog's seek then returned 0 with no object to
+    peek, also for later targets whose search passed that entry. An entry
+    at the end of a container whose next data container starts with an
+    object is used by both (§16).
 
 Two cautions that are not differences (§21): the C interface's
 `BLExtFrameDataPtr(p)` macro adds the CAN FD extension offset to the

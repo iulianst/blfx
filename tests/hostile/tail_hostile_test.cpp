@@ -1734,3 +1734,253 @@ TEST(TailHostile, ZerosAndSignatureBeforeTailTakenAsPadding) {
     }
   }
 }
+
+// Tail and final regions of several containers (docs/format-notes.md §15):
+// each region is walked from its start by container size and pad only, and
+// the walk must land exactly on its end; anything else refuses the region,
+// and the whole file is read as data. The standard file's regions, cut as
+// each case says: the tail region's payload is the two type-115 objects
+// (56 + 60 = 116 bytes), the final region's the two attributes and the
+// second one's pad (60 + 58 + 2 = 120 bytes).
+namespace {
+
+using blfx::test::region_options;
+
+region_options cut_at(std::vector<std::size_t> pieces) { return region_options{std::move(pieces), 0, {}, std::nullopt, 0}; }
+
+}  // namespace
+
+// A container that runs past the region's end. Tail: the region cut 30 +
+// 86 (osz 62 + 2 pad, then osz 118 + 2 pad: 184 bytes), 0x50 = 64 + 100,
+// ending inside the second container. Final: the region cut 10 + 110
+// (osz 42 + 2, then osz 142 + 2: 188 bytes), the file cut 8 bytes short
+// and 0x54 = 188 - 8, so the region ends where the file does, inside its
+// second container.
+TEST(TailHostile, RegionContainerStraddlesEnd) {
+  {
+    tail_file_options to;
+    to.tail_region = cut_at({30});
+    const tail_file f(to);
+    ASSERT_EQ(blfx::test::read_le(f.bytes(), 0x50, 4), 184u);
+    const auto o = read(patched(f, 0x50, 64 + 100, 4));
+    EXPECT_EQ(o.status, tail_status::bad_tail_container);
+    EXPECT_EQ(o.offset, tail_at);
+    EXPECT_EQ(o.objects, everything(f));
+  }
+  {
+    tail_file_options to;
+    to.final_region = cut_at({10});
+    const tail_file f(to);
+    ASSERT_EQ(blfx::test::read_le(f.bytes(), 0x54, 4), 188u);
+    blfx::test::blf_builder b = f.builder;
+    b.put_u32(0x54, 188 - 8);
+    std::vector<std::byte> cut = b.bytes();
+    cut.resize(cut.size() - 8);
+    const auto o = read(cut);
+    EXPECT_EQ(o.status, tail_status::bad_final_container);
+    EXPECT_EQ(o.offset, final_at);
+  }
+}
+
+// A container written without its pad, the next one at its unpadded end:
+// the tail region cut 30 + 86, the first container (osz 62) with no pad, so
+// the second starts at 488 + 62 and the region is 62 + 120 bytes long. The
+// scan of the data takes such a missing pad (format-notes §4); a region
+// does not.
+TEST(TailHostile, RegionMissingPad) {
+  tail_file_options to;
+  to.tail_region = cut_at({30});
+  to.tail_region->unpadded = 0;
+  const tail_file f(to);
+  ASSERT_EQ(blfx::test::read_le(f.bytes(), 0x50, 4), 62u + 120u);
+  const auto o = read(f.bytes());
+  EXPECT_EQ(o.status, tail_status::bad_tail_container);
+  EXPECT_EQ(o.offset, tail_at);
+  EXPECT_EQ(o.objects, everything(f));
+}
+
+// 1 to 15 zero bytes after the region's last container and its pad,
+// counted in 0x50 (or 0x54): too few for a container; not taken as stray
+// padding, as the scan of the data would take them.
+TEST(TailHostile, RegionTrailingZeros) {
+  for (std::size_t n = 1; n <= 15; ++n) {
+    SCOPED_TRACE(n);
+    {
+      tail_file_options to;
+      to.tail_region = cut_at({30});
+      to.tail_region->trailing_zeros = n;
+      const tail_file f(to);
+      ASSERT_EQ(blfx::test::read_le(f.bytes(), 0x50, 4), 184u + n);
+      const auto o = read(f.bytes());
+      EXPECT_EQ(o.status, tail_status::bad_tail_container);
+      EXPECT_EQ(o.offset, tail_at);
+    }
+    {
+      tail_file_options to;
+      to.final_region = cut_at({10});
+      to.final_region->trailing_zeros = n;
+      const tail_file f(to);
+      const auto o = read(f.bytes());
+      EXPECT_EQ(o.status, tail_status::bad_final_container);
+      EXPECT_EQ(o.offset, final_at);
+    }
+  }
+}
+
+// The region's last container (osz mod 4 = 2) ends at the region's end
+// without its pad: the tail region cut 30 + 86, the second container (osz
+// 118) unpadded, 0x50 = 64 + 118; the final region cut 10 + 110, its second
+// container (osz 142) unpadded at the file's end, 0x54 = 44 + 142.
+TEST(TailHostile, RegionLastPadMissing) {
+  {
+    tail_file_options to;
+    to.tail_region = cut_at({30});
+    to.tail_region->unpadded = 1;
+    const tail_file f(to);
+    ASSERT_EQ(blfx::test::read_le(f.bytes(), 0x50, 4), 64u + 118u);
+    const auto o = read(f.bytes());
+    EXPECT_EQ(o.status, tail_status::bad_tail_container);
+    EXPECT_EQ(o.offset, tail_at);
+  }
+  {
+    tail_file_options to;
+    to.final_region = cut_at({10});
+    to.final_region->unpadded = 1;
+    const tail_file f(to);
+    ASSERT_EQ(blfx::test::read_le(f.bytes(), 0x54, 4), 44u + 142u);
+    const auto o = read(f.bytes());
+    EXPECT_EQ(o.status, tail_status::bad_final_container);
+    EXPECT_EQ(o.offset, final_at);
+  }
+}
+
+// The containers' sizes step past the region's end: the tail region cut 30
+// + 86, the second container's size field edited to 0xFFFFFFF0 (its step,
+// summed in 64 bits, passes the region's and the file's end).
+TEST(TailHostile, RegionWalkOverruns) {
+  tail_file_options to;
+  to.tail_region = cut_at({30});
+  const tail_file f(to);
+  const auto o = read(patched(f, tail_at + 64 + 8, 0xFFFFFFF0u, 4));
+  EXPECT_EQ(o.status, tail_status::bad_tail_container);
+  EXPECT_EQ(o.offset, tail_at);
+}
+
+// 0x50 = 0 with 0x48 at a container boundary (the end of the data, which is
+// the file's end, 0x54 = 0): a region holds at least one container, so no
+// empty tail is accepted at any boundary the walk reaches.
+TEST(TailHostile, EmptyTailRegion) {
+  const tail_file f;
+  blfx::test::blf_builder b = f.builder;
+  b.set_tail_pointers(tail_at, 0, 0);
+  b.put_u64(0x10, tail_at);
+  std::vector<std::byte> cut = b.bytes();
+  cut.resize(tail_at);
+  const auto o = read(cut);
+  EXPECT_EQ(o.status, tail_status::bad_tail_container);
+  EXPECT_EQ(o.offset, tail_at);
+  EXPECT_FALSE(o.error);
+  EXPECT_EQ(o.objects, f.data);
+}
+
+// An object split between the tail region and the final region: the tail
+// region holds the first type-115 object and the second one's first 20
+// bytes, the final region the second one's other 40 bytes and then the two
+// attributes. Each region is framed on its own and must end at an object
+// boundary: bad_tail_container.
+TEST(TailHostile, ObjectAcrossRegionBoundary) {
+  const tail_file plain;
+  std::vector<std::byte> tp = plain.tail[0];
+  tp.insert(tp.end(), plain.tail[1].begin(), plain.tail[1].begin() + 20);
+  std::vector<std::byte> fp(plain.tail[1].begin() + 20, plain.tail[1].end());
+  blfx::test::append(fp, plain.attributes[0]);
+  blfx::test::append(fp, plain.attributes[1], 2);
+  tail_file_options to;
+  to.tail_payload = tp;
+  to.final_payload = fp;
+  const tail_file f(to);
+  const auto o = read(f.bytes());
+  EXPECT_EQ(o.status, tail_status::bad_tail_container);
+  EXPECT_EQ(o.offset, tail_at);
+}
+
+// The final region's second attribute cut by the region's (and the file's)
+// end: the final region holds the first attribute and the second one's
+// first 30 bytes, in two containers.
+TEST(TailHostile, ObjectCutByFinalEnd) {
+  const tail_file plain;
+  std::vector<std::byte> fp = plain.attributes[0];
+  fp.insert(fp.end(), plain.attributes[1].begin(), plain.attributes[1].begin() + 30);
+  tail_file_options to;
+  to.final_payload = fp;
+  to.final_region = cut_at({60});
+  const tail_file f(to);
+  const auto o = read(f.bytes());
+  EXPECT_EQ(o.status, tail_status::bad_final_container);
+  EXPECT_EQ(o.offset, final_at);
+}
+
+// Zero bytes after a region's last object: up to 15 end the region cleanly
+// (too few for an object header), 16 or more are read as an object header
+// without its signature and refuse the region (format-notes §15, checks 5
+// and 7). Each region is cut so that the zeros are a container of their
+// own, or follow the last object inside its container.
+TEST(TailHostile, ZerosAfterRegionsLastObject) {
+  const tail_file plain;
+  std::vector<std::byte> tp;
+  blfx::test::append(tp, plain.tail[0]);
+  blfx::test::append(tp, plain.tail[1]);
+  std::vector<std::byte> fp;
+  blfx::test::append(fp, plain.attributes[0]);
+  blfx::test::append(fp, plain.attributes[1], 2);  // osz 58: its 2 pad bytes, then the zeros
+  for (const std::size_t z : {std::size_t{8}, std::size_t{15}, std::size_t{16}, std::size_t{24}}) {
+    for (const bool own_container : {true, false}) {
+      SCOPED_TRACE(::testing::Message() << "zeros " << z << " own container " << own_container);
+      const tail_status want_tail = z < 16 ? tail_status::valid : tail_status::bad_tail_container;
+      const tail_status want_final = z < 16 ? tail_status::valid : tail_status::bad_final_container;
+      {
+        std::vector<std::byte> payload = tp;
+        payload.resize(payload.size() + z, std::byte{0});
+        tail_file_options to;
+        to.tail_payload = payload;
+        to.tail_region = cut_at({own_container ? tp.size() : std::size_t{56}});
+        const tail_file f(to);
+        const auto o = read(f.bytes());
+        EXPECT_EQ(o.status, want_tail);
+        if (z >= 16) {
+          EXPECT_EQ(o.offset, tail_at);
+        }
+      }
+      {
+        std::vector<std::byte> payload = fp;
+        payload.resize(payload.size() + z, std::byte{0});
+        tail_file_options to;
+        to.final_payload = payload;
+        to.final_region = cut_at({own_container ? fp.size() : std::size_t{60}});
+        const tail_file f(to);
+        const auto o = read(f.bytes());
+        EXPECT_EQ(o.status, want_final);
+        if (z >= 16) {
+          EXPECT_EQ(o.offset, final_at);
+        }
+      }
+    }
+  }
+}
+
+// 0x50 or 0x54 near the top of 32 bits: 0x48 + 0x50 and 0x48 + 0x50 + 0x54
+// are summed in 64 bits, never wrapped. 0x50 = 0xFFFFFFF0: 488 + 0x50 lies
+// past the file (out of range; in 32 bits it would wrap to 472). 0x54 =
+// 0xFFFFFFF0 with 0x50 right: 636 + 0x54 is neither the file's size nor
+// 636 the file's end (size_mismatch).
+TEST(TailHostile, RegionSumsNearU32Limit) {
+  const tail_file f;
+  const auto tail = read(patched(f, 0x50, 0xFFFFFFF0u, 4));
+  EXPECT_EQ(tail.status, tail_status::offset_out_of_range);
+  EXPECT_EQ(tail.offset, tail_at);
+  EXPECT_EQ(tail.objects, everything(f));
+  const auto fin = read(patched(f, 0x54, 0xFFFFFFF0u, 4));
+  EXPECT_EQ(fin.status, tail_status::size_mismatch);
+  EXPECT_EQ(fin.offset, final_at);
+  EXPECT_EQ(fin.objects, everything(f));
+}

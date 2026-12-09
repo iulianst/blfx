@@ -129,8 +129,10 @@ public:
   // Checking an entry: its container offset lies in [header length, data
   // end); a walk over the container headers (strict, 16 bytes each, nothing
   // kept per container) from the nearest checked entry's container at or
-  // before it, or from the header's end, lands on it; its payload holds more
-  // than the object offset; an object is framed exactly there without error
+  // before it, or from the header's end, lands on it; its payload holds at
+  // least the object offset (an offset equal to its length names the first
+  // byte of the containers after it); an object is framed exactly there
+  // without error
   // and its header read; and reading the object's frame and header flagged
   // no crossing of 0x48 (crossing_pending(); one its body makes is met by
   // the caller's scan). The entry is then marked checked and its container

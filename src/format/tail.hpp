@@ -1,18 +1,26 @@
 // The closing tail of a BLF file (internal; docs/format-notes.md §15).
 //
-// A file closed by the reference library ends with two containers after
-// its data: the tail container (header 0x48 its offset, 0x50 its length
-// with its pad) holding type-115 objects, and the final container (0x54 its
-// length with its pad) holding one type-65 object per comment attribute.
+// A file closed by the reference library ends with two regions after its
+// data, each one or more containers: the tail region (header 0x48 its
+// offset, 0x50 its length, the sum over its containers with their pads)
+// holding type-115 objects, and the final region (0x54 its length, summed
+// the same way) holding one type-65 object per comment attribute.
 // The header's three fields are a claim. check_tail() verifies all of it
 // before the reader uses it, and never makes the reader drop data: a claim
 // that fails any check leaves the whole file as the data region and only
 // reports which check failed (blfx/file_info.hpp, tail_status).
 //
+// The reference library cuts each region at 131072 payload bytes, so the
+// tail region and the final region are each one or more containers; 0x50
+// and 0x54 are their lengths, pads included.
+//
 // The check walks the container headers from the header length to 0x48
 // (16 bytes read per container, no payload, nothing stored per container),
-// then reads the tail and final containers under the reader's caps, in
-// strict mode whatever the reader's recovery mode.
+// then reads the tail and final regions under the reader's caps, in strict
+// mode whatever the reader's recovery mode: each region's containers walked
+// first, by size and pad only, landing exactly on its end; then its
+// payload, its containers together yielding at most the payload cap in each
+// pass.
 #ifndef BLFX_SRC_FORMAT_TAIL_HPP
 #define BLFX_SRC_FORMAT_TAIL_HPP
 
@@ -54,15 +62,15 @@ struct tail_check {
   // Where the data region ends: 0x48 for a valid tail (both valid
   // statuses), else the file's size.
   std::uint64_t data_end = 0;
-  std::vector<object> objects;               // the tail container's, in file order
-  std::vector<comment_attribute> attributes;  // the final container's, in file order
-  // With return_tail_objects: the final container's objects (copies, as
+  std::vector<object> objects;               // the tail region's, in file order
+  std::vector<comment_attribute> attributes;  // the final region's, in file order
+  // With return_tail_objects: the final region's objects (copies, as
   // `objects`), in file order, which next() returns after the tail's.
   std::vector<object> final_objects;
   // Both valid statuses: the payload bytes from 0x48 to the file's end (the
-  // tail container's, then the final container's), which a read of the
-  // whole file gives after the data region; and the first
-  // min(16, after_size) of them.
+  // tail region's containers', then the final region's), which a read of
+  // the whole file gives after the data region; and the first
+  // min(16, after_size) of them, read across the containers.
   std::uint64_t after_size = 0;
   std::array<std::byte, 16> after_head{};
   std::size_t after_head_size = 0;
@@ -76,6 +84,21 @@ struct tail_check {
 // no reader can scan).
 [[nodiscard]] result<tail_check> check_tail(byte_source& source, const raw_header& header, std::uint64_t file_size,
                                             const reader_options& options);
+
+// The payload bytes each pass over a region yielded (stored bytes read,
+// zlib bytes inflated), summed over check_tail's passes: the first pass
+// (payload size and first bytes) and the object pass, per region.
+struct region_stats {
+  std::uint64_t tail_first_pass = 0;
+  std::uint64_t tail_object_pass = 0;
+  std::uint64_t final_first_pass = 0;
+  std::uint64_t final_object_pass = 0;
+};
+
+// check_tail(), also reporting what its region passes yielded (tests).
+[[nodiscard]] result<tail_check> check_tail_with_stats(byte_source& source, const raw_header& header,
+                                                       std::uint64_t file_size, const reader_options& options,
+                                                       region_stats& stats);
 
 // One comment attribute from a type-65 object's bytes (`object` is the
 // whole object, osz bytes): source +32, reserved +36, text length +40, four

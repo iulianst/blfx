@@ -2,7 +2,8 @@
 // next() and kept in tail(), with its comment attributes in file order; a
 // tail whose final container alone was removed is still valid; the option
 // that returns the tail's objects; type-115 objects in the data region
-// (docs/format-notes.md §14, §15). Files come from the hand assembler
+// (docs/format-notes.md §14, §15); tail and final regions of several
+// containers. Files come from the hand assembler
 // (tests/support/tail_file.hpp); every expected value is written here.
 #include "blf_builder.hpp"
 #include "failing_sink.hpp"
@@ -18,8 +19,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -350,5 +353,158 @@ TEST(Tail, SourceErrorWhileCheckingTailFailsOpen) {
     ASSERT_FALSE(r.has_value()) << from << " " << static_cast<int>(r.value().info().tail);
     EXPECT_EQ(r.error().code, blfx::errc::truncated) << from;
     EXPECT_EQ(r.error().message, "the source was cut") << from;
+  }
+}
+
+namespace {
+
+using blfx::test::region_options;
+
+std::vector<std::vector<std::byte>> attribute_list(reader& r) {
+  std::vector<std::vector<std::byte>> out;
+  for (const blfx::comment_attribute& a : r.tail().comment_attributes()) {
+    std::vector<std::byte> v = a.name;
+    v.push_back(std::byte{'='});
+    v.insert(v.end(), a.value.begin(), a.value.end());
+    out.push_back(std::move(v));
+  }
+  return out;
+}
+
+std::vector<std::vector<std::byte>> standard_attribute_list() {
+  const tail_file plain;
+  reader r = open(plain.bytes());
+  return attribute_list(r);
+}
+
+}  // namespace
+
+// The reference library cuts the tail and final regions into containers of
+// 131072 payload bytes each (docs/format-notes.md §15), so either region
+// may be several containers, objects crossing the cuts. The standard
+// file's tail region in three containers (payload 116 = 30 + 50 + 36: the
+// first type-115 object, 56 bytes, crosses the cut at 30, the second, from
+// 56, the cut at 80) and its final region in six (payload 120 = 10 + 20 +
+// 15 + 25 + 30 + 20, both attributes crossing cuts), every container stored
+// or every one zlib: valid, the data read to 0x48, both tail objects and
+// both attributes kept, 0x50 and 0x54 the regions' lengths with their pads.
+TEST(Tail, MultiContainerRegionsValid) {
+  const auto want_attrs = standard_attribute_list();
+  ASSERT_EQ(want_attrs.size(), 2u);
+  for (const int level : {0, 6}) {
+    SCOPED_TRACE(level);
+    tail_file_options o;
+    o.tail_region = region_options{{30, 50}, level, {}, std::nullopt, 0};
+    o.final_region = region_options{{10, 20, 15, 25, 30}, level, {}, std::nullopt, 0};
+    const tail_file f(o);
+    const std::uint64_t tail_length = blfx::test::read_le(f.bytes(), 0x50, 4);
+    const std::uint64_t final_length = blfx::test::read_le(f.bytes(), 0x54, 4);
+    if (level == 0) {
+      // 3 containers of 30, 50, 36 payload bytes (osz 62 + 2 pad, 82 + 2,
+      // 68) and 6 of 10, 20, 15, 25, 30, 20 (osz 42 + 2, 52, 47 + 3, 57 + 1,
+      // 62 + 2, 52).
+      EXPECT_EQ(tail_length, 64u + 84u + 68u);
+      EXPECT_EQ(final_length, 44u + 52u + 50u + 58u + 64u + 52u);
+    }
+    EXPECT_EQ(488 + tail_length + final_length, f.bytes().size());
+    reader r = open(f.bytes());
+    EXPECT_EQ(r.info().tail, tail_status::valid);
+    EXPECT_EQ(r.info().tail_check_offset, 488u);
+    EXPECT_EQ(r.info().tail_offset, 488u);
+    EXPECT_EQ(r.info().tail_length, tail_length);
+    EXPECT_EQ(r.info().final_length, final_length);
+    EXPECT_EQ(read_all(r), f.data);
+    EXPECT_EQ(tail_objects(r), f.tail);
+    EXPECT_EQ(attribute_list(r), want_attrs);
+
+    // return_tail_objects: the tail's objects, then the final region's,
+    // after the data.
+    reader_options ro;
+    ro.return_tail_objects = true;
+    reader all = open(f.bytes(), ro);
+    auto every = f.data;
+    every.insert(every.end(), f.tail.begin(), f.tail.end());
+    every.insert(every.end(), f.attributes.begin(), f.attributes.end());
+    EXPECT_EQ(read_all(all), every);
+  }
+}
+
+// An empty container inside a region is a container (osz 32 stored, a zlib
+// stream of no bytes at level 6): the tail region [first object][empty]
+// [second object] and the final region [empty][first attribute][second
+// attribute and its pad] are valid.
+TEST(Tail, EmptyContainerInRegion) {
+  const auto want_attrs = standard_attribute_list();
+  for (const int level : {0, 6}) {
+    SCOPED_TRACE(level);
+    tail_file_options o;
+    o.tail_region = region_options{{56, 0}, level, {}, std::nullopt, 0};
+    o.final_region = region_options{{0, 60}, level, {}, std::nullopt, 0};
+    const tail_file f(o);
+    reader r = open(f.bytes());
+    EXPECT_EQ(r.info().tail, tail_status::valid);
+    EXPECT_EQ(read_all(r), f.data);
+    EXPECT_EQ(tail_objects(r), f.tail);
+    EXPECT_EQ(attribute_list(r), want_attrs);
+  }
+}
+
+// The claim falls (docs/format-notes.md §15) when a data object cut by 0x48
+// comes back whole from the payload after it, judged over that payload as
+// a read of the whole file gives it: here read across the tail region's
+// containers. The last data container ends with the first 4 bytes of
+// object D, its signature "LOBJ", so D's header size, version, size and
+// type fields are the first 12 bytes after 0x48; D's bytes from +4 are T, one
+// whole type-115 object of 65564 bytes (D's size field reads T's header size
+// 32 and version 1: 0x00010020 = 65568 = 4 + 65564), which is the whole
+// tail region, cut into an empty container, one of T's first 2 bytes and
+// one of the rest. D's header is therefore judged over bytes joined from
+// two containers. Open: valid
+// (T alone in tail()); reading the data meets D cut at 0x48 and reads on as
+// a read of the whole file does: the data, D whole, the two attributes, and
+// the tail reported not_a_boundary.
+TEST(Tail, ClaimFallAcrossTailContainers) {
+  for (const int level : {0, 6}) {
+    SCOPED_TRACE(level);
+    blfx::test::blf_builder b;
+    std::vector<std::vector<std::byte>> data;
+    for (std::uint32_t i = 0; i < 3; ++i) {
+      data.push_back(blfx::test::make_object(86, 56, i + 1));
+    }
+    blfx::test::object_options tv;
+    tv.object_version = 0;
+    const auto t = blfx::test::make_object(115, 65564, 7, tv);
+    auto d = blfx::test::make_object(65564, 4 + 65564, 4);
+    std::copy(t.begin(), t.end(), d.begin() + 4);
+    std::vector<std::byte> a;
+    blfx::test::append(a, data[0]);
+    blfx::test::append(a, data[1]);
+    std::vector<std::byte> last;
+    blfx::test::append(last, data[2]);
+    last.insert(last.end(), d.begin(), d.begin() + 4);
+    b.container(a);
+    b.container(last);
+    const auto tail_at = b.size();
+    b.add_tail_region(t, region_options{{0, 2}, level, {}, std::nullopt, 0});
+    const auto a1 = blfx::test::attribute_object(blfx::test::utf16_bytes(std::u16string_view(u"N1\0X1\0", 6)));
+    const auto a2 = blfx::test::attribute_object(blfx::test::utf16_bytes(std::u16string_view(u"AB\0C\0", 5)));
+    std::vector<std::byte> fp;
+    blfx::test::append(fp, a1);
+    blfx::test::append(fp, a2, 2);
+    b.add_final_container(fp);
+    b.set_tail_pointers();
+
+    reader r = open(b.bytes());
+    EXPECT_EQ(r.info().tail, tail_status::valid);
+    EXPECT_EQ(r.info().tail_check_offset, tail_at);
+    ASSERT_EQ(r.tail().objects().size(), 1u);
+    EXPECT_EQ(bytes_of(r.tail().objects()[0].view().bytes()), t);
+    std::vector<std::vector<std::byte>> want = data;
+    want.push_back(d);
+    want.push_back(a1);
+    want.push_back(a2);
+    EXPECT_EQ(read_all(r), want);
+    EXPECT_EQ(r.info().tail, tail_status::not_a_boundary);
+    EXPECT_EQ(r.info().tail_check_offset, tail_at);
   }
 }

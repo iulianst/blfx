@@ -663,8 +663,11 @@ result<bool> object_stream::start_inside(std::uint64_t container_offset, std::ui
     return fail(std::move(next).error());
   }
   const auto& got = next.value();
-  // The offset is checked against the payload's size before it is used.
-  if (!got || got->file_offset != container_offset || offset >= got->payload.size()) {
+  // The offset is checked against the payload's size before it is used. An
+  // offset equal to the size names the first byte of the containers after
+  // this one (docs/format-notes.md §16): the whole payload is consumed and
+  // the first object is framed from them.
+  if (!got || got->file_offset != container_offset || offset > got->payload.size()) {
     state_ = state::ended;
     return false;
   }
@@ -675,7 +678,7 @@ result<bool> object_stream::start_inside(std::uint64_t container_offset, std::ui
   cur_origin_ = origin{got->file_offset, got->length_mismatch};
   compressed_seen_ = got->method != method_stored;
   relative_ = true;
-  consume(static_cast<std::size_t>(offset));  // offset < the payload's size, a size_t
+  consume(static_cast<std::size_t>(offset));  // offset <= the payload's size, a size_t
   return true;
 }
 
