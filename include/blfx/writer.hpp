@@ -7,7 +7,8 @@
 // inner pad its type needs; a full container is compressed and written,
 // with its own pad, before write() returns. close() writes the last
 // container, then the closing tail (a seek index over the objects written
-// and the list of metadata documents, then the final container) as the
+// and the list of metadata documents, then the final region of comment
+// attributes, each region one or more containers) as the
 // reference library writes it, and
 // rewrites the header with the file's statistics and the tail's place
 // (docs/format-notes.md §8, §15).

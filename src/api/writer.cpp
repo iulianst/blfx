@@ -481,19 +481,20 @@ struct writer::impl {
     zero_regions();
   }
 
-  // After a cut that failed in the cut stage: overwrites [data_end, the end
-  // of the last region container written whole) with zeros through
-  // write_at, forward from data_end, in chunks of a static zero block
-  // (nothing allocated). Bytes a failed write left past the sink's size are
-  // not written over (they lie past good_end()). Done once (zeroed is
-  // final until a cut); after a stop (kept) a later call resumes where it
-  // stopped.
+  // After a cut that failed in the cut stage: overwrites [data_end, the
+  // furthest byte a region container's write reached for) with zeros,
+  // forward from data_end, in chunks of a static zero block (nothing
+  // allocated): through write_at up to the sink's size, then through
+  // write() past it, over the bytes a failed write may have put in the file
+  // past the sink's size (a whole container and its pad included). The
+  // sink then ends at that byte. Done once (zeroed is final until a cut);
+  // after a stop (kept) a later call resumes where it stopped.
   void zero_regions() {
     if (removal == tail_removal::zeroed || removal == tail_removal::cut) {
       return;
     }
     if (removal == tail_removal::pending) {
-      const std::uint64_t live_end = objects.good_end();
+      const std::uint64_t live_end = objects.attempted_end();
       removal_bytes = live_end > data_end ? live_end - data_end : 0;
       removal_done = 0;
     }
@@ -501,10 +502,25 @@ struct writer::impl {
     removal = tail_removal::kept;
     static constexpr std::array<std::byte, 4096> zeros{};
     while (removal_done < removal_bytes) {
-      const auto n = static_cast<std::size_t>(std::min<std::uint64_t>(zeros.size(), removal_bytes - removal_done));
+      const std::uint64_t at = data_end + removal_done;
+      const std::uint64_t size = sink->size();
+      if (at > size) {
+        // The sink ends before the bytes to overwrite (it shrank): an
+        // append would land elsewhere. Stopped.
+        removal_error = error{errc::io_error, at, 0, 0, false, "the sink ends before the bytes to overwrite"};
+        return;
+      }
+      std::uint64_t n64 = std::min<std::uint64_t>(zeros.size(), removal_bytes - removal_done);
+      if (at < size) {
+        n64 = std::min(n64, size - at);
+      }
+      const auto n = static_cast<std::size_t>(n64);
       std::optional<error> stopped;
       try {
-        auto w = sink->write_at(data_end + removal_done, std::span<const std::byte>{zeros}.first(n));
+        const auto chunk = std::span<const std::byte>{zeros}.first(n);
+        // Past the sink's size (it ends at `at` there: every byte before was
+        // overwritten or written), write() appends.
+        auto w = at < size ? sink->write_at(at, chunk) : sink->write(chunk);
         if (!w) {
           stopped = std::move(w).error();
         }
@@ -1537,6 +1553,13 @@ result<void> writer::close() {
               s.stage == impl::tail_stage::cut && s.removal == impl::tail_removal::kept;
           outcome->message += "; the " + std::to_string(s.attributes.size()) + " comment attribute(s) set " +
                               (kept ? "are not part of the file's closing tail" : "were not written");
+        }
+        // The documents' chunks are in the data, but only the closing tail
+        // lists them (format-notes §15): without it they read as type-65
+        // objects, not as documents.
+        if (!s.objects.documents().empty() && s.stage != impl::tail_stage::on_disk) {
+          outcome->message += "; the " + std::to_string(s.objects.documents().size()) +
+                              " metadata document(s) written are not listed";
         }
       }
       if (held_error) {

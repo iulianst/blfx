@@ -17,7 +17,8 @@
  * BLINVALID_HANDLE_VALUE on failure; BLReadObject always returns 0;
  * BLFreeObject returns 0 when it released nothing, which is
  * not an error; BLEnumMetadata returns 1 on a read handle with a callback
- * also when it stopped at a damaged or unreadable part of the file; and
+ * also when it stopped at a damaged or unreadable part of the file (but 0
+ * when memory could not be allocated); and
  * BLCloseHandle returns 0 when the writer's close failed
  * or was interrupted, the handle being closed all the same (an
  * interrupted close may still have finished the file). Three create
@@ -2568,7 +2569,8 @@ BLFX_C_API int BLFX_CALL BLSetCommentAttributeString(BLHANDLE handle, const wcha
  * more (the reference library accepts such a length but keeps only its
  * low 24 bits), a read handle, a writer whose version field is below
  * 4010600, a document that would make the closing tail larger than blfx's
- * reader accepts by default, and a failed or closing writer. */
+ * reader accepts by default, and a busy, closed, closing or failed
+ * writer. */
 BLFX_C_API int BLFX_CALL BLWriteMetadata(BLHANDLE handle, const char* data, uint32_t length, uint8_t type);
 
 /* Reading. */
@@ -2612,7 +2614,9 @@ BLFX_C_API int BLFX_CALL BLSeekTime(BLHANDLE handle, uint64_t timestampNs, void*
  * with a callback, also when entries name no document, a container is
  * damaged, the file cannot be read or the enumeration's work bound is
  * reached (the documents found before are delivered); 0 for a write
- * handle or a null callback. The handle's read position, an object
+ * handle, a null callback, or when memory for a document's copy or for the
+ * enumeration could not be allocated (the documents delivered before stay
+ * delivered). The handle's read position, an object
  * announced by BLPeekObject and objects read before are untouched. While
  * it runs, any function the callback calls on the same handle returns 0 at
  * once and does nothing (BLCloseHandle included, which leaves the handle

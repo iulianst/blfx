@@ -271,8 +271,10 @@ own C functions).
   and so does blfx (§2, §3).
 - **`BLWriteMetadata`** writes a metadata document in binlog's form, in
   chunks of at most 2048 bytes listed in the closing tail, but refuses
-  one of 2^24 bytes or more and a writer whose version field is below
-  4010600, which binlog accepts (the C++
+  one of 2^24 bytes or more, a writer whose version field is below
+  4010600, and a document that would make the closing tail larger than
+  blfx's own reader accepts by default (about 962,000 documents in all),
+  which binlog accepts (the C++
   writer's `write_metadata` does the same; `blfx/metadata.hpp` names the
   document types).
 - **`BLEnumMetadata`** lists the documents as the reference library

@@ -123,7 +123,7 @@ class container_reader {
 public:
   // A reader of the containers in [header_length, data_end) of `source`,
   // which must outlive it. data_end is the end of the data region: the file
-  // size, or the tail container's offset once a tail is recognised. A header
+  // size, or the tail region's offset (0x48) once a tail is recognised. A header
   // length above 144 is accepted only when a container header starts there,
   // or, in recovery mode, when the recovery search finds one at or after it
   // within the data region (else errc::bad_header); below 144 is

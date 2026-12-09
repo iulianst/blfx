@@ -112,20 +112,21 @@ std::size_t decode_header_into(object_header& header, std::span<const std::byte>
   return object_base_header_size;
 }
 
-object_stream::object_stream(container_reader containers, const reader_options& options) noexcept
+object_stream::object_stream(container_reader containers, const reader_options& options)
     : containers_(std::move(containers)),
       max_object_size_(options.max_object_size),
       recover_(options.recovery == recovery_mode::recover) {}
 
-void object_stream::restart(container_reader containers) noexcept {
+void object_stream::restart(container_reader containers) {
   reader_options options;
   options.max_object_size = static_cast<std::size_t>(max_object_size_);
   options.recovery = recover_ ? recovery_mode::recover : recovery_mode::strict;
-  std::unique_ptr<std::byte[]> kept = std::move(buf_);
-  const std::size_t capacity = buf_capacity_;
-  *this = object_stream(std::move(containers), options);
-  buf_ = std::move(kept);
-  buf_capacity_ = capacity;
+  // Made first: a throw from the construction leaves this stream as it
+  // was, its buffer and capacity together.
+  object_stream fresh(std::move(containers), options);
+  fresh.buf_ = std::move(buf_);
+  fresh.buf_capacity_ = buf_capacity_;
+  *this = std::move(fresh);
 }
 
 std::size_t object_stream::buffered() const noexcept {

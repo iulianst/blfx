@@ -932,8 +932,9 @@ bytes and 26,296 with their costs, since later objects may still grow it)
 and the version-1 objects exactly (about 962,000 documents). The observed
 library writes any number of documents, but neither of its versions opens
 a file holding 125 or more (§15); blfx writes such files, and its
-reader opens them and reads their objects with the tail found valid
-(listing the documents back is not provided yet).
+reader opens them and reads their objects with the tail found valid,
+and lists the documents back (`blfx::for_each_metadata`, §15,
+"Enumerating metadata documents").
 No other limit applies. A document whose chunks do not fit the room left
 in the current container is copied first, into a buffer the writer keeps,
 so that its bytes may lie in memory the sink changes when a container is
@@ -989,9 +990,13 @@ back to that end, and the header written describes the data alone
 close() names "writing the closing tail" (or the rewrite's error, and, when
 writing the tail-less header fails too, "rewriting the file header after
 the cut"). A throw after a good header rewrite (from the sink's flush)
-keeps the tail. A sink that cannot be cut back has the region containers it
-wrote whole overwritten with zeros, so blfx's reader does not return them
-as data (other readers: not traced); when that overwrite fails too, 0x10
+keeps the tail. A sink that cannot be cut back has every byte from the
+data's end to the furthest byte a region container's write reached for
+(its pad included) overwritten with zeros: the containers it wrote whole
+and also the one whose write failed, of which any part may have reached
+the file (the zeros past the sink's size are appended, so the sink then
+ends there). blfx's reader then does not return them as data (other
+readers: not traced); when that overwrite fails too, 0x10
 is written 0, which is informational only (a reader reports the file not
 closed and its length 0; the writer's statistics report file_length 0,
 closed), and blfx's reader still reads to the end, returning the kept

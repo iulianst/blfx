@@ -79,7 +79,7 @@ namespace blfx {
 // itself; reader::seek_time says how such a read is decided and ends.)
 // The reader then reads on to the file's end exactly as a read of the whole
 // file does, so that object comes back whole and everything after it as
-// data, the tail and final containers' objects included; rewind() reads
+// data, the tail and final regions' objects included; rewind() reads
 // the whole file too. From then on the status is not_a_boundary with the
 // value of 0x48 as its offset, and tail() reports nothing. Anything else
 // before 0x48 (bytes that cannot start such an object, an object whose size

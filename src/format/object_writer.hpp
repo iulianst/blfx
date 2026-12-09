@@ -267,6 +267,8 @@ public:
   [[nodiscard]] object_tally placed() const noexcept;
 
   [[nodiscard]] std::uint64_t good_end() const noexcept { return containers_.good_end(); }
+  // container_writer::attempted_end().
+  [[nodiscard]] std::uint64_t attempted_end() const noexcept { return containers_.attempted_end(); }
   [[nodiscard]] std::size_t held() const noexcept { return containers_.held(); }
   // 32 plus the uncompressed payload length, summed over the containers
   // written whole (format-notes §2).

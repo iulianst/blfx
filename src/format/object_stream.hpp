@@ -104,7 +104,7 @@ struct framed_object {
 
 class object_stream {
 public:
-  object_stream(container_reader containers, const reader_options& options) noexcept;
+  object_stream(container_reader containers, const reader_options& options);
   object_stream(object_stream&&) noexcept = default;
   object_stream& operator=(object_stream&&) noexcept = default;
   object_stream(const object_stream&) = delete;
@@ -161,7 +161,9 @@ public:
   // stream had just been made; only the assembly buffer's allocation is
   // kept, so that a stream restarted for each entry of a metadata
   // enumeration (docs/format-notes.md §15) does not allocate per entry.
-  void restart(container_reader containers) noexcept;
+  // Not noexcept: the reader parts it makes can allocate (a debug build's
+  // checked iterators); a throw leaves the stream as it was.
+  void restart(container_reader containers);
   // The stream is at its end: frame() gives false from now on.
   [[nodiscard]] bool ended() const noexcept { return state_ == state::ended; }
   // Puts the stream at its end (after an error the reader returns); a

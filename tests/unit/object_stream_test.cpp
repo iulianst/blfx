@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -932,4 +933,14 @@ TEST(ObjectStream, RestartIsFresh) {
     s.release();
     fresh.release();
   }
+}
+
+// Making a stream and restarting one can allocate (the reader parts they
+// make, under a debug build's checked iterators): neither is noexcept, so
+// a bad_alloc propagates instead of ending the process.
+TEST(ObjectStream, MakingAndRestartingMayThrow) {
+  using blfx::detail::container_reader;
+  using blfx::detail::object_stream;
+  EXPECT_FALSE((std::is_nothrow_constructible_v<object_stream, container_reader, const blfx::reader_options&>));
+  EXPECT_FALSE(noexcept(std::declval<object_stream&>().restart(std::declval<container_reader>())));
 }

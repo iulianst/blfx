@@ -150,6 +150,9 @@ result<void> container_writer::end_container(byte_sink& sink, int level, bool ev
   // The pad goes with its container in one write, so a file whose writer
   // never closes it still ends with a whole, padded container
   // (format-notes §8).
+  // Recorded before the write: a failed write may still have put some or
+  // all of these bytes in the file (the writer's zero_regions covers them).
+  attempted_end_ = std::max(attempted_end_, *end);
   auto w = sink.write(image.first(object_size + pad));
   if (!w) {
     return w;

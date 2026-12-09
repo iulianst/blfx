@@ -634,10 +634,11 @@ TEST(WriterHostile, FlushThrowAfterTailKeepsIt) {
 // the tail is written, the region containers written whole are overwritten
 // with zeros, so no reader of blfx takes them for data (docs/format-notes.md
 // §8). (a) The final container's write fails (an error): the tail
-// container [344, 492) is zeroed, the header tail-less with 0x10 = 344; a
+// container [344, 492) and the final one [492, 524) are zeroed, the header tail-less with 0x10 = 344; a
 // strict read returns the data objects, then corrupt_container at 344, a
 // recovering read the same objects. The 7 bytes the failed write left past
-// the sink's size are torn bytes, kept.
+// the sink's size are overwritten too: the zeros run to the end of the
+// final container that write reached for, [344, 524), 180 bytes.
 TEST(WriterHostile, TailKeptBytesZeroed_A) {
   auto s = make_sink_writer(stored(), false);
   write_three(*s);
@@ -647,9 +648,10 @@ TEST(WriterHostile, TailKeptBytesZeroed_A) {
   EXPECT_TRUE(contains(r.error().message, "writing the closing tail")) << r.error().message;
   EXPECT_TRUE(contains(r.error().message, "truncating the sink to the last whole container (344 bytes) failed"))
       << r.error().message;
-  EXPECT_TRUE(contains(r.error().message, "the 148 bytes after it were overwritten with zeros")) << r.error().message;
+  EXPECT_TRUE(contains(r.error().message, "the 180 bytes after it were overwritten with zeros")) << r.error().message;
   const auto& f = s.bytes();
-  EXPECT_TRUE(all_zero(f, tail_data_end, tail_end));
+  ASSERT_EQ(f.size(), tail_file_end);
+  EXPECT_TRUE(all_zero(f, tail_data_end, tail_file_end));
   expect_tailless_header(f, tail_data_end);
   const auto strict = types_read(f, false);
   EXPECT_EQ(strict.types, data_types);
@@ -697,7 +699,7 @@ TEST(WriterHostile, TailKeptBytesZeroed_C) {
   s.state->fail_write_at_from = 144;
   const auto r = s->close();
   ASSERT_FALSE(r.has_value());
-  EXPECT_TRUE(contains(r.error().message, "overwriting the 148 bytes after it with zeros failed (0 written)"))
+  EXPECT_TRUE(contains(r.error().message, "overwriting the 180 bytes after it with zeros failed (0 written)"))
       << r.error().message;
   const auto& f = s.bytes();
   EXPECT_FALSE(all_zero(f, tail_data_end, tail_end));
@@ -708,6 +710,36 @@ TEST(WriterHostile, TailKeptBytesZeroed_C) {
   ASSERT_TRUE(opened.has_value());
   EXPECT_FALSE(opened.value().info().closed);
   EXPECT_EQ(types_read(f, false).types, (std::vector<std::uint32_t>{86, 86, 86, 115, 115}));
+}
+
+// (g) A region container whose write fails after the whole container and
+// its pad reached the file (past the sink's size, as a file write can):
+// the tail region's [344, 492), or the final region's container holding
+// an attribute [492, 584). The sink cannot be cut, so everything from the
+// data's end to the end of that container is overwritten with zeros (the
+// part past the sink's size appended): neither a strict nor a recovering
+// read returns a tail or attribute object as data.
+TEST(WriterHostile, TailKeptBytesZeroed_G) {
+  for (const int failing : {2, 3}) {
+    SCOPED_TRACE(failing);
+    auto s = make_sink_writer(stored(), false);
+    write_three(*s);
+    ASSERT_TRUE(s->set_comment_attribute(u"N1", u"V1").has_value());
+    s.state->fail_write = failing;
+    s.state->kept = std::size_t{1} << 20;  // the whole container and its pad
+    const auto r = s->close();
+    ASSERT_FALSE(r.has_value());
+    const std::uint64_t end = failing == 2 ? tail_end : tail_file_end + 60;
+    EXPECT_TRUE(contains(r.error().message, "the " + std::to_string(end - tail_data_end) +
+                                                " bytes after it were overwritten with zeros"))
+        << r.error().message;
+    const auto& f = s.bytes();
+    ASSERT_EQ(f.size(), end);
+    EXPECT_TRUE(all_zero(f, tail_data_end, end));
+    expect_tailless_header(f, tail_data_end);
+    EXPECT_EQ(types_read(f, false).types, data_types);
+    EXPECT_EQ(types_read(f, true).types, data_types);
+  }
 }
 
 // (d) As (b) with a truncate that throws on every call: right after the
@@ -743,7 +775,7 @@ TEST(WriterHostile, TailKeptBytesZeroed_E) {
   s.state->tear[0] = {0, 16, false};
   const auto r = s->close();
   ASSERT_FALSE(r.has_value());
-  EXPECT_TRUE(contains(r.error().message, "overwriting the 148 bytes after it with zeros failed (0 written)"))
+  EXPECT_TRUE(contains(r.error().message, "overwriting the 180 bytes after it with zeros failed (0 written)"))
       << r.error().message;
   const auto& f = s.bytes();
   EXPECT_TRUE(all_zero(f, tail_data_end, tail_data_end + 16));
@@ -974,6 +1006,35 @@ TEST(WriterHostile, NoAttributesAfterFailure) {
     ASSERT_TRUE(opened.has_value());
     EXPECT_EQ(opened.value().info().tail, blfx::tail_status::valid);
     EXPECT_EQ(opened.value().tail().comment_attributes().size(), 1u);
+  }
+}
+
+// Metadata documents are listed only by a closing tail: a writer that
+// fails before the tail is on disk names them in close()'s error, (a)
+// failed before close(), (b) the final container's write failing; (c) with
+// the header naming the tail on disk (the flush throws) they are listed
+// and not named.
+TEST(WriterHostile, UnlistedDocumentsNamed) {
+  const std::vector<std::byte> document(10, std::byte{'d'});
+  for (const char c : {'a', 'b', 'c'}) {
+    SCOPED_TRACE(c);
+    auto s = make_sink_writer(stored());
+    write_three(*s);
+    ASSERT_TRUE(s->write_metadata(document, 1).has_value());
+    ASSERT_TRUE(s->write_metadata(document, 2).has_value());
+    if (c == 'a') {
+      s.state->fail_write = s.state->writes;
+      ASSERT_FALSE(s->flush(flush_mode::container).has_value());
+    } else if (c == 'b') {
+      s.state->fail_write = s.state->writes + 2;  // the data container, the tail, then the final one
+    } else {
+      s.state->throw_flush_call = s.state->flushes;
+      EXPECT_THROW((void)s->close(), std::runtime_error);
+    }
+    const auto r = s->close();
+    ASSERT_FALSE(r.has_value());
+    EXPECT_EQ(contains(r.error().message, "the 2 metadata document(s) written are not listed"), c != 'c')
+        << r.error().message;
   }
 }
 

@@ -1,6 +1,6 @@
 // The seek index of a closing tail (internal; docs/format-notes.md §15, §16).
 //
-// The tail container's version-0 type-115 objects form one list of index
+// The tail region's version-0 type-115 objects form one list of index
 // entries, in file order: the first object in the first form (a 24-byte
 // prefix), every later one in the later form (a 16-byte prefix); a later
 // object off its form holds no entries and the list goes on with the next

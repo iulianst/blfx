@@ -26,8 +26,8 @@
 // (blfx/object.hpp).
 //
 // The closing tail: a file closed by the reference library ends with a
-// tail container of type-115 objects and a final container of comment
-// attributes, located by the header's 0x48, 0x50 and 0x54. That location
+// tail region of type-115 objects and a final region of comment
+// attributes (each one or more containers), located by the header's 0x48, 0x50 and 0x54. That location
 // is a claim: open() checks it (file_info::tail, blfx/file_info.hpp) and
 // uses it only when every check passes. Then next() stops before the tail
 // (with return_tail_objects, it returns the tail's objects once the data
@@ -68,7 +68,7 @@ struct tail_access;
 struct reader_access;
 }
 
-// One comment attribute: a type-65 object of the final container whose
+// One comment attribute: a type-65 object of the final region whose
 // text is `name NUL value NUL` in the writing library's wide characters,
 // 2 or 4 bytes each (docs/format-notes.md §14, §15). `name` and `value`
 // hold the units as the file holds them, terminators left out, and `width`
@@ -92,7 +92,7 @@ struct comment_attribute {
 };
 
 // What open() kept from a valid closing tail (empty otherwise): the tail
-// container's type-115 objects in file order, owned copies carrying the
+// region's type-115 objects in file order, owned copies carrying the
 // anomalies next() would give them, and the comment attributes sorted by
 // name, one per name, malformed ones after them, in file order
 // (comment_attributes() below). Reading it reads no file bytes and

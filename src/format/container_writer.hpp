@@ -20,6 +20,7 @@
 #include <blfx/error.hpp>
 #include <blfx/io.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -108,6 +109,9 @@ public:
   // The file offset just after the last container (and its pad) written
   // whole.
   [[nodiscard]] std::uint64_t good_end() const noexcept { return good_end_; }
+  // The furthest file offset a container write reached for, its pad
+  // included, whether the write succeeded or not (at least good_end()).
+  [[nodiscard]] std::uint64_t attempted_end() const noexcept { return std::max(attempted_end_, good_end_); }
   // The sum of 32 plus the uncompressed payload length over the containers
   // written whole (their pads not counted; format-notes §2).
   [[nodiscard]] std::uint64_t containers_size() const noexcept { return containers_size_; }
@@ -127,6 +131,7 @@ private:
   deflater zlib_;
   std::size_t held_ = 0;
   std::uint64_t good_end_ = 0;
+  std::uint64_t attempted_end_ = 0;
   std::uint64_t containers_size_ = 0;
   std::uint64_t stream_written_ = 0;
 };
