@@ -10,6 +10,7 @@
 #include "writer_helpers.hpp"
 
 #include <blfx/object.hpp>
+#include <blfx/objects/can.hpp>
 #include <blfx/objects/ethernet.hpp>
 #include <blfx/reader.hpp>
 #include <blfx/writer.hpp>
@@ -837,6 +838,118 @@ TEST(Writer, TypedWriteChecksTheEncodedBytes) {
   ASSERT_TRUE(out10.ended);
   ASSERT_EQ(out10.objects(), 1u);
   EXPECT_EQ(out10.events[0].bytes, bad.back());
+}
+
+// An object of 32 bytes or more whose exact time offset reaches 2^63 ns
+// (format-notes §3 step 2, §8; the cases and their worked values:
+// time_offset_cases()) is refused by write(object_view) and by a typed
+// write, each with errc::invalid_object, nothing written, the writer not
+// failed: a later object is written. Every other case is written as it is.
+// A 20-byte object whose bytes from +16 are all 0xFF carries no timestamp
+// and is written.
+TEST(Writer, TimeOffsetReaching2To63Refused) {
+  for (const auto& c : blfx::test::time_offset_cases()) {
+    SCOPED_TRACE(::testing::Message() << c.flags << " " << c.raw);
+    auto s = make_sink_writer();
+    const auto first = make_object(86, 56, 20);
+    const auto object = timed_object(86, 56, c.flags, c.raw, 21);
+    const auto last = make_object(86, 56, 22);
+    ASSERT_TRUE(write_bytes(*s, first).has_value());
+    const auto as_view = write_bytes(*s, object);
+    raw_encoding typed{&object};
+    const auto as_typed = s->write(typed);
+    for (const auto* r : {&as_view, &as_typed}) {
+      EXPECT_EQ(r->has_value(), !c.refused);
+      if (!r->has_value()) {
+        EXPECT_EQ(r->error().code, errc::invalid_object);
+        EXPECT_EQ(r->error().message, "the object's time offset reaches 2^63 nanoseconds");
+      }
+    }
+    ASSERT_TRUE(write_bytes(*s, last).has_value());
+    EXPECT_EQ(s->statistics().object_count, c.refused ? 2u : 4u);
+    ASSERT_TRUE(s->close().has_value());
+    const auto out = blfx::test::read_all(s.bytes());
+    ASSERT_TRUE(out.ended);
+    const std::vector<std::vector<std::byte>> want =
+        c.refused ? std::vector<std::vector<std::byte>>{first, last}
+                  : std::vector<std::vector<std::byte>>{first, object, object, last};
+    ASSERT_EQ(out.objects(), want.size());
+    for (std::size_t i = 0; i < want.size(); ++i) {
+      EXPECT_EQ(out.events[i].bytes, want[i]) << i;
+    }
+  }
+  auto s = make_sink_writer();
+  auto twenty = make_object(86, 20, 23);
+  std::fill(twenty.begin() + 16, twenty.end(), std::byte{0xFF});
+  ASSERT_TRUE(write_bytes(*s, twenty).has_value());
+  ASSERT_TRUE(s->close().has_value());
+  const auto out = blfx::test::read_all(s.bytes());
+  ASSERT_EQ(out.objects(), 1u);
+  EXPECT_EQ(out.events[0].bytes, twenty);
+}
+
+// A typed struct whose header holds such an offset is refused the same way:
+// a CAN message with flags 1 and raw 10^17 (10^21 ns), then flags 2 and
+// raw 2^63; with raw 922337203685477 under flags 1 it is written.
+TEST(Writer, TypedStructTimeOffsetRefused) {
+  const auto can = [](std::uint32_t flags, std::uint64_t raw) {
+    blfx::can_message2 m;
+    m.header.flags = flags;
+    m.header.timestamp = raw;
+    m.channel = 1;
+    m.flags = 0;
+    m.dlc = 8;
+    m.id = 0x123;
+    m.data = std::array<std::byte, 8>{};
+    m.frame_length = 100;
+    m.bit_count = 111;
+    m.reserved1 = 0;
+    m.reserved2 = 0;
+    return m;
+  };
+  auto s = make_sink_writer();
+  for (const auto& [flags, raw] : {std::pair<std::uint32_t, std::uint64_t>{1u, 100000000000000000u},
+                                  std::pair<std::uint32_t, std::uint64_t>{2u, std::uint64_t{1} << 63}}) {
+    const auto r = s->write(can(flags, raw));
+    ASSERT_FALSE(r.has_value()) << flags;
+    EXPECT_EQ(r.error().code, errc::invalid_object);
+    EXPECT_EQ(s->statistics().object_count, 0u);
+  }
+  ASSERT_TRUE(s->write(can(1u, 922337203685477u)).has_value());
+  ASSERT_TRUE(s->close().has_value());
+  const auto out = blfx::test::read_all(s.bytes());
+  ASSERT_EQ(out.objects(), 1u);
+  EXPECT_EQ(read_le(out.events[0].bytes, 24, 8), 922337203685477u);
+}
+
+// copy() from a file holding such an object (written by hand: blfx's
+// writer refuses it) stops there with errc::invalid_object; the objects
+// before it are written, and the writer is not failed: a later write and
+// the close succeed.
+TEST(Writer, CopyStopsAtTimeOffsetReaching2To63) {
+  const auto a = make_object(86, 56, 30);
+  const auto big = timed_object(86, 56, 1, 100000000000000000u, 31);
+  const auto b = make_object(86, 56, 32);
+  std::vector<std::byte> payload;
+  for (const auto* o : {&a, &big, &b}) {
+    blfx::test::append(payload, *o);
+  }
+  blfx::test::blf_builder file;
+  file.container(payload);
+  auto from = blfx::reader::open(blfx::make_memory_source(file.bytes()));
+  ASSERT_TRUE(from.has_value()) << from.error().message;
+  auto s = make_sink_writer();
+  const auto r = blfx::copy(from.value(), *s);
+  ASSERT_FALSE(r.has_value());
+  EXPECT_EQ(r.error().code, errc::invalid_object);
+  EXPECT_EQ(r.error().message, "the object's time offset reaches 2^63 nanoseconds");
+  ASSERT_TRUE(write_bytes(*s, b).has_value());
+  ASSERT_TRUE(s->close().has_value());
+  const auto out = blfx::test::read_all(s.bytes());
+  ASSERT_TRUE(out.ended);
+  ASSERT_EQ(out.objects(), 2u);
+  EXPECT_EQ(out.events[0].bytes, a);
+  EXPECT_EQ(out.events[1].bytes, b);
 }
 
 // The checked factory: at least 16 bytes, "LOBJ", a size field of at least

@@ -1062,8 +1062,9 @@ result<std::span<std::byte>> writer::typed_write_buffer(std::uint64_t size) {
 // BLWriteObject, goes through built_write() and checks the bytes built the
 // same way). check_object() makes every check
 // object_view::from_bytes() makes (at least 16 bytes, "LOBJ", a size field
-// of at least 16 equal to the span's size) and adds the object cap and the
-// type-10 rule, so the bytes are checked here without building a view.
+// of at least 16 equal to the span's size) and adds the object cap, the
+// type-10 rule and the time offset rule, so the bytes are checked here
+// without building a view.
 result<void> writer::write_encoded(std::span<const std::byte> bytes) {
   if (!impl_) {
     return detail::fail(invalid_state(moved_from));

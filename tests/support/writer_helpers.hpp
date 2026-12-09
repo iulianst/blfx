@@ -160,6 +160,47 @@ inline std::vector<std::byte> timed_object(std::uint32_t type, std::uint32_t siz
   return make_object(type, size, seed, o);
 }
 
+// The time offset rule's cases (docs/format-notes.md §3 step 2, §8): flags
+// and a raw timestamp for an object of 32 bytes or more, and whether the
+// writer refuses it because its exact time offset reaches 2^63 ns =
+// 9223372036854775808 ns. Worked by hand: under bit 0 the offset is raw x
+// 10000 ns, so 922337203685477 gives 9223372036854770000 (below) and
+// 922337203685478 gives 9223372036854780000 (reached); 10^17 gives 10^21,
+// which a 64-bit product would wrap to 3875820019684212736 (below 2^63:
+// 10^21 - 54 x 2^64), and 1844674407370956 gives 2^64 + 8384 (wrapped:
+// 8384); under bit 1 (bit 0 clear) the offset is raw ns; with neither bit
+// (0, 4, 0x80000000) there is none, whatever raw holds.
+struct time_offset_case {
+  std::uint32_t flags;
+  std::uint64_t raw;
+  bool refused;
+};
+
+inline std::vector<time_offset_case> time_offset_cases() {
+  constexpr std::uint64_t two_63 = std::uint64_t{1} << 63;
+  constexpr std::uint64_t max64 = ~std::uint64_t{0};
+  constexpr std::uint64_t e17 = 100000000000000000u;
+  return {
+      {1u, e17, true},
+      {1u, 922337203685477u, false},
+      {1u, 922337203685478u, true},
+      {1u, 1844674407370956u, true},
+      {1u, max64, true},
+      {3u, e17, true},
+      {0xFFFFFFFFu, e17, true},
+      {2u, two_63 - 1, false},
+      {2u, two_63, true},
+      {2u, max64, true},
+      {0x80000002u, two_63, true},
+      {0u, two_63, false},
+      {0u, max64, false},
+      {4u, two_63, false},
+      {4u, max64, false},
+      {0x80000000u, two_63, false},
+      {0x80000000u, max64, false},
+  };
+}
+
 inline blfx::system_time read_time(const std::vector<std::byte>& file, std::uint64_t offset) {
   const auto f = [&](int i) { return static_cast<std::uint16_t>(read_le(file, offset + 2 * static_cast<std::uint64_t>(i), 2)); };
   return blfx::system_time{f(0), f(1), f(2), f(3), f(4), f(5), f(6), f(7)};

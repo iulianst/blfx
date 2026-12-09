@@ -175,7 +175,7 @@ TEST(Writer, OwnFileClosedOnceAndItsErrorReported) {
 // 0x0A00000A, with and without container objects allowed.
 TEST(Writer, ObjectClassifiedByTheDefinedRules) {
   using blfx::detail::object_class;
-  std::size_t counts[7] = {};
+  std::size_t counts[8] = {};
   const auto expect_class = [&](std::span<const std::byte> s, bool allow, object_class want, std::uint32_t field) {
     const auto v = blfx::detail::classify_object(s, allow);
     EXPECT_EQ(static_cast<int>(v.kind), static_cast<int>(want));
@@ -201,6 +201,7 @@ TEST(Writer, ObjectClassifiedByTheDefinedRules) {
       case object_class::no_lobj: message = "the object does not start with \"LOBJ\""; break;
       case object_class::size_below_16: message = "object size " + f + " is below 16"; break;
       case object_class::size_mismatch: message = "object size " + f + " differs from the " + n + " bytes given"; break;
+      case object_class::time_offset: message = "the object's time offset reaches 2^63 nanoseconds"; break;
       default:
         message = "a type-10 object (a log container) would end the reference reader's read; "
                   "writer_options::allow_container_objects writes it";
@@ -265,6 +266,41 @@ TEST(Writer, ObjectClassifiedByTheDefinedRules) {
     big[8 + i] = static_cast<std::byte>(((n - 1) >> (8 * i)) & 0xFF);
   }
   expect_class(big, false, object_class::ok, 0);
+
+  // The time offset rule, last (format-notes §3 step 2, §8): every case of
+  // time_offset_cases() on a 56-byte object; header versions 0, 2 and 0xFFFF
+  // change nothing (the version is not looked at); a 32-byte object is
+  // judged, 20- and 31-byte objects whose bytes from +16 are all 0xFF
+  // (flags 0xFFFFFFFF and as much of a timestamp as they hold) carry none;
+  // an earlier rule wins: a type-10 object is a container unless allowed,
+  // then refused for its offset, and a size mismatch is that.
+  for (const auto& c : blfx::test::time_offset_cases()) {
+    for (const std::uint16_t version : {std::uint16_t{1}, std::uint16_t{0}, std::uint16_t{2}, std::uint16_t{0xFFFF}}) {
+      SCOPED_TRACE(::testing::Message() << c.flags << " " << c.raw << " version " << version);
+      blfx::test::object_options o;
+      o.flags = c.flags;
+      o.timestamp = c.raw;
+      auto object = make_object(86, 56, 7, o);  // a version-1 header, then its version patched
+      object[6] = static_cast<std::byte>(version & 0xFF);
+      object[7] = static_cast<std::byte>(version >> 8);
+      expect_class(object, false, c.refused ? object_class::time_offset : object_class::ok, 56);
+    }
+  }
+  blfx::test::object_options ten_us;
+  ten_us.flags = 1;
+  ten_us.timestamp = 100000000000000000u;
+  expect_class(make_object(86, 32, 8, ten_us), false, object_class::time_offset, 32);
+  for (const std::uint32_t size : {20u, 31u}) {
+    auto shorter = make_object(86, size, 9);
+    std::fill(shorter.begin() + 16, shorter.end(), std::byte{0xFF});
+    expect_class(shorter, false, object_class::ok, size);
+  }
+  expect_class(make_object(10, 56, 10, ten_us), false, object_class::container, 56);
+  expect_class(make_object(10, 56, 10, ten_us), true, object_class::time_offset, 56);
+  blfx::test::object_options mismatch = ten_us;
+  mismatch.object_size = 57;
+  expect_class(make_object(86, 56, 11, mismatch), false, object_class::size_mismatch, 57);
+
   for (const std::size_t c : counts) {
     EXPECT_GT(c, 0u);  // every class was met
   }
@@ -467,4 +503,22 @@ TEST(Writer, FallbackTestNeedsTheWholeSpanInside) {
   EXPECT_FALSE(blfx::detail::lies_within(all.subspan(8, 48), buffer));   // covers it
   EXPECT_FALSE(blfx::detail::lies_within(all.subspan(0, 8), buffer));    // wholly before
   EXPECT_FALSE(blfx::detail::lies_within(all.subspan(56, 8), buffer));   // wholly after
+}
+
+// The index builder's running maximum with flags-1 keys that wrap: raw x
+// 10000 modulo 2^64 (format-notes §16). Ordinal i has raw i, except ordinal
+// 500, which holds 2^60 + 1: 2^60 x 10000 = 2^64 x 625, so its key wraps to
+// 10000, below ordinal 1000's key of 10^7; the entries at ordinals 1000 and
+// 2001 hold 10^7 and 20010000. Such an object never reaches the builder
+// through the writer (format-notes §8).
+TEST(Writer, IndexBuilderKeyWrapsModulo2To64) {
+  auto b = blfx::detail::index_builder::make();
+  for (std::uint64_t i = 0; i < 2002; ++i) {
+    const std::uint64_t raw = i == 500 ? (std::uint64_t{1} << 60) + 1 : i;
+    b.record(blfx::detail::last_object{56, 1, raw}, blfx::detail::object_place{144, static_cast<std::uint32_t>(i)});
+  }
+  const auto e = b.entries();
+  ASSERT_EQ(e.size(), 2u);
+  EXPECT_EQ(e[0].key, 10000000u);
+  EXPECT_EQ(e[1].key, 20010000u);
 }

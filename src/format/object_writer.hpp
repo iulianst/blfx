@@ -60,9 +60,27 @@ inline constexpr std::size_t max_written_object = reader_options{}.max_object_si
 // larger than max_written_object (errc::invalid_argument); shorter than 16
 // bytes; a signature other than "LOBJ"; a size field below 16; a size field
 // other than the bytes given; type 10 (a log container) while container
-// objects are not allowed (each errc::invalid_object). Every other object
-// is written as it is, header size and version included (format-notes §8).
-enum class object_class : unsigned char { ok, too_large, too_small, no_lobj, size_below_16, size_mismatch, container };
+// objects are not allowed; an object of 32 bytes or more whose time offset
+// reaches 2^63 ns (each errc::invalid_object). Every other object is written
+// as it is, header size and version included (format-notes §8).
+//
+// The time offset is the one the header's last-object time takes (format-
+// notes §3 step 2; the unit bits of CAN_and_General §3.1.4): with bit 0 of
+// the flags set, the raw timestamp x 10000 ns, judged exactly (a product
+// that would wrap modulo 2^64 is still refused); else with bit 1 set, the
+// raw value in ns; with neither bit there is no offset and nothing is
+// refused. An object shorter than 32 bytes carries no timestamp and is not
+// looked at. The header version is not looked at.
+enum class object_class : unsigned char {
+  ok,
+  too_large,
+  too_small,
+  no_lobj,
+  size_below_16,
+  size_mismatch,
+  container,
+  time_offset
+};
 
 // An object's class and the size field it was classified with (0 when the
 // object is too large or too small to be read).
@@ -112,6 +130,17 @@ struct object_verdict {
   }
   if (type == 10 && !allow_container_objects) {
     return {object_class::container, size};
+  }
+  if (size >= 32) {  // the flags at +16, the timestamp at +24 (CAN_and_General §3.1.4)
+    const std::uint32_t flags = le32(16);
+    const std::uint64_t raw = std::uint64_t{le32(24)} | (std::uint64_t{le32(28)} << 32);
+    // 2^63 ns in either unit, with no product past 64 bits: raw x 10000
+    // reaches 2^63 exactly when raw > (2^63 - 1) / 10000 = 922337203685477.
+    constexpr std::uint64_t two_63 = std::uint64_t{1} << 63;
+    constexpr std::uint64_t most_ten_us = (two_63 - 1) / 10000;
+    if ((flags & 1u) != 0 ? raw > most_ten_us : ((flags & 2u) != 0 && raw >= two_63)) {
+      return {object_class::time_offset, size};
+    }
   }
   return {object_class::ok, size};
 }
