@@ -658,7 +658,7 @@ struct can_fd_error_frame64 {
 /// written as static_part_size. On disk the fixed part is the static part
 /// (disk_fixed_size bytes with the header), then mDataLength data bytes,
 /// then any trailing bytes. They follow the variable-length rules of the
-/// general objects (objects/general.hpp, type 128): a member is present
+/// general objects (objects/general.hpp, type 128; @ref objects_variable): a member is present
 /// only when the object holds all its bytes, an object shorter than its
 /// fixed part has no data and is flagged fixed_part_short, and encoding
 /// writes the whole fixed part (gaps zero), mDataLength from `data` (a span

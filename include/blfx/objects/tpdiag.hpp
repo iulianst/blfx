@@ -3,7 +3,7 @@
 /// §12.6): type 119, the diagnostic request interpretation (TPDiag §3.1).
 ///
 /// It follows the rules of the other variable-length structs
-/// (blfx/objects/general.hpp; format-notes §11): the version-1 header, the
+/// (blfx/objects/general.hpp, @ref objects_variable; format-notes §11): the version-1 header, the
 /// members of its fixed part (the 32-bit structure up to its first pointer
 /// member, 56 bytes, no gap), then its three qualifiers back to back in the
 /// document's order: ECU, variant, service. Each length member counts its
