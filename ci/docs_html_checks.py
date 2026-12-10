@@ -5,7 +5,8 @@
 Usage: docs_html_checks.py <payload.json>
 The payload names the site root, each page (path, kind, version root), the
 allowlisted inline script texts, the policy, the site origin, the theme
-bundle path, the __config keys and the raw http-equiv count per page kind.
+bundle path, the __config keys, the raw http-equiv count per page kind and
+each version root's API tab row ([text, href] pairs).
 Each finding is printed as `<path>: <rule>: <text>`; exit 0 when there is
 none, 1 otherwise.
 
@@ -17,14 +18,22 @@ csp-http-equiv        every other http-equiv meta is doxygen's pair or the
                       root redirect
 csp-refused-element   no noscript, template or select
 csp-scripts           srcless scripts only allowlisted (one __config JSON
-                      per guide page, exact keys); src only the bundle or
-                      doxygen's two files; no on* attribute, no script URL
-                      scheme, no style element
+                      per guide page, exact keys); src only the bundle; no
+                      script at all on an API page; no on* attribute, no
+                      script URL scheme, no style element
 doc-urls              absolute URLs only as a href, link canonical/alternate
                       to the site, or a w3.org xmlns; no backslash in a URL;
                       no absolute url() or @import in a style attribute
 api-link              relative href/src of a guide page resolve in the site;
-                      each version root holds api/index.html
+                      each version root holds api/index.html; on an API
+                      page each <link href>, and each relative <a href>
+                      leaving the page's directory, resolves inside its
+                      version root (absolute ones: doc-urls, api-template)
+api-template          each API page: one header.bx-header holding one
+                      nav.bx-tabs whose (text, href) pairs are its version
+                      root's tab row, one footer.bx-footer, the blfx-api.css
+                      stylesheet linked and present; no absolute URL (a
+                      scheme, // or a backslash) in the header or footer
 """
 
 import json
@@ -42,7 +51,6 @@ URL_ATTRS = {"href", "src", "action", "formaction", "poster", "data", "cite", "b
              "usemap", "icon", "profile", "archive", "classid", "lowsrc", "dynsrc"}
 SCHEME = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*):")
 DOXYGEN_META = {("content-type", "text/xhtml;charset=UTF-8"), ("x-ua-compatible", "IE=11")}
-DOXYGEN_SCRIPTS = ("jquery.js", "dynsections.js")
 
 
 def preprocess(value):
@@ -109,16 +117,18 @@ def check_page(root, page, cfg, out):
                 pass
             else:
                 add("csp-http-equiv", f"http-equiv {name!r} content {content[:60]!r}")
-        if tag == "script":
+        if tag == "script" and kind == "api":
+            # The API pages load no script (doxygen's are deleted).
+            add("csp-scripts", "a <script> on an API page")
+        elif tag == "script":
             src = e.get("src")
             body = "".join(e.itertext())
             attrs = dict(e.attrib)
             if src is not None:
                 if body.strip():
                     add("csp-scripts", "a script with both src and text")
-                ok = (kind == "api" and src in DOXYGEN_SCRIPTS and attrs == {"type": "text/javascript", "src": src}) \
-                    or (kind == "guide" and attrs == {"src": src} and posixpath.normpath(
-                        posixpath.join(posixpath.dirname(rel), src)) == vroot + cfg["bundle"])
+                ok = kind == "guide" and attrs == {"src": src} and posixpath.normpath(
+                    posixpath.join(posixpath.dirname(rel), src)) == vroot + cfg["bundle"]
                 if not ok:
                     add("csp-scripts", f"script src {src[:80]!r} with attributes {sorted(attrs)}")
             elif attrs and attrs != {"id": "__config", "type": "application/json"}:
@@ -162,6 +172,62 @@ def check_page(root, page, cfg, out):
                 check_url(rel, kind, vroot, tag, e, name_l, v, cfg, root, add)
     if kind == "guide" and configs > 1:
         add("csp-scripts", f"{configs} __config scripts")
+    if kind == "api":
+        check_template(root, rel, vroot, elements, cfg, add)
+
+
+def classes(e):
+    return (e.get("class") or "").split()
+
+
+def absolute_url(name, value):
+    """Whether an attribute value is (or, for a list attribute, holds) an
+    absolute URL: a scheme, // or a backslash, as a browser reads it."""
+    if name in ("srcset", "imagesrcset"):
+        words = [c.split()[0] for c in value.split(",") if c.split()]
+    elif name == "ping":
+        words = value.split()
+    else:
+        words = [value]
+    for w in words:
+        v = preprocess(w)
+        if SCHEME.match(v) or v.startswith("//") or "\\" in v:
+            return True
+    return False
+
+
+def check_template(root, rel, vroot, elements, cfg, add):
+    """api-template: the blfx header, tab row and footer on an API page."""
+    headers = [e for e in elements if e.tag == NS + "header" and "bx-header" in classes(e)]
+    footers = [e for e in elements if e.tag == NS + "footer" and "bx-footer" in classes(e)]
+    navs = [e for e in elements if e.tag == NS + "nav" and "bx-tabs" in classes(e)]
+    if len(headers) != 1 or len(footers) != 1 or len(navs) != 1:
+        add("api-template", f"{len(headers)} header.bx-header, {len(navs)} nav.bx-tabs, {len(footers)} "
+            "footer.bx-footer (one of each expected)")
+    if len(headers) == 1 and len(navs) == 1 and navs[0] not in list(headers[0].iter()):
+        add("api-template", "the tab nav is not inside the header")
+    want = cfg.get("tabs", {}).get(vroot)
+    if want is None:
+        add("api-template", f"no API tab row is known for version root {vroot or '(build)'!r}")
+    elif len(navs) == 1:
+        got = [["".join(a.itertext()), a.get("href")] for a in navs[0].iter(NS + "a")]
+        if got != want:
+            add("api-template", f"tab row {got} is not this version's {want}")
+    sheets = [e for e in elements if e.tag == NS + "link" and e.get("href") == "blfx-api.css" and
+              (e.get("rel") or "").lower().split() == ["stylesheet"]]
+    if not sheets:
+        add("api-template", "blfx-api.css is not linked as a stylesheet")
+    elif not os.path.isfile(os.path.join(root, *posixpath.dirname(rel).split("/"), "blfx-api.css")):
+        add("api-template", "blfx-api.css is linked but not in the page's directory")
+    for part in headers + footers:
+        for e in part.iter():
+            if not isinstance(e.tag, str):
+                continue
+            for name, value in e.attrib.items():
+                lname = local(name.lower())
+                if (lname in URL_ATTRS or name.lower() in URL_ATTRS) and absolute_url(lname, value):
+                    add("api-template", f"<{local(e.tag)} {lname}={value[:60]!r}> in the blfx header or footer is "
+                        "an absolute URL")
 
 
 def check_url(rel, kind, vroot, tag, e, name, v, cfg, root, add):
@@ -184,6 +250,9 @@ def check_url(rel, kind, vroot, tag, e, name, v, cfg, root, add):
             return
         add("doc-urls", f"<{tag} {name}={v[:80]!r}> is an absolute URL")
         return
+    if kind == "api" and name == "href" and tag in ("a", "link"):
+        check_api_link(rel, vroot, tag, v, root, add)
+        return
     if kind != "guide" or name not in ("href", "src"):
         return
     path = unquote(v.split("#", 1)[0].split("?", 1)[0])
@@ -192,6 +261,30 @@ def check_url(rel, kind, vroot, tag, e, name, v, cfg, root, add):
     target = posixpath.normpath(posixpath.join(posixpath.dirname(rel), path))
     if target.startswith("../") or target == "..":
         add("api-link", f"{v[:80]!r} leaves the site")
+        return
+    full = os.path.join(root, *target.split("/"))
+    if path.endswith("/") or os.path.isdir(full):
+        full = os.path.join(full, "index.html")
+    if not os.path.isfile(full):
+        add("api-link", f"{v[:80]!r} does not resolve in the site")
+
+
+def check_api_link(rel, vroot, tag, v, root, add):
+    """An API page's relative <link href>, and its relative <a href>
+    leaving the page's directory, resolve to a site file inside the page's
+    version root (check_url has already judged absolute URLs)."""
+    path = unquote(v.split("#", 1)[0].split("?", 1)[0])
+    if not path:
+        return
+    here = posixpath.dirname(rel)
+    if path.startswith("/"):
+        add("api-link", f"{v[:80]!r} is root-relative (it leaves the version)")
+        return
+    target = posixpath.normpath(posixpath.join(here, path))
+    if tag == "a" and posixpath.dirname(target) == here and not path.endswith("/"):
+        return                  # inside api/: unchecked, as before
+    if target == ".." or target.startswith("../") or not (target + "/").startswith(vroot):
+        add("api-link", f"{v[:80]!r} leaves the version root {vroot or '(build)'!r}")
         return
     full = os.path.join(root, *target.split("/"))
     if path.endswith("/") or os.path.isdir(full):

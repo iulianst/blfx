@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -80,15 +81,26 @@ def make_repo(root, files):
 
 
 def fixture_files(doxyfile=None, toml=None):
-    """The fixture project, with the repository's Doxyfile and
-    zensical.toml (tool tests only: they run on POSIX, where both are LF)."""
+    """The fixture project, with the repository's Doxyfile, zensical.toml
+    and API page templates (tool tests only: they run on POSIX, where all
+    are LF)."""
     files = {}
     for p in FIXTURE.rglob("*"):
         if p.is_file():
             files[p.relative_to(FIXTURE).as_posix()] = p.read_bytes()
     files["Doxyfile"] = doxyfile if doxyfile is not None else (REPO / "Doxyfile").read_bytes()
     files["zensical.toml"] = toml if toml is not None else (REPO / "zensical.toml").read_bytes()
+    for name in db.TEMPLATES:
+        files[f"doxygen/{name}"] = (REPO / "doxygen" / name).read_bytes()
     return files
+
+
+def repo_tabs():
+    """The API tab row of the repository's own nav, as [text, href] pairs."""
+    nav = tomllib.loads((REPO / "zensical.toml").read_text(encoding="utf-8"))["project"]["nav"]
+    tabs, why = db.nav_tabs(nav)
+    assert not why, why
+    return [list(t) for t in tabs]
 
 
 class Temp(unittest.TestCase):
@@ -115,6 +127,7 @@ site_url = "https://iulianst.github.io/blfx/"
 docs_dir = "docs"
 site_dir = "site"
 strict = true
+use_directory_urls = true
 copyright = "blfx, Apache License 2.0"
 nav = [{ "Home" = "index.md" }, { "API reference" = "api/index.html" }]
 
@@ -185,6 +198,16 @@ class DoxyfileRules(unittest.TestCase):
                 self.assertIn("doc-config", rules(self.findings(text + extra + "\n")))
         self.assertIn("doc-config", rules(self.findings(DOXY_OK + "EXTRACT_ALL = NO\n")))   # twice
 
+    def test_style_keys_stay_out_of_a_tracked_doxyfile(self):
+        # The style lines are appended by the script only, for the published
+        # view; a tracked Doxyfile (this commit's or a tag's) may not set them.
+        for line in ("HTML_HEADER = doxygen/header.html", "HTML_FOOTER = doxygen/footer.html",
+                     "HTML_STYLESHEET = x.css", "HTML_EXTRA_STYLESHEET = doxygen/blfx-api.css",
+                     "HTML_EXTRA_FILES = x.js", "HTML_COLORSTYLE = LIGHT", "HTML_COLORSTYLE_HUE = 220",
+                     "HTML_COLORSTYLE_SAT = 100", "HTML_COLORSTYLE_GAMMA = 80", "LAYOUT_FILE = x.xml"):
+            with self.subTest(line):
+                self.assertIn("doc-config", rules(self.findings(DOXY_OK + line + "\n")))
+
 
 class TomlRules(unittest.TestCase):
     def test_green(self):
@@ -213,6 +236,184 @@ class TomlRules(unittest.TestCase):
         for name, text in cases.items():
             with self.subTest(name):
                 self.assertIn("doc-config", rules(db.check_zensical_toml(text)[1]))
+
+    TABS_THEME = 'language = "en"\nfeatures = ["navigation.tabs"]'
+
+    def test_theme_features(self):
+        with_tabs = TOML_OK.replace('language = "en"', self.TABS_THEME)
+        self.assertEqual(db.check_zensical_toml(with_tabs)[1], [])
+        self.assertEqual(db.check_zensical_toml(with_tabs, require_features=True)[1], [])
+        # An old tag's theme without the feature passes; this commit's fails.
+        self.assertEqual(db.check_zensical_toml(TOML_OK)[1], [])
+        self.assertIn("doc-config", rules(db.check_zensical_toml(TOML_OK, require_features=True)[1]))
+        for features in ('["navigation.tabs", "x"]', '["navigation.instant"]', '[]', '"navigation.tabs"'):
+            with self.subTest(features):
+                text = TOML_OK.replace('language = "en"', f'language = "en"\nfeatures = {features}')
+                self.assertIn("doc-config", rules(db.check_zensical_toml(text)[1]))
+
+    def test_directory_urls_required(self):
+        for name, text in (("false", TOML_OK.replace("use_directory_urls = true", "use_directory_urls = false")),
+                           ("absent", TOML_OK.replace("use_directory_urls = true\n", "")),
+                           ("not a boolean", TOML_OK.replace("use_directory_urls = true", "use_directory_urls = 1"))):
+            with self.subTest(name):
+                self.assertIn("doc-config", rules(db.check_zensical_toml(text)[1]))
+
+    NAV = 'nav = [{ "Home" = "index.md" }, { "API reference" = "api/index.html" }]'
+
+    def nav(self, entries):
+        self.assertIn(self.NAV, TOML_OK)
+        return db.check_zensical_toml(TOML_OK.replace(self.NAV, f"nav = [{entries}]"))[1]
+
+    def test_nav_gives_the_tab_row(self):
+        self.assertEqual(self.nav('{ "Home" = "index.md" }, { "Format notes" = "format-notes.md" }, '
+                                  '{ "Usage (C++)" = "usage/index.md" }, { "API reference" = "api/index.html" }'), [])
+        rows = {
+            "an & in a title": '{ "A & B" = "index.md" }, { "API" = "api/index.html" }',
+            "a < in a title": '{ "A <b>" = "index.md" }, { "API" = "api/index.html" }',
+            "an empty title": '{ "" = "index.md" }, { "API" = "api/index.html" }',
+            "a blank title": '{ " " = "index.md" }, { "API" = "api/index.html" }',
+            "no api/index.html": '{ "Home" = "index.md" }',
+            "two api/index.html": '{ "API" = "api/index.html" }, { "API 2" = "api/index.html" }',
+            "a nested guide": '{ "B" = "a/b.md" }, { "API" = "api/index.html" }',
+            "x.md beside x/index.md": '{ "X" = "x.md" }, { "X 2" = "x/index.md" }, { "API" = "api/index.html" }',
+            "index.md twice": '{ "A" = "index.md" }, { "B" = "index.md" }, { "API" = "api/index.html" }',
+        }
+        for name, entries in rows.items():
+            with self.subTest(name):
+                self.assertIn("doc-config", rules(self.nav(entries)))
+
+
+class TabRow(unittest.TestCase):
+    def test_target_shapes(self):
+        nav = [{"Home": "index.md"}, {"Format notes": "format-notes.md"}, {"Usage": "usage/index.md"},
+               {"API reference": "api/index.html"}]
+        self.assertEqual(db.nav_tabs(nav), ([("Home", "../"), ("Format notes", "../format-notes/"),
+                                             ("Usage", "../usage/"), ("API reference", "index.html")], []))
+
+    def test_render_escapes(self):
+        # The nav charset already refuses these; the renderer escapes anyway.
+        self.assertEqual(db.render_tabs([("A & B <x>", "../a/"), ('Q "r"', "../q/"), ("API", "index.html")]),
+                         '<a href="../a/">A &amp; B &lt;x&gt;</a>\n<a href="../q/">Q &quot;r&quot;</a>\n'
+                         '<a class="bx-active" href="index.html">API</a>')
+
+
+# --- the API page templates (stdlib) ---------------------------------------------------
+
+def template_blobs():
+    return {n: (REPO / "doxygen" / n).read_bytes() for n in db.TEMPLATES}
+
+
+class TemplateLint(unittest.TestCase):
+    def lint(self, name=None, old=None, new=None, blobs=None):
+        blobs = blobs or template_blobs()
+        if name is not None:
+            self.assertIn(old, blobs[name])
+            blobs[name] = blobs[name].replace(old, new, 1)
+        return db.template_findings(blobs)
+
+    def red(self, name, old, new):
+        f = self.lint(name, old, new)
+        self.assertIn("doc-api-template", rules(f), f"{name}: {new[:80]!r}")
+        return f
+
+    def test_tracked_templates_pass(self):
+        # The bytes as checked out (a Windows checkout too: .gitattributes
+        # keeps the three LF).
+        self.assertEqual(self.lint(), [])
+
+    def test_scripts(self):
+        self.red("header.html", b"</head>", b"<script>x()</script>\n</head>")
+        self.red("footer.html", b"</footer>", b'</footer>\n<script src="x.js"></script>')
+        self.red("header.html", b"</head>", b"<SCRIPT>x()</SCRIPT>\n</head>")
+
+    def test_handlers_and_style(self):
+        for attr in (b' onclick="x()"', b' onload="x()"', b' style="color:red"', b' ONCLICK="x()"'):
+            with self.subTest(attr):
+                self.red("header.html", b'<div class="bx-bar"', b'<div class="bx-bar"' + attr)
+        self.red("header.html", b"<body>", b'<body onload="x()">')
+        self.red("footer.html", b'<footer class="bx-footer"', b'<footer class="bx-footer" style="x:1"')
+
+    def test_urls_and_links(self):
+        self.red("header.html", b"</head>", b'<link href="//example.invalid/x.css" rel="stylesheet" type="text/css"/>'
+                 b"\n</head>")
+        self.red("footer.html", b"<p>blfx", b'<p><a href="https://example.invalid/">x</a></p>\n<p>blfx')
+        self.red("footer.html", b"<p>blfx", b"<p>see https://example.invalid/ blfx")
+        for href in (b"index.html", b"../../", b"../format-notes/", b"./", b"/", b"javascript:x()"):
+            with self.subTest(href):
+                self.red("header.html", b'class="bx-name" href="../"', b'class="bx-name" href="' + href + b'"')
+        self.red("header.html", b'<link href="tabs.css"', b'<link href="other.css"')
+        self.red("header.html", b'<link href="tabs.css" rel="stylesheet"', b'<link href="tabs.css" rel="preload"')
+        self.red("header.html", b'<link href="tabs.css"', b'<link href="$relpath^tabs.css"')
+
+    def test_stylesheet(self):
+        for plant in (b"a { background: url(x.png) }", b"@import x.css;", b"@font-face { font-family: x }",
+                      b'a { font-family: "x" }', b"a { font-family: 'x' }", b"a { b: c } // x", b"@charset x;",
+                      b"@namespace x;", b"/* a second comment */", b"a { b: \\75 rl(x) }",
+                      b"a { width: expression(x) }", b"a<b { }", b"a { b: http }"):
+            with self.subTest(plant):
+                blobs = template_blobs()
+                blobs["blfx-api.css"] += plant + b"\n"
+                self.assertIn("doc-api-template", rules(db.template_findings(blobs)))
+        blobs = template_blobs()
+        blobs["blfx-api.css"] = b"a { color: #000 }\n"
+        self.assertIn("doc-api-template", rules(db.template_findings(blobs)))
+
+    def test_bytes(self):
+        for name in db.TEMPLATES:
+            for bad in (b"\xc3\xa9", b"\r", b"\0", b"\t", b"\x1b", b"\xef\xbb\xbf"):
+                with self.subTest(name=name, bad=bad):
+                    blobs = template_blobs()
+                    blobs[name] = bad + blobs[name] if bad.startswith(b"\xef") else \
+                        blobs[name][:40] + bad + blobs[name][40:]
+                    f = db.template_findings(blobs)
+                    self.assertIn("doc-api-template", rules(f))
+                    self.assertTrue(any("bytes outside" in x.text for x in f), f)
+
+    def test_http_equiv_and_prefix(self):
+        refresh = b'<meta http-equiv="refresh" content="0;url=index.html"/>\n'
+        self.red("header.html", b"<meta name=", refresh + b"<meta name=")
+        self.red("header.html", b"<title>", b'<title data-x="http-equiv">')
+        self.red("footer.html", b"<p>blfx", b"<p>http-equiv blfx")
+        header = template_blobs()["header.html"]
+        self.red("header.html", header[:20], b"<!-- HTML header for doxygen 1.9.8-->\n" + header[:20])
+        self.red("header.html", b' lang="en-US"', b' lang="$langISO"')
+        self.red("header.html", b"<meta name=", b'<meta name="generator" content="Doxygen $doxygenversion"/>\n'
+                 b"<meta name=")
+
+    def test_doxygen_blocks_placeholders_and_references(self):
+        for plant in (b"<!--BEGIN SEARCHENGINE-->x<!--END SEARCHENGINE-->", b"$searchbox", b"$darkmode",
+                      b"$search", b"$treeview", b"$mathjax", b"$navpath", b"$projectlogo", b"$extrastylesheet",
+                      b"$stylesheet", b"$date", b"$generatedby", b"$relpath^", b"&#106;", b"&#x6a;", b"$",
+                      b"<![CDATA[x]]>", b"<?php x ?>", b"\\"):
+            with self.subTest(plant):
+                self.red("footer.html", b"<p>blfx", b"<p>" + plant + b" blfx")
+
+    def test_no_placeholder_in_an_attribute(self):
+        # doxygen expands its keywords across the whole header, so a $title
+        # in an attribute value could close the attribute.
+        for plant in (b'<div class="$title">', b'<a href="../" class="$projectname">', b'<p id="x$projectnumber">'):
+            with self.subTest(plant):
+                self.red("footer.html", b"<p>blfx", plant + b"\n<p>blfx")
+        self.red("header.html", b'<div class="bx-bar">', b'<div class="bx-bar $title">')
+
+    def test_tab_marker(self):
+        self.red("header.html", b"\nBLFX-TABS\n", b"\n")
+        self.red("header.html", b"\nBLFX-TABS\n", b"\nBLFX-TABS\nBLFX-TABS\n")
+        self.red("header.html", b"\nBLFX-TABS\n", b"\n<a href=\"../\">BLFX-TABS</a>\n")
+        self.red("header.html", b'<nav class="bx-tabs" aria-label="Tabs">', b'<nav class="bx-tabs">')
+        self.red("footer.html", b"<p>blfx", b"<p>BLFX-TABS blfx")
+
+    def test_tags_and_endings(self):
+        for plant in (b'<img src="x.png"/>', b"<iframe></iframe>", b"<style>a{}</style>", b"<form></form>",
+                      b"<svg></svg>", b'<base href="../"/>', b"<a href=../>x</a>", b"<a href='../'>x</a>",
+                      b'<a  href="../" class="x" class="y">x</a>', b'<p class="x" data-x="y">x</p>',
+                      b'</p class="x">', b"<object></object>", b'<a href="../" title="x">x</a>'):
+            with self.subTest(plant):
+                self.red("footer.html", b"<p>blfx", plant + b"\n<p>blfx")
+        header = template_blobs()["header.html"]
+        self.red("header.html", b'<div id="top">\n', b'<div id="top"></div>\n')
+        self.red("footer.html", b"</html>\n", b"</html>")
+        self.assertTrue(header.endswith(b'<div id="top">\n'))
 
 
 # --- header rules (strings) -------------------------------------------------------
@@ -269,6 +470,19 @@ class HeaderRules(unittest.TestCase):
         for text in ("see [docs](https://example.org/x) and [notes](../format-notes.md)", "`a < b`", "@ref x"):
             self.assertEqual(db.header_comment_findings("h.hpp", text), [], text)
 
+    def test_keywords_on_title_lines(self):
+        # doxygen puts a page title into the header's $title and expands the
+        # header's keywords afterwards: a keyword in a title prints markup.
+        for text in ("@mainpage A $extrastylesheet", "\\page p A $search title", "@file x.hpp $treeview",
+                     "@brief The $navpath", "@defgroup g $relpath^", "# A $darkmode heading",
+                     "A $title heading\n=====", "A $title\n---", "@section s $projectname"):
+            with self.subTest(text):
+                self.assertIn("doc-header-comments", rules(db.header_comment_findings("x.md", text)))
+        for text in ("@mainpage blfx API reference", "costs $5 in a body line", "a $x in body text", "@brief $5",
+                     "# Price: $ 5"):
+            with self.subTest(ok=text):
+                self.assertEqual(db.header_comment_findings("x.md", text), [], text)
+
     def test_header_comments_cxx_scope_is_not_a_link(self):
         # `<std::...>` is C++ scope, not an autolink's scheme; an autolink or
         # href with a refused scheme still fails.
@@ -320,6 +534,54 @@ class InputRules(Temp):
         self.assertRule(self.stage({"mkdocs.yaml": "x: 1\n"}), "doc-config")
         self.assertRule(self.stage({"docs/index.md": "# BLFX_ORACLE_TESTS\n"}), "doc-switch-names")
         self.assertRule(self.stage({"include/blfx/b.hpp": "/// x onclick=\"y\"\nint f();\n"}), "doc-header-comments")
+
+    def test_check_inputs_gate_requires_the_tab_feature(self):
+        files = {"Doxyfile": DOXY_OK, "zensical.toml": TOML_OK, "docs/index.md": "# x\n"}
+        write_tree(self.tmp, files)
+        modes = {k: "100644" for k in files}
+        self.assertEqual(db.check_inputs(self.tmp, modes)[2], [])
+        self.assertRule(db.check_inputs(self.tmp, modes, gate=True)[2], "doc-config")
+        write_tree(self.tmp, {"zensical.toml": TOML_OK.replace('language = "en"',
+                                                               'language = "en"\nfeatures = ["navigation.tabs"]')})
+        self.assertEqual(db.check_inputs(self.tmp, modes, gate=True)[2], [])
+
+    def test_templates_are_not_doxygen_pages(self):
+        # A tag's templates are never rendered; doxygen/*.md is still linted.
+        bad = '<a href="https://example.invalid/" onclick="x()">x</a>\n'
+        self.assertEqual(self.stage({f"doxygen/{n}": bad for n in db.TEMPLATES}), [])
+        self.assertRule(self.stage({"doxygen/other.html": bad}), "doc-header-comments")
+
+    def test_head_templates(self):
+        files = {"docs/index.md": "# x\n", **{f"doxygen/{n}": b for n, b in template_blobs().items()}}
+        repo = make_repo(os.path.join(self.tmp, "ok"), files)
+        self.assertEqual(db.head_templates(repo), template_blobs())
+        for name in db.TEMPLATES:
+            with self.subTest(absent=name):
+                repo = make_repo(os.path.join(self.tmp, f"no-{name}"),
+                                 {k: v for k, v in files.items() if k != f"doxygen/{name}"})
+                with self.assertRaises(db.Failed) as cm:
+                    db.head_templates(repo)
+                self.assertRule(cm.exception.findings, "doc-api-template")
+            # The entry's mode alone must refuse it: the blob is the real
+            # template, which passes the content lint.
+            for mode in ("120000", "100755"):
+                with self.subTest(mode=mode, name=name):
+                    repo = make_repo(os.path.join(self.tmp, f"m{mode}-{name}"), files)
+                    sha = run_git(repo, "hash-object", "-w", "--stdin",
+                                  data=template_blobs()[name]).decode().strip()
+                    run_git(repo, "update-index", "--cacheinfo", f"{mode},{sha},doxygen/{name}")
+                    run_git(repo, "commit", "-qm", mode)
+                    self.assertIn(mode, run_git(repo, "ls-tree", "HEAD", "--", f"doxygen/{name}").decode())
+                    with self.assertRaises(db.Failed) as cm:
+                        db.head_templates(repo)
+                    self.assertRule(cm.exception.findings, "doc-api-template")
+                    self.assertTrue(any("git mode" in x.text for x in cm.exception.findings), cm.exception.findings)
+        # Bytes as tracked: a CRLF blob is refused, whatever the checkout does.
+        crlf = dict(files, **{"doxygen/footer.html": template_blobs()["footer.html"].replace(b"\n", b"\r\n")})
+        repo = make_repo(os.path.join(self.tmp, "crlf"), crlf)
+        with self.assertRaises(db.Failed) as cm:
+            db.head_templates(repo)
+        self.assertRule(cm.exception.findings, "doc-api-template")
 
     def test_symlink_in_git(self):
         repo = make_repo(os.path.join(self.tmp, "r"), {"docs/index.md": "# x\n"})
@@ -710,9 +972,11 @@ class FixtureSite(unittest.TestCase):
         shutil.copytree(self.site, dst)
         return dst
 
-    def check(self, site, assembled=False):
+    def check(self, site, assembled=False, tabs=None):
         work = tempfile.mkdtemp(dir=self.work)
-        return db.check_site(site, ALLOW, assembled, work)
+        if tabs is None:
+            tabs = {"0.3/": repo_tabs(), "latest/": repo_tabs()} if assembled else {"": repo_tabs()}
+        return db.check_site(site, ALLOW, assembled, work, tabs=tabs)
 
     def red(self, page, old, new, *want, count=1):
         site = self.copy()
@@ -731,6 +995,66 @@ class FixtureSite(unittest.TestCase):
         self.assertEqual(self.check(self.copy()), [])
         self.assertTrue(os.path.isfile(os.path.join(self.site, "api", "index.html")))
         self.assertFalse(os.path.exists(os.path.join(self.site, "404.html")))
+        self.assertEqual([n for n in os.listdir(os.path.join(self.site, "api")) if n.endswith(".js")], [])
+        row = db.render_tabs([tuple(t) for t in repo_tabs()]).encode()
+        for rel in db._html_pages(os.path.join(self.site, "api")):
+            data = Path(self.site, "api", rel).read_bytes()
+            with self.subTest(rel):
+                self.assertIn(row, data)
+                self.assertNotIn(b"<script", data)
+                self.assertEqual(data.lower().count(b"http-equiv"), 3)
+
+    def test_api_template(self):
+        page = "api/index.html"
+        rows = [(b'<header class="bx-header">', b'<header class="other">'),
+                (b'<footer class="bx-footer">', b'<footer class="other">'),
+                (b'<nav class="bx-tabs" aria-label="Tabs">', b'<nav class="other">'),
+                (b">Format notes</a>", b">Format</a>"),
+                (b'<a href="../format-notes/">', b'<a href="../format-notes/">x</a><a href="../format-notes/">'),
+                (b'<link href="blfx-api.css" rel="stylesheet" type="text/css"/>', b""),
+                (b'<a class="bx-name" href="../">', b'<a class="bx-name" href="https://example.invalid/">'),
+                (b'<p>blfx, Apache', b'<p><a href="https://example.invalid/">x</a>blfx, Apache'),
+                (b'<p>blfx, Apache', b'<p><a href="//example.invalid/">x</a>blfx, Apache')]
+        for old, new in rows:
+            with self.subTest(new):
+                self.red(page, old, new, "api-template")
+        # An absolute <a href> elsewhere on the page stays allowed: the
+        # header and footer rule alone catches the footer one.
+        f = self.red(page, b'<p>blfx, Apache', b'<p><a href="https://example.invalid/">x</a>blfx, Apache')
+        self.assertEqual(rules(f), {"api-template"})
+        self.assertEqual(self.red(page, b'<div class="contents">', b'<div class="contents"><a href='
+                                  b'"https://example.invalid/">x</a>'), [])
+        # A version root with no known tab row fails; so does a stylesheet
+        # that is linked but missing.
+        self.assertIn("api-template", rules(self.check(self.copy(), tabs={})))
+        site = self.copy()
+        os.unlink(os.path.join(site, "api", "blfx-api.css"))
+        self.assertTrue({"api-template", "api-link"} <= rules(self.check(site)))
+
+    def test_api_pages_run_no_script(self):
+        for new in (b'<script type="text/javascript" src="jquery.js"></script>',
+                    b'<script type="text/javascript" src="dynsections.js"></script>', b"<script>x</script>"):
+            with self.subTest(new):
+                self.red("api/index.html", b"</head>", new + b"</head>", "csp-scripts")
+
+    def test_api_links_stay_in_the_version(self):
+        page = "api/index.html"
+        self.red(page, b'href="../format-notes/"', b'href="../format-note/"', "api-link")
+        for new in (b"../../0.3/", b"/blfx/", b"../nope/", b"../format-notes/x/"):
+            with self.subTest(new):
+                self.red(page, b'<div class="contents">', b'<div class="contents"><a href="' + new + b'">x</a>',
+                         "api-link")
+        self.red(page, b'<link href="tabs.css"', b'<link href="../tabs.css"', "api-link")
+        # Links inside api/ stay unchecked, as before.
+        self.assertEqual(self.red(page, b'<div class="contents">', b'<div class="contents"><a href="nope.html">x</a>'),
+                         [])
+
+    def test_a_script_left_under_api(self):
+        for name in db.DOXYGEN_JS + ("other.js",):
+            with self.subTest(name):
+                site = self.copy()
+                Path(site, "api", name).write_bytes(b"var x = 1;\n")
+                self.assertIn("doc-file-types", rules(self.check(site)))
 
     BODY = b'<div class="md-content"'
 
@@ -886,6 +1210,32 @@ class FixtureSite(unittest.TestCase):
                 else:
                     self.assertEqual(f, [])
 
+    def test_assembled_links_stay_in_their_version(self):
+        target = os.path.join(self.work, "a")
+        for v in ("0.3", "latest"):
+            shutil.copytree(self.site, os.path.join(target, v))
+            for rel in db._html_pages(os.path.join(target, v)):
+                p = Path(target, v, rel)
+                p.write_bytes(strip_policy(p.read_bytes()))
+        write_tree(target, {k: v for k, v in db.root_pages().items()})
+        write_tree(target, {"versions.json": '[{"version": "0.3", "title": "0.3", "aliases": ["latest"]}]\n'})
+        self.assertEqual(db.inject(target, POLICY, assembled=True), [])
+        self.assertEqual(self.check(target, assembled=True), [])
+        for v in ("0.3", "latest"):
+            self.assertIn(b'href="../format-notes/"', Path(target, v, "api", "index.html").read_bytes())
+        p = Path(target, "latest", "api", "index.html")
+        good = p.read_bytes()
+        for new in (b"../../0.3/", b"../../0.3/api/index.html", b"../../index.html"):
+            with self.subTest(new):
+                p.write_bytes(good.replace(b'<div class="contents">', b'<div class="contents"><a href="' + new +
+                                           b'">x</a>', 1))
+                self.assertIn("api-link", rules(self.check(target, assembled=True)))
+        p.write_bytes(good)
+        # Each version root is judged against its own tab row.
+        other = repo_tabs()[:1] + [["Usage", "../usage/"]] + repo_tabs()[1:]
+        self.assertIn("api-template", rules(self.check(target, assembled=True,
+                                                       tabs={"0.3/": repo_tabs(), "latest/": other})))
+
     def test_candidates_and_tokens(self):
         rows = [b'<img src="a.png" srcset="a.png 1x, https://example.invalid/x.png 2x">',
                 b'<link rel="preload" as="image" imagesrcset="a.png 1x, https://example.invalid/x.png 2x">',
@@ -941,7 +1291,7 @@ class Guides(Temp):
         return db.check_guides(self.tmp, self.tmp)
 
 
-class Builds(Temp):
+class BuildCase(Temp):
     def setUp(self):
         needs_tools(self)
         super().setUp()
@@ -956,6 +1306,9 @@ class Builds(Temp):
                 self.assertFalse(os.path.exists(out))
                 return e.findings
         return []
+
+
+class Builds(BuildCase):
 
     def test_strict_links(self):
         for link in ("[x](missing.md)", "[x](format-notes.md#no-such-anchor)"):
@@ -1017,6 +1370,54 @@ class Builds(Temp):
         files["include/blfx/probe_sep.hpp"] = DIGIT_SEPARATOR
         self.assertIn("doc-header-comments", rules(self.build(files)))
 
+    def test_head_needs_the_tab_feature(self):
+        files = fixture_files()
+        files["zensical.toml"] = files["zensical.toml"].replace(b'features = ["navigation.tabs"]\n', b"")
+        self.assertIn("doc-config", rules(self.build(files)))
+
+
+class TemplateLintOff(BuildCase):
+    """With the template lint switched off, each template plant still
+    fails a check on the built pages (each a full fixture build)."""
+
+    ROWS = [
+        ("header.html", b"</head>", b"<script>alert(1)</script>\n</head>", {"csp-scripts"}),
+        ("footer.html", b"</footer>", b'</footer>\n<script src="x.js"></script>', {"csp-scripts"}),
+        ("header.html", b'<div class="bx-bar">', b'<div class="bx-bar" onclick="x()">', {"csp-scripts"}),
+        ("header.html", b"<body>", b'<body onload="x()">', {"csp-scripts"}),
+        ("header.html", b"</head>", b'<link href="//example.invalid/x.css" rel="stylesheet" type="text/css"/>\n'
+         b"</head>", {"doc-urls"}),
+        ("header.html", b"</head>", b'<meta http-equiv="refresh" content="0;url=https://example.invalid/"/>\n</head>',
+         {"csp-http-equiv-count", "csp-http-equiv"}),
+        ("blfx-api.css", b"\n.bx-header {", b"\n.bx-x { background: url(https://example.invalid/x.png) }\n.bx-header {",
+         {"doc-bundle-urls"}),
+    ]
+
+    def lint_off_build(self, name, old, new):
+        files = fixture_files()
+        key = f"doxygen/{name}"
+        self.assertEqual(files[key].count(old), 1, old)
+        files[key] = files[key].replace(old, new, 1)
+        with mock.patch.object(db, "template_findings", lambda blobs: []):
+            return self.build(files)
+
+    def test_boundary_checks_catch_the_plants(self):
+        for name, old, new, want in self.ROWS:
+            with self.subTest(new):
+                self.assertNotEqual(db.template_findings({**template_blobs(), name: template_blobs()[name].replace(
+                    old, new, 1)}), [])
+                f = self.lint_off_build(name, old, new)
+                self.assertTrue(want <= rules(f), f)
+
+    def test_doxygens_first_line(self):
+        header = template_blobs()["header.html"]
+        f = self.lint_off_build("header.html", header[:20], b"<!-- HTML header for doxygen 1.9.8-->\n" + header[:20])
+        self.assertIn("csp-prefix", rules(f))
+
+    def test_an_absolute_footer_link_only_the_template_rule_catches(self):
+        f = self.lint_off_build("footer.html", b"<p>blfx", b'<p><a href="https://example.invalid/">x</a></p>\n<p>blfx')
+        self.assertEqual(rules(f), {"api-template"})
+
 
 class Assemble(Temp):
     """Two published minors served by a stub gh, each built from its own tag."""
@@ -1047,12 +1448,12 @@ class Assemble(Temp):
         gh.chmod(0o755)
         return repo, str(gh)
 
-    def assemble(self, repo, gh, check=False):
+    def assemble(self, repo, gh, check=False, with_head=False):
         out = os.path.join(self.tmp, "out")
         with mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": "o/blfx"}), \
                 mock.patch("sys.stdout", io.StringIO()), mock.patch("sys.stderr", io.StringIO()):
             try:
-                db.cmd_assemble(repo, out, check=check, require_tag="v0.4.0", with_head=False, gh=gh, wait=0)
+                db.cmd_assemble(repo, out, check=check, require_tag="v0.4.0", with_head=with_head, gh=gh, wait=0)
             except db.Failed as e:
                 self.assertFalse(os.path.exists(out))
                 return out, e.findings
@@ -1070,6 +1471,83 @@ class Assemble(Temp):
             self.assertTrue(Path(out, rel).is_file(), rel)
         self.assertFalse(Path(out, "0.3", "404.html").exists())
         self.assertIn(b"https://iulianst.github.io/blfx/0.3/", Path(out, "0.3", "index.html").read_bytes())
+
+    def api_pages(self, out, vroot):
+        return {rel: Path(out, vroot, "api", rel).read_bytes() for rel in db._html_pages(os.path.join(out, vroot, "api"))}
+
+    def assert_tabs(self, out, vroot, nav):
+        row = db.render_tabs(db.nav_tabs(nav)[0]).encode()
+        pages = self.api_pages(out, vroot)
+        self.assertTrue(pages)
+        for rel, data in pages.items():
+            with self.subTest(root=vroot, page=rel):
+                self.assertEqual(data.count(b'<nav class="bx-tabs" aria-label="Tabs">\n' + row + b"\n</nav>"), 1)
+
+    NAV_03 = [{"Home": "index.md"}, {"Format notes": "format-notes.md"}, {"API reference": "api/index.html"}]
+    NAV_04 = [{"Home": "index.md"}, {"Usage (C++)": "usage.md"}, {"Format notes": "format-notes.md"},
+              {"API reference": "api/index.html"}]
+
+    def test_each_minor_has_its_own_tabs(self):
+        """Two minors with different navs: every API page of each version
+        root holds its own version's tabs (latest/ and main/ the newest's),
+        and every tab resolves inside that root."""
+        def usage(files):
+            files["docs/usage.md"] = b"# Usage\n\nHow to read a file.\n"
+            old = b'  { "Format notes" = "format-notes.md" },\n'
+            self.assertIn(old, files["zensical.toml"])
+            files["zensical.toml"] = files["zensical.toml"].replace(old, b'  { "Usage (C++)" = "usage.md" },\n' + old)
+        repo, gh = self.repo(v04_edit=usage)
+        out, f = self.assemble(repo, gh, with_head=True)
+        self.assertEqual(f, [], "\n".join(map(str, f)))
+        self.assertEqual(self.NAV_03, tomllib.loads(run_git(repo, "show", "v0.3.0:zensical.toml").decode())
+                         ["project"]["nav"])
+        self.assert_tabs(out, "0.3", self.NAV_03)
+        for vroot in ("0.4", "latest", "main"):
+            self.assert_tabs(out, vroot, self.NAV_04)
+        for vroot in ("0.3", "0.4", "latest"):
+            self.assertIn(b'<a href="../format-notes/">Format notes</a>', Path(out, vroot, "api", "index.html").read_bytes())
+        self.assertNotIn(b"../usage/", Path(out, "0.3", "api", "index.html").read_bytes())
+
+    def test_an_old_tag_without_templates_is_styled(self):
+        """A tag like v0.3.0: no template files, a theme without the tab
+        feature. Its API pages get this commit's templates and its own
+        nav's tabs; its guides keep their sidebar."""
+        def v030(files):
+            for name in db.TEMPLATES:
+                del files[f"doxygen/{name}"]
+            files["zensical.toml"] = files["zensical.toml"].replace(b'features = ["navigation.tabs"]\n', b"")
+            self.assertNotIn(b"features", files["zensical.toml"])
+        repo, gh = self.repo(v03_edit=v030)
+        self.assertEqual(run_git(repo, "ls-tree", "v0.3.0", "--", "doxygen/header.html"), b"")
+        out, f = self.assemble(repo, gh)
+        self.assertEqual(f, [])
+        self.assert_tabs(out, "0.3", self.NAV_03)
+        for rel, data in self.api_pages(out, "0.3").items():
+            with self.subTest(rel):
+                self.assertEqual(data.count(b'<header class="bx-header">'), 1)
+                self.assertEqual(data.count(b'<footer class="bx-footer">'), 1)
+        self.assertNotIn(b"md-tabs", Path(out, "0.3", "index.html").read_bytes())
+        self.assertIn(b"md-tabs", Path(out, "0.4", "index.html").read_bytes())
+
+    def test_an_old_tags_templates_are_never_rendered(self):
+        def planted(files):
+            files["doxygen/header.html"] = b"<script>alert('tag header')</script>\n"
+            files["doxygen/footer.html"] = b"<script src=\"x.js\"></script>\n"
+        repo, gh = self.repo(v03_edit=planted)
+        out, f = self.assemble(repo, gh)
+        self.assertEqual(f, [])
+        for vroot in ("0.3", "0.4", "latest"):
+            for rel, data in self.api_pages(out, vroot).items():
+                with self.subTest(root=vroot, page=rel):
+                    self.assertNotIn(b"<script", data)
+                    self.assertNotIn(b"tag header", data)
+
+    def test_this_commits_templates_are_linted_before_any_build(self):
+        def planted(files):
+            files["doxygen/header.html"] = files["doxygen/header.html"].replace(b"</head>", b"<script>x</script></head>")
+        repo, gh = self.repo(v04_edit=planted)
+        out, f = self.assemble(repo, gh)
+        self.assertEqual(rules(f), {"doc-api-template"})
 
     def test_an_old_tag_keeps_the_content_pins(self):
         # The gate is not judged again on an old tag, but what its Doxyfile
@@ -1271,6 +1749,29 @@ class GateBypasses(Temp):
             db.run_view(os.path.join(self.tmp, "stage"), DOXY_OK, "v", "", os.path.join(self.tmp, "out"),
                         "0.3.0", doxygen="/x/doxygen")
         self.assertTrue(os.path.isdir(seen["PATH"]) and os.listdir(seen["PATH"]) == [], seen.get("PATH"))
+
+    def test_run_view_appends_the_style_lines(self):
+        needs_posix(self)
+        inputs = []
+
+        def fake_run(argv, cwd, env, **kw):
+            inputs.append(kw["input"].split("\n"))
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        stage = os.path.join(self.tmp, "stage")
+        os.makedirs(stage)
+        with mock.patch.object(db.sandbox, "run", fake_run):
+            db.run_view(stage, DOXY_OK, "v", "", os.path.join(self.tmp, "o1"), "0.3.0", doxygen="/x/doxygen",
+                        style=f"{stage}/style")
+            db.run_view(stage, DOXY_OK, "v", "", os.path.join(self.tmp, "o2"), "0.3.0", doxygen="/x/doxygen")
+        style_keys = ("HTML_HEADER", "HTML_FOOTER", "HTML_STYLESHEET", "HTML_EXTRA", "HTML_COLORSTYLE", "LAYOUT_FILE")
+        self.assertEqual([ln for ln in inputs[0] if ln.startswith(style_keys)],
+                         [f"HTML_HEADER = {stage}/style/header.html", f"HTML_FOOTER = {stage}/style/footer.html",
+                          f"HTML_EXTRA_STYLESHEET = {stage}/style/blfx-api.css", "HTML_COLORSTYLE = LIGHT"])
+        self.assertEqual([ln for ln in inputs[1] if ln.startswith(style_keys)], [])
+        with self.assertRaises(db.Failed):
+            db.run_view(stage, DOXY_OK, "v", "", os.path.join(self.tmp, "o3"), "0.3.0", doxygen="/x/doxygen",
+                        style=os.path.join(self.tmp, "elsewhere"))
 
     def test_doxyfile_pins(self):
         rows = [("PREDEFINED = BLFX_API= BLFX_C_API=", "PREDEFINED = BLFX_API= BLFX_C_API= X="),

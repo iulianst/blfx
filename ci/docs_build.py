@@ -30,7 +30,7 @@ doc-names         no input or site path with a Vector library or header
 doc-file-types    the site holds only .html .css .js .json .svg .png .woff2
                   .xml .txt .map files (exact, case-sensitive suffixes), plus
                   the theme's licence file assets/javascripts/LICENSE; no
-                  dotfile
+                  dotfile; no .js under an api/ directory
 doc-local-paths   no absolute local path (/home/, /mnt/, /opt/, /tmp/,
                   /root/, /var/lib/, a drive path, a UNC share, file://) in a
                   page, .json, .xml or .txt file of the site, and the build's
@@ -51,7 +51,20 @@ doc-config        the Doxyfile and zensical.toml use only allowlisted keys
                   and values, compared with their types; config strings
                   hold no markup characters (Doxyfile values only
                   [A-Za-z0-9 .,:;()/_+*=$-]); site_url on its one rewritable
-                  line; no mkdocs.yml or mkdocs.yaml among the inputs
+                  line; no mkdocs.yml or mkdocs.yaml among the inputs; the
+                  nav maps to the API tab row (index.md, X.md, X/index.md,
+                  one api/index.html; no empty title, no two entries with
+                  one link); use_directory_urls = true; this commit's theme
+                  holds features = ["navigation.tabs"]
+doc-api-template  doxygen/header.html, footer.html and blfx-api.css are
+                  tracked at HEAD as regular files (mode 100644) and pass
+                  the template lint: ASCII, LF, the pinned page prefix and
+                  the two doxygen metas, allowlisted tags and attributes,
+                  no script, handler, style attribute, comment, character
+                  reference, backslash or URL, links only ../ and the three
+                  stylesheets, only four doxygen placeholders, the tab
+                  marker once in the tab nav; a stylesheet with one leading
+                  comment, no quote, URL, escape or at-rule but @media
 doc-symlinks      no symlink or other non-regular file in the inputs (git
                   mode 120000) or the site
 doc-header-comments  headers and doxygen/*.md are strict UTF-8 without a
@@ -74,8 +87,8 @@ csp-prefix        each page starts with its generator's exact prefix
 csp-policy        the policy holds no unsafe keyword and no 'self'
 csp-scripts       srcless scripts only from ci/docs_csp_allowlist.txt (and
                   one __config per guide page), script src only the theme
-                  bundle or doxygen's jquery.js/dynsections.js, no on*
-                  handler, no script URL scheme, no <style>
+                  bundle; no script at all on an API page; no on* handler,
+                  no script URL scheme, no <style>
 csp-http-equiv    a <meta http-equiv> only as the policy, doxygen's
                   Content-Type/X-UA-Compatible pair, or the root redirect
 csp-http-equiv-count  raw `http-equiv` count per page kind (guide 1, api 3,
@@ -88,7 +101,15 @@ csp-sitemap       every .xml is a plain sitemap: one leading <?xml ...?>,
                   no <!, only sitemap elements
 csp-version-404   no per-version 404.html
 api-link          every relative link of a guide page resolves, and
-                  api/index.html exists
+                  api/index.html exists; on an API page every <link href>,
+                  and every relative <a href> leaving the page's directory,
+                  resolves inside the page's own version root (an absolute
+                  http(s)/mailto <a href> is doc-urls' and, in the blfx
+                  header and footer, api-template's)
+api-template      each API page holds one header.bx-header with one
+                  nav.bx-tabs equal to its version's nav-derived tabs, one
+                  footer.bx-footer, the blfx-api.css stylesheet beside it,
+                  and no absolute URL in the header or footer
 render            no `* _ \\ @ < > # % &` of a header doc comment is lost in
                   doxygen's rendering
 gate-options      the Doxyfile's gate options equal their pinned values (an
@@ -109,6 +130,7 @@ import argparse
 import base64
 import fnmatch
 import hashlib
+import html
 import importlib.util
 import io
 import json
@@ -287,11 +309,66 @@ def same(a, b) -> bool:
     return a == b
 
 
-def check_zensical_toml(text: str, path: str = "zensical.toml") -> Tuple[Optional[dict], List[Finding]]:
+THEME = {"font": False, "language": "en"}
+THEME_TABS = {**THEME, "features": ["navigation.tabs"]}
+# The four nav target shapes the API tab row maps (from api/, a version's
+# guides are one level up); any other shape is refused.
+_TAB_GUIDE = re.compile(r"([a-z0-9_-]+)(/index)?\.md")
+
+
+def nav_tabs(nav: list) -> Tuple[List[Tuple[str, str]], List[str]]:
+    """The API pages' tab row from a version's nav: (title, href) per entry,
+    in order, href as seen from that version's api/ (index.md -> ../,
+    X.md and X/index.md -> ../X/, api/index.html -> index.html); and why
+    the nav cannot be one (an unmapped shape, an empty title, two entries
+    with one href, not exactly one api/index.html)."""
+    tabs: List[Tuple[str, str]] = []
+    why: List[str] = []
+    for item in nav:
+        if not (isinstance(item, dict) and len(item) == 1):
+            why.append(f"a nav entry must be one {{ title = target }}: {item!r}")
+            continue
+        (title, target), = item.items()
+        if not title.strip():
+            why.append(f"nav entry {target!r} has an empty title (it would be an empty API tab)")
+        m = _TAB_GUIDE.fullmatch(target) if isinstance(target, str) else None
+        if target == "api/index.html":
+            href = "index.html"
+        elif target == "index.md":
+            href = "../"
+        elif m:
+            href = f"../{m.group(1)}/"
+        else:
+            why.append(f"nav target {target!r} has no API tab form (only index.md, X.md, X/index.md and "
+                       "api/index.html)")
+            continue
+        if href in [h for _, h in tabs]:
+            why.append(f"nav target {target!r} gives the API tab link {href!r} a second time")
+        tabs.append((title, href))
+    if sum(h == "index.html" for _, h in tabs) != 1:
+        why.append("the nav must hold api/index.html exactly once (the API tab)")
+    return tabs, why
+
+
+def render_tabs(tabs: Sequence[Tuple[str, str]]) -> str:
+    """The lines that replace the header's tab marker: one link per tab, the
+    title escaped (the nav charset already refuses markup characters), the
+    API tab marked active."""
+    lines = []
+    for title, href in tabs:
+        active = ' class="bx-active"' if href == "index.html" else ""
+        lines.append(f'<a{active} href="{html.escape(href)}">{html.escape(title)}</a>')
+    return "\n".join(lines)
+
+
+def check_zensical_toml(text: str, path: str = "zensical.toml",
+                        require_features: bool = False) -> Tuple[Optional[dict], List[Finding]]:
     """doc-config findings: [project] is the only table, every key and value
     is allowlisted (no repo_url, hooks, plugins, custom_dir, extra scripts,
-    validation), the extension table is exactly the pinned one, and every
-    string matches the plain charset."""
+    validation), the extension table is exactly the pinned one, every
+    string matches the plain charset, and the nav gives the API tab row.
+    require_features: the theme must enable the guides' tab row (this
+    commit's file, not an old tag's)."""
     f: List[Finding] = []
 
     def bad(text_: str) -> None:
@@ -319,11 +396,15 @@ def check_zensical_toml(text: str, path: str = "zensical.toml") -> Tuple[Optiona
     # Present, and on the one line form a versioned build rewrites.
     if len(SITE_URL_LINE.findall(text)) != 1 or not same(p.get("site_url"), SITE):
         bad(f'project.site_url must be set once, on its own line, as site_url = "{SITE}"')
-    if "use_directory_urls" in p and not isinstance(p["use_directory_urls"], bool):
-        bad("project.use_directory_urls must be true or false")
+    # The API tab links are directory URLs (../X/), so the guides must be too.
+    if not same(p.get("use_directory_urls"), True):
+        bad("project.use_directory_urls must be set to true (the API tab links are directory URLs)")
     theme = p.get("theme", {})
-    if not same(theme, {"font": False, "language": "en"}):
-        bad("project.theme must be exactly font = false, language = \"en\"")
+    if not (same(theme, THEME) or same(theme, THEME_TABS)):
+        bad("project.theme must be exactly font = false, language = \"en\", optionally with "
+            "features = [\"navigation.tabs\"]")
+    elif require_features and not same(theme, THEME_TABS):
+        bad("project.theme must hold features = [\"navigation.tabs\"] (the guides' tab row)")
     if not same(p.get("extra", {}), {"version": {"provider": "mike", "default": "latest"}}):
         bad("project.extra must be exactly version = { provider = \"mike\", default = \"latest\" }")
     if not same(p.get("markdown_extensions"), TOML_EXTENSIONS):
@@ -335,11 +416,12 @@ def check_zensical_toml(text: str, path: str = "zensical.toml") -> Tuple[Optiona
         nav = []
     for item in nav:
         if not (isinstance(item, dict) and len(item) == 1):
-            bad(f"a nav entry must be one {{ title = target }}: {item!r}")
-            continue
+            continue                # nav_tabs reports it
         (title, target), = item.items()
         if not isinstance(target, str) or not NAV_TARGET.fullmatch(target):
             bad(f"nav target {target!r} must be a guide .md path or api/index.html")
+    for why in nav_tabs(nav)[1]:
+        bad(why)
 
     def strings(v, where):
         if isinstance(v, str):
@@ -618,8 +700,32 @@ _WHOLE_BAD = [
 _MD_LINK = re.compile(r"\]\(\s*<?([^)\s>]*)|<([A-Za-z][A-Za-z0-9+.-]*:(?!:)[^>\s]*)>")
 
 
-def header_comment_findings(path: str, text: str) -> List[Finding]:
+# Lines whose text can become a page title (doxygen puts the title into
+# the header's $title, then expands every $keyword of the header again, so
+# a $extrastylesheet in a title would print markup): a title command, or a
+# Markdown heading (ATX, or setext with its underline).
+_TITLE_LINE = re.compile(r"[@\\](mainpage|page|subpage|file|brief|short|defgroup|addtogroup|weakgroup|name|"
+                         r"section|subsection|subsubsection|paragraph|class|struct|union|enum|namespace|fn|var|"
+                         r"typedef|def)" + _END + r"|^[ \t]{0,3}#{1,6}([ \t]|$)")
+_SETEXT = re.compile(r"[ \t]{0,3}(=+|-+)[ \t]*")
+_KEYWORD = re.compile(r"\$[A-Za-z]")
+
+
+def title_keyword_findings(path: str, text: str) -> List[Finding]:
+    """doc-header-comments: no $ followed by a letter on a title line."""
     out = []
+    lines = text.split("\n")
+    for i, line in enumerate(lines):
+        title = _TITLE_LINE.search(line) or (i + 1 < len(lines) and line.strip() and _SETEXT.fullmatch(lines[i + 1]))
+        m = _KEYWORD.search(line) if title else None
+        if m:
+            out.append(Finding(f"{path}:+{i}", "doc-header-comments", f"a doxygen keyword ({m.group(0)}...) on a "
+                               "title line: doxygen would expand it in the page header"))
+    return out
+
+
+def header_comment_findings(path: str, text: str) -> List[Finding]:
+    out = title_keyword_findings(path, text)
     for pattern, what in _HEADER_BAD:
         for m in pattern.finditer(text):
             line = text.count("\n", 0, m.start())
@@ -676,6 +782,10 @@ def check_headers(stage: str, gate: bool) -> List[Finding]:
         if gate:
             out += gate_cond(rel, scan) + gate_backslash(rel, scan)
     for rel in sorted(_files_under(stage, "doxygen")):
+        if rel in TEMPLATE_PATHS:
+            # The API page templates are not doxygen input: HEAD's copies are
+            # judged by the template lint, a tag's are never rendered.
+            continue
         text, f = read_doc_input(os.path.join(stage, rel), rel)
         out += f
         if text is not None:
@@ -683,6 +793,190 @@ def check_headers(stage: str, gate: bool) -> List[Finding]:
             out += [Finding(f"{rel}:{text.count(chr(10), 0, m.start()) + 1}", "doc-header-comments", RAW_STRING_MSG)
                     for m in RAW_IN_PAGE.finditer(text)]
     return out
+
+
+# --- the API page templates ----------------------------------------------------
+
+# doxygen's header, footer and extra stylesheet for the published view: read
+# from this commit (HEAD) for every version built, never from a tag.
+TEMPLATES = ("header.html", "footer.html", "blfx-api.css")
+TEMPLATE_PATHS = tuple(f"doxygen/{n}" for n in TEMPLATES)
+TABS_MARKER = "BLFX-TABS"
+HEADER_METAS = ('<meta http-equiv="Content-Type" content="text/xhtml;charset=UTF-8"/>\n'
+                '<meta http-equiv="X-UA-Compatible" content="IE=11"/>\n')
+TEMPLATE_TAGS = {"html", "head", "meta", "title", "link", "body", "header", "nav", "div", "span", "a", "footer", "p"}
+TEMPLATE_ATTRS = {"class", "id", "href", "rel", "type", "name", "content", "aria-label"}
+TEMPLATE_LINKS = tuple(f'<link href="{n}" rel="stylesheet" type="text/css"/>'
+                       for n in ("tabs.css", "doxygen.css", "blfx-api.css"))
+# doxygen's placeholders a template may use; $projectname is PROJECT_NAME
+# (pinned to blfx), and doxygen escapes it.
+TEMPLATE_PLACEHOLDERS = ("projectname", "title", "projectnumber", "doxygenversion")
+_TPL_TAG = re.compile(r'<(/?)([A-Za-z][A-Za-z0-9]*)((?:\s+[^\s=<>"\'/]+="[^"<>]*")*)\s*(/?)>')
+_TPL_ATTR = re.compile(r'\s+([^\s=<>"\'/]+)="([^"<>]*)"')
+_TPL_STARTS = re.compile(r"<[A-Za-z/!?]")
+_TPL_SCHEME = re.compile(r"(?i)[a-z][a-z0-9+.-]*:\s*/|\b(?:javascript|vbscript|data|mailto|file)\s*:")
+
+
+def _template_bytes(path: str, data: bytes) -> Tuple[Optional[str], List[Finding]]:
+    """ASCII, no BOM, NUL, CR or C0 control but LF."""
+    bad = sorted({b for b in data if b >= 0x80 or (b < 0x20 and b != 0x0A)})
+    if bad:
+        return None, [Finding(path, "doc-api-template", f"bytes outside printable ASCII and LF: "
+                              f"{[hex(b) for b in bad[:8]]}")]
+    return data.decode("ascii"), []
+
+
+def _markup_findings(path: str, text: str) -> List[Finding]:
+    """The tag, attribute, URL and placeholder rules on a template's text
+    after its pinned prefix."""
+    out: List[Finding] = []
+
+    def bad(msg: str) -> None:
+        out.append(Finding(path, "doc-api-template", msg))
+
+    for needle, what in (("<!--", "a comment (doxygen's <!--BEGIN/END--> blocks included)"), ("<![", "a CDATA "
+                         "section"), ("<?", "a processing instruction"), ("&#", "a numeric character reference"),
+                         ("\\", "a backslash"), ("//", "a URL (//)")):
+        if needle in text:
+            bad(f"{what}: refused")
+    if "<script" in text.lower():
+        bad("a <script>: refused (API pages run no script)")
+    if _TPL_SCHEME.search(text):
+        bad("a URL: refused (the only links are ../ and the three stylesheets)")
+    for m in re.finditer(r"\$([A-Za-z0-9_]*)", text):
+        if m.group(1) not in TEMPLATE_PLACEHOLDERS:
+            bad(f"doxygen placeholder ${m.group(1)}: only ${', $'.join(TEMPLATE_PLACEHOLDERS)} are allowed")
+    for s in _TPL_STARTS.finditer(text):
+        m = _TPL_TAG.match(text, s.start())
+        if not m:
+            bad(f"markup that is not a plain tag: {text[s.start():s.start() + 40]!r}")
+            continue
+        closing, name, attr_text, selfclose = m.group(1), m.group(2), m.group(3), m.group(4)
+        if name not in TEMPLATE_TAGS:
+            bad(f"<{closing}{name}>: not an allowed element")
+            continue
+        attrs = _TPL_ATTR.findall(attr_text)
+        if closing and (attrs or selfclose):
+            bad(f"</{name}> with attributes")
+        names = [a.lower() for a, _ in attrs]
+        if len(set(names)) != len(names):
+            bad(f"<{name}> repeats an attribute")
+        for a, value in attrs:
+            low = a.lower()
+            if "$" in value:
+                # doxygen expands its keywords across the whole header, so a
+                # $title in an attribute could close it; titles go in <title>.
+                bad(f"<{name} {a}=...>: a doxygen placeholder ($) in an attribute value")
+            if low.startswith("on"):
+                bad(f"<{name} {a}=...>: an event handler")
+            elif low == "style":
+                bad(f"<{name} style=...>: a style attribute")
+            elif a not in TEMPLATE_ATTRS:
+                bad(f"<{name} {a}=...>: not an allowed attribute")
+        if name == "link" and not closing:
+            if m.group(0) not in TEMPLATE_LINKS:
+                bad(f"{m.group(0)[:80]!r}: a <link> only as one of the three pinned stylesheet lines")
+            continue
+        if name == "meta" and not closing and not (sorted(names) == ["content", "name"] and
+                                                   dict(attrs).get("name") == "viewport"):
+            bad(f"{m.group(0)[:80]!r}: another <meta> only as name=\"viewport\"")
+        for a, value in attrs:
+            if a == "href" and value != "../":
+                bad(f"<{name} href={value!r}>: every link is ../ (this version's Home)")
+    return out
+
+
+def template_findings(blobs: Dict[str, bytes]) -> List[Finding]:
+    """doc-api-template on the three templates as tracked (before the tab
+    marker is replaced)."""
+    out: List[Finding] = []
+    texts: Dict[str, str] = {}
+    for name in TEMPLATES:
+        path = f"doxygen/{name}"
+        text, f = _template_bytes(path, blobs[name])
+        out += f
+        if text is not None:
+            texts[name] = text
+
+    def bad(name: str, msg: str) -> None:
+        out.append(Finding(f"doxygen/{name}", "doc-api-template", msg))
+
+    header = texts.get("header.html")
+    if header is not None:
+        start = DOXYGEN_PREFIX.decode() + "\n" + HEADER_METAS
+        pinned_start = header.startswith(start)
+        body = header[len(start):] if pinned_start else header
+        if not pinned_start:
+            bad("header.html", "must start with the pinned doxygen page prefix and doxygen's two http-equiv metas, "
+                "byte for byte")
+        if header.lower().count("http-equiv") != 2:
+            bad("header.html", f"holds {header.lower().count('http-equiv')} http-equiv, not doxygen's 2")
+        out += _markup_findings("doxygen/header.html", body)
+        if header.count(TABS_MARKER) != 1 or \
+                header.count(f'<nav class="bx-tabs" aria-label="Tabs">\n{TABS_MARKER}\n</nav>') != 1:
+            bad("header.html", f"{TABS_MARKER} must appear once, as the only line of "
+                '<nav class="bx-tabs" aria-label="Tabs">')
+        if not header.endswith('<div id="top">\n'):
+            bad("header.html", 'must end by opening <div id="top"> (doxygen closes it)')
+    footer = texts.get("footer.html")
+    if footer is not None:
+        if "http-equiv" in footer.lower():
+            bad("footer.html", "holds an http-equiv")
+        if TABS_MARKER in footer:
+            bad("footer.html", f"holds {TABS_MARKER}")
+        out += _markup_findings("doxygen/footer.html", footer)
+        if not footer.endswith("</body>\n</html>\n"):
+            bad("footer.html", "must end with </body> and </html> lines")
+    css = texts.get("blfx-api.css")
+    if css is not None:
+        end = css.find("*/")
+        if not css.startswith("/*") or end < 0:
+            bad("blfx-api.css", "must start with its one leading /* ... */ comment")
+        else:
+            rest = css[end + 2:]
+            low = rest.lower()
+            for needle, what in (("/*", "a second comment"), ("*/", "a stray comment end"), ('"', "a quote"),
+                                 ("'", "a quote"), ("//", "a //"), ("\\", "a backslash (CSS escape)"),
+                                 ("<", "a <"), ("url(", "url()"), ("expression", "expression()"),
+                                 ("http", "a URL")):
+                if needle in low:
+                    bad("blfx-api.css", f"{what} after the leading comment: refused")
+            for m in re.finditer(r"@([A-Za-z-]*)", rest):
+                if m.group(1).lower() != "media":
+                    bad("blfx-api.css", f"@{m.group(1)}: no at-rule but @media")
+    return out
+
+
+def head_templates(repo: str) -> Dict[str, bytes]:
+    """The three templates of this commit (HEAD), as tracked: each a regular
+    file (mode 100644), read as bytes and linted before any doxygen run.
+    Failed with doc-api-template otherwise."""
+    paths = [f"doxygen/{n}" for n in TEMPLATES]
+    p = git(repo, "ls-tree", "-z", "HEAD", "--", *paths)
+    if p.returncode != 0:
+        raise Failed([Finding("HEAD", "doc-api-template", f"git ls-tree failed: {p.stderr.strip()[:200]}")])
+    entries = {}
+    for entry in p.stdout.split("\0"):
+        if entry:
+            meta_, path = entry.split("\t", 1)
+            entries[path] = meta_.split(" ")[:2]
+    out: List[Finding] = []
+    blobs: Dict[str, bytes] = {}
+    for name, path in zip(TEMPLATES, paths):
+        if path not in entries:
+            out.append(Finding(path, "doc-api-template", "not tracked at HEAD"))
+        elif entries[path] != ["100644", "blob"]:
+            out.append(Finding(path, "doc-api-template", f"git mode {' '.join(entries[path])}: only a regular "
+                               "file (100644) is read"))
+        else:
+            b = git(repo, "show", f"HEAD:{path}", binary=True)
+            if b.returncode != 0:
+                out.append(Finding(path, "doc-api-template", "git show failed"))
+            else:
+                blobs[name] = b.stdout
+    _stop(out)
+    _stop(template_findings(blobs))
+    return blobs
 
 
 # --- render check -------------------------------------------------------------
@@ -820,14 +1114,18 @@ def copy_tool_output(src: str, dst: str) -> None:
 
 def run_view(stage: str, doxyfile: str, view: str, macros: str, outdir: str, version: str,
              html_dir: Optional[str] = None, extra: Sequence[str] = (),
-             doxygen: Optional[str] = None) -> Tuple[int, str]:
+             doxygen: Optional[str] = None, style: Optional[str] = None) -> Tuple[int, str]:
     """One doxygen run over the staged inputs: the Doxyfile text with the
     output locations, the staged paths and the view's macros appended, fed
-    on stdin, cwd the staged directory. Returns (exit status, warnings
-    file)."""
+    on stdin, cwd the staged directory; style (the published view): the
+    directory of the rendered header, footer and stylesheet, appended as
+    the four style lines (a tracked Doxyfile may not set them). Returns
+    (exit status, warnings file)."""
     if html_dir is not None and not html_dir.startswith(outdir + "/"):
         raise Failed([Finding(html_dir, "doxygen", "the HTML output must lie in the view's output directory")])
-    for p in (stage, outdir) + ((html_dir,) if html_dir else ()):
+    if style is not None and not style.startswith(stage + "/"):
+        raise Failed([Finding(style, "doxygen", "the style templates must lie in the stage")])
+    for p in (stage, outdir) + ((html_dir,) if html_dir else ()) + ((style,) if style else ()):
         if not _SAFE_PATH.fullmatch(p):
             raise Failed([Finding(p, "doxygen", "a path doxygen would need quoted; refused")])
     os.makedirs(outdir, exist_ok=True)
@@ -838,6 +1136,9 @@ def run_view(stage: str, doxyfile: str, view: str, macros: str, outdir: str, ver
     lines += [f"GENERATE_HTML = YES", f"HTML_OUTPUT = {html_dir}"] if html_dir else ["GENERATE_HTML = NO"]
     if macros:
         lines.append(f"PREDEFINED += {macros}")
+    if style is not None:
+        lines += [f"HTML_HEADER = {style}/header.html", f"HTML_FOOTER = {style}/footer.html",
+                  f"HTML_EXTRA_STYLESHEET = {style}/blfx-api.css", "HTML_COLORSTYLE = LIGHT"]
     lines += list(extra)
     home = os.path.join(outdir, "home")
     os.makedirs(home, exist_ok=True)
@@ -995,10 +1296,12 @@ def guide_file_findings(modes: Dict[str, str]) -> List[Finding]:
     return out
 
 
-def check_inputs(stage: str, modes: Dict[str, str]) -> Tuple[Optional[str], Optional[dict], List[Finding]]:
+def check_inputs(stage: str, modes: Dict[str, str],
+                 gate: bool = False) -> Tuple[Optional[str], Optional[dict], List[Finding]]:
     """The input rules (names, guide files, switch names, configs, header
-    comments) on the staged inputs. Returns (Doxyfile text,
-    zensical.toml document, findings)."""
+    comments) on the staged inputs; gate: this commit's, whose theme must
+    enable the guides' tab row. Returns (Doxyfile text, zensical.toml
+    document, findings)."""
     out = name_findings(modes) + guide_file_findings(modes)
     out += switch_findings(stage, _files_under(stage))
     for path in modes:
@@ -1014,7 +1317,7 @@ def check_inputs(stage: str, modes: Dict[str, str]) -> Tuple[Optional[str], Opti
     if not os.path.isfile(toml_path):
         out.append(Finding("zensical.toml", "doc-config", "missing"))
     else:
-        doc, f = check_zensical_toml(_read_text(toml_path))
+        doc, f = check_zensical_toml(_read_text(toml_path), require_features=gate)
         out += f
     out += check_headers(stage, gate=False)
     return doxyfile, doc, out
@@ -1105,13 +1408,6 @@ BUNDLE_URLS = {
     "https://fontawesome.com": "licence comment in the theme CSS",
     "https://fontawesome.com/license/free": "licence comment in the theme CSS",
     "https://unicode.org/emoji/charts/full-emoji-list.html": "comment in doxygen.css",
-    "http://jqueryui.com": "licence comment in doxygen's jquery.js",
-    "http://stevenbenner.com/": "licence comment in doxygen's jquery.js",
-    "http://vadikom.com": "licence comment in doxygen's jquery.js",
-    "http://www.smartmenus.org/": "licence comment in doxygen's jquery.js",
-    "https://github.com/flesler": "licence comment in doxygen's jquery.js",
-    "https://raw.github.com/stevenbenner/jquery-powertip/master/LICENSE.txt": "licence comment in jquery.js",
-    "https://stevenbenner.github.io/jquery-powertip/": "licence comment in doxygen's jquery.js",
     "https://${e}/api/v4/projects/${encodeURIComponent(t": "repository widget (GitLab form): needs repo_url, "
     "which doc-config refuses; connect-src blocks it",
     "https://api.github.com/repos/${e}/${t}": "repository widget: needs repo_url (refused); connect-src blocks it",
@@ -1280,6 +1576,8 @@ def site_file_findings(root: str, allow: Allowlist, assembled: bool,
             out.append(Finding(rel, "doc-file-types", "a dotfile in the site"))
         elif not name.endswith(SUFFIXES) and rel != vroot + LICENSE_FILE:
             out.append(Finding(rel, "doc-file-types", "not an allowed site file type"))
+        elif name.endswith(".js") and "api" in rel.split("/")[:-1]:
+            out.append(Finding(rel, "doc-file-types", "a script under api/ (the API pages load none)"))
         with open(os.path.join(root, rel), "rb") as fh:
             data = fh.read()
         for secret in needles:
@@ -1311,16 +1609,19 @@ def site_file_findings(root: str, allow: Allowlist, assembled: bool,
 
 
 def check_site(root: str, allow: Allowlist, assembled: bool, work: str,
-                secret_paths: Sequence[str] = ()) -> List[Finding]:
+               secret_paths: Sequence[str] = (),
+               tabs: Optional[Dict[str, Sequence[Tuple[str, str]]]] = None) -> List[Finding]:
     """Every site rule over the tree at root: the stdlib ones and
-    the HTML helper."""
+    the HTML helper. tabs: version root ("" in a build) -> the API tab row
+    its pages must hold; an API page whose root is missing fails."""
     out = site_file_findings(root, allow, assembled, secret_paths)
     policy = make_policy(allow)
     files = [rel for rel in _files_under(root)]
     pages = [{"path": rel, "kind": page_kind(rel, assembled), "root": version_root(rel, assembled)}
              for rel in files if rel.endswith(".html")]
     payload = {"root": root, "pages": pages, "scripts": list(allow.scripts), "policy": policy, "origin": SITE,
-               "bundle": BUNDLE, "config_keys": CONFIG_KEYS, "counts": HTTP_EQUIV_COUNT}
+               "bundle": BUNDLE, "config_keys": CONFIG_KEYS, "counts": HTTP_EQUIV_COUNT,
+               "tabs": {k: [list(t) for t in v] for k, v in (tabs or {}).items()}}
     out += run_helper("docs_html_checks.py", payload, work)
     return out
 
@@ -1348,17 +1649,27 @@ class Tools(NamedTuple):
     doxygen: Optional[str] = None
 
 
+# What doxygen 1.9.8 writes into the HTML output and the API pages no longer
+# load (the header names no script; menudata.js feeds the dynamic menu).
+DOXYGEN_JS = ("jquery.js", "dynsections.js", "menudata.js")
+
+
 def build_version(repo: str, rev: str, version: str, work: str, gate: bool, site_url: Optional[str],
-                  wait_tools: Tools = Tools()) -> Tuple[str, List[str]]:
+                  templates: Dict[str, bytes],
+                  wait_tools: Tools = Tools()) -> Tuple[str, List[str], List[Tuple[str, str]]]:
     """Stage rev's inputs, judge them, run doxygen (six views and the gates
-    when gate, else the published view with warnings not fatal), Zensical,
-    the API link check; returns (built site directory, headers)."""
+    when gate, else the published view with warnings not fatal) with the
+    linted templates (HEAD's, whatever rev is) and rev's own nav as the tab
+    row, Zensical, the API link check; returns (built site directory,
+    headers, the API tab row)."""
     stage = os.path.join(work, "stage")
     modes, f = tracked(repo, rev)
     f += stage_rev(repo, rev, stage)
     _stop(f)
-    doxyfile, doc, f = check_inputs(stage, modes)
+    doxyfile, doc, f = check_inputs(stage, modes, gate=gate)
     _stop(f)
+    tabs, why = nav_tabs(doc["project"].get("nav", []))
+    _stop([Finding("zensical.toml", "doc-config", w) for w in why])
     f = check_guides(stage, work)
     _stop(f)
     headers = sorted(p for p in modes if p.startswith("include/blfx/") and p.endswith((".h", ".hpp")))
@@ -1380,6 +1691,16 @@ def build_version(repo: str, rev: str, version: str, work: str, gate: bool, site
             raise Failed([Finding("zensical.toml", "doc-config", "site_url could not be set for the version")])
         with open(toml_path, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(new)
+    # The templates go into the stage (doxygen's read-only bind), the header
+    # with this version's tab row in place of its marker line; style/ is
+    # not a staged input name, so no tracked file can sit there.
+    style = os.path.join(stage, "style")
+    os.makedirs(style)
+    rendered = {**templates, "header.html": templates["header.html"].replace(
+        f"\n{TABS_MARKER}\n".encode(), f"\n{render_tabs(tabs)}\n".encode(), 1)}
+    for name in TEMPLATES:
+        with open(os.path.join(style, name), "wb") as fh:
+            fh.write(rendered[name])
     views = os.path.join(work, "views")
     api = os.path.join(stage, "docs", "api")
     for name, macros in (VIEWS if gate else VIEWS[:1]):
@@ -1387,11 +1708,15 @@ def build_version(repo: str, rev: str, version: str, work: str, gate: bool, site
         outdir = os.path.join(views, name)
         rc, _ = run_view(stage, doxyfile, name, macros, outdir, version,
                          html_dir=os.path.join(outdir, "html") if published else None,
-                         extra=() if gate else ("WARN_AS_ERROR = NO",), doxygen=wait_tools.doxygen)
+                         extra=() if gate else ("WARN_AS_ERROR = NO",), doxygen=wait_tools.doxygen,
+                         style=style if published else None)
         if rc != 0:
             raise Failed([Finding(f"view {name}", "doxygen", f"exit {rc} (warnings printed above)")])
         if published:
             copy_tool_output(os.path.join(outdir, "html"), api)
+            for js in DOXYGEN_JS:
+                if os.path.isfile(os.path.join(api, js)):
+                    os.unlink(os.path.join(api, js))
     if gate:
         xml = os.path.join(views, VIEWS[0][0], "xml")
         _stop(gate_file_set(xml, headers) + render_check(stage, xml, headers))
@@ -1411,7 +1736,7 @@ def build_version(repo: str, rev: str, version: str, work: str, gate: bool, site
     for dp, _, fns in os.walk(site):
         if "404.html" in fns:
             os.unlink(os.path.join(dp, "404.html"))
-    return site, headers
+    return site, headers, tabs
 
 
 # --- build -------------------------------------------------------------------------
@@ -1438,14 +1763,15 @@ def pack(site: str, tar_path: str) -> None:
 
 
 def cmd_build(repo: str, out: str, pack_to: Optional[str], tools: Tools = Tools()) -> None:
+    templates = head_templates(repo)
     work = _fresh(out)
     try:
         version = project_version.read_version(git(repo, "show", "HEAD:CMakeLists.txt").stdout)
-        site, _ = build_version(repo, "HEAD", version, os.path.join(work, "head"), gate=True, site_url=SITE,
-                                wait_tools=tools)
+        site, _, tabs = build_version(repo, "HEAD", version, os.path.join(work, "head"), gate=True, site_url=SITE,
+                                      templates=templates, wait_tools=tools)
         allow = read_allowlist()
         _stop(inject(site, make_policy(allow), assembled=False))
-        _stop(check_site(site, allow, assembled=False, work=work, secret_paths=[work]))
+        _stop(check_site(site, allow, assembled=False, work=work, secret_paths=[work], tabs={"": tabs}))
         if pack_to:
             pack(site, pack_to)
         shutil.move(site, out)
@@ -1542,11 +1868,13 @@ def cmd_assemble(repo: str, out: str, check: bool, require_tag: Optional[str], w
                                            for r in releases):
         raise Failed([Finding(require_tag, "releases", "the release is not in the published list")])
     minors = published_minors(releases)
+    templates = head_templates(repo)
     work = _fresh(out)
     target = os.path.join(work, "site")
     os.makedirs(target)
     try:
         built: List[Tuple[int, int]] = []
+        tab_rows: Dict[str, List[Tuple[str, str]]] = {}       # version root -> its API tab row
         for (x, y) in sorted(minors):
             z, tag = minors[(x, y)]
             ok = git(repo, "merge-base", "--is-ancestor", f"refs/tags/{tag}^{{commit}}", "refs/remotes/origin/main")
@@ -1560,15 +1888,17 @@ def cmd_assemble(repo: str, out: str, check: bool, require_tag: Optional[str], w
                 raise Failed([Finding(tag, "releases", "a minor at or after the first docs minor without "
                                       "zensical.toml")])
             minor = f"{x}.{y}"
-            site, _ = build_version(repo, f"refs/tags/{tag}", f"{x}.{y}.{z}", os.path.join(work, minor), gate=False,
-                                    site_url=f"{SITE}{minor}/", wait_tools=tools)
+            site, _, tab_rows[minor + "/"] = build_version(
+                repo, f"refs/tags/{tag}", f"{x}.{y}.{z}", os.path.join(work, minor), gate=False,
+                site_url=f"{SITE}{minor}/", templates=templates, wait_tools=tools)
             shutil.move(site, os.path.join(target, minor))
             shutil.rmtree(os.path.join(work, minor), ignore_errors=True)
             built.append((x, y))
         if with_head:
             version = project_version.read_version(git(repo, "show", "HEAD:CMakeLists.txt").stdout)
-            site, _ = build_version(repo, "HEAD", version, os.path.join(work, "main"), gate=False,
-                                    site_url=f"{SITE}main/", wait_tools=tools)
+            site, _, tab_rows["main/"] = build_version(repo, "HEAD", version, os.path.join(work, "main"), gate=False,
+                                                       site_url=f"{SITE}main/", templates=templates,
+                                                       wait_tools=tools)
             shutil.move(site, os.path.join(target, "main"))
         if built:
             newest = f"{built[-1][0]}.{built[-1][1]}"
@@ -1577,6 +1907,7 @@ def cmd_assemble(repo: str, out: str, check: bool, require_tag: Optional[str], w
             with open(os.path.join(target, "versions.json"), "w", encoding="utf-8") as fh:
                 fh.write(json.dumps(entries) + "\n")
             _copy_files(os.path.join(target, newest), os.path.join(target, "latest"))
+            tab_rows["latest/"] = tab_rows[newest + "/"]
             for name, text in root_pages().items():
                 with open(os.path.join(target, name), "w", encoding="utf-8", newline="\n") as fh:
                     fh.write(text)
@@ -1586,7 +1917,7 @@ def cmd_assemble(repo: str, out: str, check: bool, require_tag: Optional[str], w
             print("docs_build: no published minor with docs yet; nothing to assemble")
         allow = read_allowlist()
         _stop(inject(target, make_policy(allow), assembled=True))
-        _stop(check_site(target, allow, assembled=True, work=work, secret_paths=[work]))
+        _stop(check_site(target, allow, assembled=True, work=work, secret_paths=[work], tabs=tab_rows))
         if not check:
             shutil.move(target, out)
     finally:
