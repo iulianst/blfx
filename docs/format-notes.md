@@ -1153,7 +1153,7 @@ version field, as does object_view::from_bytes(), for every type whose header th
 names (not for type 90, nor for a number without a row). An object shorter
 than its type's header has no typed form: blfx::visit() passes it on as an
 object_view flagged typed_unavailable and typed_decode_failed, and
-decode<T>() fails with corrupt_object. An object_view itself always
+`decode<T>()` fails with corrupt_object. An object_view itself always
 decodes the header by its own version field (§6), once, when the view is
 made; a typed decode takes that header when the field is its type's
 version and decodes the bytes again only for another version. Changing an
@@ -1412,7 +1412,7 @@ structure size:
 - When a typed decode fails, for either reason above, blfx::visit() passes
   the object on as an object_view flagged typed_decode_failed (and
   typed_unavailable when it is shorter than its type's header);
-  decode<T>() returns the error.
+  `decode<T>()` returns the error.
 - The layout rows a decode or encode uses are blfx's own tables, not file
   data: each length member is 2 or 4 bytes wide, lies inside the fixed
   part and counts units of at least one byte. A row breaking that is an
@@ -3894,7 +3894,7 @@ LPSYSTEMTIME, guarded by SYSTEMTIME_DEFINED_FOR_LINUX (an int, value 1); on
 Windows the same names come from the Windows SDK with the same values
 (GENERIC_READ an unsigned long there, the other three long), and
 SYSTEMTIME_DEFINED_FOR_LINUX does not exist. blfx does the same: off Windows the
-header defines them, each guarded; on Windows it includes <windows.h> and
+header defines them, each guarded; on Windows it includes `<windows.h>` and
 defines neither WIN32_LEAN_AND_MEAN nor NOMINMAX, so the includer keeps
 control of those (blfx's own sources and tests set both for themselves;
 the source-compatibility test sets neither). The structure is 16 bytes with
@@ -4063,7 +4063,7 @@ convention; on 32-bit Windows the functions are standard-call and the
 seek's progress callback is not (§20).
 
 **Object structures.** Each object structure the documents describe is
-declared with the interface's structure tag (<Name>_t) and typedef name,
+declared with the interface's structure tag (`<Name>_t`) and typedef name,
 its members in the interface's order and spelling, reserved members
 included, at the offsets and with the widths a compiler gave the
 interface's own structures (sizeof, alignof and offsetof of every member,

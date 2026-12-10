@@ -6,3 +6,6 @@ LICENSE text eol=lf
 *.bin binary
 *.blf binary
 tests/oracle/ export-ignore
+ci/docs-doxygen.lock text eol=lf
+ci/docs-requirements.txt text eol=lf
+ci/docs_csp_allowlist.txt text eol=lf

@@ -16,7 +16,8 @@ import version_consistency as vc  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 SCRIPT = REPO / "ci" / "version_consistency.py"
-FILES = ("CMakeLists.txt", ".release-please-manifest.json", "release-please-config.json", "vcpkg.json")
+FILES = ("CMakeLists.txt", ".release-please-manifest.json", "release-please-config.json", "vcpkg.json",
+         "Doxyfile", "zensical.toml")
 
 
 class VersionConsistency(unittest.TestCase):
@@ -102,6 +103,46 @@ class VersionConsistency(unittest.TestCase):
         self.refused("vcpkg.json: cannot be read")
         (self.root / "CMakeLists.txt").unlink()
         self.refused("CMakeLists.txt: cannot be read")
+
+    def edit_text(self, name, old, new):
+        p = self.root / name
+        text = p.read_text(encoding="utf-8")
+        self.assertIn(old, text)
+        p.write_text(text.replace(old, new, 1), encoding="utf-8")
+
+    def test_docs_project_number(self):
+        self.edit_text("Doxyfile", "$(BLFX_DOCS_VERSION)", "0.3.0")
+        self.refused("Doxyfile: PROJECT_NUMBER")
+
+    def test_docs_project_number_twice(self):
+        self.edit_text("Doxyfile", "PROJECT_NAME", "PROJECT_NUMBER = $(BLFX_DOCS_VERSION)\nPROJECT_NAME")
+        self.refused("Doxyfile: PROJECT_NUMBER")
+
+    def test_docs_toml_version_string(self):
+        self.edit_text("zensical.toml", 'site_name = "blfx"', 'site_name = "blfx 0.3.0"')
+        self.refused("zensical.toml: project.site_name holds a version number")
+
+    def test_docs_toml_version_before_a_dot(self):
+        for text in ('site_name = "blfx 0.3.0."', 'site_name = "x 0.3.0.1"'):
+            with self.subTest(text):
+                p = self.root / "zensical.toml"
+                orig = p.read_text(encoding="utf-8")
+                self.edit_text("zensical.toml", 'site_name = "blfx"', text)
+                self.refused("holds a version number")
+                p.write_text(orig, encoding="utf-8")
+
+    def test_docs_toml_second_version_key(self):
+        self.edit_text("zensical.toml", "[project.theme]", "[project.theme]\nversion = \"x\"")
+        self.refused("zensical.toml: key project.theme.version")
+
+    def test_docs_toml_version_table(self):
+        self.edit_text("zensical.toml", 'default = "latest"', 'default = "latest"\nalias = true')
+        self.refused("project.extra.version may hold only")
+
+    def test_docs_toml_crlf(self):
+        p = self.root / "zensical.toml"
+        p.write_bytes(p.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+        self.assertEqual(vc.check(self.root), [])
 
     def test_cli(self):
         ok = subprocess.run([sys.executable, "-I", str(SCRIPT), str(self.root)], capture_output=True, text=True)

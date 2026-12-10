@@ -1,0 +1,37 @@
+# The guides of docs/, built by ci/docs_build.py with the pinned Zensical.
+# The script refuses any key or value not in its allowlist, and any string
+# holding markup characters: the theme prints some strings unescaped.
+
+[project]
+site_name = "blfx"
+site_url = "https://iulianst.github.io/blfx/"
+docs_dir = "docs"
+site_dir = "site"
+strict = true
+use_directory_urls = true
+copyright = "blfx, Apache License 2.0"
+nav = [
+  { "Home" = "index.md" },
+  { "Format notes" = "format-notes.md" },
+  { "API reference" = "api/index.html" },
+]
+
+[project.theme]
+font = false
+language = "en"
+
+[project.extra.version]
+provider = "mike"
+default = "latest"
+
+[project.markdown_extensions.toc]
+permalink = true
+
+[project.markdown_extensions.tables]
+[project.markdown_extensions.admonition]
+[project.markdown_extensions.footnotes]
+[project.markdown_extensions.def_list]
+[project.markdown_extensions.pymdownx.highlight]
+[project.markdown_extensions.pymdownx.superfences]
+[project.markdown_extensions.pymdownx.details]
+[project.markdown_extensions.pymdownx.inlinehilite]
