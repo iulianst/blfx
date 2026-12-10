@@ -19,6 +19,7 @@ nav = [
 [project.theme]
 font = false
 language = "en"
+features = ["navigation.tabs"]
 
 [project.extra.version]
 provider = "mike"

@@ -1,0 +1,176 @@
+/* blfx API reference: the guide pages' top bar, tab row, colours and fonts
+   for doxygen's pages. Values measured from zensical-ui 0.0.45 (MIT,
+   Copyright (c) 2025-2026 Zensical and contributors); no rule is copied.
+   Sizes are in px (the guides' 1rem is 20px): html's font size is never
+   set, so doxygen's own sizes stay as they are. Light only. */
+
+body, table, div, p, dl {
+  font-family: -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif;
+}
+
+body {
+  margin: 0;
+  color: #000000de;
+  background-color: #ffffff;
+}
+
+a, a.el, a.code, a.elRef, a.codeRef, .contents a, .contents a:visited {
+  color: #4051b5;
+}
+
+a:hover, a.el:hover, a.code:hover, .contents a:hover {
+  color: #526cfe;
+}
+
+.bx-header {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  background-color: #ffffffb3;
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 1px 0 #0000000d;
+  color: #000000de;
+  font-family: -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif;
+}
+
+.bx-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  box-sizing: border-box;
+  max-width: 1220px;
+  height: 48px;
+  margin: 0 auto;
+  padding: 0 16px;
+}
+
+.bx-header a {
+  text-decoration: none;
+}
+
+.bx-bar a.bx-name {
+  color: #000000de;
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.bx-bar a.bx-version {
+  color: #4051b5;
+  font-size: 13px;
+  line-height: 20px;
+  padding: 0 8px;
+  border: 1px solid #4051b54d;
+  border-radius: 4px;
+}
+
+.bx-bar a.bx-name:hover, .bx-bar a.bx-version:hover {
+  color: #526cfe;
+}
+
+.bx-tabs {
+  display: flex;
+  gap: 24px;
+  box-sizing: border-box;
+  max-width: 1220px;
+  margin: 0 auto;
+  padding: 0 16px;
+  overflow-x: auto;
+  white-space: nowrap;
+}
+
+.bx-tabs a {
+  display: block;
+  padding: 10px 0 8px;
+  color: #000000a6;
+  font-size: 14px;
+  border-bottom: 2px solid transparent;
+}
+
+.bx-tabs a:hover {
+  color: #526cfe;
+}
+
+.bx-tabs a.bx-active {
+  color: #000000de;
+  border-bottom-color: #000000de;
+}
+
+.tabs, .tabs2, .tabs3 {
+  background: #ffffff;
+  border-bottom: 1px solid #0000001a;
+  font-family: -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif;
+}
+
+.tablist li {
+  background: none;
+}
+
+.tablist a, .tablist a:hover {
+  background: none;
+  color: #000000a6;
+  text-shadow: none;
+  font-size: 13px;
+}
+
+.tablist a:hover {
+  color: #526cfe;
+}
+
+.tablist li.current a {
+  color: #4051b5;
+  font-weight: 700;
+  background: none;
+  text-shadow: none;
+}
+
+.navpath ul {
+  background: #ffffff;
+  border: none;
+  border-bottom: 1px solid #0000001a;
+  color: #000000a6;
+  font-family: -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif;
+}
+
+.navpath li.navelem a, .navpath li.navelem a:visited {
+  color: #000000a6;
+  text-shadow: none;
+  font-weight: 400;
+  font-size: 13px;
+}
+
+.navpath li.navelem a:hover {
+  color: #526cfe;
+}
+
+.navpath li.footer {
+  color: #00000099;
+}
+
+.bx-footer {
+  margin-top: 32px;
+  border-top: 1px solid #0000001a;
+  color: #00000099;
+  font-family: -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif;
+  font-size: 13px;
+}
+
+.bx-footer-inner {
+  box-sizing: border-box;
+  max-width: 1220px;
+  margin: 0 auto;
+  padding: 12px 16px;
+}
+
+.bx-footer p {
+  margin: 4px 0;
+}
+
+@media (max-width: 600px) {
+  .bx-bar, .bx-tabs, .bx-footer-inner {
+    padding: 0 12px;
+  }
+  .bx-tabs {
+    gap: 16px;
+  }
+}
