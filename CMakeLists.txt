@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(blfx VERSION 0.2.0 LANGUAGES C CXX) # x-release-please-version
+project(blfx VERSION 0.3.0 LANGUAGES C CXX) # x-release-please-version
 
 # ---------------------------------------------------------------------------
 # Options
