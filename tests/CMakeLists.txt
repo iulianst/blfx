@@ -219,6 +219,32 @@ add_test(NAME sync_on_close.static_teardown COMMAND blfx_static_teardown_test)
 blfx_add_test_executable(blfx_roundtrip_tests roundtrip/writer_roundtrip_test.cpp)
 target_link_libraries(blfx_roundtrip_tests PRIVATE blfx_test_support)
 
+# blfx's hostile inputs as labelled files (support/hostile_corpus.hpp; public
+# API and the hand assembler, so a shared blfx builds them too). The program
+# blfx_hostile_corpus writes them with their manifest into a directory given
+# on its command line, for comparing readers on the same files; it is built
+# with the tests only and never installed. Its CTest run writes them into the
+# build directory, judged by its exit status. The unit test writes them the
+# same way and checks every row against blfx's C interface (when built) and
+# its C++ reader in both modes.
+add_executable(blfx_hostile_corpus support/blfx_hostile_corpus.cpp support/hostile_corpus.cpp)
+target_link_libraries(blfx_hostile_corpus PRIVATE blfx::blfx blfx_test_support)
+blfx_set_warnings(blfx_hostile_corpus)
+blfx_enable_sanitizers(blfx_hostile_corpus)
+add_test(NAME hostile_corpus.write
+  COMMAND blfx_hostile_corpus ${CMAKE_CURRENT_BINARY_DIR}/hostile_corpus)
+blfx_add_test_executable(blfx_hostile_corpus_tests TEST_PREFIX "hostile_corpus."
+  unit/hostile_corpus_test.cpp support/hostile_corpus.cpp)
+target_link_libraries(blfx_hostile_corpus_tests PRIVATE blfx_test_support)
+if(BLFX_WITH_C_ABI)
+  target_compile_definitions(blfx_hostile_corpus_tests PRIVATE BLFX_TEST_WITH_C_ABI=1)
+  if(WIN32)
+    target_compile_definitions(blfx_hostile_corpus_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+  endif()
+else()
+  target_compile_definitions(blfx_hostile_corpus_tests PRIVATE BLFX_TEST_WITH_C_ABI=0)
+endif()
+
 # The binlog-compatible C interface: its header's constants, macros and
 # header layouts against hand-written values, and its handle, file and
 # statistics calls, object writes, peeks, skips, reads, frees, seeks and comment-attribute reads
