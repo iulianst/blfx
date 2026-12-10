@@ -80,9 +80,12 @@ namespace blfx {
 // fixed_part_short) and re-encodes as the same 48 bytes. A struct with
 // link_up_duration left empty encodes as the older 48-byte form.
 struct ethernet_status {
+  /// The struct's object type number; for a struct with accepts_type(), its `kind` is the number decoded and written (see @ref objects_codec).
   static constexpr object_type type = object_type::ethernet_status;
+  /// The size in bytes of the object's fixed part on disk (docs/format-notes.md §11).
   static constexpr std::uint32_t disk_fixed_size = 56;
 
+  /// The object's header. Decoding fills it; encoding takes its flags, client index or timestamp status, object version and timestamps, and writes the signature, sizes, header version and type itself (see @ref objects_codec).
   object_header header;
   std::optional<std::uint16_t> channel;           // +32
   // +34, which members are valid (Ethernet §3.2): bit 0 link status, 1 bit
@@ -99,42 +102,60 @@ struct ethernet_status {
   std::optional<std::uint8_t> hardware_channel;   // +43
   std::optional<std::uint32_t> bitrate;           // +44, kbit/s
   std::optional<std::uint64_t> link_up_duration;  // +48, ns; absent in 48-byte objects
+  /// The object's bytes after the last present member or part, viewed in place (see @ref objects_codec).
   std::span<const std::byte> trailing;
+  /// What the typed decode noticed; fixed_part_short among them also steers encoding (see @ref objects_codec).
   object_flags anomalies = object_flags::none;
 
+  /// Decodes an object of a type it accepts into the struct (see @ref objects_codec).
   BLFX_API static result<ethernet_status> decode(object_view view);
+  /// The object's size in bytes as encode_to() writes it, or why it cannot be written (see @ref objects_codec).
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  /// Encodes the struct into `out`, which must hold at least encoded_size() bytes (see @ref objects_codec).
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  /// Encodes the struct in one call, through one request to `output` (see @ref objects_codec).
   BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 133 (Ethernet §3.3); layout: format-notes §12.2. Byte 39 is tail
 // padding (trailing).
 struct ethernet_phy_state {
+  /// The struct's object type number; for a struct with accepts_type(), its `kind` is the number decoded and written (see @ref objects_codec).
   static constexpr object_type type = object_type::ethernet_phy_state;
+  /// The size in bytes of the object's fixed part on disk (docs/format-notes.md §11).
   static constexpr std::uint32_t disk_fixed_size = 40;
 
+  /// The object's header. Decoding fills it; encoding takes its flags, client index or timestamp status, object version and timestamps, and writes the signature, sizes, header version and type itself (see @ref objects_codec).
   object_header header;
   std::optional<std::uint16_t> channel;          // +32
   std::optional<std::uint16_t> flags;            // +34: bit 0 PHY state, 1 PHY event, 2 hardware channel valid
   std::optional<std::uint8_t> phy_state;         // +36
   std::optional<std::uint8_t> phy_event;         // +37
   std::optional<std::uint8_t> hardware_channel;  // +38
+  /// The object's bytes after the last present member or part, viewed in place (see @ref objects_codec).
   std::span<const std::byte> trailing;
+  /// What the typed decode noticed; fixed_part_short among them also steers encoding (see @ref objects_codec).
   object_flags anomalies = object_flags::none;
 
+  /// Decodes an object of a type it accepts into the struct (see @ref objects_codec).
   BLFX_API static result<ethernet_phy_state> decode(object_view view);
+  /// The object's size in bytes as encode_to() writes it, or why it cannot be written (see @ref objects_codec).
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  /// Encodes the struct into `out`, which must hold at least encoded_size() bytes (see @ref objects_codec).
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  /// Encodes the struct in one call, through one request to `output` (see @ref objects_codec).
   BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 114 (Ethernet §3.4); layout: format-notes §12.2. Bytes 34..39 are an
 // alignment gap (written as zero), 100..103 tail padding (trailing).
 struct ethernet_statistic {
+  /// The struct's object type number; for a struct with accepts_type(), its `kind` is the number decoded and written (see @ref objects_codec).
   static constexpr object_type type = object_type::ethernet_statistic;
+  /// The size in bytes of the object's fixed part on disk (docs/format-notes.md §11).
   static constexpr std::uint32_t disk_fixed_size = 104;
 
+  /// The object's header. Decoding fills it; encoding takes its flags, client index or timestamp status, object version and timestamps, and writes the signature, sizes, header version and type itself (see @ref objects_codec).
   object_header header;
   std::optional<std::uint16_t> channel;           // +32
   std::optional<std::uint64_t> rcv_ok_hw;         // +40
@@ -146,12 +167,18 @@ struct ethernet_statistic {
   std::optional<std::uint64_t> rcv_no_buffer_hw;  // +88
   std::optional<std::int16_t> sqi;                // +96
   std::optional<std::uint16_t> hardware_channel;  // +98
+  /// The object's bytes after the last present member or part, viewed in place (see @ref objects_codec).
   std::span<const std::byte> trailing;
+  /// What the typed decode noticed; fixed_part_short among them also steers encoding (see @ref objects_codec).
   object_flags anomalies = object_flags::none;
 
+  /// Decodes an object of a type it accepts into the struct (see @ref objects_codec).
   BLFX_API static result<ethernet_statistic> decode(object_view view);
+  /// The object's size in bytes as encode_to() writes it, or why it cannot be written (see @ref objects_codec).
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  /// Encodes the struct into `out`, which must hold at least encoded_size() bytes (see @ref objects_codec).
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  /// Encodes the struct in one call, through one request to `output` (see @ref objects_codec).
   BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
@@ -159,9 +186,12 @@ struct ethernet_statistic {
 // 43 is an alignment gap (written as zero). Flag bits the document does not
 // list are kept as found.
 struct macsec_status {
+  /// The struct's object type number; for a struct with accepts_type(), its `kind` is the number decoded and written (see @ref objects_codec).
   static constexpr object_type type = object_type::macsec_status;
+  /// The size in bytes of the object's fixed part on disk (docs/format-notes.md §11).
   static constexpr std::uint32_t disk_fixed_size = 48;
 
+  /// The object's header. Decoding fills it; encoding takes its flags, client index or timestamp status, object version and timestamps, and writes the signature, sizes, header version and type itself (see @ref objects_codec).
   object_header header;
   std::optional<std::uint16_t> channel;  // +32
   // +34, which members are valid (Ethernet §3.10): bit 0 hardware channel,
@@ -173,21 +203,30 @@ struct macsec_status {
   std::optional<std::uint16_t> port;             // +44, the SCI port number
   std::optional<std::uint8_t> an;                // +46, the secure association number
   std::optional<std::uint8_t> hardware_channel;  // +47
+  /// The object's bytes after the last present member or part, viewed in place (see @ref objects_codec).
   std::span<const std::byte> trailing;
+  /// What the typed decode noticed; fixed_part_short among them also steers encoding (see @ref objects_codec).
   object_flags anomalies = object_flags::none;
 
+  /// Decodes an object of a type it accepts into the struct (see @ref objects_codec).
   BLFX_API static result<macsec_status> decode(object_view view);
+  /// The object's size in bytes as encode_to() writes it, or why it cannot be written (see @ref objects_codec).
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  /// Encodes the struct into `out`, which must hold at least encoded_size() bytes (see @ref objects_codec).
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  /// Encodes the struct in one call, through one request to `output` (see @ref objects_codec).
   BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 136 (Ethernet §3.11, 2026 edition); layout: format-notes §12.2.
 // Bytes 37..39 are tail padding (trailing).
 struct ten_base_t1s_status {
+  /// The struct's object type number; for a struct with accepts_type(), its `kind` is the number decoded and written (see @ref objects_codec).
   static constexpr object_type type = object_type::ten_base_t1s_status;
+  /// The size in bytes of the object's fixed part on disk (docs/format-notes.md §11).
   static constexpr std::uint32_t disk_fixed_size = 40;
 
+  /// The object's header. Decoding fills it; encoding takes its flags, client index or timestamp status, object version and timestamps, and writes the signature, sizes, header version and type itself (see @ref objects_codec).
   object_header header;
   std::optional<std::uint16_t> channel;  // +32
   // +34, status bits (Ethernet §3.11): 0 PLCA beacon, 1 transmit collision,
@@ -197,12 +236,18 @@ struct ten_base_t1s_status {
   // 9 to 15 reserved, kept as found.
   std::optional<std::uint16_t> status_field;
   std::optional<std::uint8_t> hardware_channel;  // +36
+  /// The object's bytes after the last present member or part, viewed in place (see @ref objects_codec).
   std::span<const std::byte> trailing;
+  /// What the typed decode noticed; fixed_part_short among them also steers encoding (see @ref objects_codec).
   object_flags anomalies = object_flags::none;
 
+  /// Decodes an object of a type it accepts into the struct (see @ref objects_codec).
   BLFX_API static result<ten_base_t1s_status> decode(object_view view);
+  /// The object's size in bytes as encode_to() writes it, or why it cannot be written (see @ref objects_codec).
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  /// Encodes the struct into `out`, which must hold at least encoded_size() bytes (see @ref objects_codec).
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  /// Encodes the struct in one call, through one request to `output` (see @ref objects_codec).
   BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
@@ -211,20 +256,29 @@ struct ten_base_t1s_status {
 // (trailing). The hardware channel is 2 bytes wide, as measured; the
 // document prints uint8_t.
 struct ten_base_t1s_statistic {
+  /// The struct's object type number; for a struct with accepts_type(), its `kind` is the number decoded and written (see @ref objects_codec).
   static constexpr object_type type = object_type::ten_base_t1s_statistic;
+  /// The size in bytes of the object's fixed part on disk (docs/format-notes.md §11).
   static constexpr std::uint32_t disk_fixed_size = 48;
 
+  /// The object's header. Decoding fills it; encoding takes its flags, client index or timestamp status, object version and timestamps, and writes the signature, sizes, header version and type itself (see @ref objects_codec).
   object_header header;
   std::optional<std::uint16_t> channel;                   // +32
   std::optional<std::uint32_t> remote_jabber_count;       // +36
   std::optional<std::uint32_t> corrupted_transmit_count;  // +40
   std::optional<std::uint16_t> hardware_channel;          // +44
+  /// The object's bytes after the last present member or part, viewed in place (see @ref objects_codec).
   std::span<const std::byte> trailing;
+  /// What the typed decode noticed; fixed_part_short among them also steers encoding (see @ref objects_codec).
   object_flags anomalies = object_flags::none;
 
+  /// Decodes an object of a type it accepts into the struct (see @ref objects_codec).
   BLFX_API static result<ten_base_t1s_statistic> decode(object_view view);
+  /// The object's size in bytes as encode_to() writes it, or why it cannot be written (see @ref objects_codec).
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  /// Encodes the struct into `out`, which must hold at least encoded_size() bytes (see @ref objects_codec).
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  /// Encodes the struct in one call, through one request to `output` (see @ref objects_codec).
   BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
@@ -233,9 +287,12 @@ struct ten_base_t1s_statistic {
 // (trailing). The document describes the longest cycle time as the "maximum
 // observed shortest cycle in interval".
 struct ten_base_t1s_cycle_statistic {
+  /// The struct's object type number; for a struct with accepts_type(), its `kind` is the number decoded and written (see @ref objects_codec).
   static constexpr object_type type = object_type::ten_base_t1s_cycle_statistic;
+  /// The size in bytes of the object's fixed part on disk (docs/format-notes.md §11).
   static constexpr std::uint32_t disk_fixed_size = 72;
 
+  /// The object's header. Decoding fills it; encoding takes its flags, client index or timestamp status, object version and timestamps, and writes the signature, sizes, header version and type itself (see @ref objects_codec).
   object_header header;
   std::optional<std::uint16_t> channel;                   // +32
   std::optional<std::uint64_t> cycle_counter;             // +40
@@ -245,12 +302,18 @@ struct ten_base_t1s_cycle_statistic {
   std::optional<std::uint32_t> curr_longest_cycle_time;   // +56
   std::optional<std::uint32_t> flags;                     // +60, special events; kept as found
   std::optional<std::uint16_t> hardware_channel;          // +64
+  /// The object's bytes after the last present member or part, viewed in place (see @ref objects_codec).
   std::span<const std::byte> trailing;
+  /// What the typed decode noticed; fixed_part_short among them also steers encoding (see @ref objects_codec).
   object_flags anomalies = object_flags::none;
 
+  /// Decodes an object of a type it accepts into the struct (see @ref objects_codec).
   BLFX_API static result<ten_base_t1s_cycle_statistic> decode(object_view view);
+  /// The object's size in bytes as encode_to() writes it, or why it cannot be written (see @ref objects_codec).
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  /// Encodes the struct into `out`, which must hold at least encoded_size() bytes (see @ref objects_codec).
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  /// Encodes the struct in one call, through one request to `output` (see @ref objects_codec).
   BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
@@ -263,10 +326,13 @@ struct ten_base_t1s_cycle_statistic {
 // of a longer payload flags the struct exceeds_documented_max, and such a
 // struct is still written.
 struct ethernet_frame {
+  /// The struct's object type number; for a struct with accepts_type(), its `kind` is the number decoded and written (see @ref objects_codec).
   static constexpr object_type type = object_type::ethernet_frame;
+  /// The size in bytes of the object's fixed part on disk (docs/format-notes.md §11).
   static constexpr std::uint32_t disk_fixed_size = 64;
   static constexpr std::uint32_t documented_max_payload = 1582;
 
+  /// The object's header. Decoding fills it; encoding takes its flags, client index or timestamp status, object version and timestamps, and writes the signature, sizes, header version and type itself (see @ref objects_codec).
   object_header header;
   std::optional<std::array<std::byte, 6>> source_address;       // +32, network byte order
   std::optional<std::uint16_t> channel;                         // +38
@@ -277,12 +343,18 @@ struct ethernet_frame {
   std::optional<std::uint16_t> tci;                             // +52
   std::optional<std::uint16_t> payload_length;                  // +54; decoded as found, written from `payload`
   std::optional<std::span<const std::byte>> payload;
+  /// The object's bytes after the last present member or part, viewed in place (see @ref objects_codec).
   std::span<const std::byte> trailing;
+  /// What the typed decode noticed; fixed_part_short among them also steers encoding (see @ref objects_codec).
   object_flags anomalies = object_flags::none;
 
+  /// Decodes an object of a type it accepts into the struct (see @ref objects_codec).
   BLFX_API static result<ethernet_frame> decode(object_view view);
+  /// The object's size in bytes as encode_to() writes it, or why it cannot be written (see @ref objects_codec).
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  /// Encodes the struct into `out`, which must hold at least encoded_size() bytes (see @ref objects_codec).
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  /// Encodes the struct in one call, through one request to `output` (see @ref objects_codec).
   BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
@@ -297,10 +369,13 @@ struct ethernet_frame {
 // built the same way gets its trailing bytes at +32. The document states no
 // maximum for the frame.
 struct ethernet_rx_error {
+  /// The struct's object type number; for a struct with accepts_type(), its `kind` is the number decoded and written (see @ref objects_codec).
   static constexpr object_type type = object_type::ethernet_rx_error;
+  /// The size in bytes of the object's fixed part on disk (docs/format-notes.md §11).
   static constexpr std::uint32_t disk_fixed_size = 52;
   static constexpr std::uint16_t default_struct_length = 18;
 
+  /// The object's header. Decoding fills it; encoding takes its flags, client index or timestamp status, object version and timestamps, and writes the signature, sizes, header version and type itself (see @ref objects_codec).
   object_header header;
   std::optional<std::uint16_t> struct_length = default_struct_length;  // +32; written as held
   std::optional<std::uint16_t> channel;                                // +34
@@ -311,12 +386,18 @@ struct ethernet_rx_error {
   std::optional<std::uint16_t> reserved_46;        // +46, not in the document
   std::optional<std::uint32_t> error;              // +48: 1 data length, 2 CRC, 3 invalid data, 4 collision
   std::optional<std::span<const std::byte>> frame_data;
+  /// The object's bytes after the last present member or part, viewed in place (see @ref objects_codec).
   std::span<const std::byte> trailing;
+  /// What the typed decode noticed; fixed_part_short among them also steers encoding (see @ref objects_codec).
   object_flags anomalies = object_flags::none;
 
+  /// Decodes an object of a type it accepts into the struct (see @ref objects_codec).
   BLFX_API static result<ethernet_rx_error> decode(object_view view);
+  /// The object's size in bytes as encode_to() writes it, or why it cannot be written (see @ref objects_codec).
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  /// Encodes the struct into `out`, which must hold at least encoded_size() bytes (see @ref objects_codec).
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  /// Encodes the struct in one call, through one request to `output` (see @ref objects_codec).
   BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
@@ -330,12 +411,15 @@ struct ethernet_rx_error {
 // 1612 frame bytes: a decode of a longer frame flags the struct
 // exceeds_documented_max, and such a struct is still written.
 struct ethernet_frame_ex {
+  /// The struct's object type number; for a struct with accepts_type(), its `kind` is the number decoded and written (see @ref objects_codec).
   static constexpr object_type type = object_type::ethernet_frame_ex;
+  /// The size in bytes of the object's fixed part on disk (docs/format-notes.md §11).
   static constexpr std::uint32_t disk_fixed_size = 64;
   static constexpr std::uint32_t documented_max_frame = 1612;
   static constexpr std::uint16_t written_struct_length = 30;
   static constexpr bool accepts_type(std::uint32_t number) noexcept { return number == 120 || number == 121; }
 
+  /// The object's header. Decoding fills it; encoding takes its flags, client index or timestamp status, object version and timestamps, and writes the signature, sizes, header version and type itself (see @ref objects_codec).
   object_header header;
   object_type kind = object_type::ethernet_frame_ex;
   std::optional<std::uint16_t> struct_length;     // +32; decoded as found, written as 30
@@ -349,12 +433,18 @@ struct ethernet_frame_ex {
   std::optional<std::uint32_t> frame_handle;      // +56
   std::optional<std::uint32_t> reserved;          // +60
   std::optional<std::span<const std::byte>> frame_data;
+  /// The object's bytes after the last present member or part, viewed in place (see @ref objects_codec).
   std::span<const std::byte> trailing;
+  /// What the typed decode noticed; fixed_part_short among them also steers encoding (see @ref objects_codec).
   object_flags anomalies = object_flags::none;
 
+  /// Decodes an object of a type it accepts into the struct (see @ref objects_codec).
   BLFX_API static result<ethernet_frame_ex> decode(object_view view);
+  /// The object's size in bytes as encode_to() writes it, or why it cannot be written (see @ref objects_codec).
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  /// Encodes the struct into `out`, which must hold at least encoded_size() bytes (see @ref objects_codec).
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  /// Encodes the struct in one call, through one request to `output` (see @ref objects_codec).
   BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
@@ -363,12 +453,15 @@ struct ethernet_frame_ex {
 // ethernet_frame_ex (`kind` ethernet_error_ex or ethernet_error_forwarded),
 // with the error code at +60.
 struct ethernet_error_ex {
+  /// The struct's object type number; for a struct with accepts_type(), its `kind` is the number decoded and written (see @ref objects_codec).
   static constexpr object_type type = object_type::ethernet_error_ex;
+  /// The size in bytes of the object's fixed part on disk (docs/format-notes.md §11).
   static constexpr std::uint32_t disk_fixed_size = 64;
   static constexpr std::uint32_t documented_max_frame = 1612;
   static constexpr std::uint16_t written_struct_length = 30;
   static constexpr bool accepts_type(std::uint32_t number) noexcept { return number == 122 || number == 123; }
 
+  /// The object's header. Decoding fills it; encoding takes its flags, client index or timestamp status, object version and timestamps, and writes the signature, sizes, header version and type itself (see @ref objects_codec).
   object_header header;
   object_type kind = object_type::ethernet_error_ex;
   std::optional<std::uint16_t> struct_length;     // +32; decoded as found, written as 30
@@ -382,12 +475,18 @@ struct ethernet_error_ex {
   std::optional<std::uint32_t> frame_handle;      // +56
   std::optional<std::uint32_t> error;             // +60: 1 data length, 2 CRC, 3 invalid data, 4 collision
   std::optional<std::span<const std::byte>> frame_data;
+  /// The object's bytes after the last present member or part, viewed in place (see @ref objects_codec).
   std::span<const std::byte> trailing;
+  /// What the typed decode noticed; fixed_part_short among them also steers encoding (see @ref objects_codec).
   object_flags anomalies = object_flags::none;
 
+  /// Decodes an object of a type it accepts into the struct (see @ref objects_codec).
   BLFX_API static result<ethernet_error_ex> decode(object_view view);
+  /// The object's size in bytes as encode_to() writes it, or why it cannot be written (see @ref objects_codec).
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  /// Encodes the struct into `out`, which must hold at least encoded_size() bytes (see @ref objects_codec).
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  /// Encodes the struct in one call, through one request to `output` (see @ref objects_codec).
   BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 

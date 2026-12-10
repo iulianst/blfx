@@ -63,9 +63,12 @@ namespace blfx {
 // Type 40 (FlexRay §3.5); layout: format-notes §12.3. Kept by the document
 // for older files only (type 49 replaces it).
 struct flexray_v6_start_cycle_event {
+  /// The struct's object type number; for a struct with accepts_type(), its `kind` is the number decoded and written (see @ref objects_codec).
   static constexpr object_type type = object_type::flexray_v6_start_cycle_event;
+  /// The size in bytes of the object's fixed part on disk (docs/format-notes.md §11).
   static constexpr std::uint32_t disk_fixed_size = 56;
 
+  /// The object's header. Decoding fills it; encoding takes its flags, client index or timestamp status, object version and timestamps, and writes the signature, sizes, header version and type itself (see @ref objects_codec).
   object_header header;
   std::optional<std::uint16_t> channel;                // +32
   std::optional<std::uint8_t> dir;                     // +34 (FlexRay §3.3.1)
@@ -76,24 +79,33 @@ struct flexray_v6_start_cycle_event {
   std::optional<std::uint32_t> cluster_time;           // +48
   std::optional<std::array<std::byte, 2>> data_bytes;  // +52
   std::optional<std::uint16_t> reserved;               // +54
+  /// The object's bytes after the last present member or part, viewed in place (see @ref objects_codec).
   std::span<const std::byte> trailing;
+  /// What the typed decode noticed; fixed_part_short among them also steers encoding (see @ref objects_codec).
   object_flags anomalies = object_flags::none;
 
+  /// Decodes an object of a type it accepts into the struct (see @ref objects_codec).
   BLFX_API static result<flexray_v6_start_cycle_event> decode(object_view view);
+  /// The object's size in bytes as encode_to() writes it, or why it cannot be written (see @ref objects_codec).
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  /// Encodes the struct into `out`, which must hold at least encoded_size() bytes (see @ref objects_codec).
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  /// Encodes the struct in one call, through one request to `output` (see @ref objects_codec).
   BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 41 (FlexRay §3.6); layout: format-notes §12.3. Kept by the document
 // for older files only (type 66 replaces it).
 struct flexray_v6_message {
+  /// The struct's object type number; for a struct with accepts_type(), its `kind` is the number decoded and written (see @ref objects_codec).
   static constexpr object_type type = object_type::flexray_v6_message;
+  /// The size in bytes of the object's fixed part on disk (docs/format-notes.md §11).
   static constexpr std::uint32_t disk_fixed_size = 128;
   // A length above this flags exceeds_documented_max: the 64-byte payload
   // array (FlexRay §3.6), whatever the length's unit.
   static constexpr std::uint32_t documented_max_length = 64;
 
+  /// The object's header. Decoding fills it; encoding takes its flags, client index or timestamp status, object version and timestamps, and writes the signature, sizes, header version and type itself (see @ref objects_codec).
   object_header header;
   std::optional<std::uint16_t> channel;                 // +32
   std::optional<std::uint8_t> dir;                      // +34 (FlexRay §3.3.1)
@@ -111,12 +123,18 @@ struct flexray_v6_message {
   std::optional<std::uint8_t> reserved1;                // +61
   std::optional<std::uint16_t> reserved2;               // +62
   std::optional<std::array<std::byte, 64>> data_bytes;  // +64, all 64 bytes
+  /// The object's bytes after the last present member or part, viewed in place (see @ref objects_codec).
   std::span<const std::byte> trailing;
+  /// What the typed decode noticed; fixed_part_short among them also steers encoding (see @ref objects_codec).
   object_flags anomalies = object_flags::none;
 
+  /// Decodes an object of a type it accepts into the struct (see @ref objects_codec).
   BLFX_API static result<flexray_v6_message> decode(object_view view);
+  /// The object's size in bytes as encode_to() writes it, or why it cannot be written (see @ref objects_codec).
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  /// Encodes the struct into `out`, which must hold at least encoded_size() bytes (see @ref objects_codec).
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  /// Encodes the struct in one call, through one request to `output` (see @ref objects_codec).
   BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
@@ -124,11 +142,14 @@ struct flexray_v6_message {
 // for older files only (type 66 replaces it). Direction and cycle are one
 // byte wide here; 39 and 59 are alignment gaps, 330..335 tail padding.
 struct flexray_vfr_receive_msg {
+  /// The struct's object type number; for a struct with accepts_type(), its `kind` is the number decoded and written (see @ref objects_codec).
   static constexpr object_type type = object_type::flexray_vfr_receive_msg;
+  /// The size in bytes of the object's fixed part on disk (docs/format-notes.md §11).
   static constexpr std::uint32_t disk_fixed_size = 336;
   // A data count above this flags exceeds_documented_max (FlexRay §3.7).
   static constexpr std::uint32_t documented_max_data = 254;
 
+  /// The object's header. Decoding fills it; encoding takes its flags, client index or timestamp status, object version and timestamps, and writes the signature, sizes, header version and type itself (see @ref objects_codec).
   object_header header;
   std::optional<std::uint16_t> channel;                  // +32
   std::optional<std::uint16_t> version;                  // +34
@@ -147,23 +168,32 @@ struct flexray_vfr_receive_msg {
   std::optional<std::uint32_t> frame_flags;              // +68, raw (FlexRay §3.3.5)
   std::optional<std::uint32_t> app_parameter;            // +72
   std::optional<std::array<std::byte, 254>> data_bytes;  // +76, all 254 bytes
+  /// The object's bytes after the last present member or part, viewed in place (see @ref objects_codec).
   std::span<const std::byte> trailing;
+  /// What the typed decode noticed; fixed_part_short among them also steers encoding (see @ref objects_codec).
   object_flags anomalies = object_flags::none;
 
+  /// Decodes an object of a type it accepts into the struct (see @ref objects_codec).
   BLFX_API static result<flexray_vfr_receive_msg> decode(object_view view);
+  /// The object's size in bytes as encode_to() writes it, or why it cannot be written (see @ref objects_codec).
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  /// Encodes the struct into `out`, which must hold at least encoded_size() bytes (see @ref objects_codec).
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  /// Encodes the struct in one call, through one request to `output` (see @ref objects_codec).
   BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 66 (FlexRay §3.8); layout: format-notes §12.3. Direction and cycle
 // are two bytes wide; 370..375 are tail padding.
 struct flexray_vfr_receive_msg_ex {
+  /// The struct's object type number; for a struct with accepts_type(), its `kind` is the number decoded and written (see @ref objects_codec).
   static constexpr object_type type = object_type::flexray_vfr_receive_msg_ex;
+  /// The size in bytes of the object's fixed part on disk (docs/format-notes.md §11).
   static constexpr std::uint32_t disk_fixed_size = 376;
   // A data count above this flags exceeds_documented_max (FlexRay §3.8).
   static constexpr std::uint32_t documented_max_data = 254;
 
+  /// The object's header. Decoding fills it; encoding takes its flags, client index or timestamp status, object version and timestamps, and writes the signature, sizes, header version and type itself (see @ref objects_codec).
   object_header header;
   std::optional<std::uint16_t> channel;                  // +32
   std::optional<std::uint16_t> version;                  // +34
@@ -189,24 +219,33 @@ struct flexray_vfr_receive_msg_ex {
   std::optional<std::uint16_t> reserved_w;               // +90
   std::optional<std::array<std::uint32_t, 6>> reserved;  // +92, present when all 24 bytes are
   std::optional<std::array<std::byte, 254>> data_bytes;  // +116, all 254 bytes
+  /// The object's bytes after the last present member or part, viewed in place (see @ref objects_codec).
   std::span<const std::byte> trailing;
+  /// What the typed decode noticed; fixed_part_short among them also steers encoding (see @ref objects_codec).
   object_flags anomalies = object_flags::none;
 
+  /// Decodes an object of a type it accepts into the struct (see @ref objects_codec).
   BLFX_API static result<flexray_vfr_receive_msg_ex> decode(object_view view);
+  /// The object's size in bytes as encode_to() writes it, or why it cannot be written (see @ref objects_codec).
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  /// Encodes the struct into `out`, which must hold at least encoded_size() bytes (see @ref objects_codec).
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  /// Encodes the struct in one call, through one request to `output` (see @ref objects_codec).
   BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 49 (FlexRay §3.9); layout: format-notes §12.3. 62..63 are an
 // alignment gap, 90..95 tail padding.
 struct flexray_vfr_start_cycle {
+  /// The struct's object type number; for a struct with accepts_type(), its `kind` is the number decoded and written (see @ref objects_codec).
   static constexpr object_type type = object_type::flexray_vfr_start_cycle;
+  /// The size in bytes of the object's fixed part on disk (docs/format-notes.md §11).
   static constexpr std::uint32_t disk_fixed_size = 96;
   // An NM size above this flags exceeds_documented_max: the NM vector's
   // maximum length (FlexRay §3.9.2).
   static constexpr std::uint32_t documented_max_nm_size = 12;
 
+  /// The object's header. Decoding fills it; encoding takes its flags, client index or timestamp status, object version and timestamps, and writes the signature, sizes, header version and type itself (see @ref objects_codec).
   object_header header;
   std::optional<std::uint16_t> channel;                 // +32
   std::optional<std::uint16_t> version;                 // +34
@@ -222,12 +261,18 @@ struct flexray_vfr_start_cycle {
   // 20 bytes are.
   std::optional<std::array<std::uint32_t, 5>> data;
   std::optional<std::uint16_t> reserved;  // +88
+  /// The object's bytes after the last present member or part, viewed in place (see @ref objects_codec).
   std::span<const std::byte> trailing;
+  /// What the typed decode noticed; fixed_part_short among them also steers encoding (see @ref objects_codec).
   object_flags anomalies = object_flags::none;
 
+  /// Decodes an object of a type it accepts into the struct (see @ref objects_codec).
   BLFX_API static result<flexray_vfr_start_cycle> decode(object_view view);
+  /// The object's size in bytes as encode_to() writes it, or why it cannot be written (see @ref objects_codec).
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  /// Encodes the struct into `out`, which must hold at least encoded_size() bytes (see @ref objects_codec).
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  /// Encodes the struct in one call, through one request to `output` (see @ref objects_codec).
   BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
@@ -237,9 +282,12 @@ struct flexray_vfr_start_cycle {
 // is the symbol type (FlexRay §3.10.2: 0 none, then the kinds of symbol),
 // the others are reserved.
 struct flexray_vfr_status {
+  /// The struct's object type number; for a struct with accepts_type(), its `kind` is the number decoded and written (see @ref objects_codec).
   static constexpr object_type type = object_type::flexray_vfr_status;
+  /// The size in bytes of the object's fixed part on disk (docs/format-notes.md §11).
   static constexpr std::uint32_t disk_fixed_size = 104;
 
+  /// The object's header. Decoding fills it; encoding takes its flags, client index or timestamp status, object version and timestamps, and writes the signature, sizes, header version and type itself (see @ref objects_codec).
   object_header header;
   std::optional<std::uint16_t> channel;                   // +32
   std::optional<std::uint16_t> version;                   // +34
@@ -252,21 +300,30 @@ struct flexray_vfr_status {
   std::optional<std::uint32_t> tag;                       // +56, controller type (FlexRay §3.3.3)
   std::optional<std::array<std::uint32_t, 2>> data;       // +60, controller-specific, raw (FlexRay §3.10.1)
   std::optional<std::array<std::uint16_t, 16>> reserved;  // +68, element 0 the symbol type
+  /// The object's bytes after the last present member or part, viewed in place (see @ref objects_codec).
   std::span<const std::byte> trailing;
+  /// What the typed decode noticed; fixed_part_short among them also steers encoding (see @ref objects_codec).
   object_flags anomalies = object_flags::none;
 
+  /// Decodes an object of a type it accepts into the struct (see @ref objects_codec).
   BLFX_API static result<flexray_vfr_status> decode(object_view view);
+  /// The object's size in bytes as encode_to() writes it, or why it cannot be written (see @ref objects_codec).
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  /// Encodes the struct into `out`, which must hold at least encoded_size() bytes (see @ref objects_codec).
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  /// Encodes the struct in one call, through one request to `output` (see @ref objects_codec).
   BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 47 (FlexRay §3.11); layout: format-notes §12.3. 39 is an alignment
 // gap, 70..71 tail padding.
 struct flexray_vfr_error {
+  /// The struct's object type number; for a struct with accepts_type(), its `kind` is the number decoded and written (see @ref objects_codec).
   static constexpr object_type type = object_type::flexray_vfr_error;
+  /// The size in bytes of the object's fixed part on disk (docs/format-notes.md §11).
   static constexpr std::uint32_t disk_fixed_size = 72;
 
+  /// The object's header. Decoding fills it; encoding takes its flags, client index or timestamp status, object version and timestamps, and writes the signature, sizes, header version and type itself (see @ref objects_codec).
   object_header header;
   std::optional<std::uint16_t> channel;              // +32
   std::optional<std::uint16_t> version;              // +34
@@ -277,12 +334,18 @@ struct flexray_vfr_error {
   std::optional<std::uint32_t> tag;                  // +48, controller type (FlexRay §3.3.3)
   std::optional<std::array<std::uint32_t, 4>> data;  // +52, controller-specific, raw (FlexRay §3.11.1)
   std::optional<std::uint16_t> reserved;             // +68
+  /// The object's bytes after the last present member or part, viewed in place (see @ref objects_codec).
   std::span<const std::byte> trailing;
+  /// What the typed decode noticed; fixed_part_short among them also steers encoding (see @ref objects_codec).
   object_flags anomalies = object_flags::none;
 
+  /// Decodes an object of a type it accepts into the struct (see @ref objects_codec).
   BLFX_API static result<flexray_vfr_error> decode(object_view view);
+  /// The object's size in bytes as encode_to() writes it, or why it cannot be written (see @ref objects_codec).
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  /// Encodes the struct into `out`, which must hold at least encoded_size() bytes (see @ref objects_codec).
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  /// Encodes the struct in one call, through one request to `output` (see @ref objects_codec).
   BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 

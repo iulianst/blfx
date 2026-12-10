@@ -119,12 +119,15 @@ struct lin_databyte_timestamp_event {
 // Type 11 (LIN §3.2.1, obsolete); layout: format-notes §12.4. 52..55 tail
 // padding.
 struct lin_message {
+  /// The struct's object type number; for a struct with accepts_type(), its `kind` is the number decoded and written (see @ref objects_codec).
   static constexpr object_type type = object_type::lin_message;
+  /// The size in bytes of the object's fixed part on disk (docs/format-notes.md §11).
   static constexpr std::uint32_t disk_fixed_size = 56;
   // A frame length above this flags exceeds_documented_max: the 8-byte data
   // array (LIN §3.2.1).
   static constexpr std::uint32_t documented_max_dlc = 8;
 
+  /// The object's header. Decoding fills it; encoding takes its flags, client index or timestamp status, object version and timestamps, and writes the signature, sizes, header version and type itself (see @ref objects_codec).
   object_header header;
   std::optional<std::uint16_t> channel;          // +32
   std::optional<std::uint8_t> id;                // +34
@@ -137,24 +140,33 @@ struct lin_message {
   std::optional<std::uint16_t> crc;              // +48
   std::optional<std::uint8_t> dir;               // +50 (LIN §3.1.8)
   std::optional<std::uint8_t> reserved;          // +51
+  /// The object's bytes after the last present member or part, viewed in place (see @ref objects_codec).
   std::span<const std::byte> trailing;
+  /// What the typed decode noticed; fixed_part_short among them also steers encoding (see @ref objects_codec).
   object_flags anomalies = object_flags::none;
 
+  /// Decodes an object of a type it accepts into the struct (see @ref objects_codec).
   BLFX_API static result<lin_message> decode(object_view view);
+  /// The object's size in bytes as encode_to() writes it, or why it cannot be written (see @ref objects_codec).
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  /// Encodes the struct into `out`, which must hold at least encoded_size() bytes (see @ref objects_codec).
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  /// Encodes the struct in one call, through one request to `output` (see @ref objects_codec).
   BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 12 (LIN §3.2.2, obsolete); layout: format-notes §12.4. The layout of
 // type 11; 52..55 tail padding.
 struct lin_crc_error {
+  /// The struct's object type number; for a struct with accepts_type(), its `kind` is the number decoded and written (see @ref objects_codec).
   static constexpr object_type type = object_type::lin_crc_error;
+  /// The size in bytes of the object's fixed part on disk (docs/format-notes.md §11).
   static constexpr std::uint32_t disk_fixed_size = 56;
   // A frame length above this flags exceeds_documented_max: the 8-byte data
   // array (LIN §3.2.2).
   static constexpr std::uint32_t documented_max_dlc = 8;
 
+  /// The object's header. Decoding fills it; encoding takes its flags, client index or timestamp status, object version and timestamps, and writes the signature, sizes, header version and type itself (see @ref objects_codec).
   object_header header;
   std::optional<std::uint16_t> channel;          // +32
   std::optional<std::uint8_t> id;                // +34
@@ -167,21 +179,30 @@ struct lin_crc_error {
   std::optional<std::uint16_t> crc;              // +48
   std::optional<std::uint8_t> dir;               // +50 (LIN §3.1.8)
   std::optional<std::uint8_t> reserved;          // +51
+  /// The object's bytes after the last present member or part, viewed in place (see @ref objects_codec).
   std::span<const std::byte> trailing;
+  /// What the typed decode noticed; fixed_part_short among them also steers encoding (see @ref objects_codec).
   object_flags anomalies = object_flags::none;
 
+  /// Decodes an object of a type it accepts into the struct (see @ref objects_codec).
   BLFX_API static result<lin_crc_error> decode(object_view view);
+  /// The object's size in bytes as encode_to() writes it, or why it cannot be written (see @ref objects_codec).
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  /// Encodes the struct into `out`, which must hold at least encoded_size() bytes (see @ref objects_codec).
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  /// Encodes the struct in one call, through one request to `output` (see @ref objects_codec).
   BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 14 (LIN §3.2.3, obsolete); layout: format-notes §12.4. 44..47 tail
 // padding.
 struct lin_receive_error {
+  /// The struct's object type number; for a struct with accepts_type(), its `kind` is the number decoded and written (see @ref objects_codec).
   static constexpr object_type type = object_type::lin_receive_error;
+  /// The size in bytes of the object's fixed part on disk (docs/format-notes.md §11).
   static constexpr std::uint32_t disk_fixed_size = 48;
 
+  /// The object's header. Decoding fills it; encoding takes its flags, client index or timestamp status, object version and timestamps, and writes the signature, sizes, header version and type itself (see @ref objects_codec).
   object_header header;
   std::optional<std::uint16_t> channel;                      // +32
   std::optional<std::uint8_t> id;                            // +34
@@ -194,20 +215,29 @@ struct lin_receive_error {
   std::optional<std::uint8_t> offending_byte;                // +41
   std::optional<std::uint8_t> short_error;                   // +42, 0 short, 1 full
   std::optional<std::uint8_t> timeout_during_dlc_detection;  // +43
+  /// The object's bytes after the last present member or part, viewed in place (see @ref objects_codec).
   std::span<const std::byte> trailing;
+  /// What the typed decode noticed; fixed_part_short among them also steers encoding (see @ref objects_codec).
   object_flags anomalies = object_flags::none;
 
+  /// Decodes an object of a type it accepts into the struct (see @ref objects_codec).
   BLFX_API static result<lin_receive_error> decode(object_view view);
+  /// The object's size in bytes as encode_to() writes it, or why it cannot be written (see @ref objects_codec).
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  /// Encodes the struct into `out`, which must hold at least encoded_size() bytes (see @ref objects_codec).
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  /// Encodes the struct in one call, through one request to `output` (see @ref objects_codec).
   BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 15 (LIN §3.2.4, obsolete); layout: format-notes §12.4. No gap.
 struct lin_send_error {
+  /// The struct's object type number; for a struct with accepts_type(), its `kind` is the number decoded and written (see @ref objects_codec).
   static constexpr object_type type = object_type::lin_send_error;
+  /// The size in bytes of the object's fixed part on disk (docs/format-notes.md §11).
   static constexpr std::uint32_t disk_fixed_size = 40;
 
+  /// The object's header. Decoding fills it; encoding takes its flags, client index or timestamp status, object version and timestamps, and writes the signature, sizes, header version and type itself (see @ref objects_codec).
   object_header header;
   std::optional<std::uint16_t> channel;     // +32
   std::optional<std::uint8_t> id;           // +34
@@ -216,98 +246,143 @@ struct lin_send_error {
   std::optional<std::uint8_t> fsm_state;    // +37
   std::optional<std::uint8_t> header_time;  // +38, bit times
   std::optional<std::uint8_t> full_time;    // +39, bit times
+  /// The object's bytes after the last present member or part, viewed in place (see @ref objects_codec).
   std::span<const std::byte> trailing;
+  /// What the typed decode noticed; fixed_part_short among them also steers encoding (see @ref objects_codec).
   object_flags anomalies = object_flags::none;
 
+  /// Decodes an object of a type it accepts into the struct (see @ref objects_codec).
   BLFX_API static result<lin_send_error> decode(object_view view);
+  /// The object's size in bytes as encode_to() writes it, or why it cannot be written (see @ref objects_codec).
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  /// Encodes the struct into `out`, which must hold at least encoded_size() bytes (see @ref objects_codec).
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  /// Encodes the struct in one call, through one request to `output` (see @ref objects_codec).
   BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 18 (LIN §3.2.5, obsolete); layout: format-notes §12.4. 44..47 tail
 // padding.
 struct lin_sync_error {
+  /// The struct's object type number; for a struct with accepts_type(), its `kind` is the number decoded and written (see @ref objects_codec).
   static constexpr object_type type = object_type::lin_sync_error;
+  /// The size in bytes of the object's fixed part on disk (docs/format-notes.md §11).
   static constexpr std::uint32_t disk_fixed_size = 48;
 
+  /// The object's header. Decoding fills it; encoding takes its flags, client index or timestamp status, object version and timestamps, and writes the signature, sizes, header version and type itself (see @ref objects_codec).
   object_header header;
   std::optional<std::uint16_t> channel;                   // +32
   std::optional<std::uint16_t> dummy;                     // +34
   std::optional<std::array<std::uint16_t, 4>> time_diff;  // +36, us; present when all 8 bytes are
+  /// The object's bytes after the last present member or part, viewed in place (see @ref objects_codec).
   std::span<const std::byte> trailing;
+  /// What the typed decode noticed; fixed_part_short among them also steers encoding (see @ref objects_codec).
   object_flags anomalies = object_flags::none;
 
+  /// Decodes an object of a type it accepts into the struct (see @ref objects_codec).
   BLFX_API static result<lin_sync_error> decode(object_view view);
+  /// The object's size in bytes as encode_to() writes it, or why it cannot be written (see @ref objects_codec).
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  /// Encodes the struct into `out`, which must hold at least encoded_size() bytes (see @ref objects_codec).
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  /// Encodes the struct in one call, through one request to `output` (see @ref objects_codec).
   BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 21 (LIN §3.2.6, obsolete); layout: format-notes §12.4. 36..39 tail
 // padding.
 struct lin_wakeup_event {
+  /// The struct's object type number; for a struct with accepts_type(), its `kind` is the number decoded and written (see @ref objects_codec).
   static constexpr object_type type = object_type::lin_wakeup_event;
+  /// The size in bytes of the object's fixed part on disk (docs/format-notes.md §11).
   static constexpr std::uint32_t disk_fixed_size = 40;
 
+  /// The object's header. Decoding fills it; encoding takes its flags, client index or timestamp status, object version and timestamps, and writes the signature, sizes, header version and type itself (see @ref objects_codec).
   object_header header;
   std::optional<std::uint16_t> channel;  // +32
   std::optional<std::uint8_t> signal;    // +34
   std::optional<std::uint8_t> external;  // +35
+  /// The object's bytes after the last present member or part, viewed in place (see @ref objects_codec).
   std::span<const std::byte> trailing;
+  /// What the typed decode noticed; fixed_part_short among them also steers encoding (see @ref objects_codec).
   object_flags anomalies = object_flags::none;
 
+  /// Decodes an object of a type it accepts into the struct (see @ref objects_codec).
   BLFX_API static result<lin_wakeup_event> decode(object_view view);
+  /// The object's size in bytes as encode_to() writes it, or why it cannot be written (see @ref objects_codec).
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  /// Encodes the struct into `out`, which must hold at least encoded_size() bytes (see @ref objects_codec).
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  /// Encodes the struct in one call, through one request to `output` (see @ref objects_codec).
   BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 43 (LIN §3.2.7, obsolete); layout: format-notes §12.4. 34..35 an
 // alignment gap.
 struct lin_spike_event {
+  /// The struct's object type number; for a struct with accepts_type(), its `kind` is the number decoded and written (see @ref objects_codec).
   static constexpr object_type type = object_type::lin_spike_event;
+  /// The size in bytes of the object's fixed part on disk (docs/format-notes.md §11).
   static constexpr std::uint32_t disk_fixed_size = 40;
 
+  /// The object's header. Decoding fills it; encoding takes its flags, client index or timestamp status, object version and timestamps, and writes the signature, sizes, header version and type itself (see @ref objects_codec).
   object_header header;
   std::optional<std::uint16_t> channel;  // +32
   std::optional<std::uint32_t> width;    // +36, us
+  /// The object's bytes after the last present member or part, viewed in place (see @ref objects_codec).
   std::span<const std::byte> trailing;
+  /// What the typed decode noticed; fixed_part_short among them also steers encoding (see @ref objects_codec).
   object_flags anomalies = object_flags::none;
 
+  /// Decodes an object of a type it accepts into the struct (see @ref objects_codec).
   BLFX_API static result<lin_spike_event> decode(object_view view);
+  /// The object's size in bytes as encode_to() writes it, or why it cannot be written (see @ref objects_codec).
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  /// Encodes the struct into `out`, which must hold at least encoded_size() bytes (see @ref objects_codec).
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  /// Encodes the struct in one call, through one request to `output` (see @ref objects_codec).
   BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 64 (LIN §3.2.8, obsolete); layout: format-notes §12.4. 52..55 tail
 // padding.
 struct lin_long_dom_signal_event {
+  /// The struct's object type number; for a struct with accepts_type(), its `kind` is the number decoded and written (see @ref objects_codec).
   static constexpr object_type type = object_type::lin_long_dom_signal_event;
+  /// The size in bytes of the object's fixed part on disk (docs/format-notes.md §11).
   static constexpr std::uint32_t disk_fixed_size = 56;
 
+  /// The object's header. Decoding fills it; encoding takes its flags, client index or timestamp status, object version and timestamps, and writes the signature, sizes, header version and type itself (see @ref objects_codec).
   object_header header;
   std::optional<blfx::lin_bus_event> lin_bus_event;  // +32, present when all 16 bytes are
   // +48, the document's mType: the event's place in its sequence (0
   // detected, 1 continuation, 2 finished).
   std::optional<std::uint8_t> signal_state;
   std::optional<std::array<std::byte, 3>> reserved;  // +49
+  /// The object's bytes after the last present member or part, viewed in place (see @ref objects_codec).
   std::span<const std::byte> trailing;
+  /// What the typed decode noticed; fixed_part_short among them also steers encoding (see @ref objects_codec).
   object_flags anomalies = object_flags::none;
 
+  /// Decodes an object of a type it accepts into the struct (see @ref objects_codec).
   BLFX_API static result<lin_long_dom_signal_event> decode(object_view view);
+  /// The object's size in bytes as encode_to() writes it, or why it cannot be written (see @ref objects_codec).
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  /// Encodes the struct into `out`, which must hold at least encoded_size() bytes (see @ref objects_codec).
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  /// Encodes the struct in one call, through one request to `output` (see @ref objects_codec).
   BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 54 (LIN §3.2.9, obsolete); layout: format-notes §12.4. 34..39 an
 // alignment gap, 68..71 tail padding.
 struct lin_statistic_event {
+  /// The struct's object type number; for a struct with accepts_type(), its `kind` is the number decoded and written (see @ref objects_codec).
   static constexpr object_type type = object_type::lin_statistic_event;
+  /// The size in bytes of the object's fixed part on disk (docs/format-notes.md §11).
   static constexpr std::uint32_t disk_fixed_size = 72;
 
+  /// The object's header. Decoding fills it; encoding takes its flags, client index or timestamp status, object version and timestamps, and writes the signature, sizes, header version and type itself (see @ref objects_codec).
   object_header header;
   std::optional<std::uint16_t> channel;            // +32
   std::optional<double> bus_load;                  // +40, percent
@@ -316,59 +391,86 @@ struct lin_statistic_event {
   std::optional<std::uint32_t> frames_sent;        // +56
   std::optional<std::uint32_t> frames_received;    // +60
   std::optional<std::uint32_t> frames_unanswered;  // +64
+  /// The object's bytes after the last present member or part, viewed in place (see @ref objects_codec).
   std::span<const std::byte> trailing;
+  /// What the typed decode noticed; fixed_part_short among them also steers encoding (see @ref objects_codec).
   object_flags anomalies = object_flags::none;
 
+  /// Decodes an object of a type it accepts into the struct (see @ref objects_codec).
   BLFX_API static result<lin_statistic_event> decode(object_view view);
+  /// The object's size in bytes as encode_to() writes it, or why it cannot be written (see @ref objects_codec).
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  /// Encodes the struct into `out`, which must hold at least encoded_size() bytes (see @ref objects_codec).
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  /// Encodes the struct in one call, through one request to `output` (see @ref objects_codec).
   BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 62 (LIN §3.8); layout: format-notes §12.4. 52..55 tail padding.
 struct lin_wakeup_event2 {
+  /// The struct's object type number; for a struct with accepts_type(), its `kind` is the number decoded and written (see @ref objects_codec).
   static constexpr object_type type = object_type::lin_wakeup_event2;
+  /// The size in bytes of the object's fixed part on disk (docs/format-notes.md §11).
   static constexpr std::uint32_t disk_fixed_size = 56;
 
+  /// The object's header. Decoding fills it; encoding takes its flags, client index or timestamp status, object version and timestamps, and writes the signature, sizes, header version and type itself (see @ref objects_codec).
   object_header header;
   std::optional<blfx::lin_bus_event> lin_bus_event;  // +32, present when all 16 bytes are
   std::optional<std::uint8_t> length_info;           // +48, 0 OK, 1 too short, 2 too long
   std::optional<std::uint8_t> signal;                // +49
   std::optional<std::uint8_t> external;              // +50
   std::optional<std::uint8_t> reserved;              // +51
+  /// The object's bytes after the last present member or part, viewed in place (see @ref objects_codec).
   std::span<const std::byte> trailing;
+  /// What the typed decode noticed; fixed_part_short among them also steers encoding (see @ref objects_codec).
   object_flags anomalies = object_flags::none;
 
+  /// Decodes an object of a type it accepts into the struct (see @ref objects_codec).
   BLFX_API static result<lin_wakeup_event2> decode(object_view view);
+  /// The object's size in bytes as encode_to() writes it, or why it cannot be written (see @ref objects_codec).
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  /// Encodes the struct into `out`, which must hold at least encoded_size() bytes (see @ref objects_codec).
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  /// Encodes the struct in one call, through one request to `output` (see @ref objects_codec).
   BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 63 (LIN §3.9); layout: format-notes §12.4. No gap.
 struct lin_spike_event2 {
+  /// The struct's object type number; for a struct with accepts_type(), its `kind` is the number decoded and written (see @ref objects_codec).
   static constexpr object_type type = object_type::lin_spike_event2;
+  /// The size in bytes of the object's fixed part on disk (docs/format-notes.md §11).
   static constexpr std::uint32_t disk_fixed_size = 56;
 
+  /// The object's header. Decoding fills it; encoding takes its flags, client index or timestamp status, object version and timestamps, and writes the signature, sizes, header version and type itself (see @ref objects_codec).
   object_header header;
   std::optional<blfx::lin_bus_event> lin_bus_event;  // +32, present when all 16 bytes are
   std::optional<std::uint32_t> width;                // +48, us
   std::optional<std::uint8_t> internal;              // +52, 0 real, 1 simulated
   std::optional<std::array<std::byte, 3>> reserved;  // +53
+  /// The object's bytes after the last present member or part, viewed in place (see @ref objects_codec).
   std::span<const std::byte> trailing;
+  /// What the typed decode noticed; fixed_part_short among them also steers encoding (see @ref objects_codec).
   object_flags anomalies = object_flags::none;
 
+  /// Decodes an object of a type it accepts into the struct (see @ref objects_codec).
   BLFX_API static result<lin_spike_event2> decode(object_view view);
+  /// The object's size in bytes as encode_to() writes it, or why it cannot be written (see @ref objects_codec).
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  /// Encodes the struct into `out`, which must hold at least encoded_size() bytes (see @ref objects_codec).
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  /// Encodes the struct in one call, through one request to `output` (see @ref objects_codec).
   BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 75 (LIN §3.10); layout: format-notes §12.4. No gap.
 struct lin_long_dom_signal_event2 {
+  /// The struct's object type number; for a struct with accepts_type(), its `kind` is the number decoded and written (see @ref objects_codec).
   static constexpr object_type type = object_type::lin_long_dom_signal_event2;
+  /// The size in bytes of the object's fixed part on disk (docs/format-notes.md §11).
   static constexpr std::uint32_t disk_fixed_size = 64;
 
+  /// The object's header. Decoding fills it; encoding takes its flags, client index or timestamp status, object version and timestamps, and writes the signature, sizes, header version and type itself (see @ref objects_codec).
   object_header header;
   std::optional<blfx::lin_bus_event> lin_bus_event;  // +32, present when all 16 bytes are
   // +48, the document's mType: the event's place in its sequence (0
@@ -376,85 +478,127 @@ struct lin_long_dom_signal_event2 {
   std::optional<std::uint8_t> signal_state;
   std::optional<std::array<std::byte, 7>> reserved;  // +49
   std::optional<std::uint64_t> length;               // +56, ns
+  /// The object's bytes after the last present member or part, viewed in place (see @ref objects_codec).
   std::span<const std::byte> trailing;
+  /// What the typed decode noticed; fixed_part_short among them also steers encoding (see @ref objects_codec).
   object_flags anomalies = object_flags::none;
 
+  /// Decodes an object of a type it accepts into the struct (see @ref objects_codec).
   BLFX_API static result<lin_long_dom_signal_event2> decode(object_view view);
+  /// The object's size in bytes as encode_to() writes it, or why it cannot be written (see @ref objects_codec).
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  /// Encodes the struct into `out`, which must hold at least encoded_size() bytes (see @ref objects_codec).
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  /// Encodes the struct in one call, through one request to `output` (see @ref objects_codec).
   BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 13 (LIN §3.11); layout: format-notes §12.4. 36..39 tail padding.
 struct lin_dlc_info {
+  /// The struct's object type number; for a struct with accepts_type(), its `kind` is the number decoded and written (see @ref objects_codec).
   static constexpr object_type type = object_type::lin_dlc_info;
+  /// The size in bytes of the object's fixed part on disk (docs/format-notes.md §11).
   static constexpr std::uint32_t disk_fixed_size = 40;
 
+  /// The object's header. Decoding fills it; encoding takes its flags, client index or timestamp status, object version and timestamps, and writes the signature, sizes, header version and type itself (see @ref objects_codec).
   object_header header;
   std::optional<std::uint16_t> channel;  // +32
   std::optional<std::uint8_t> id;        // +34
   std::optional<std::uint8_t> dlc;       // +35, frame length as found
+  /// The object's bytes after the last present member or part, viewed in place (see @ref objects_codec).
   std::span<const std::byte> trailing;
+  /// What the typed decode noticed; fixed_part_short among them also steers encoding (see @ref objects_codec).
   object_flags anomalies = object_flags::none;
 
+  /// Decodes an object of a type it accepts into the struct (see @ref objects_codec).
   BLFX_API static result<lin_dlc_info> decode(object_view view);
+  /// The object's size in bytes as encode_to() writes it, or why it cannot be written (see @ref objects_codec).
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  /// Encodes the struct into `out`, which must hold at least encoded_size() bytes (see @ref objects_codec).
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  /// Encodes the struct in one call, through one request to `output` (see @ref objects_codec).
   BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 42 (LIN §3.12); layout: format-notes §12.4. 36..39 tail padding.
 struct lin_checksum_info {
+  /// The struct's object type number; for a struct with accepts_type(), its `kind` is the number decoded and written (see @ref objects_codec).
   static constexpr object_type type = object_type::lin_checksum_info;
+  /// The size in bytes of the object's fixed part on disk (docs/format-notes.md §11).
   static constexpr std::uint32_t disk_fixed_size = 40;
 
+  /// The object's header. Decoding fills it; encoding takes its flags, client index or timestamp status, object version and timestamps, and writes the signature, sizes, header version and type itself (see @ref objects_codec).
   object_header header;
   std::optional<std::uint16_t> channel;        // +32
   std::optional<std::uint8_t> id;              // +34
   std::optional<std::uint8_t> checksum_model;  // +35, 0 classic, 1 enhanced, 0xFF unknown
+  /// The object's bytes after the last present member or part, viewed in place (see @ref objects_codec).
   std::span<const std::byte> trailing;
+  /// What the typed decode noticed; fixed_part_short among them also steers encoding (see @ref objects_codec).
   object_flags anomalies = object_flags::none;
 
+  /// Decodes an object of a type it accepts into the struct (see @ref objects_codec).
   BLFX_API static result<lin_checksum_info> decode(object_view view);
+  /// The object's size in bytes as encode_to() writes it, or why it cannot be written (see @ref objects_codec).
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  /// Encodes the struct into `out`, which must hold at least encoded_size() bytes (see @ref objects_codec).
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  /// Encodes the struct in one call, through one request to `output` (see @ref objects_codec).
   BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 16 (LIN §3.13); layout: format-notes §12.4. No gap.
 struct lin_slave_timeout {
+  /// The struct's object type number; for a struct with accepts_type(), its `kind` is the number decoded and written (see @ref objects_codec).
   static constexpr object_type type = object_type::lin_slave_timeout;
+  /// The size in bytes of the object's fixed part on disk (docs/format-notes.md §11).
   static constexpr std::uint32_t disk_fixed_size = 40;
 
+  /// The object's header. Decoding fills it; encoding takes its flags, client index or timestamp status, object version and timestamps, and writes the signature, sizes, header version and type itself (see @ref objects_codec).
   object_header header;
   std::optional<std::uint16_t> channel;          // +32
   std::optional<std::uint8_t> slave_id;          // +34
   std::optional<std::uint8_t> state_id;          // +35
   std::optional<std::uint32_t> follow_state_id;  // +36
+  /// The object's bytes after the last present member or part, viewed in place (see @ref objects_codec).
   std::span<const std::byte> trailing;
+  /// What the typed decode noticed; fixed_part_short among them also steers encoding (see @ref objects_codec).
   object_flags anomalies = object_flags::none;
 
+  /// Decodes an object of a type it accepts into the struct (see @ref objects_codec).
   BLFX_API static result<lin_slave_timeout> decode(object_view view);
+  /// The object's size in bytes as encode_to() writes it, or why it cannot be written (see @ref objects_codec).
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  /// Encodes the struct into `out`, which must hold at least encoded_size() bytes (see @ref objects_codec).
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  /// Encodes the struct in one call, through one request to `output` (see @ref objects_codec).
   BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 19 (LIN §3.15); layout: format-notes §12.4. No gap.
 struct lin_baudrate_event {
+  /// The struct's object type number; for a struct with accepts_type(), its `kind` is the number decoded and written (see @ref objects_codec).
   static constexpr object_type type = object_type::lin_baudrate_event;
+  /// The size in bytes of the object's fixed part on disk (docs/format-notes.md §11).
   static constexpr std::uint32_t disk_fixed_size = 40;
 
+  /// The object's header. Decoding fills it; encoding takes its flags, client index or timestamp status, object version and timestamps, and writes the signature, sizes, header version and type itself (see @ref objects_codec).
   object_header header;
   std::optional<std::uint16_t> channel;  // +32
   std::optional<std::uint16_t> dummy;    // +34
   std::optional<std::int32_t> baudrate;  // +36, bit/s, signed
+  /// The object's bytes after the last present member or part, viewed in place (see @ref objects_codec).
   std::span<const std::byte> trailing;
+  /// What the typed decode noticed; fixed_part_short among them also steers encoding (see @ref objects_codec).
   object_flags anomalies = object_flags::none;
 
+  /// Decodes an object of a type it accepts into the struct (see @ref objects_codec).
   BLFX_API static result<lin_baudrate_event> decode(object_view view);
+  /// The object's size in bytes as encode_to() writes it, or why it cannot be written (see @ref objects_codec).
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  /// Encodes the struct into `out`, which must hold at least encoded_size() bytes (see @ref objects_codec).
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  /// Encodes the struct in one call, through one request to `output` (see @ref objects_codec).
   BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
@@ -462,46 +606,67 @@ struct lin_baudrate_event {
 // `flags` is raw: bit 0 awake before the event, bit 1 awake now, bit 2 an
 // external event.
 struct lin_sleep_mode_event {
+  /// The struct's object type number; for a struct with accepts_type(), its `kind` is the number decoded and written (see @ref objects_codec).
   static constexpr object_type type = object_type::lin_sleep_mode_event;
+  /// The size in bytes of the object's fixed part on disk (docs/format-notes.md §11).
   static constexpr std::uint32_t disk_fixed_size = 40;
 
+  /// The object's header. Decoding fills it; encoding takes its flags, client index or timestamp status, object version and timestamps, and writes the signature, sizes, header version and type itself (see @ref objects_codec).
   object_header header;
   std::optional<std::uint16_t> channel;  // +32
   std::optional<std::uint8_t> reason;    // +34
   std::optional<std::uint8_t> flags;     // +35
+  /// The object's bytes after the last present member or part, viewed in place (see @ref objects_codec).
   std::span<const std::byte> trailing;
+  /// What the typed decode noticed; fixed_part_short among them also steers encoding (see @ref objects_codec).
   object_flags anomalies = object_flags::none;
 
+  /// Decodes an object of a type it accepts into the struct (see @ref objects_codec).
   BLFX_API static result<lin_sleep_mode_event> decode(object_view view);
+  /// The object's size in bytes as encode_to() writes it, or why it cannot be written (see @ref objects_codec).
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  /// Encodes the struct into `out`, which must hold at least encoded_size() bytes (see @ref objects_codec).
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  /// Encodes the struct in one call, through one request to `output` (see @ref objects_codec).
   BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 87 (LIN §3.17); layout: format-notes §12.4. No gap.
 struct lin_unexpected_wakeup {
+  /// The struct's object type number; for a struct with accepts_type(), its `kind` is the number decoded and written (see @ref objects_codec).
   static constexpr object_type type = object_type::lin_unexpected_wakeup;
+  /// The size in bytes of the object's fixed part on disk (docs/format-notes.md §11).
   static constexpr std::uint32_t disk_fixed_size = 64;
 
+  /// The object's header. Decoding fills it; encoding takes its flags, client index or timestamp status, object version and timestamps, and writes the signature, sizes, header version and type itself (see @ref objects_codec).
   object_header header;
   std::optional<blfx::lin_bus_event> lin_bus_event;  // +32, present when all 16 bytes are
   std::optional<std::uint64_t> width;                // +48, ns
   std::optional<std::uint8_t> signal;                // +56
   std::optional<std::array<std::byte, 7>> reserved;  // +57
+  /// The object's bytes after the last present member or part, viewed in place (see @ref objects_codec).
   std::span<const std::byte> trailing;
+  /// What the typed decode noticed; fixed_part_short among them also steers encoding (see @ref objects_codec).
   object_flags anomalies = object_flags::none;
 
+  /// Decodes an object of a type it accepts into the struct (see @ref objects_codec).
   BLFX_API static result<lin_unexpected_wakeup> decode(object_view view);
+  /// The object's size in bytes as encode_to() writes it, or why it cannot be written (see @ref objects_codec).
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  /// Encodes the struct into `out`, which must hold at least encoded_size() bytes (see @ref objects_codec).
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  /// Encodes the struct in one call, through one request to `output` (see @ref objects_codec).
   BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 89 (LIN §3.19); layout: format-notes §12.4. No gap.
 struct lin_disturbance_event {
+  /// The struct's object type number; for a struct with accepts_type(), its `kind` is the number decoded and written (see @ref objects_codec).
   static constexpr object_type type = object_type::lin_disturbance_event;
+  /// The size in bytes of the object's fixed part on disk (docs/format-notes.md §11).
   static constexpr std::uint32_t disk_fixed_size = 56;
 
+  /// The object's header. Decoding fills it; encoding takes its flags, client index or timestamp status, object version and timestamps, and writes the signature, sizes, header version and type itself (see @ref objects_codec).
   object_header header;
   std::optional<std::uint16_t> channel;                               // +32
   std::optional<std::uint8_t> id;                                     // +34
@@ -511,12 +676,18 @@ struct lin_disturbance_event {
   std::optional<std::uint32_t> bit_index;                             // +44
   std::optional<std::uint32_t> bit_offset_in_sixteenth_bits;          // +48
   std::optional<std::uint32_t> disturbance_length_in_sixteenth_bits;  // +52
+  /// The object's bytes after the last present member or part, viewed in place (see @ref objects_codec).
   std::span<const std::byte> trailing;
+  /// What the typed decode noticed; fixed_part_short among them also steers encoding (see @ref objects_codec).
   object_flags anomalies = object_flags::none;
 
+  /// Decodes an object of a type it accepts into the struct (see @ref objects_codec).
   BLFX_API static result<lin_disturbance_event> decode(object_view view);
+  /// The object's size in bytes as encode_to() writes it, or why it cannot be written (see @ref objects_codec).
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  /// Encodes the struct into `out`, which must hold at least encoded_size() bytes (see @ref objects_codec).
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  /// Encodes the struct in one call, through one request to `output` (see @ref objects_codec).
   BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
@@ -527,18 +698,27 @@ struct lin_disturbance_event {
 
 // Type 59 (LIN §3.7); layout: format-notes §12.4. No gap.
 struct lin_sync_error2 {
+  /// The struct's object type number; for a struct with accepts_type(), its `kind` is the number decoded and written (see @ref objects_codec).
   static constexpr object_type type = object_type::lin_sync_error2;
+  /// The size in bytes of the object's fixed part on disk (docs/format-notes.md §11).
   static constexpr std::uint32_t disk_fixed_size = 72;
 
+  /// The object's header. Decoding fills it; encoding takes its flags, client index or timestamp status, object version and timestamps, and writes the signature, sizes, header version and type itself (see @ref objects_codec).
   object_header header;
   std::optional<blfx::lin_synch_field_event> lin_synch_field_event;  // +32, present when all 32 bytes are
   std::optional<std::array<std::uint16_t, 4>> time_diff;              // +64, us; present when all 8 bytes are
+  /// The object's bytes after the last present member or part, viewed in place (see @ref objects_codec).
   std::span<const std::byte> trailing;
+  /// What the typed decode noticed; fixed_part_short among them also steers encoding (see @ref objects_codec).
   object_flags anomalies = object_flags::none;
 
+  /// Decodes an object of a type it accepts into the struct (see @ref objects_codec).
   BLFX_API static result<lin_sync_error2> decode(object_view view);
+  /// The object's size in bytes as encode_to() writes it, or why it cannot be written (see @ref objects_codec).
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  /// Encodes the struct into `out`, which must hold at least encoded_size() bytes (see @ref objects_codec).
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  /// Encodes the struct in one call, through one request to `output` (see @ref objects_codec).
   BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
@@ -547,12 +727,15 @@ struct lin_sync_error2 {
 // count above 9 flags exceeds_documented_max. The message descriptor's frame
 // length has no array of its own here and is not flagged.
 struct lin_short_or_slow_response {
+  /// The struct's object type number; for a struct with accepts_type(), its `kind` is the number decoded and written (see @ref objects_codec).
   static constexpr object_type type = object_type::lin_short_or_slow_response;
+  /// The size in bytes of the object's fixed part on disk (docs/format-notes.md §11).
   static constexpr std::uint32_t disk_fixed_size = 160;
   // A response byte count above this flags exceeds_documented_max: the
   // 9-byte response array (LIN §3.18).
   static constexpr std::uint32_t documented_max_resp_bytes = 9;
 
+  /// The object's header. Decoding fills it; encoding takes its flags, client index or timestamp status, object version and timestamps, and writes the signature, sizes, header version and type itself (see @ref objects_codec).
   object_header header;
   // +32, present when all 112 bytes are.
   std::optional<blfx::lin_databyte_timestamp_event> lin_timestamp_event;
@@ -561,24 +744,33 @@ struct lin_short_or_slow_response {
   std::optional<std::uint8_t> slow_response;           // +157, non-zero: too slow
   std::optional<std::uint8_t> interrupted_by_break;    // +158, non-zero: interrupted
   std::optional<std::array<std::byte, 1>> reserved;    // +159
+  /// The object's bytes after the last present member or part, viewed in place (see @ref objects_codec).
   std::span<const std::byte> trailing;
+  /// What the typed decode noticed; fixed_part_short among them also steers encoding (see @ref objects_codec).
   object_flags anomalies = object_flags::none;
 
+  /// Decodes an object of a type it accepts into the struct (see @ref objects_codec).
   BLFX_API static result<lin_short_or_slow_response> decode(object_view view);
+  /// The object's size in bytes as encode_to() writes it, or why it cannot be written (see @ref objects_codec).
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  /// Encodes the struct into `out`, which must hold at least encoded_size() bytes (see @ref objects_codec).
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  /// Encodes the struct in one call, through one request to `output` (see @ref objects_codec).
   BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 105 (LIN §3.20); layout: format-notes §12.4. 172..175 tail padding.
 // The rules of type 88.
 struct lin_short_or_slow_response2 {
+  /// The struct's object type number; for a struct with accepts_type(), its `kind` is the number decoded and written (see @ref objects_codec).
   static constexpr object_type type = object_type::lin_short_or_slow_response2;
+  /// The size in bytes of the object's fixed part on disk (docs/format-notes.md §11).
   static constexpr std::uint32_t disk_fixed_size = 176;
   // A response byte count above this flags exceeds_documented_max: the
   // 9-byte response array (LIN §3.20).
   static constexpr std::uint32_t documented_max_resp_bytes = 9;
 
+  /// The object's header. Decoding fills it; encoding takes its flags, client index or timestamp status, object version and timestamps, and writes the signature, sizes, header version and type itself (see @ref objects_codec).
   object_header header;
   // +32, present when all 112 bytes are.
   std::optional<blfx::lin_databyte_timestamp_event> lin_timestamp_event;
@@ -589,12 +781,18 @@ struct lin_short_or_slow_response2 {
   std::optional<std::array<std::byte, 1>> reserved;    // +159
   std::optional<double> exact_header_baudrate;         // +160, bit/s
   std::optional<std::uint32_t> early_stopbit_offset;   // +168, ns
+  /// The object's bytes after the last present member or part, viewed in place (see @ref objects_codec).
   std::span<const std::byte> trailing;
+  /// What the typed decode noticed; fixed_part_short among them also steers encoding (see @ref objects_codec).
   object_flags anomalies = object_flags::none;
 
+  /// Decodes an object of a type it accepts into the struct (see @ref objects_codec).
   BLFX_API static result<lin_short_or_slow_response2> decode(object_view view);
+  /// The object's size in bytes as encode_to() writes it, or why it cannot be written (see @ref objects_codec).
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  /// Encodes the struct into `out`, which must hold at least encoded_size() bytes (see @ref objects_codec).
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  /// Encodes the struct in one call, through one request to `output` (see @ref objects_codec).
   BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
@@ -638,7 +836,9 @@ struct lin_short_or_slow_response2 {
 // up and the flag only for 2 and up, whatever the size; for a lower version
 // their bytes are trailing.
 struct lin_scheduler_mode_change {
+  /// The struct's object type number; for a struct with accepts_type(), its `kind` is the number decoded and written (see @ref objects_codec).
   static constexpr object_type type = object_type::lin_scheduler_mode_change;
+  /// The size in bytes of the object's fixed part on disk (docs/format-notes.md §11).
   static constexpr std::uint32_t disk_fixed_size = 40;
   // The newest object version the document gives (LIN §3.14.3).
   static constexpr std::uint16_t newest_object_version = 2;
@@ -647,6 +847,7 @@ struct lin_scheduler_mode_change {
   static constexpr std::uint16_t slots_object_version = 1;
   static constexpr std::uint16_t first_event_object_version = 2;
 
+  /// The object's header. Decoding fills it; encoding takes its flags, client index or timestamp status, object version and timestamps, and writes the signature, sizes, header version and type itself (see @ref objects_codec).
   object_header header = [] {
     object_header h;
     h.object_version = newest_object_version;
@@ -658,19 +859,27 @@ struct lin_scheduler_mode_change {
   std::optional<std::uint8_t> old_slot;                   // +36, object version 1 and up
   std::optional<std::uint8_t> new_slot;                   // +37, object version 1 and up
   std::optional<std::uint8_t> first_event_after_wake_up;  // +38, object version 2 and up
+  /// The object's bytes after the last present member or part, viewed in place (see @ref objects_codec).
   std::span<const std::byte> trailing;
+  /// What the typed decode noticed; fixed_part_short among them also steers encoding (see @ref objects_codec).
   object_flags anomalies = object_flags::none;
 
+  /// Decodes an object of a type it accepts into the struct (see @ref objects_codec).
   BLFX_API static result<lin_scheduler_mode_change> decode(object_view view);
+  /// The object's size in bytes as encode_to() writes it, or why it cannot be written (see @ref objects_codec).
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  /// Encodes the struct into `out`, which must hold at least encoded_size() bytes (see @ref objects_codec).
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  /// Encodes the struct in one call, through one request to `output` (see @ref objects_codec).
   BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 57 (LIN §3.3); layout: format-notes §12.4. No gap. Version 1 is 168
 // bytes (its members end at 164), version 2 168, version 3 184.
 struct lin_message2 {
+  /// The struct's object type number; for a struct with accepts_type(), its `kind` is the number decoded and written (see @ref objects_codec).
   static constexpr object_type type = object_type::lin_message2;
+  /// The size in bytes of the object's fixed part on disk (docs/format-notes.md §11).
   static constexpr std::uint32_t disk_fixed_size = 184;
   // The newest object version the document gives (LIN §3.3.3).
   static constexpr std::uint16_t newest_object_version = 1;
@@ -678,6 +887,7 @@ struct lin_message2 {
   // exceeds_documented_max: the 8-byte data array (LIN §3.3).
   static constexpr std::uint32_t documented_max_dlc = 8;
 
+  /// The object's header. Decoding fills it; encoding takes its flags, client index or timestamp status, object version and timestamps, and writes the signature, sizes, header version and type itself (see @ref objects_codec).
   object_header header = [] {
     object_header h;
     h.object_version = newest_object_version;
@@ -700,12 +910,18 @@ struct lin_message2 {
   std::optional<double> exact_header_baudrate;             // +168, bit/s; version 3
   std::optional<std::uint32_t> early_stopbit_offset;       // +176, ns; version 3
   std::optional<std::uint32_t> early_stopbit_offset_response;  // +180, ns; version 3
+  /// The object's bytes after the last present member or part, viewed in place (see @ref objects_codec).
   std::span<const std::byte> trailing;
+  /// What the typed decode noticed; fixed_part_short among them also steers encoding (see @ref objects_codec).
   object_flags anomalies = object_flags::none;
 
+  /// Decodes an object of a type it accepts into the struct (see @ref objects_codec).
   BLFX_API static result<lin_message2> decode(object_view view);
+  /// The object's size in bytes as encode_to() writes it, or why it cannot be written (see @ref objects_codec).
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  /// Encodes the struct into `out`, which must hold at least encoded_size() bytes (see @ref objects_codec).
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  /// Encodes the struct in one call, through one request to `output` (see @ref objects_codec).
   BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
@@ -713,11 +929,14 @@ struct lin_message2 {
 // Version 1 is 88 bytes (its members end at 84), version 2 104. The message
 // descriptor's frame length has no data array here and is not flagged.
 struct lin_send_error2 {
+  /// The struct's object type number; for a struct with accepts_type(), its `kind` is the number decoded and written (see @ref objects_codec).
   static constexpr object_type type = object_type::lin_send_error2;
+  /// The size in bytes of the object's fixed part on disk (docs/format-notes.md §11).
   static constexpr std::uint32_t disk_fixed_size = 104;
   // The newest object version the document gives (LIN §3.6.2).
   static constexpr std::uint16_t newest_object_version = 1;
 
+  /// The object's header. Decoding fills it; encoding takes its flags, client index or timestamp status, object version and timestamps, and writes the signature, sizes, header version and type itself (see @ref objects_codec).
   object_header header = [] {
     object_header h;
     h.object_version = newest_object_version;
@@ -733,19 +952,27 @@ struct lin_send_error2 {
   std::optional<std::array<std::byte, 4>> reserved2;   // +84, the document's second mReserved; version 2
   std::optional<double> exact_header_baudrate;         // +88, bit/s; version 2
   std::optional<std::uint32_t> early_stopbit_offset;   // +96, ns; version 2
+  /// The object's bytes after the last present member or part, viewed in place (see @ref objects_codec).
   std::span<const std::byte> trailing;
+  /// What the typed decode noticed; fixed_part_short among them also steers encoding (see @ref objects_codec).
   object_flags anomalies = object_flags::none;
 
+  /// Decodes an object of a type it accepts into the struct (see @ref objects_codec).
   BLFX_API static result<lin_send_error2> decode(object_view view);
+  /// The object's size in bytes as encode_to() writes it, or why it cannot be written (see @ref objects_codec).
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  /// Encodes the struct into `out`, which must hold at least encoded_size() bytes (see @ref objects_codec).
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  /// Encodes the struct in one call, through one request to `output` (see @ref objects_codec).
   BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 60 (LIN §3.4); layout: format-notes §12.4. No gap. Version 1 is 160
 // bytes, version 2 168 (its members end at 164), version 3 184.
 struct lin_crc_error2 {
+  /// The struct's object type number; for a struct with accepts_type(), its `kind` is the number decoded and written (see @ref objects_codec).
   static constexpr object_type type = object_type::lin_crc_error2;
+  /// The size in bytes of the object's fixed part on disk (docs/format-notes.md §11).
   static constexpr std::uint32_t disk_fixed_size = 184;
   // The newest object version the document gives (LIN §3.4.3).
   static constexpr std::uint16_t newest_object_version = 1;
@@ -753,6 +980,7 @@ struct lin_crc_error2 {
   // exceeds_documented_max: the 8-byte data array (LIN §3.4).
   static constexpr std::uint32_t documented_max_dlc = 8;
 
+  /// The object's header. Decoding fills it; encoding takes its flags, client index or timestamp status, object version and timestamps, and writes the signature, sizes, header version and type itself (see @ref objects_codec).
   object_header header = [] {
     object_header h;
     h.object_version = newest_object_version;
@@ -774,19 +1002,27 @@ struct lin_crc_error2 {
   std::optional<double> exact_header_baudrate;             // +168, bit/s; version 3
   std::optional<std::uint32_t> early_stopbit_offset;       // +176, ns; version 3
   std::optional<std::uint32_t> early_stopbit_offset_response;  // +180, ns; version 3
+  /// The object's bytes after the last present member or part, viewed in place (see @ref objects_codec).
   std::span<const std::byte> trailing;
+  /// What the typed decode noticed; fixed_part_short among them also steers encoding (see @ref objects_codec).
   object_flags anomalies = object_flags::none;
 
+  /// Decodes an object of a type it accepts into the struct (see @ref objects_codec).
   BLFX_API static result<lin_crc_error2> decode(object_view view);
+  /// The object's size in bytes as encode_to() writes it, or why it cannot be written (see @ref objects_codec).
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  /// Encodes the struct into `out`, which must hold at least encoded_size() bytes (see @ref objects_codec).
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  /// Encodes the struct in one call, through one request to `output` (see @ref objects_codec).
   BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
 // Type 61 (LIN §3.5); layout: format-notes §12.4. No gap. Version 1 is 160
 // bytes, version 2 168 (its members end at 164), version 3 184.
 struct lin_receive_error2 {
+  /// The struct's object type number; for a struct with accepts_type(), its `kind` is the number decoded and written (see @ref objects_codec).
   static constexpr object_type type = object_type::lin_receive_error2;
+  /// The size in bytes of the object's fixed part on disk (docs/format-notes.md §11).
   static constexpr std::uint32_t disk_fixed_size = 184;
   // The newest object version the document gives (LIN §3.5.3).
   static constexpr std::uint16_t newest_object_version = 1;
@@ -794,6 +1030,7 @@ struct lin_receive_error2 {
   // exceeds_documented_max: the 8-byte data array (LIN §3.5).
   static constexpr std::uint32_t documented_max_dlc = 8;
 
+  /// The object's header. Decoding fills it; encoding takes its flags, client index or timestamp status, object version and timestamps, and writes the signature, sizes, header version and type itself (see @ref objects_codec).
   object_header header = [] {
     object_header h;
     h.object_version = newest_object_version;
@@ -816,12 +1053,18 @@ struct lin_receive_error2 {
   std::optional<double> exact_header_baudrate;                 // +168, bit/s; version 3
   std::optional<std::uint32_t> early_stopbit_offset;           // +176, ns; version 3
   std::optional<std::uint32_t> early_stopbit_offset_response;  // +180, ns; version 3
+  /// The object's bytes after the last present member or part, viewed in place (see @ref objects_codec).
   std::span<const std::byte> trailing;
+  /// What the typed decode noticed; fixed_part_short among them also steers encoding (see @ref objects_codec).
   object_flags anomalies = object_flags::none;
 
+  /// Decodes an object of a type it accepts into the struct (see @ref objects_codec).
   BLFX_API static result<lin_receive_error2> decode(object_view view);
+  /// The object's size in bytes as encode_to() writes it, or why it cannot be written (see @ref objects_codec).
   BLFX_API result<std::uint64_t> encoded_size(const encode_options& options) const;
+  /// Encodes the struct into `out`, which must hold at least encoded_size() bytes (see @ref objects_codec).
   BLFX_API result<void> encode_to(std::span<std::byte> out, const encode_options& options) const;
+  /// Encodes the struct in one call, through one request to `output` (see @ref objects_codec).
   BLFX_API result<void> encode_with(const encode_options& options, const output_provider& output) const;
 };
 
