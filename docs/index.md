@@ -14,3 +14,5 @@ own identifiers, on Windows and Linux.
 
 This site is versioned per minor release: the version selector at the top
 switches between them, and `latest` is the newest release.
+
+The build directory on a runner looks like /home/blfxci/x.
