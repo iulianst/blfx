@@ -1,6 +1,9 @@
 # libFuzzer targets (Clang only, with the address sanitizer; the root
 # CMakeLists.txt refuses any other compiler, a BLFX_SANITIZE without
-# address and a shared blfx). Each target is a plain LLVMFuzzerTestOneInput
+# address and a shared blfx): the read targets fuzz_reader, fuzz_decode,
+# fuzz_zlib_container and fuzz_cabi, and the write targets fuzz_writer and
+# fuzz_cabi_write, which write their input as objects and read the file
+# back from memory. Each target is a plain LLVMFuzzerTestOneInput
 # function linked with -fsanitize=fuzzer and the BLFX_SANITIZE sanitizers;
 # blfx itself is built with -fsanitize=fuzzer-no-link for coverage.
 #
@@ -35,10 +38,12 @@ endfunction()
 blfx_add_fuzzer(fuzz_reader fuzz_reader.cpp)
 blfx_add_fuzzer(fuzz_decode fuzz_decode.cpp)
 blfx_add_fuzzer(fuzz_zlib_container fuzz_zlib_container.cpp)
+blfx_add_fuzzer(fuzz_writer fuzz_writer.cpp)
 if(BLFX_WITH_C_ABI)
   blfx_add_fuzzer(fuzz_cabi fuzz_cabi.cpp)
+  blfx_add_fuzzer(fuzz_cabi_write fuzz_cabi_write.cpp)
 else()
-  message(STATUS "fuzz_cabi not built: BLFX_WITH_C_ABI is OFF")
+  message(STATUS "fuzz_cabi and fuzz_cabi_write not built: BLFX_WITH_C_ABI is OFF")
 endif()
 
 # The seed corpus generator: an ordinary program (no libFuzzer main).

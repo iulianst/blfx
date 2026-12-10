@@ -392,7 +392,7 @@ class Emitter(unittest.TestCase):
 class Targets(unittest.TestCase):
     def test_file(self):
         runs = nf.read_targets()
-        self.assertEqual(len(runs), 7)
+        self.assertEqual(len(runs), 11)
 
     def test_malformed(self):
         with tempfile.TemporaryDirectory() as d:
@@ -609,7 +609,7 @@ class JobLog(unittest.TestCase):
     def test_targets_run_under_the_neutral_name(self):
         p, _ = self.run_driver("proof", FAKE_PIDS=str(self.tmp / "pids"))
         names = [f.read_text(encoding="utf-8").strip() for f in (self.tmp / "pids").glob("comm.*")]
-        self.assertEqual(len(names), 7, p.stdout + p.stderr)
+        self.assertEqual(len(names), 11, p.stdout + p.stderr)
         self.assertEqual(set(names), {nf.NEUTRAL_NAME})
 
     @LINUX

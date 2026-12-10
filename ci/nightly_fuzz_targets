@@ -5,6 +5,10 @@ linux-clang-fuzz fuzz_reader
 linux-clang-fuzz fuzz_decode
 linux-clang-fuzz fuzz_zlib_container
 linux-clang-fuzz fuzz_cabi
+linux-clang-fuzz fuzz_writer
+linux-clang-fuzz fuzz_cabi_write
 linux-clang-fuzz-zlib-ng-vendored fuzz_reader
 linux-clang-fuzz-zlib-ng-vendored fuzz_zlib_container
 linux-clang-fuzz-zlib-ng-vendored fuzz_cabi
+linux-clang-fuzz-zlib-ng-vendored fuzz_writer
+linux-clang-fuzz-zlib-ng-vendored fuzz_cabi_write
