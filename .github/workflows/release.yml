@@ -9,12 +9,19 @@ name: Release
 # commit are then built, guarded and smoke-tested by release-build.yml,
 # verified against their checksums, given a build provenance attestation
 # (archives and SHA256SUMS), attached with their checksums, and the Release
-# is published. A failure leaves the Release a draft.
+# is published. A failure leaves the Release a draft. The release build also
+# builds and checks the tagged commit's documentation. Once the Release is
+# published, docs-assemble builds the documentation of every published
+# minor version from its tag, with the dispatched commit's script and the
+# runner's pinned tools, and docs-deploy publishes that site to GitHub Pages
+# (environment github-pages). A failed deploy leaves the previous site.
 #
-# A manual dispatch, from main only, either repeats the release build
-# without publishing anything (dry_run) or rebuilds and attaches the
-# archives of an existing draft release's tag (tag=vX.Y.Z), e.g. after an
-# environmental failure. A published Release is never changed.
+# A manual dispatch, from main only, either repeats the release build and
+# the documentation assembly without publishing anything (dry_run),
+# rebuilds and attaches the archives of an existing draft release's tag
+# (tag=vX.Y.Z), e.g. after an environmental failure, or assembles and
+# deploys the documentation of the published releases again (docs_only),
+# e.g. after a failed deploy. A published Release is never changed.
 #
 # Inputs and step outputs reach scripts only through env:, and the App's
 # key is passed to its one step only.
@@ -31,6 +38,11 @@ on:
         default: ""
       dry_run:
         description: "build and check the archives of main without releasing anything"
+        type: boolean
+        required: false
+        default: false
+      docs_only:
+        description: "assemble and deploy the documentation of the published releases, nothing else"
         type: boolean
         required: false
         default: false
@@ -82,7 +94,8 @@ jobs:
 
   plan:
     # What this run builds: mode release (release-please just tagged a
-    # release), none (nothing to release), dry_run or rebuild (dispatch).
+    # release), none (nothing to release), dry_run, rebuild or docs
+    # (dispatch).
     needs: release-please
     runs-on: [self-hosted, release, release-linux]
     timeout-minutes: 10
@@ -106,6 +119,7 @@ jobs:
           REF: ${{ github.ref }}
           INPUT_TAG: ${{ inputs.tag }}
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_DOCS_ONLY: ${{ inputs.docs_only }}
           RP_CREATED: ${{ needs.release-please.outputs.release_created }}
           RP_TAG: ${{ needs.release-please.outputs.tag_name }}
           RP_VERSION: ${{ needs.release-please.outputs.version }}
@@ -172,6 +186,16 @@ jobs:
               fail("unexpected event")
           tag = os.environ.get("INPUT_TAG", "")
           dry = os.environ.get("INPUT_DRY_RUN", "")
+          docs = os.environ.get("INPUT_DOCS_ONLY", "")
+          if docs not in ("true", "false"):
+              fail("docs_only must be true or false")
+          if docs == "true":
+              if tag or dry != "false":
+                  fail("give only one of tag, dry_run, docs_only")
+              head = os.environ.get("GITHUB_SHA", "")
+              if not SHA.fullmatch(head):
+                  fail("the dispatched commit is not known")
+              emit("docs", head)
           if dry not in ("true", "false"):
               fail("dry_run must be true or false")
           if tag and dry == "true":
@@ -221,7 +245,7 @@ jobs:
 
   build:
     needs: plan
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.mode != 'none' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.plan.outputs.mode == 'release' || needs.plan.outputs.mode == 'rebuild' || needs.plan.outputs.mode == 'dry_run') }}
     uses: ./.github/workflows/release-build.yml
     with:
       mode: ${{ needs.plan.outputs.mode }}
@@ -236,8 +260,8 @@ jobs:
     # repository runs here. The provenance attestation is made here, in
     # modes release and rebuild only, of the very files verify has just
     # checked and publish uploads, and before publishing: a failed
-    # attestation leaves the release a draft. Only this job may request an
-    # OIDC token and write attestations.
+    # attestation leaves the release a draft. Only this job and docs-deploy
+    # may request an OIDC token, and only this job writes attestations.
     needs: [plan, build]
     if: ${{ !cancelled() && needs.build.result == 'success' && (needs.plan.outputs.mode == 'release' || needs.plan.outputs.mode == 'rebuild') }}
     runs-on: [self-hosted, release, release-linux]
@@ -322,3 +346,94 @@ jobs:
           cd "$RUNNER_TEMP/attach"
           gh release upload "$TAG" dist/* SHA256SUMS --clobber
           gh release edit "$TAG" --draft=false
+
+  docs-assemble:
+    # The documentation site: every published minor version built from its
+    # own tag with this commit's ci/docs_build.py and the runner's pinned
+    # tools, plus versions.json, latest/ and the root pages, checked, then
+    # handed to docs-deploy as the Pages artifact. In modes release and
+    # rebuild only after attach has published the release, which must then
+    # be in the list; in dry_run main is built as well and nothing is
+    # uploaded; in docs (a dispatch) the published versions alone. The
+    # checkout is the commit this run started for, never a branch name that
+    # may have moved since.
+    needs: [plan, build, attach]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (((needs.plan.outputs.mode == 'release' || needs.plan.outputs.mode == 'rebuild') && needs.attach.result == 'success') || (needs.plan.outputs.mode == 'dry_run' && needs.build.result == 'success') || needs.plan.outputs.mode == 'docs') }}
+    runs-on: [self-hosted, release, release-linux]
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Wrong runner OS
+        if: runner.os != 'Linux'
+        shell: pwsh
+        run: exit 1
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          submodules: false
+          fetch-depth: 0
+      - name: Environment tripwire
+        id: tripwire
+        if: runner.os == 'Linux'
+        shell: bash
+        run: python3 -I ci/env_tripwire.py
+      - name: Tools
+        if: runner.os == 'Linux'
+        shell: bash
+        run: python3 -I ci/check_tools.py docs
+      - name: Assemble the site
+        id: assemble
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODE: ${{ needs.plan.outputs.mode }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/docs"
+          case "$MODE" in
+            release|rebuild) python3 -I ci/docs_build.py assemble --out "$RUNNER_TEMP/docs/site" --require-tag "$TAG" ;;
+            docs) python3 -I ci/docs_build.py assemble --out "$RUNNER_TEMP/docs/site" ;;
+            dry_run) python3 -I ci/docs_build.py assemble --check --with-head main --out "$RUNNER_TEMP/docs/site" ;;
+            *)
+              echo "::error::no documentation assembly in mode $MODE"
+              exit 1
+              ;;
+          esac
+      - name: Upload the site
+        if: runner.os == 'Linux' && needs.plan.outputs.mode != 'dry_run'
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: ${{ runner.temp }}/docs/site
+
+  docs-deploy:
+    # Publishes the site docs-assemble uploaded to GitHub Pages. The
+    # github-pages environment allows main only. No checkout: nothing from
+    # the repository runs here.
+    needs: [plan, docs-assemble]
+    if: ${{ !cancelled() && needs.docs-assemble.result == 'success' && needs.plan.outputs.mode != 'dry_run' }}
+    runs-on: [self-hosted, release, release-linux]
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    permissions:
+      pages: write
+      id-token: write
+    steps:
+      - name: Wrong runner OS
+        if: runner.os != 'Linux'
+        shell: pwsh
+        run: exit 1
+      - name: Configure Pages
+        # Fails early unless Pages publishes from GitHub Actions.
+        if: runner.os == 'Linux'
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+      - name: Deploy
+        id: deploy
+        if: runner.os == 'Linux'
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

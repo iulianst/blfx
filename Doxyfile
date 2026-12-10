@@ -1,0 +1,67 @@
+# The API reference of include/blfx, built by ci/docs_build.py with the
+# pinned doxygen 1.9.8. The script appends the output locations, the staged
+# paths and each preprocessor view; it refuses any key not listed here, and
+# fails the build when a gate option below differs from its pinned value.
+
+PROJECT_NAME           = blfx
+PROJECT_NUMBER         = $(BLFX_DOCS_VERSION)
+
+INPUT                  = include/blfx doxygen/mainpage.md
+RECURSIVE              = YES
+FILE_PATTERNS          = *.h *.hpp
+EXCLUDE                =
+EXCLUDE_PATTERNS       =
+EXCLUDE_SYMLINKS       = YES
+EXCLUDE_SYMBOLS        = blfx::detail blfx::detail::*
+INPUT_ENCODING         = UTF-8
+INPUT_FILTER           =
+FILTER_PATTERNS        =
+FILTER_SOURCE_FILES    = NO
+FILE_VERSION_FILTER    =
+ENABLED_SECTIONS       =
+
+# Missing and broken documentation fail the build.
+EXTRACT_ALL            = NO
+HIDE_UNDOC_MEMBERS     = NO
+HIDE_UNDOC_CLASSES     = NO
+WARN_IF_UNDOCUMENTED   = YES
+WARN_IF_DOC_ERROR      = YES
+WARN_IF_INCOMPLETE_DOC = YES
+WARN_NO_PARAMDOC       = NO
+WARN_IF_UNDOC_ENUM_VAL = NO
+WARN_AS_ERROR          = FAIL_ON_WARNINGS
+QUIET                  = YES
+
+JAVADOC_AUTOBRIEF      = YES
+MARKDOWN_SUPPORT       = YES
+ENABLE_PREPROCESSING   = YES
+MACRO_EXPANSION        = YES
+EXPAND_ONLY_PREDEF     = YES
+PREDEFINED             = BLFX_API= BLFX_C_API= BLFX_CALL= BLFX_CALLBACK_CALL=
+
+FULL_PATH_NAMES        = YES
+STRIP_FROM_PATH        =
+STRIP_FROM_INC_PATH    =
+VERBATIM_HEADERS       = NO
+SOURCE_BROWSER         = NO
+TIMESTAMP              = NO
+
+# No program is started, and no page carries inline script.
+HAVE_DOT               = NO
+DIAFILE_DIRS           =
+PLANTUML_JAR_PATH      =
+CITE_BIB_FILES         =
+SEARCHENGINE           = NO
+SERVER_BASED_SEARCH    = NO
+HTML_DYNAMIC_MENUS     = NO
+INLINE_INHERITED_MEMB  = YES
+HTML_INDEX_NUM_ENTRIES = 0
+GENERATE_TREEVIEW      = NO
+HTML_DYNAMIC_SECTIONS  = NO
+USE_MATHJAX            = NO
+HTML_CODE_FOLDING      = NO
+INTERACTIVE_SVG        = NO
+
+GENERATE_HTML          = YES
+GENERATE_LATEX         = NO
+GENERATE_XML           = YES

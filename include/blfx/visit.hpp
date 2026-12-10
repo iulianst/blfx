@@ -1,39 +1,40 @@
-// Typed access to objects: blfx::decode<T>() and blfx::visit().
-//
-// decode<T>(view) decodes an object into the typed struct T of its type
-// (blfx/objects/*.hpp). Its span members (`trailing`, and a variable-length
-// type's parts) point into the view's bytes and are valid exactly as long as
-// they are (blfx/object.hpp); its other members are copies, and a span a
-// member function returns over them (valid_data(), error_text_view())
-// lives only as long as the struct. It
-// fails with errc::invalid_argument for an object of another type, with
-// errc::corrupt_object for an object shorter than its type's header (it has
-// no typed form) or whose variable parts' lengths run past its size; the
-// object itself stays readable as it is. A typed decode never fails
-// because an object is shorter or longer than its type's struct: members it
-// does not hold are absent, bytes past them are kept as `trailing`
-// (docs/format-notes.md §11).
-//
-// visit(view, f) calls f with the typed struct when blfx has one for the
-// object's type and the decode succeeds; otherwise it calls f with the
-// object_view itself (an opaque object). When a typed decode was tried and
-// failed, that view's anomalies() carry object_flags::typed_decode_failed,
-// and object_flags::typed_unavailable as well when the object is too short
-// for its type's header.
-//
-// Every overload of f must return the same type, ignoring references and
-// cv-qualifiers, and visit returns that type BY VALUE: the typed struct f
-// is given is visit's own temporary, so a reference f returns into it is
-// copied (or moved) out before the struct is destroyed. Nothing that points
-// into the struct may be returned, since it would dangle: a pointer or
-// reference wrapper to the struct or one of its members, or a span over a
-// member, valid_data() of the CAN messages and the *_view() texts of the
-// AFDX and A429 error events included (they point into the struct's own
-// arrays). Only a struct's span members (`trailing`, variable parts, the
-// CAN FD 64 data) and
-// the wide_text of a type-118 text point into the view's bytes; they may be
-// returned and stay valid as long as those bytes do. visit() cannot tell the
-// two kinds of span apart, so it does not check the visitor's return type.
+/// @file
+/// Typed access to objects: blfx::decode<T>() and blfx::visit().
+///
+/// decode<T>(view) decodes an object into the typed struct T of its type
+/// (`blfx/objects/*.hpp`). Its span members (`trailing`, and a variable-length
+/// type's parts) point into the view's bytes and are valid exactly as long as
+/// they are (blfx/object.hpp); its other members are copies, and a span a
+/// member function returns over them (valid_data(), error_text_view())
+/// lives only as long as the struct. It
+/// fails with errc::invalid_argument for an object of another type, with
+/// errc::corrupt_object for an object shorter than its type's header (it has
+/// no typed form) or whose variable parts' lengths run past its size; the
+/// object itself stays readable as it is. A typed decode never fails
+/// because an object is shorter or longer than its type's struct: members it
+/// does not hold are absent, bytes past them are kept as `trailing`
+/// (docs/format-notes.md §11).
+///
+/// visit(view, f) calls f with the typed struct when blfx has one for the
+/// object's type and the decode succeeds; otherwise it calls f with the
+/// object_view itself (an opaque object). When a typed decode was tried and
+/// failed, that view's anomalies() carry object_flags::typed_decode_failed,
+/// and object_flags::typed_unavailable as well when the object is too short
+/// for its type's header.
+///
+/// Every overload of f must return the same type, ignoring references and
+/// cv-qualifiers, and visit returns that type BY VALUE: the typed struct f
+/// is given is visit's own temporary, so a reference f returns into it is
+/// copied (or moved) out before the struct is destroyed. Nothing that points
+/// into the struct may be returned, since it would dangle: a pointer or
+/// reference wrapper to the struct or one of its members, or a span over a
+/// member, valid_data() of the CAN messages and the `*_view()` texts of the
+/// AFDX and A429 error events included (they point into the struct's own
+/// arrays). Only a struct's span members (`trailing`, variable parts, the
+/// CAN FD 64 data) and
+/// the wide_text of a type-118 text point into the view's bytes; they may be
+/// returned and stay valid as long as those bytes do. visit() cannot tell the
+/// two kinds of span apart, so it does not check the visitor's return type.
 #ifndef BLFX_VISIT_HPP
 #define BLFX_VISIT_HPP
 
@@ -149,11 +150,15 @@ decltype(auto) visit_as(const object_view& view, F&& f) {
 
 }  // namespace detail
 
+/// Decodes `view` into T, the typed struct of its type (see
+/// blfx/visit.hpp).
 template <class T>
 result<T> decode(object_view view) {
   return T::decode(view);
 }
 
+/// Calls `f` with the typed struct of `view`, or with the view itself (see
+/// blfx/visit.hpp).
 template <class F>
 decltype(auto) visit(object_view view, F&& f) {
   return detail::visit_list<detail::visit_result_t<F>>(detail::typed_structs{}, view, std::forward<F>(f));

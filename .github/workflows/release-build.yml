@@ -9,7 +9,11 @@ name: Release build
 # in it or its name does not say its variant, and built against by
 # ci/archive_smoke.py as a consumer would. Every script step gets the
 # variant as ZLIB_VARIANT and passes it as --zlib. source-check runs the
-# guard's source-archive rules on `git archive` of the commit. ci.yml's
+# guard's source-archive rules on `git archive` of the commit. docs builds
+# and checks the commit's documentation site with ci/docs_build.py (not in
+# mode rebuild), then rebuilds every published version's documentation
+# with this commit's script and tools, uploading nothing (in mode ci the
+# commit's site is kept as the artifact docs-site). ci.yml's
 # package job calls this with mode ci on every PR and push to main;
 # release.yml calls it with mode release, rebuild or dry_run on the release
 # runners, where checksums also requires exactly the four archives and
@@ -261,6 +265,76 @@ jobs:
           set -euo pipefail
           git archive --format=tar --prefix="blfx-$VERSION/" HEAD -o "$RUNNER_TEMP/blfx-$VERSION-source.tar"
           python3 -I ci/check_artifacts.py --source "$RUNNER_TEMP/blfx-$VERSION-source.tar"
+      - name: Wrong runner OS
+        # Every step above is tied to Linux: on another OS the job must not
+        # pass having done nothing.
+        if: runner.os != 'Linux'
+        shell: pwsh
+        run: exit 1
+
+  docs:
+    # The documentation of `ref` with every check (ci/docs_build.py build),
+    # then every published version's documentation rebuilt with this
+    # commit's script and the runner's pinned tools, as the release deploy
+    # will build it (assemble --check: nothing handed on), so a change that
+    # would break a published version fails here. Not in mode rebuild: the
+    # draft's tag would be checked with its own tool lock, which a later pin
+    # bump breaks for good; the deploy rebuilds that version anyway. The
+    # whole history and the tags: the published versions are built from
+    # their tags, each checked to be on main. GH_TOKEN reaches the one step
+    # that reads the releases list.
+    name: docs
+    if: inputs.mode != 'rebuild' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ${{ fromJSON(inputs.linux_labels) }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+          submodules: false
+          fetch-depth: 0
+      - name: Environment tripwire
+        id: tripwire
+        if: runner.os == 'Linux'
+        shell: bash
+        run: python3 -I ci/env_tripwire.py
+      - name: Tools
+        if: runner.os == 'Linux'
+        shell: bash
+        run: python3 -I ci/check_tools.py docs
+      - name: Version
+        id: version
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+        run: python3 -I ci/project_version.py "--expect=$VERSION" CMakeLists.txt
+      - name: Build and check the documentation
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/docs"
+          python3 -I ci/docs_build.py build --out "$RUNNER_TEMP/docs/build" --pack "$RUNNER_TEMP/docs/site.tar"
+      - name: Rebuild every published version
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I ci/docs_build.py assemble --check --out "$RUNNER_TEMP/docs/assemble"
+      - name: Upload the site
+        if: runner.os == 'Linux' && inputs.mode == 'ci'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: docs-site
+          path: ${{ runner.temp }}/docs/site.tar
+          retention-days: 7
+          overwrite: true
+          if-no-files-found: error
       - name: Wrong runner OS
         # Every step above is tied to Linux: on another OS the job must not
         # pass having done nothing.

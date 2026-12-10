@@ -1,0 +1,49 @@
+# pinned 2026-12-10
+dir doxygen-1.9.8
+deb pool/universe/d/doxygen/doxygen_1.9.8+ds-2ubuntu0.1_amd64.deb 5199976 76a3a24a594d0cb6315eae5bfc78aa4b036b3ba981e3c8fadddcb4dea1792b7c
+deb pool/main/l/llvm-toolchain-18/libllvm18_18.1.3-1ubuntu1_amd64.deb 27518500 af6197096ce3b89aab86de59f01c1b5feb008b2ae1514a03906c0664edb8b0b1
+deb pool/main/l/llvm-toolchain-18/libclang-cpp18_18.1.3-1ubuntu1_amd64.deb 13492572 e91eda104813ee0468d145d010a4a4e142401f3f17f9a65596c66d416298d018
+deb pool/main/l/llvm-toolchain-18/libclang1-18_18.1.3-1ubuntu1_amd64.deb 7803214 1ed67106d743ab4f12db2726c5fc11c436c5e1fba613e9f1006bf3fa05cc69bd
+deb pool/universe/f/fmtlib/libfmt9_9.1.0+ds1-2_amd64.deb 62960 0a9dd337aea7ae59aba44994a92dd2780365b534a714518477c4e906f0efd297
+file doxygen 80af8fc1ae51bc66bda9270413187158aade87e283c22b958331a301d15573e2
+file usr/bin/dh_doxygen a034268b6237dd415175e23dca6a6e8d69a9e5bbf8bf68cf8276a3350be95d75
+file usr/bin/doxygen 4ceed2d0bf847a5852838e0c2562f36dc364d482a1847e8780a8c1c9967739f7
+file usr/bin/doxyindexer e5d3ee8913ff1c7d5162e1765abbab1b621a5440cb350923eec9fb7837fe85db
+file usr/bin/doxysearch.cgi a7a6e3790d77017b592636fbac80eee894ddd9543ba010065e7070c04fc5751c
+file usr/lib/llvm-18/lib/libLLVM.so.1 5c3a63957e28c15cdf1503892074f032d29b72e36a9824a77dfa87e48a0dafb0
+link usr/lib/llvm-18/lib/libLLVM.so.18.1 libLLVM.so.1
+link usr/lib/llvm-18/lib/libclang-18.so.1 ../../x86_64-linux-gnu/libclang-18.so.18
+link usr/lib/llvm-18/lib/libclang-18.so.18 ../../x86_64-linux-gnu/libclang-18.so.18
+file usr/lib/llvm-18/lib/libclang-cpp.so.18.1 b9592746f7f8ff1156680fb1fad5faf5486df7a67aca8327cc959463416c6718
+link usr/lib/llvm-18/lib/libclang.so.1 libclang-18.so.18
+link usr/lib/x86_64-linux-gnu/libLLVM-18.so libLLVM.so.18.1
+link usr/lib/x86_64-linux-gnu/libLLVM.so.18.1 ../llvm-18/lib/libLLVM.so.1
+link usr/lib/x86_64-linux-gnu/libclang-18.so.1 libclang-18.so.18
+file usr/lib/x86_64-linux-gnu/libclang-18.so.18 d7c54213dbeb95deb5bfee76cf3e32e425cbaf8ccbd2900345414fb57476458b
+link usr/lib/x86_64-linux-gnu/libclang-cpp.so.18 ../llvm-18/lib/libclang-cpp.so.18.1
+link usr/lib/x86_64-linux-gnu/libclang-cpp.so.18.1 ../llvm-18/lib/libclang-cpp.so.18.1
+link usr/lib/x86_64-linux-gnu/libfmt.so.9 libfmt.so.9.1.0
+file usr/lib/x86_64-linux-gnu/libfmt.so.9.1.0 da008b908b32e428eaa1c09e36d6894c8f88362e254b503c7c2c6112b4ec9ed0
+file usr/share/doc/doxygen/LANGUAGE.HOWTO 048d53e055b2d311068f1114411394d3cd0ab362db7ca7f89e73ff9eae61b3c7
+file usr/share/doc/doxygen/README.jquery dc7a1390719fd08243e4839907e1b09a9e111d7e122f56126fa8e4acea94eae6
+file usr/share/doc/doxygen/README.md b989d1c9ab012f2ac7457b223a08b47b231936b32d059ce1d89b396109da5eea
+file usr/share/doc/doxygen/TODO.Debian 3601c79e8179ca37cd2768c125e6fadadb1a92d9dda2ca5092f5b2abd4db8438
+file usr/share/doc/doxygen/VERSION c26a46257161da86b9bf36413d034e521588fb65044bc4dfbf5e17e136e499d9
+file usr/share/doc/doxygen/changelog.Debian.gz 04980a93b19a7a3175b217d5bd4dd1f846af2d919d7622ac4a615a4e1b9b1415
+file usr/share/doc/doxygen/copyright c5dc260cc4f71d360778e8b1a1ad72244877fd9baf170e582607acf365bd76d1
+link usr/share/doc/libclang-cpp18/changelog.Debian.gz ../libllvm18/changelog.Debian.gz
+file usr/share/doc/libclang-cpp18/copyright dc2a171c75ca72818f7f4312602f27cb0e4bf6d010a86e7073a3797cb228ddff
+link usr/share/doc/libclang1-18/changelog.Debian.gz ../libllvm18/changelog.Debian.gz
+file usr/share/doc/libclang1-18/copyright dc2a171c75ca72818f7f4312602f27cb0e4bf6d010a86e7073a3797cb228ddff
+file usr/share/doc/libfmt9/changelog.Debian.gz 2554bcd9e9ec1e0fb4c31553840512dbd5cbbf2e377fec3c021499cf8688b632
+file usr/share/doc/libfmt9/copyright dfaa7ad8c59bedf69b82afb0114431727f211c8438cc3356226dc95d80f9a27a
+file usr/share/doc/libllvm18/changelog.Debian.gz ab3ce18edf65c300214175aab22fbb9bfb111661f878704dc2740a4eca9e1145
+file usr/share/doc/libllvm18/copyright dc2a171c75ca72818f7f4312602f27cb0e4bf6d010a86e7073a3797cb228ddff
+file usr/share/lintian/overrides/libclang1-18 940e930d42b3ce36ff36d09d2d636faa6c92b3aafb5ab969a6f9116fcc6eb331
+file usr/share/lintian/overrides/libllvm18 e9daf04d76ac00fbbdc5c3f925b0c90b05e2f54277cbaa2c67493feaec3b7498
+file usr/share/man/man1/dh_doxygen.1.gz 2fd5b513778833bf6a263ae7367ac4a61dc9eeda0ddfb728eb6b6c98df7d745c
+file usr/share/man/man1/doxygen.1.gz 19f215469518d17046044b614aa3f68a858ec15e97fc2757737d9e23c054c742
+file usr/share/man/man1/doxyindexer.1.gz a84327b54c2e0e8c224c971c20d4ddcd8bca751cd30ea68e6622558282603099
+file usr/share/man/man1/doxysearch.1.gz fcd33bb9b19a027f8978b3238bd9abe9a0e2b72e7d99f4838ee12ff9102577a0
+file usr/share/man/man1/doxysearch.cgi.1.gz 7e8410bd5047e02190c63e65e7bd1ebfc84feb90ed6b4e302359b4538a023ed3
+file usr/share/perl5/Debian/Debhelper/Sequence/doxygen.pm 0ddcbdc22b27fd37c80c4641b374fe7b62f93748041014e17ee02cde663d3e57

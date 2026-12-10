@@ -27,6 +27,7 @@ from __future__ import annotations
 import json
 import re
 import sys
+import tomllib
 from pathlib import Path
 from typing import List, Optional
 
@@ -39,6 +40,7 @@ _PROJECT_LINE = re.compile(r"(?i)^\s*project\s*\(\s*blfx\s+VERSION\s+\d+\.\d+\.\
 _ANNOTATED = re.compile(r"#\s*" + re.escape(ANNOTATION) + r"\s*$")
 _SHA = re.compile(r"[0-9a-f]{40}")
 _VERSION = re.compile(r"\d+\.\d+\.\d+")
+_VERSION_IN_TEXT = re.compile(r"(?<![0-9])(?<![0-9]\.)[0-9]+\.[0-9]+\.[0-9]+(?![0-9])")
 
 
 def _load_json(path: Path, findings: List[str]) -> Optional[object]:
@@ -110,6 +112,53 @@ def check(root: Path) -> List[str]:
         else:
             for key in sorted(k for k in vcpkg if k.lower().startswith("version")):
                 findings.append(f"vcpkg.json: field {key!r} is a second version source")
+
+    findings += _docs_findings(root)
+    return findings
+
+
+def _docs_findings(root: Path) -> List[str]:
+    """The documentation build takes its version from CMakeLists.txt (it
+    passes BLFX_DOCS_VERSION to doxygen), so neither of its configs may
+    hold one."""
+    findings: List[str] = []
+    doxyfile = root / "Doxyfile"
+    if doxyfile.exists():
+        try:
+            lines = doxyfile.read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeDecodeError) as e:
+            return [f"Doxyfile: cannot be read ({e.__class__.__name__})"]
+        numbers = [ln.split("=", 1)[1].strip() for ln in lines
+                   if re.match(r"\s*PROJECT_NUMBER\s*\+?=", ln)]
+        if numbers != ["$(BLFX_DOCS_VERSION)"]:
+            findings.append("Doxyfile: PROJECT_NUMBER must be set once, to $(BLFX_DOCS_VERSION): the docs "
+                            "build passes the version from CMakeLists.txt")
+    toml = root / "zensical.toml"
+    if toml.exists():
+        try:
+            doc = tomllib.loads(toml.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
+            return findings + [f"zensical.toml: cannot be read as TOML ({e.__class__.__name__})"]
+
+        def walk(value, where):
+            if isinstance(value, dict):
+                for key, sub in value.items():
+                    path = f"{where}.{key}" if where else key
+                    if key == "version":
+                        if path != "project.extra.version":
+                            findings.append(f"zensical.toml: key {path} is a second version source")
+                        elif not isinstance(sub, dict) or not set(sub) <= {"provider", "default"}:
+                            findings.append("zensical.toml: project.extra.version may hold only provider "
+                                            "and default")
+                    walk(key, path + " (key)")
+                    walk(sub, path)
+            elif isinstance(value, list):
+                for sub in value:
+                    walk(sub, where)
+            elif isinstance(value, str) and _VERSION_IN_TEXT.search(value):
+                findings.append(f"zensical.toml: {where} holds a version number")
+
+        walk(doc, "")
     return findings
 
 

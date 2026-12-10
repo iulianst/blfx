@@ -51,8 +51,9 @@ L9  the switches and paths of the optional oracle test and of the local
 L10 no `run:` value fetches anything by URL: the words curl, wget,
     Invoke-WebRequest, iwr, Invoke-RestMethod, irm and Start-BitsTransfer
     (whole words, any letter case) and `git ... clone` are refused. The
-    only network inputs are pinned actions, submodules and vcpkg through
-    ci/ensure_vcpkg.py;
+    only network inputs are pinned actions, submodules, vcpkg through
+    ci/ensure_vcpkg.py, and the read-only list of published releases that
+    ci/docs_build.py reads through gh;
 L12 the required check ci-ok. A ci-ok job is any job whose id folds to
     ci-ok or whose `name:` (GitHub reports a job under its name) folds to
     ci-ok or holds an expression that may evaluate to it. Only ci.yml may
@@ -139,7 +140,25 @@ L16 no xtrace in a job that mentions fuzz (other than in `needs` and
     skipped), the word xtrace (set -o xtrace, shopt -os xtrace) or one of
     SHELLOPTS, BASHOPTS, BASH_ENV, ENV; and no env (the workflow's, the
     job's, a step's) sets one of those: a traced command line would put
-    paths and names in the public log.
+    paths and names in the public log;
+L17 the documentation site reaches GitHub Pages from release.yml only:
+    actions/upload-pages-artifact is used only by its job docs-assemble,
+    actions/configure-pages and actions/deploy-pages only by its job
+    docs-deploy (as a step or a called workflow, compared case-folded);
+    docs-deploy has exactly the environment github-pages (a scalar, or a
+    block mapping with that name), permissions exactly pages: write and
+    id-token: write, runs-on exactly the release Linux labels, calls no
+    workflow, and its steps are only the wrong-OS guard and those two
+    actions (no checkout, no other run:), each with only its few keys
+    (name, if, shell, run; name, id, if, uses); docs-deploy and attach hold
+    only their listed job keys (no env, container, services, defaults,
+    continue-on-error), attach's steps set only GH_TOKEN, GH_REPO and TAG
+    in env and no continue-on-error, docs-assemble and docs-deploy no
+    continue-on-error, and release.yml has no workflow-level env or
+    defaults; no other job of any file, and no
+    workflow-level permissions, may grant pages write, and id-token write
+    only release.yml's attach and docs-deploy (write-all, or any scalar
+    permissions but read-all and {}, counts as granting both).
 
 L11 (parsed) the second layer: PyYAML loads the file (a safe loader typed
     by YAML 1.2's core schema, as GitHub's parser types plain scalars;
@@ -151,7 +170,7 @@ L11 (parsed) the second layer: PyYAML loads the file (a safe loader typed
     `secrets` value, L1 and L9 on every decoded key and string, L5 on the
     decoded strings of a release file or of a job calling release-build.yml,
     a step's every run/uses value (and a step's shell) must be a string, and
-    L4, L7, L8, L12, L13, L14, L15 and L16 as above. Without PyYAML it is a finding when
+    L4, L7, L8, L12, L13, L14, L15, L16 and L17 as above. Without PyYAML it is a finding when
     GITHUB_ACTIONS=true, else skipped with one notice. The line rules above
     stay as the first layer.
 
@@ -1776,8 +1795,156 @@ def _rule_l16(c: _Ctx) -> None:
             c.add(job.line, "L16", f"job '{job_id}': no shell with -x in a fuzz job")
 
 
+# L17: the documentation site is deployed from release.yml only, by one job
+# holding the Pages and OIDC permissions and nothing that runs repository
+# code. The github-pages environment allows main only; this keeps a second
+# path to Pages out of every workflow file.
+PAGES_FILE = "release.yml"
+PAGES_UPLOAD_JOB = "docs-assemble"
+PAGES_DEPLOY_JOB = "docs-deploy"
+# Each Pages action and the one job of PAGES_FILE that may use it.
+PAGES_ACTIONS = {"actions/configure-pages": PAGES_DEPLOY_JOB,
+                 "actions/upload-pages-artifact": PAGES_UPLOAD_JOB,
+                 "actions/deploy-pages": PAGES_DEPLOY_JOB}
+PAGES_ENVIRONMENT = "github-pages"
+PAGES_DEPLOY_PERMISSIONS = {"pages": "write", "id-token": "write"}
+# The jobs of PAGES_FILE that may request an OIDC token: the attestation
+# and the Pages deploy.
+ID_TOKEN_JOBS = ("attach", PAGES_DEPLOY_JOB)
+RELEASE_LINUX_LABELS = ["self-hosted", "release", "release-linux"]
+# Scalar permissions that grant no write.
+_NO_WRITE_SCALARS = ("read-all", "{}")
+# What the jobs holding pages or id-token write may hold: nothing that
+# changes what their actions run (env such as NODE_OPTIONS, a container,
+# services, defaults) and nothing that lets them fail unnoticed.
+TOKEN_JOB_KEYS = {"attach": ("name", "needs", "if", "runs-on", "timeout-minutes", "permissions", "steps"),
+                  PAGES_DEPLOY_JOB: ("name", "needs", "if", "runs-on", "timeout-minutes", "environment",
+                                     "permissions", "steps")}
+# The only env names attach's steps may set.
+ATTACH_STEP_ENV = ("GH_TOKEN", "GH_REPO", "TAG")
+# docs-deploy's steps: the wrong-OS guard and the two Pages actions.
+PAGES_GUARD_KEYS = ("name", "if", "shell", "run")
+PAGES_ACTION_KEYS = ("name", "id", "if", "uses")
+
+
+def _pages_action(uses: Optional[str]) -> Optional[str]:
+    u = (uses or "").split("@")[0].strip().casefold()
+    for a in PAGES_ACTIONS:
+        if u == a or u.startswith(a + "/"):
+            return a
+    return None
+
+
+def _grants_write(perms: Node, key: str) -> bool:
+    """True when a `permissions` value may grant `key` write: write-all (or
+    any scalar but read-all and {}), or the key with a value other than
+    read or none."""
+    if isinstance(perms, Scalar):
+        return str(perms).strip().casefold() not in _NO_WRITE_SCALARS
+    if isinstance(perms, Map):
+        return any((_s(v) or "").strip().casefold() not in ("read", "none") for _, v in _folded_get(perms, key))
+    return perms is not None
+
+
+def _rule_l17(c: _Ctx) -> None:
+    pages_file = c.name == PAGES_FILE
+    if isinstance(c.doc, Map) and pages_file:
+        # Workflow-level env and defaults would reach the token jobs.
+        for key in ("env", "defaults"):
+            for k, _ in _folded_get(c.doc, key):
+                c.add(c.doc.key_lines.get(k, 1), "L17", f"{PAGES_FILE} has no workflow-level {key} "
+                                                        "(it would reach the jobs holding an OIDC token)")
+    if isinstance(c.doc, Map):
+        for k, perms in _folded_get(c.doc, "permissions"):
+            for key in ("pages", "id-token"):
+                if _grants_write(perms, key):
+                    c.add(c.doc.key_lines.get(k, 1), "L17",
+                          f"the workflow's permissions must not grant {key} write (give it to one job)")
+    for job_id, job in _jobs(c.doc):
+        jid = job_id.casefold()
+        for k, perms in _folded_get(job, "permissions"):
+            line = job.key_lines.get(k, job.line)
+            if _grants_write(perms, "pages") and not (pages_file and jid == PAGES_DEPLOY_JOB):
+                c.add(line, "L17", f"job '{job_id}': pages write only in {PAGES_FILE}'s {PAGES_DEPLOY_JOB}")
+            if _grants_write(perms, "id-token") and not (pages_file and jid in ID_TOKEN_JOBS):
+                c.add(line, "L17", f"job '{job_id}': id-token write only in {PAGES_FILE}'s "
+                                   f"{' and '.join(ID_TOKEN_JOBS)}")
+        uses = [(job.key_lines.get(k, job.line), _s(v)) for k, v in _folded_get(job, "uses")]
+        uses += [(st.key_lines.get(k, st.line), _s(v)) for st in _folded_steps(job) for k, v in _folded_get(st, "uses")]
+        for line, u in uses:
+            action = _pages_action(u)
+            if action is not None and not (pages_file and jid == PAGES_ACTIONS[action]):
+                c.add(line, "L17", f"job '{job_id}': {action} only in {PAGES_FILE}'s job {PAGES_ACTIONS[action]}")
+        if pages_file and jid in TOKEN_JOB_KEYS:
+            _token_job(c, job_id, job, TOKEN_JOB_KEYS[jid])
+        if pages_file and jid in (PAGES_UPLOAD_JOB, PAGES_DEPLOY_JOB):
+            for holder in [job] + _folded_steps(job):
+                for k, _ in _folded_get(holder, "continue-on-error"):
+                    c.add(holder.key_lines.get(k, holder.line), "L17", f"job '{job_id}': no continue-on-error")
+        if pages_file and jid == PAGES_DEPLOY_JOB:
+            _pages_deploy_job(c, job_id, job)
+
+
+def _token_job(c: _Ctx, job_id: str, job: Map, allowed: Tuple[str, ...]) -> None:
+    for k in job:
+        if k.casefold() not in allowed:
+            c.add(job.key_lines.get(k, job.line), "L17",
+                  f"job '{job_id}': no key {k} in a job holding an OIDC token (only {', '.join(allowed)})")
+    if job_id.casefold() != "attach":
+        return
+    for st in _folded_steps(job):
+        for k, _ in _folded_get(st, "continue-on-error"):
+            c.add(st.key_lines.get(k, st.line), "L17", f"job '{job_id}': no continue-on-error")
+        for _, env in _folded_get(st, "env"):
+            names = list(env) if isinstance(env, Map) else [str(env)]
+            for n in names:
+                if n.casefold() not in {e.casefold() for e in ATTACH_STEP_ENV}:
+                    c.add(st.line, "L17", f"job '{job_id}': a step's env holds only {', '.join(ATTACH_STEP_ENV)}")
+
+
+def _pages_deploy_job(c: _Ctx, job_id: str, job: Map) -> None:
+    where = f"job '{job_id}'"
+    envs = _folded_get(job, "environment")
+    names = []
+    for _, env in envs:
+        if isinstance(env, Map):
+            names += [_s(v) for _, v in _folded_get(env, "name")]
+        else:
+            names.append(_s(env))
+    if len(envs) != 1 or names != [PAGES_ENVIRONMENT]:
+        c.add(job.line, "L17", f"{where}: environment must be exactly {PAGES_ENVIRONMENT} (a scalar, or a block "
+                               "mapping whose name is that)")
+    perms = _folded_get(job, "permissions")
+    got = {k.casefold(): (_s(v) or "").strip() for k, v in perms[0][1].items()} \
+        if len(perms) == 1 and isinstance(perms[0][1], Map) else None
+    if got != PAGES_DEPLOY_PERMISSIONS:
+        c.add(job.line, "L17", f"{where}: permissions must be exactly pages: write and id-token: write")
+    runs_on = [_list_values(v) for _, v in _folded_get(job, "runs-on")]
+    if runs_on != [RELEASE_LINUX_LABELS]:
+        c.add(job.line, "L17", f"{where}: runs-on must be exactly {RELEASE_LINUX_LABELS}")
+    if _folded_get(job, "uses"):
+        c.add(job.line, "L17", f"{where}: must not call a workflow")
+    # Nothing from the repository runs here: no checkout, no run: but the
+    # wrong-OS guard, and no action but the two Pages actions, each step
+    # with its few keys only (no env, with or continue-on-error).
+    for st in _folded_steps(job):
+        line = st.line
+        uses = _step_text(st, "uses")
+        keys = PAGES_GUARD_KEYS if _folded_get(st, "run") else PAGES_ACTION_KEYS
+        for k in st:
+            if k.casefold() not in keys:
+                c.add(st.key_lines.get(k, line), "L17", f"{where}: no step key {k} (only {', '.join(keys)})")
+        if _folded_get(st, "run"):
+            if uses or not wrong_os_guard(_step_text(st, "if") or None, _step_text(st, "run")):
+                c.add(line, "L17", f"{where}: no run: step but the wrong-OS guard")
+        elif _is_checkout_uses(uses):
+            c.add(line, "L17", f"{where}: no checkout (nothing from the repository runs here)")
+        elif _pages_action(uses) not in ("actions/configure-pages", "actions/deploy-pages"):
+            c.add(line, "L17", f"{where}: no step but the wrong-OS guard, configure-pages and deploy-pages")
+
+
 RULES =(_rule_l0, _rule_l1, _rule_l2, _rule_l3, _rule_l4, _rule_l5, _rule_l6, _rule_l7, _rule_l8,
-         _rule_l9, _rule_l10, _rule_l12, _rule_l13, _rule_l14, _rule_l15, _rule_l16)
+         _rule_l9, _rule_l10, _rule_l12, _rule_l13, _rule_l14, _rule_l15, _rule_l16, _rule_l17)
 
 
 # --------------------------------------------------------------------------
@@ -1982,7 +2149,7 @@ def _steps_typed(doc: Node, findings: List[Tuple[int, str]]) -> None:
 def lint_parsed(name: str, text: str) -> List[Finding]:
     """The parsed layer (L11) alone: PyYAML decodes the file; L1, L2, L3,
     L5, L6, L9, L10 and the step value types are checked on the decoded
-    values, and L4, L7, L8, L12, L13, L14, L15 and L16 run on the decoded document. Without PyYAML:
+    values, and L4, L7, L8, L12, L13, L14, L15, L16 and L17 run on the decoded document. Without PyYAML:
     one finding when GITHUB_ACTIONS is true (fail closed in CI), else one
     notice on stderr and no findings."""
     global _yaml_notice_given
@@ -2020,6 +2187,7 @@ def lint_parsed(name: str, text: str) -> List[Finding]:
     _rule_l14(ctx)
     _rule_l15(ctx)
     _rule_l16(ctx)
+    _rule_l17(ctx)
     for f in ctx.findings:
         found.append((f.line, f"{f.text} ({f.rule})"))
     for line, text_ in found:
