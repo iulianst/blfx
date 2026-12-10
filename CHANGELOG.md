@@ -1,5 +1,43 @@
 # Changelog
 
+## [0.3.0](https://github.com/iulianst/blfx/compare/v0.2.0...v0.3.0) (2026-12-10)
+
+
+### ⚠ BREAKING CHANGES
+
+* refuse objects whose time offset reaches 2^63 nanoseconds
+* renumber the reserved object type constants as binlog 5.9.2 does
+
+### Features
+
+* add a C function that turns the sync at close off ([2f007e5](https://github.com/iulianst/blfx/commit/2f007e50a9856f824734a9631da9304f6680df2e))
+* add binlog 5.9.2's object type and application ID constants ([d8269d6](https://github.com/iulianst/blfx/commit/d8269d6230a21385964273366973fd5be16c7365))
+* add BLCreateFileEx3W ([d8269d6](https://github.com/iulianst/blfx/commit/d8269d6230a21385964273366973fd5be16c7365))
+* enumerate metadata documents from the closing tail ([71eccec](https://github.com/iulianst/blfx/commit/71eccec5c93bcfe59af02f95b13e4b8195e5ffea))
+* let a writer skip the sync to disk at close ([2f007e5](https://github.com/iulianst/blfx/commit/2f007e50a9856f824734a9631da9304f6680df2e))
+* list comment attributes sorted by name, one per name, as the reference library does ([71eccec](https://github.com/iulianst/blfx/commit/71eccec5c93bcfe59af02f95b13e4b8195e5ffea))
+* read and write CAN XL channel frames and error frames ([876cabb](https://github.com/iulianst/blfx/commit/876cabb25028bc79309d0a668a0fc8aaed320bbd))
+* read and write video sync, MACsec, 10BASE-T1S and tunnel decoder objects ([876cabb](https://github.com/iulianst/blfx/commit/876cabb25028bc79309d0a668a0fc8aaed320bbd))
+* read closing tails and final regions of several containers ([71eccec](https://github.com/iulianst/blfx/commit/71eccec5c93bcfe59af02f95b13e4b8195e5ffea))
+* refuse a predefined BL_WCHAR of the wrong width and take a 2-byte one on Windows ([d8269d6](https://github.com/iulianst/blfx/commit/d8269d6230a21385964273366973fd5be16c7365))
+* renumber the reserved object type constants as binlog 5.9.2 does ([2c9335b](https://github.com/iulianst/blfx/commit/2c9335bb704333a70de682ab73e873e10b11f81f))
+* report the start time's nanoseconds and time zone in the file statistics ([d8269d6](https://github.com/iulianst/blfx/commit/d8269d6230a21385964273366973fd5be16c7365))
+* set the measurement start with its nanoseconds and time zone ([82b0879](https://github.com/iulianst/blfx/commit/82b08794d3c2089c1f15c003bc2f667d30cb73d4))
+* write comment attributes ([71eccec](https://github.com/iulianst/blfx/commit/71eccec5c93bcfe59af02f95b13e4b8195e5ffea))
+* write metadata documents ([71eccec](https://github.com/iulianst/blfx/commit/71eccec5c93bcfe59af02f95b13e4b8195e5ffea))
+* write the closing tail with its seek index ([71eccec](https://github.com/iulianst/blfx/commit/71eccec5c93bcfe59af02f95b13e4b8195e5ffea))
+
+
+### Bug Fixes
+
+* avoid a use after free when write(object_view) is given the sink's own memory ([ee8b0a7](https://github.com/iulianst/blfx/commit/ee8b0a7e690670029f006bc00332f38ac582d034))
+* compress each container at the level in force when it is written ([71eccec](https://github.com/iulianst/blfx/commit/71eccec5c93bcfe59af02f95b13e4b8195e5ffea))
+* expect a null empty data pointer for CAN XL objects in the C interface fuzz target ([876cabb](https://github.com/iulianst/blfx/commit/876cabb25028bc79309d0a668a0fc8aaed320bbd))
+* give the bare start time for a last object without a time unit ([2a07953](https://github.com/iulianst/blfx/commit/2a0795359f09f3bca665ea4b22ea82297110d95c))
+* refuse objects whose time offset reaches 2^63 nanoseconds ([24586c0](https://github.com/iulianst/blfx/commit/24586c0d29a6f7810346fb84e67a592c674521e5))
+* set the size to 0 for an unknown comment attribute name, as the reference library does ([82b0879](https://github.com/iulianst/blfx/commit/82b08794d3c2089c1f15c003bc2f667d30cb73d4))
+* zero every closing-region byte a failed write may have landed, and name unlisted metadata documents at close ([71eccec](https://github.com/iulianst/blfx/commit/71eccec5c93bcfe59af02f95b13e4b8195e5ffea))
+
 ## [0.2.0](https://github.com/iulianst/blfx/compare/v0.1.1...v0.2.0) (2026-12-07)
 
 
