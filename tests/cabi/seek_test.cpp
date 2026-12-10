@@ -13,9 +13,11 @@
 #include "read_files.hpp"
 
 #include <blfx/binlog_compat.h>
+#include <blfx/blfx_ext.h>
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -527,5 +529,238 @@ TEST(CabiSeek, CallbackReentryFails) {
   EXPECT_EQ(r.sought, 0);
   EXPECT_EQ(r.closed, 0);
   EXPECT_EQ(next_object(h), b);
+  EXPECT_EQ(BLCloseHandle(h), 1);
+}
+
+namespace {
+
+// Every function of the C interface called from a seek's progress callback
+// on the handle being sought, each answer recorded; then the same callback
+// uses another handle. Pointer arguments are valid (non-null buffers, a
+// statistics size field of at least 4, a callback, a name and a value), so
+// no call fails on a null check. The read functions, the statistics, the
+// attribute calls and the free would answer otherwise outside the seek; a
+// writer function fails on a read handle anyway, so its row shows only that
+// the call returns without waiting for the handle. Every answer starts at
+// -1, so an unrecorded call shows.
+struct every_call {
+  BLHANDLE handle = nullptr;
+  guarded_buffer* held = nullptr;  // a read of a pointer type made before the seek
+  std::filesystem::path other_file;
+  std::filesystem::path same_file;
+  int count = 0;
+  int enumerated = 0;  // calls of the metadata callback
+  int close = -1, set_application = -1, write_options = -1, start = -1, start2 = -1, write = -1, flush = -1,
+      set_attribute = -1, write_metadata = -1, sync_on_close = -1, peek = -1, peek_timestamp = -1, skip = -1,
+      read_secure = -1, read = -1, free = -1, seek = -1, enumerate = -1, statistics = -1, statistics_ex = -1,
+      attribute_count = -1, attribute_name = -1, attribute_value = -1;
+  // What the refused calls left in the caller's memory.
+  bool base_untouched = false, timestamp_untouched = false, buffer_untouched = false, statistics_untouched = false,
+       statistics_ex_untouched = false, count_untouched = false, name_untouched = false, value_untouched = false;
+  // Another handle from the callback: a write handle made, written, closed;
+  // a second read handle on the sought file peeked and closed.
+  int other_created = 0, other_written = -1, other_closed = -1, same_peeked = -1, same_closed = -1;
+};
+
+int BLFX_CALLBACK_CALL count_document(const char*, uint32_t, uint8_t, void* context) {
+  ++*static_cast<int*>(context);
+  return 1;
+}
+
+VBLCANMessage2 can_message(std::uint64_t ns) {
+  VBLCANMessage2 m;
+  std::memset(&m, 0, sizeof m);
+  m.mHeader.mBase.mSignature = BL_OBJ_SIGNATURE;
+  m.mHeader.mBase.mHeaderSize = 32;
+  m.mHeader.mBase.mHeaderVersion = 1;
+  m.mHeader.mBase.mObjectSize = sizeof m;
+  m.mHeader.mBase.mObjectType = BL_OBJ_TYPE_CAN_MESSAGE2;
+  m.mHeader.mObjectFlags = BL_OBJ_FLAG_TIME_ONE_NANS;
+  m.mHeader.mObjectTimeStamp = ns;
+  return m;
+}
+
+bool all_bytes(const void* p, std::size_t from, std::size_t to, unsigned char value) {
+  const auto* b = static_cast<const unsigned char*>(p);
+  for (std::size_t i = from; i < to; ++i) {
+    if (b[i] != value) {
+      return false;
+    }
+  }
+  return true;
+}
+
+int BLFX_CALLBACK_CALL call_everything(void* argument, float) {
+  auto* r = static_cast<every_call*>(argument);
+  if (r->count++ != 0) {
+    return 0;
+  }
+  BLHANDLE h = r->handle;
+  r->close = BLCloseHandle(h);
+  SYSTEMTIME t{2021, 3, 2, 9, 13, 14, 15, 678};
+  r->set_application = BLSetApplication(h, 1, 2, 3, 4);
+  r->write_options = BLSetWriteOptions(h, 6, 0);
+  r->start = BLSetMeasurementStartTime(h, &t);
+  r->start2 = BLSetMeasurementStartTime2(h, &t, 1, 1, 60, 1);
+  VBLCANMessage2 m = can_message(5 * ms);
+  r->write = BLWriteObject(h, &m.mHeader.mBase);
+  r->flush = BLFlushFileBuffers(h, 3);
+  r->set_attribute = BLSetCommentAttributeString(h, L"from the callback", L"v");
+  r->write_metadata = BLWriteMetadata(h, "doc", 3, 1);
+  r->sync_on_close = blfx_set_sync_on_close(h, 0);
+
+  VBLObjectHeaderBase base;
+  std::memset(&base, 0xCC, sizeof base);
+  r->peek = BLPeekObject(h, &base);
+  std::uint64_t ts = canary;
+  r->peek_timestamp = BLPeekTimestamp(h, &base, &ts);
+  r->timestamp_untouched = ts == canary;
+  r->skip = BLSkipObject(h, &base);
+  r->read = BLReadObject(h, &base);
+  r->base_untouched = all_bytes(&base, 0, sizeof base, 0xCC);
+  guarded_buffer b(56);
+  VBLObjectHeaderBase announced = filled_base();
+  b.put_base(announced);
+  const std::vector<unsigned char> image(b.data(), b.data() + b.size());
+  r->read_secure = BLReadObjectSecure(h, b.object(), b.size());
+  r->buffer_untouched = std::equal(image.begin(), image.end(), b.data()) && b.guard_intact();
+  r->free = BLFreeObject(h, r->held->object());
+  r->seek = BLSeekTime(h, 0, nullptr, nullptr, 0);
+  r->enumerate = BLEnumMetadata(h, count_document, &r->enumerated);
+
+  VBLFileStatistics s;
+  std::memset(&s, 0xCC, sizeof s);
+  s.mStatisticsSize = sizeof s;
+  r->statistics = BLGetFileStatistics(h, &s);
+  r->statistics_untouched = all_bytes(&s, 4, sizeof s, 0xCC);
+  VBLFileStatisticsEx x;
+  std::memset(&x, 0xCC, sizeof x);
+  x.mStatisticsSize = sizeof x;
+  r->statistics_ex = BLGetFileStatisticsEx(h, &x);
+  r->statistics_ex_untouched = all_bytes(&x, 4, sizeof x, 0xCC);
+  uint32_t count = 0xDEADBEEFu;
+  r->attribute_count = BLGetNumCommentAttributes(h, &count);
+  r->count_untouched = count == 0xDEADBEEFu;
+  // The file holds no attributes: outside the seek these two would return
+  // 0 with the size set to 0 (format-notes §18); from the callback the
+  // size stays as it was.
+  wchar_t text[16];
+  std::memset(text, 0xCC, sizeof text);
+  uint32_t size = sizeof text;
+  r->attribute_name = BLGetCommentAttributeName(h, 0, text, &size);
+  r->name_untouched = size == sizeof text && all_bytes(text, 0, sizeof text, 0xCC);
+  size = sizeof text;
+  r->attribute_value = BLGetCommentAttributeString(h, L"from the callback", text, &size);
+  r->value_untouched = size == sizeof text && all_bytes(text, 0, sizeof text, 0xCC);
+
+  // Other handles work as usual from the callback.
+  BLHANDLE w = BLCreateFile(narrow(r->other_file).c_str(), 0x40000000u);
+  r->other_created = w != BLINVALID_HANDLE_VALUE ? 1 : 0;
+  r->other_written = BLWriteObject(w, &m.mHeader.mBase);
+  r->other_closed = BLCloseHandle(w);
+  BLHANDLE again = BLCreateFile(narrow(r->same_file).c_str(), read_mode);
+  VBLObjectHeaderBase first = filled_base();
+  r->same_peeked = BLPeekObject(again, &first);
+  r->same_closed = BLCloseHandle(again);
+  return 0;
+}
+
+}  // namespace
+
+// Every function of the C interface, called from a seek's progress
+// callback on the handle being sought, returns 0 at once and does nothing
+// (format-notes §16): no setter, write, flush or attribute reaches the
+// handle, no read, skip, free, nested seek or enumeration happens, and no
+// byte of the caller's buffers, sizes or counts is written; the close
+// leaves the handle open. BLReadObject returns 0 on every handle. Other
+// handles work from the callback: a write handle is made, written and
+// closed, and a second read handle on the sought file peeks its first
+// object. The file: A (1 ms), T (a type-65 application text, 2 ms, read
+// before the seek into a buffer that holds a block), B (3 ms); a seek to 3
+// ms lands on B (1), the next object read is B, T's block is still held
+// (its free returns 1 after the seek) and the attribute set from the
+// callback is not listed. The seek runs on a thread of its own under a
+// deadline: a call that waited for the handle would never return.
+TEST(CabiSeek, EveryCallFromTheCallbackFails) {
+  scratch_dir dir;
+  const bytes a = ns_object(1 * ms, 93);
+  auto text = blfx::test::app_text_reference();  // flags 2, 2 ms
+  const bytes b = ns_object(3 * ms, 94);
+  const auto p = put(dir, "every.blf", one_container_file({a, text, b}));
+  BLHANDLE h = BLCreateFile(narrow(p).c_str(), read_mode);
+  ASSERT_NE(h, BLINVALID_HANDLE_VALUE);
+  ASSERT_EQ(next_object(h), a);
+  VBLObjectHeaderBase base = filled_base();
+  ASSERT_EQ(BLPeekObject(h, &base), 1);
+  ASSERT_EQ(base.mObjectType, 65u);
+  guarded_buffer held(blfx::test::win32 ? 48 : 56);
+  held.put_base(base);
+  ASSERT_EQ(BLReadObjectSecure(h, held.object(), held.size()), 1);
+  const std::size_t slot = blfx::test::win32 ? 44 : 48;
+  const unsigned char* part = blfx::test::slot_at(held, slot);
+  ASSERT_NE(part, nullptr);
+
+  every_call r;
+  r.handle = h;
+  r.held = &held;
+  r.other_file = dir / "other.blf";
+  r.same_file = p;
+  std::packaged_task<int()> seek([&] { return BLSeekTime(h, 3 * ms, &r, call_everything, 0); });
+  std::future<int> result = seek.get_future();
+  std::thread seeker(std::move(seek));
+  if (result.wait_for(std::chrono::seconds(30)) != std::future_status::ready) {
+    std::fprintf(stderr, "CabiSeek.EveryCallFromTheCallbackFails: the seek did not return within 30 s "
+                         "(a call from the callback waited for the handle)\n");
+    std::fflush(stderr);
+    std::_Exit(3);
+  }
+  seeker.join();
+  EXPECT_EQ(result.get(), 1);
+  ASSERT_GE(r.count, 1);
+  EXPECT_EQ(r.close, 0);
+  EXPECT_EQ(r.set_application, 0);
+  EXPECT_EQ(r.write_options, 0);
+  EXPECT_EQ(r.start, 0);
+  EXPECT_EQ(r.start2, 0);
+  EXPECT_EQ(r.write, 0);
+  EXPECT_EQ(r.flush, 0);
+  EXPECT_EQ(r.set_attribute, 0);
+  EXPECT_EQ(r.write_metadata, 0);
+  EXPECT_EQ(r.sync_on_close, 0);
+  EXPECT_EQ(r.peek, 0);
+  EXPECT_EQ(r.peek_timestamp, 0);
+  EXPECT_EQ(r.skip, 0);
+  EXPECT_EQ(r.read, 0);
+  EXPECT_EQ(r.read_secure, 0);
+  EXPECT_EQ(r.free, 0);
+  EXPECT_EQ(r.seek, 0);
+  EXPECT_EQ(r.enumerate, 0);
+  EXPECT_EQ(r.enumerated, 0);
+  EXPECT_EQ(r.statistics, 0);
+  EXPECT_EQ(r.statistics_ex, 0);
+  EXPECT_EQ(r.attribute_count, 0);
+  EXPECT_EQ(r.attribute_name, 0);
+  EXPECT_EQ(r.attribute_value, 0);
+  EXPECT_TRUE(r.base_untouched);
+  EXPECT_TRUE(r.timestamp_untouched);
+  EXPECT_TRUE(r.buffer_untouched);
+  EXPECT_TRUE(r.statistics_untouched);
+  EXPECT_TRUE(r.statistics_ex_untouched);
+  EXPECT_TRUE(r.count_untouched);
+  EXPECT_TRUE(r.name_untouched);
+  EXPECT_TRUE(r.value_untouched);
+  EXPECT_EQ(r.other_created, 1);
+  EXPECT_EQ(r.other_written, 1);
+  EXPECT_EQ(r.other_closed, 1);
+  EXPECT_EQ(r.same_peeked, 1);
+  EXPECT_EQ(r.same_closed, 1);
+
+  // The handle afterwards: B next, T's block still held, nothing set.
+  EXPECT_EQ(next_object(h), b);
+  EXPECT_EQ(std::memcmp(part, "ABCDEFGH", 8), 0);
+  EXPECT_EQ(BLFreeObject(h, held.object()), 1);
+  uint32_t count = 7;
+  EXPECT_EQ(BLGetNumCommentAttributes(h, &count), 1);
+  EXPECT_EQ(count, 0u);
   EXPECT_EQ(BLCloseHandle(h), 1);
 }

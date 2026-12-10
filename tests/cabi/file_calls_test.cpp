@@ -289,6 +289,87 @@ TEST(CabiFile, ExWithProviderFails) {
   EXPECT_TRUE(std::filesystem::exists(dir / "fresh.blf"));
 }
 
+namespace {
+
+// The seven create functions behind one signature: the narrow ones take
+// `name`, the wide ones `wide_name`; `provider` names an external provider
+// (a non-empty string) or none (null); hosts, callbacks and provider
+// information are null.
+struct create_function {
+  const char* label;
+  bool wide;
+  bool takes_provider;
+  BLHANDLE (*call)(const char* name, const wchar_t* wide_name, uint32_t access, bool provider);
+};
+
+const create_function creates[] = {
+    {"BLCreateFile", false, false, [](const char* n, const wchar_t*, uint32_t a, bool) { return BLCreateFile(n, a); }},
+    {"BLCreateFileW", true, false,
+     [](const char*, const wchar_t* n, uint32_t a, bool) { return BLCreateFileW(n, a); }},
+    {"BLCreateFileEx", false, true,
+     [](const char* n, const wchar_t*, uint32_t a, bool p) {
+       return BLCreateFileEx(n, a, p ? "provider" : nullptr, nullptr);
+     }},
+    {"BLCreateFileExW", true, true,
+     [](const char*, const wchar_t* n, uint32_t a, bool p) {
+       return BLCreateFileExW(n, a, p ? L"provider" : nullptr, nullptr);
+     }},
+    {"BLCreateFileEx2", false, true,
+     [](const char* n, const wchar_t*, uint32_t a, bool p) {
+       return BLCreateFileEx2(n, a, p ? "provider" : nullptr, nullptr, nullptr);
+     }},
+    {"BLCreateFileEx2W", true, true,
+     [](const char*, const wchar_t* n, uint32_t a, bool p) {
+       return BLCreateFileEx2W(n, a, p ? L"provider" : nullptr, nullptr, nullptr);
+     }},
+    {"BLCreateFileEx3W", true, true,
+     [](const char*, const wchar_t* n, uint32_t a, bool p) {
+       return BLCreateFileEx3W(n, a, p ? L"provider" : nullptr, nullptr, nullptr, nullptr);
+     }},
+};
+
+}  // namespace
+
+// Every create function refuses, before any file is touched
+// (docs/format-notes.md §18, §19): every access mode other than the three
+// that open a file, on an existing file (its bytes unchanged) and on a
+// missing one (not made); a null name in each of the three modes; a
+// non-empty provider string, where the function takes one; and, for the
+// wide functions, a name holding a low surrogate alone. Afterwards the
+// directory holds the existing file alone.
+TEST(CabiFile, EveryCreateRefusesBeforeTouchingAFile) {
+  scratch_dir dir;
+  blfx::test::write_empty_blf(dir / "e.blf");
+  const auto before = file_bytes(dir / "e.blf");
+  const std::string existing = narrow(dir / "e.blf");
+  const std::wstring existing_w = wide(dir / "e.blf");
+  const std::string missing = narrow(dir / "missing.blf");
+  const std::wstring missing_w = wide(dir / "missing.blf");
+  const uint32_t refused[] = {0u,          0x20000000u, 0x10000000u, 0x80000001u, 0x40000001u, 0xC0000001u,
+                              0xE0000000u, 0x60000000u, 0xA0000000u, 0x50000000u, 0xFFFFFFFFu, 1u};
+  const std::wstring invalid_w = wide(dir.path()) + L"/blfx_" + static_cast<wchar_t>(0xDC00) + L".blf";
+  for (const create_function& f : creates) {
+    SCOPED_TRACE(f.label);
+    for (const uint32_t mode : refused) {
+      EXPECT_EQ(f.call(existing.c_str(), existing_w.c_str(), mode, false), BLINVALID_HANDLE_VALUE) << std::hex << mode;
+      EXPECT_EQ(f.call(missing.c_str(), missing_w.c_str(), mode, false), BLINVALID_HANDLE_VALUE) << std::hex << mode;
+    }
+    for (const uint32_t mode : {read_mode, write_mode, read_mode | write_mode}) {
+      EXPECT_EQ(f.call(nullptr, nullptr, mode, false), BLINVALID_HANDLE_VALUE) << std::hex << mode;
+    }
+    if (f.takes_provider) {
+      EXPECT_EQ(f.call(existing.c_str(), existing_w.c_str(), read_mode, true), BLINVALID_HANDLE_VALUE);
+      EXPECT_EQ(f.call(existing.c_str(), existing_w.c_str(), write_mode, true), BLINVALID_HANDLE_VALUE);
+      EXPECT_EQ(f.call(missing.c_str(), missing_w.c_str(), write_mode, true), BLINVALID_HANDLE_VALUE);
+    }
+    if (f.wide) {
+      EXPECT_EQ(f.call(nullptr, invalid_w.c_str(), write_mode, false), BLINVALID_HANDLE_VALUE);
+    }
+    EXPECT_EQ(file_bytes(dir / "e.blf"), before);
+    EXPECT_EQ(dir.entries(), 1u);
+  }
+}
+
 // The writer's setters and the flush fail on a read handle and change
 // nothing in the file.
 TEST(CabiFile, SettersOnReadHandleFail) {
@@ -385,6 +466,54 @@ TEST(CabiFile, CommentAttributeSet) {
   EXPECT_EQ(BLSetCommentAttributeString(r, L"other", L"value"), 1);
   EXPECT_EQ(BLCloseHandle(r), 1);
   EXPECT_EQ(file_bytes(dir / "w.blf"), f);
+}
+
+// The attributes' bound through a write handle (docs/format-notes.md §15,
+// §18): a set is refused (0, nothing stored) when the final region's copies
+// would pass the payload cap of blfx's default reader, 16 MiB. The name "a"
+// and a value of n units at width 2 cost 316 + 4n (the object, 128 + 128
+// for its copies, its text), 16777216 at n = 4194225: that set is kept, and
+// any further set, an empty one included, is refused; a value of one unit
+// more is refused, and a small set after it is kept. Each file then lists
+// exactly the sets kept.
+TEST(CabiFile, CommentAttributeSetBound) {
+  constexpr std::size_t at_bound = 4194225;
+  scratch_dir dir;
+  {
+    BLHANDLE w = BLCreateFile(narrow(dir / "at.blf").c_str(), write_mode);
+    ASSERT_NE(w, BLINVALID_HANDLE_VALUE);
+    ASSERT_EQ(BLSetWriteOptions(w, 0, 0), 1);
+    EXPECT_EQ(BLSetCommentAttributeString(w, L"a", std::wstring(at_bound, L'x').c_str()), 1);
+    EXPECT_EQ(BLSetCommentAttributeString(w, L"b", L""), 0);
+    EXPECT_EQ(BLCloseHandle(w), 1);
+    BLHANDLE r = BLCreateFile(narrow(dir / "at.blf").c_str(), read_mode);
+    ASSERT_NE(r, BLINVALID_HANDLE_VALUE);
+    uint32_t count = 0;
+    EXPECT_EQ(BLGetNumCommentAttributes(r, &count), 1);
+    EXPECT_EQ(count, 1u);
+    uint32_t size = 0;
+    EXPECT_EQ(BLGetCommentAttributeString(r, L"a", nullptr, &size), 0);
+    EXPECT_EQ(size, (at_bound + 1) * sizeof(wchar_t));
+    EXPECT_EQ(BLCloseHandle(r), 1);
+  }
+  {
+    BLHANDLE w = BLCreateFile(narrow(dir / "past.blf").c_str(), write_mode);
+    ASSERT_NE(w, BLINVALID_HANDLE_VALUE);
+    ASSERT_EQ(BLSetWriteOptions(w, 0, 0), 1);
+    EXPECT_EQ(BLSetCommentAttributeString(w, L"a", std::wstring(at_bound + 1, L'x').c_str()), 0);
+    EXPECT_EQ(BLSetCommentAttributeString(w, L"b", L""), 1);
+    EXPECT_EQ(BLCloseHandle(w), 1);
+    BLHANDLE r = BLCreateFile(narrow(dir / "past.blf").c_str(), read_mode);
+    ASSERT_NE(r, BLINVALID_HANDLE_VALUE);
+    uint32_t count = 0;
+    EXPECT_EQ(BLGetNumCommentAttributes(r, &count), 1);
+    EXPECT_EQ(count, 1u);
+    wchar_t name[4] = {};
+    uint32_t size = sizeof name;
+    EXPECT_EQ(BLGetCommentAttributeName(r, 0, name, &size), 1);
+    EXPECT_EQ(std::wstring(name), L"b");
+    EXPECT_EQ(BLCloseHandle(r), 1);
+  }
 }
 
 // The attribute count is the file's real count: the hand-assembled file

@@ -453,3 +453,101 @@ TEST(CabiFree, ReturnValues) {
   EXPECT_EQ(bytes_of(x), image);
   expect_next_is(h.get(), id_s);
 }
+
+// A free through another handle releases nothing (format-notes §18): two
+// read handles on the file A, T (a type-65 application text "ABCDEFGH"),
+// S each read T into a buffer of their own, so each holds one block. The
+// free of the first handle's buffer through the second returns 0 (no slot
+// names a block the second handed out; the sentinel is not involved, the
+// text is not empty) and writes nothing; the first handle's block is still
+// there (its text readable; a sanitizer build reports a read of a freed
+// block) until the first handle's own free, which returns 1. The second
+// handle's own block is freed by its own free.
+TEST(CabiFree, FreeThroughAnotherHandleReleasesNothing) {
+  scratch_dir dir;
+  const auto file = blfx::test::one_container_file(blfx::test::around(blfx::test::app_text_reference()));
+  read_handle a(dir, "a.blf", file);
+  read_handle b(dir, "b.blf", file);
+  const std::size_t size = win32 ? 48 : 56;
+  const std::size_t slot = win32 ? 44 : 48;
+  guarded_buffer x(size);
+  read_into(a.get(), x);
+  guarded_buffer y(size);
+  read_into(b.get(), y);
+  const unsigned char* on_a = slot_at(x, slot);
+  const unsigned char* on_b = slot_at(y, slot);
+  ASSERT_NE(on_a, nullptr);
+  ASSERT_NE(on_b, nullptr);
+  ASSERT_NE(on_a, on_b);
+  const auto image = bytes_of(x);
+  EXPECT_EQ(BLFreeObject(b.get(), x.object()), 0);
+  EXPECT_EQ(bytes_of(x), image);
+  EXPECT_EQ(std::memcmp(on_a, "ABCDEFGH", 8), 0);
+  EXPECT_EQ(BLFreeObject(a.get(), x.object()), 1);
+  EXPECT_EQ(BLFreeObject(a.get(), x.object()), 0);  // released once
+  EXPECT_EQ(std::memcmp(on_b, "ABCDEFGH", 8), 0);
+  EXPECT_EQ(BLFreeObject(b.get(), y.object()), 1);
+  expect_next_is(a.get(), id_s);
+  expect_next_is(b.get(), id_s);
+}
+
+namespace {
+
+// A, T1 (type 65, "ABCDEFGH"), T2 (type 65, "abcdefgh"), S.
+std::vector<std::byte> two_text_file() {
+  const auto t1 = blfx::test::app_text_reference();
+  auto t2 = blfx::test::app_text_reference();
+  for (std::size_t i = 0; i < 8; ++i) {
+    t2.at(48 + i) = static_cast<std::byte>('a' + i);
+  }
+  std::vector<std::byte> payload;
+  blfx::test::append(payload, blfx::test::can_at(1000000, id_a));
+  blfx::test::append(payload, t1, 0);
+  blfx::test::append(payload, t2, 0);
+  blfx::test::append(payload, blfx::test::can_at(3000000, id_s, 3));
+  blfx::test::blf_builder builder;
+  builder.container(payload);
+  return builder.bytes();
+}
+
+}  // namespace
+
+// Repeated reads into one buffer without a free (format-notes §18): every
+// block a read hands out stays the handle's until it is freed or the
+// handle is closed; a later read into the same buffer frees nothing. T1
+// read into the buffer, a copy of the structure kept, then T2 read into
+// the same buffer: T1's text is still readable (a sanitizer build reports a
+// read of a freed block), T2's slot names a block of its own. The free of
+// the buffer releases T2's block alone (1, then 0); T1's text is still
+// readable and its block is released through the copy, which names it (1,
+// then 0).
+TEST(CabiFree, RepeatedReadsIntoOneBufferKeepEveryBlock) {
+  scratch_dir dir;
+  read_handle h(dir, "twice.blf", two_text_file());
+  const std::size_t size = win32 ? 48 : 56;
+  const std::size_t slot = win32 ? 44 : 48;
+  guarded_buffer b(size);
+  read_into(h.get(), b);
+  const unsigned char* first = slot_at(b, slot);
+  ASSERT_NE(first, nullptr);
+  guarded_buffer copy(size);
+  std::memcpy(copy.data(), b.data(), size);
+
+  VBLObjectHeaderBase base;
+  ASSERT_TRUE(blfx::test::peek(h.get(), base));
+  ASSERT_EQ(base.mObjectType, 65u);
+  b.put_base(base);
+  ASSERT_EQ(BLReadObjectSecure(h.get(), b.object(), b.size()), 1);
+  const unsigned char* second = slot_at(b, slot);
+  ASSERT_NE(second, nullptr);
+  ASSERT_NE(second, first);
+  EXPECT_EQ(std::memcmp(first, "ABCDEFGH", 8), 0);
+  EXPECT_EQ(std::memcmp(second, "abcdefgh", 8), 0);
+
+  EXPECT_EQ(BLFreeObject(h.get(), b.object()), 1);
+  EXPECT_EQ(BLFreeObject(h.get(), b.object()), 0);
+  EXPECT_EQ(std::memcmp(first, "ABCDEFGH", 8), 0);
+  EXPECT_EQ(BLFreeObject(h.get(), copy.object()), 1);
+  EXPECT_EQ(BLFreeObject(h.get(), copy.object()), 0);
+  expect_next_is(h.get(), id_s);
+}

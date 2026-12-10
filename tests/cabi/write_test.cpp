@@ -1747,3 +1747,135 @@ TEST(CabiWrite, MetadataCalls) {
   EXPECT_EQ(BLWriteMetadata(f.handle(), text.data(), 10, 1), 0);  // closed
   EXPECT_EQ(blfx::test::file_bytes(f.path()), file);
 }
+
+// ---------------------------------------------------------------------------
+// The writer's setters after the first object (docs/format-notes.md §2, §8,
+// §15, §18): each is accepted (1) and its value reaches the closed file.
+
+namespace {
+
+// The compression method (+16) of each data container (type 10) of the
+// closed file `f`, walked by hand at the top level up to its closing tail
+// (0x48, when set); a container is followed by object size mod 4 pad
+// bytes (docs/format-notes.md §4, §15).
+std::vector<std::uint64_t> data_container_methods(const std::vector<std::byte>& f) {
+  std::vector<std::uint64_t> methods;
+  std::size_t pos = 144;
+  const std::uint64_t tail = blfx::test::le(f, 0x48, 8);
+  const std::size_t end = tail != 0 && tail <= f.size() ? static_cast<std::size_t>(tail) : f.size();
+  while (pos + 32 <= end) {
+    const auto osz = static_cast<std::size_t>(blfx::test::le(f, pos + 8, 4));
+    if (osz < 32) {
+      break;
+    }
+    if (blfx::test::le(f, pos + 12, 4) == 10) {
+      methods.push_back(blfx::test::le(f, pos + 16, 2));
+    }
+    pos += osz + osz % 4;
+  }
+  return methods;
+}
+
+}  // namespace
+
+// The application values and both start-time calls after an object: 1, and
+// at close the header holds them (application id 0x0C, major 0x0E, minor
+// 0x0F, build 0x24; the start time at 0x28; with start time 2 its
+// nanoseconds at 0x58, the time zone flags at 0x25, valid and daylight
+// saving: 3, the UTC offset at 0x26), the object written as given.
+TEST(CabiWrite, HeaderSettersAfterTheFirstWrite) {
+  scratch_dir dir;
+  SYSTEMTIME t{2021, 3, 2, 9, 13, 14, 15, 678};
+  const std::uint64_t time[8] = {2021, 3, 2, 9, 13, 14, 15, 678};
+  {
+    write_file f(dir, "app.blf");
+    f.write_sentinel();
+    EXPECT_EQ(BLSetApplication(f.handle(), 5, 1, 2, 3), 1);
+    EXPECT_EQ(BLSetMeasurementStartTime(f.handle(), &t), 1);
+    const auto objects = f.close();
+    ASSERT_EQ(objects.size(), 1u);
+    EXPECT_EQ(objects[0], sentinel_bytes());
+    const auto h = blfx::test::file_bytes(f.path());
+    ASSERT_GE(h.size(), 144u);
+    EXPECT_EQ(blfx::test::le(h, 0x0C, 1), 5u);
+    EXPECT_EQ(blfx::test::le(h, 0x0E, 1), 1u);
+    EXPECT_EQ(blfx::test::le(h, 0x0F, 1), 2u);
+    EXPECT_EQ(blfx::test::le(h, 0x24, 1), 3u);
+    EXPECT_EQ(blfx::test::le(h, 0x20, 4), 1u);
+    for (std::size_t i = 0; i < 8; ++i) {
+      EXPECT_EQ(blfx::test::le(h, 0x28 + 2 * i, 2), time[i]) << "start time field " << i;
+    }
+  }
+  {
+    write_file f(dir, "start2.blf");
+    f.write_sentinel();
+    EXPECT_EQ(BLSetMeasurementStartTime2(f.handle(), &t, 456789, 1, 120, 1), 1);
+    const auto objects = f.close();
+    ASSERT_EQ(objects.size(), 1u);
+    const auto h = blfx::test::file_bytes(f.path());
+    ASSERT_GE(h.size(), 144u);
+    for (std::size_t i = 0; i < 8; ++i) {
+      EXPECT_EQ(blfx::test::le(h, 0x28 + 2 * i, 2), time[i]) << "start time field " << i;
+    }
+    EXPECT_EQ(blfx::test::le(h, 0x58, 4), 456789u);
+    EXPECT_EQ(blfx::test::le(h, 0x25, 1), 3u);
+    EXPECT_EQ(blfx::test::le(h, 0x26, 2), 120u);
+  }
+}
+
+// A level set after an object applies to every container written from then
+// on, the one already holding that object included (docs/format-notes.md
+// §8): level 0, an object, level 6, close: one zlib container (method 2).
+// Level 0, an object, a flush closing the container (bit 0), level 6, an
+// object, close: stored, then zlib. Level 6, an object, level 0, close:
+// stored. The header's level byte (0x0D) is the last level set.
+TEST(CabiWrite, LevelSetAfterTheFirstWrite) {
+  struct row {
+    const char* name;
+    std::uint32_t first, then;
+    bool flush_between;
+    std::vector<std::uint64_t> methods;
+  };
+  const row rows[] = {{"0 then 6", 0, 6, false, {2}},
+                      {"0, flush, then 6", 0, 6, true, {0, 2}},
+                      {"6 then 0", 6, 0, false, {0}}};
+  for (const row& c : rows) {
+    SCOPED_TRACE(c.name);
+    scratch_dir dir;
+    write_file f(dir);
+    ASSERT_EQ(BLSetWriteOptions(f.handle(), c.first, 0), 1);
+    f.write_sentinel();
+    if (c.flush_between) {
+      ASSERT_EQ(BLFlushFileBuffers(f.handle(), 1), 1);
+    }
+    EXPECT_EQ(BLSetWriteOptions(f.handle(), c.then, 0), 1);
+    if (c.flush_between) {
+      f.write_sentinel();
+    }
+    const auto objects = f.close();
+    EXPECT_EQ(objects.size(), c.flush_between ? 2u : 1u);
+    const auto file = blfx::test::file_bytes(f.path());
+    EXPECT_EQ(data_container_methods(file), c.methods);
+    EXPECT_EQ(blfx::test::le(file, 0x0D, 1), c.then);
+  }
+}
+
+// A comment attribute set after an object: 1, written at close
+// (docs/format-notes.md §15, §18), and read back by name.
+TEST(CabiWrite, AttributeSetAfterTheFirstWrite) {
+  scratch_dir dir;
+  write_file f(dir);
+  f.write_sentinel();
+  EXPECT_EQ(BLSetCommentAttributeString(f.handle(), L"late", L"v"), 1);
+  const auto objects = f.close();
+  ASSERT_EQ(objects.size(), 1u);
+  EXPECT_EQ(objects[0], sentinel_bytes());
+  BLHANDLE r = BLCreateFile(narrow(f.path()).c_str(), read_mode);
+  ASSERT_NE(r, BLINVALID_HANDLE_VALUE);
+  wchar_t value[4] = {L'?', L'?', L'?', L'?'};
+  uint32_t size = sizeof value;
+  ASSERT_EQ(BLGetCommentAttributeString(r, L"late", value, &size), 1);
+  EXPECT_EQ(size, 2 * sizeof(wchar_t));
+  EXPECT_EQ(std::wstring(value, 2), std::wstring(L"v", 2));  // the text and its terminator
+  EXPECT_EQ(BLCloseHandle(r), 1);
+}

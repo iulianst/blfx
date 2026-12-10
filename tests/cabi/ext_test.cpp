@@ -260,4 +260,33 @@ TEST(CabiExt, FailedWriterAcceptsAndCloseApplies) {
   EXPECT_EQ(state->skipped_syncs, 1);
 }
 
+// After an object was written the setting is still accepted (1) and taken
+// by the close: off then no sync, off and then on again one. The object is
+// a CAN message (type 86, 56 bytes).
+TEST(CabiExt, SyncSetAfterTheFirstWrite) {
+  for (const bool back_on : {false, true}) {
+    SCOPED_TRACE(back_on ? "off, then on" : "off");
+    scratch_dir dir;
+    BLHANDLE w = open_write(dir, "late.blf");
+    ASSERT_NE(w, BLINVALID_HANDLE_VALUE);
+    VBLCANMessage2 m{};
+    m.mHeader.mBase.mSignature = BL_OBJ_SIGNATURE;
+    m.mHeader.mBase.mHeaderSize = 32;
+    m.mHeader.mBase.mHeaderVersion = 1;
+    m.mHeader.mBase.mObjectSize = sizeof m;
+    m.mHeader.mBase.mObjectType = BL_OBJ_TYPE_CAN_MESSAGE2;
+    m.mHeader.mObjectFlags = BL_OBJ_FLAG_TIME_ONE_NANS;
+    m.mHeader.mObjectTimeStamp = 1 * ms;
+    ASSERT_EQ(BLWriteObject(w, &m.mHeader.mBase), 1);
+    EXPECT_EQ(blfx_set_sync_on_close(w, 0), 1);
+    if (back_on) {
+      EXPECT_EQ(blfx_set_sync_on_close(w, 1), 1);
+    }
+    const std::uint64_t before = blfx::detail::file_sink_syncs();
+    ASSERT_EQ(BLCloseHandle(w), 1);
+    EXPECT_EQ(blfx::detail::file_sink_syncs() - before, back_on ? 1u : 0u);
+    EXPECT_EQ(blfx::test::le(blfx::test::file_bytes(dir / "late.blf"), 0x20, 4), 1u);
+  }
+}
+
 #endif  // BLFX_TEST_INTERNAL

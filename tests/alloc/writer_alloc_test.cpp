@@ -387,6 +387,48 @@ TEST(WriterAlloc, SwallowedTargetAllocationFailureWritesNothing) {
   EXPECT_EQ(w.statistics().object_count, 1u);
 }
 
+namespace {
+// encode_with() asks for its 1000 bytes with the next allocation made to
+// fail, armed right before the request (so that nothing else the writer
+// allocates first, such as its provider in a BLFX_DEBUG_VIEWS build, takes
+// the failure), and lets the std::bad_alloc from the request propagate.
+struct throwing_with {
+  bool* asked = nullptr;
+  blfx::result<std::uint64_t> encoded_size(const blfx::encode_options&) const { return std::uint64_t{1000}; }
+  blfx::result<void> encode_to(std::span<std::byte>, const blfx::encode_options&) const { return {}; }
+  blfx::result<void> encode_with(const blfx::encode_options&, const blfx::output_provider& output) const {
+    *asked = true;
+    cn::fail_after(0);
+    auto out = output.request(1000);
+    cn::fail_after(-1);
+    ADD_FAILURE() << "the request did not throw";
+    return out ? blfx::result<void>{} : blfx::detail::error_result<void>(out.error());
+  }
+};
+}  // namespace
+
+// A std::bad_alloc thrown by the writer's provider (its fallback buffer
+// growing for the target) out of encode_with() and the write: the
+// exception reaches the caller, nothing is written and the writer is as
+// before, not failed; the next write succeeds and the header counts that
+// object alone.
+TEST(WriterAlloc, TargetAllocationFailureFromTheRequestWritesNothing) {
+  auto made = blfx::writer::create(std::make_unique<counting_sink>(), writer_options{});
+  ASSERT_TRUE(made.has_value());
+  blfx::writer& w = made.value();
+  bool asked = false;
+  const int before = cn::injected_failures();
+  EXPECT_THROW((void)w.write(throwing_with{&asked}), std::bad_alloc);
+  cn::fail_after(-1);
+  EXPECT_TRUE(asked);
+  EXPECT_EQ(cn::injected_failures(), before + 1);
+  EXPECT_EQ(w.statistics().object_count, 0u);
+  const auto o = make_object(86, 56, 1);
+  ASSERT_TRUE(blfx::test::write_bytes(w, o).has_value());
+  ASSERT_TRUE(w.close().has_value());
+  EXPECT_EQ(w.statistics().object_count, 1u);
+}
+
 // Every allocation in turn is made to fail, from create() to close(). After
 // the throw the caller goes on as a careless one would (the remaining
 // writes, a flush, close()); the file then reads cleanly: a prefix of the
