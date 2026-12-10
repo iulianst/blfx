@@ -307,7 +307,8 @@ jobs:
     # exactly as a release builds them (static, the vendored zlib or zlib-ng,
     # no vcpkg, no presets), on the CI runners. Its jobs report as package /
     # archive (Linux) and package / archive (Windows), one per zlib variant
-    # (GitHub appends the matrix value), and package / source-check;
+    # (GitHub appends the matrix value), package / source-check, and
+    # package / docs (the documentation site, built and checked);
     # package / checksums is skipped here (releases only).
     needs: gate
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository

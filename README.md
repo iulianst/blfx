@@ -527,7 +527,31 @@ have none: never delete a callback through them.
 
 ## Local checks
 
-These run on a developer's machine. None is part of a release.
+These run on a developer's machine. The documentation build also runs in
+CI and in every release; the others never run there.
+
+**Documentation** (Linux). The site combines the guides in `docs/` with
+an API reference that doxygen generates from the header comments of
+`include/blfx` (`Doxyfile`, `zensical.toml`). The build checks every
+public declaration for a doc comment and refuses a broken reference, a
+local path or an off-site script in any page:
+
+```sh
+python3 -I ci/check_tools.py docs
+python3 -I ci/docs_build.py build --out ../blfx-build/docs
+```
+
+It builds the committed `HEAD` (commit first) and needs the pinned tools under
+`/opt/blfx-docs`: doxygen 1.9.8 from `ci/docs-doxygen.lock` and a Python
+3.12 virtual environment holding exactly `ci/docs-requirements.txt`,
+installed as root by `ci/docs_tools_install.sh` (its header gives the
+steps); `ci/check_tools.py docs` checks them. That check also needs
+`/usr/bin/gh` 2.45.0 or newer, the sandbox the tools run in (as the
+user: new user, mount, network and PID namespaces and a `pivot_root`
+into a private root, which it tries), and none of `latex`, `pdflatex`, `dvips`, `dvisvgm`, `gs`,
+`dot`, `makeindex` or `bibtex` in `/usr/bin` or `/bin`, so the build is
+best run in a distribution or container set up for it alone. The site is
+written to the `--out` directory, which must not exist yet.
 
 **Fuzzing** (Linux, Clang). The preset `linux-clang-fuzz` builds four
 libFuzzer targets (`fuzz_reader`, `fuzz_decode`, `fuzz_cabi`,
@@ -690,6 +714,14 @@ that workflow from this repository:
 ```sh
 gh attestation verify blfx-X.Y.Z-linux-x86_64-gccN.tar.gz -R iulianst/blfx
 ```
+
+The documentation is published at <https://iulianst.github.io/blfx/>, one
+version per minor release (`/X.Y/`, from that minor's newest published
+release) and `/latest/` for the newest; the API reference of each is under
+`api/`. Releases before 0.3 have none. Every release rebuilds the whole site
+from the published releases' tags and deploys it to GitHub Pages once the
+release is published; a failed deploy leaves the previous site, and the
+release workflow started by hand with `docs_only` deploys it again.
 
 ---
 

@@ -109,7 +109,12 @@ python3 -I -m unittest discover -s ci/tests
   lists where blfx deliberately behaves differently, and a new difference
   is added there.
 - **Documentation with the code.** A change to public behaviour updates
-  the header comments and the README in the same pull request.
+  the header comments and the README in the same pull request. Every
+  public declaration in `include/blfx` has a doc comment (`///` or `/** */`
+  before it, `///<` or `/**< */` after a member); the API reference is generated from them,
+  and CI's documentation build (the `package / docs` job, see
+  [Local checks](README.md#local-checks)) fails on a missing comment or a
+  broken reference.
 
 ## Clean room
 

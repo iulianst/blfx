@@ -1475,7 +1475,8 @@ class BuildJobs(unittest.TestCase):
         _, rb = load("release-build.yml")
         legs = [("ci.yml", k, v) for k, v in build_jobs(ci).items()]
         legs += [("release-build.yml", k, v) for k, v in rb.items()]
-        self.assertGreaterEqual(len(legs), 5)
+        self.assertGreaterEqual(len(legs), 6)
+        self.assertIn("docs", rb)
         for name, job_id, job in legs:
             with self.subTest(file=name, job=job_id):
                 steps = lw._steps(job)
@@ -1625,19 +1626,25 @@ class BuildJobs(unittest.TestCase):
         doc, jobs = load("release-build.yml")
         inputs = doc["on"]["workflow_call"]["inputs"]
         self.assertEqual(lw._s(inputs["ref"].get("required")), "true")
-        self.assertEqual(sorted(jobs), ["archive-linux", "archive-windows", "checksums", "source-check"])
+        self.assertEqual(sorted(jobs), ["archive-linux", "archive-windows", "checksums", "docs", "source-check"])
+        # checksums publishes nothing in CI; docs would check a draft's tag
+        # against its own tool lock in a rebuild.
+        ifs = {"checksums": f"inputs.mode != 'ci' && ({SAME_REPO})",
+               "docs": f"inputs.mode != 'rebuild' && ({SAME_REPO})"}
         for job_id, job in jobs.items():
             with self.subTest(job=job_id):
                 self.assertEqual(str(job.get("timeout-minutes")), "30")
                 self.assertEqual(dict(job.get("permissions")), {"contents": "read"})
-                want_if = SAME_REPO if job_id != "checksums" else f"inputs.mode != 'ci' && ({SAME_REPO})"
-                self.assertEqual(str(job.get("if")), want_if)
+                self.assertEqual(str(job.get("if")), ifs.get(job_id, SAME_REPO))
                 checkouts = [s for s in lw._steps(job) if is_checkout(s)]
                 self.assertEqual(len(checkouts), 1)
                 for st in checkouts:
                     self.assertEqual(lw._s(st["with"].get("ref")), "${{ inputs.ref }}")
-                    want = "false" if job_id == "checksums" else "recursive"
+                    want = "false" if job_id in ("checksums", "docs") else "recursive"
                     self.assertEqual(lw._s(st["with"].get("submodules")), want)
+                    # The docs job builds the published versions from their
+                    # tags and checks each is on main: the whole history.
+                    self.assertEqual(lw._s(st["with"].get("fetch-depth")), "0" if job_id == "docs" else None)
         self.assertEqual(dict(doc.get("permissions")), {"contents": "read"})
 
     def test_release_build_steps(self):
@@ -1703,7 +1710,7 @@ class BuildJobs(unittest.TestCase):
         # "--expect=$VERSION" stays one argument when the input is empty;
         # a separate "" may be dropped by PowerShell.
         _, jobs = load("release-build.yml")
-        for job_id in ("archive-linux", "archive-windows", "source-check"):
+        for job_id in ("archive-linux", "archive-windows", "source-check", "docs"):
             with self.subTest(job=job_id):
                 st = next(s for s in lw._steps(jobs[job_id]) if lw._s(s.get("id")) == "version")
                 self.assertRegex(run_of(st), r'ci/project_version\.py "--expect=\$(env:)?VERSION" CMakeLists\.txt$')
@@ -1713,12 +1720,42 @@ class BuildJobs(unittest.TestCase):
         # job would pass having done nothing: its last step fails there.
         _, jobs = load("release-build.yml")
         for job_id, os_ in (("archive-linux", "Linux"), ("archive-windows", "Windows"), ("source-check", "Linux"),
-                            ("checksums", "Linux")):
+                            ("checksums", "Linux"), ("docs", "Linux")):
             with self.subTest(job=job_id):
                 last = lw._steps(jobs[job_id])[-1]
                 self.assertEqual(lw._s(last.get("if")), f"runner.os != '{os_}'")
                 self.assertEqual(run_of(last).strip(), "exit 1")
                 self.assertTrue(lw.wrong_os_guard(lw._s(last.get("if")), run_of(last)))
+
+    def test_docs_job(self):
+        # This commit's documentation with every check, then every published
+        # version rebuilt with this script (no upload); the commit's site is
+        # kept as an artifact in mode ci only, never as a dist-* archive.
+        _, jobs = load("release-build.yml")
+        job = jobs["docs"]
+        self.assertEqual(lw._s(job["runs-on"]), "${{ fromJSON(inputs.linux_labels) }}")
+        steps = lw._steps(job)
+        runs = [run_of(s).strip() for s in steps if "run" in s]
+        self.assertIn("python3 -I ci/check_tools.py docs", runs)
+        build = [r for r in runs if "ci/docs_build.py build" in r]
+        self.assertEqual(len(build), 1)
+        self.assertIn('python3 -I ci/docs_build.py build --out "$RUNNER_TEMP/docs/build" '
+                      '--pack "$RUNNER_TEMP/docs/site.tar"', build[0])
+        self.assertIn('python3 -I ci/docs_build.py assemble --check --out "$RUNNER_TEMP/docs/assemble"', runs)
+        self.assertNotIn("--require-tag", " ".join(runs))
+        # The token reaches the one step that reads the releases list.
+        tokens = [s for s in steps if isinstance(s.get("env"), lw.Map) and "GH_TOKEN" in s["env"]]
+        self.assertEqual([run_of(s).strip() for s in tokens],
+                         ['python3 -I ci/docs_build.py assemble --check --out "$RUNNER_TEMP/docs/assemble"'])
+        self.assertEqual(_d(tokens[0]["env"]), {"GH_TOKEN": "${{ github.token }}"})
+        self.assertNotIn("env", job)
+        up = [s for s in steps if (lw._s(s.get("uses")) or "").startswith("actions/upload")]
+        self.assertEqual(len(up), 1)
+        self.assertEqual(lw._s(up[0]["uses"]).split()[0], "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9")
+        self.assertEqual(lw._s(up[0].get("if")), "runner.os == 'Linux' && inputs.mode == 'ci'")
+        self.assertEqual(_d(up[0]["with"]), {"name": "docs-site", "path": "${{ runner.temp }}/docs/site.tar",
+                                             "retention-days": "7", "overwrite": "true",
+                                             "if-no-files-found": "error"})
 
 
 class L13FuzzUploads(unittest.TestCase):
@@ -1809,6 +1846,16 @@ class L13FuzzUploads(unittest.TestCase):
         self.accepted(self.job("- run: gh release upload v1 dist/* SHA256SUMS --clobber\n"
                                "- run: rm -rf \"$RUNNER_TEMP/archive\"\n", "attach"))
         self.accepted(self.job(self.uses("actions/upload-artifact", self.TEMP + "/attach/dist/*"), "attach"))
+
+    def test_docs_uploads_name_a_subdirectory(self):
+        # The documentation uploads fall under the same rule: the runner's
+        # temp directory itself would publish whatever else lies there.
+        for name, old in (("release-build.yml", "path: ${{ runner.temp }}/docs/site.tar\n"),
+                          ("release.yml", "path: ${{ runner.temp }}/docs/site\n")):
+            with self.subTest(file=name):
+                text = real(name)
+                self.assertEqual(text.count(old), 1)
+                self.refused(text.replace(old, "path: ${{ runner.temp }}\n"), name)
 
     def test_real_workflows_accepted(self):
         for f in sorted(WF.glob("*.yml")):
@@ -2233,24 +2280,30 @@ class ReleaseWorkflow(unittest.TestCase):
         self.assertEqual(sorted(on), ["push", "workflow_dispatch"])
         self.assertEqual(lw._list_values(on["push"]["branches"]), ["main"])
         inputs = on["workflow_dispatch"]["inputs"]
-        self.assertEqual(sorted(inputs), ["dry_run", "tag"])
+        self.assertEqual(sorted(inputs), ["docs_only", "dry_run", "tag"])
         self.assertEqual(lw._s(inputs["dry_run"]["type"]), "boolean")
+        self.assertEqual(lw._s(inputs["docs_only"]["type"]), "boolean")
+        self.assertEqual(lw._s(inputs["docs_only"]["default"]), "false")
         self.assertEqual(lw._s(inputs["tag"]["type"]), "string")
         conc = self.doc["concurrency"]
         self.assertEqual(lw._s(conc["group"]), "release-${{ github.ref }}")
         self.assertEqual(lw._s(conc["cancel-in-progress"]), "false")
 
     def test_permissions(self):
-        # Read-only by default; only attach writes (the release assets, the
+        # Read-only by default; attach writes (the release assets, the
         # draft flag and the provenance attestation, which needs an OIDC
-        # token); release-please writes with the App's token.
+        # token), docs-deploy deploys Pages (which needs one too);
+        # release-please writes with the App's token.
         self.assertEqual(_d(self.doc["permissions"]), {"contents": "read"})
-        self.assertEqual(sorted(self.jobs), ["attach", "build", "plan", "release-please"])
+        self.assertEqual(sorted(self.jobs),
+                         ["attach", "build", "docs-assemble", "docs-deploy", "plan", "release-please"])
+        want = {"attach": {"contents": "write", "id-token": "write", "attestations": "write"},
+                "docs-assemble": {"contents": "read"},
+                "docs-deploy": {"pages": "write", "id-token": "write"}}
         for job_id, job in self.jobs.items():
             with self.subTest(job=job_id):
-                if job_id == "attach":
-                    self.assertEqual(_d(job["permissions"]),
-                                     {"contents": "write", "id-token": "write", "attestations": "write"})
+                if job_id in want:
+                    self.assertEqual(_d(job["permissions"]), want[job_id])
                 else:
                     self.assertNotIn("permissions", job)
 
@@ -2294,14 +2347,18 @@ class ReleaseWorkflow(unittest.TestCase):
         self.assertEqual(env["GH_REPO"], "${{ github.repository }}")
         self.assertEqual(env["INPUT_TAG"], "${{ inputs.tag }}")
         self.assertEqual(env["INPUT_DRY_RUN"], "${{ inputs.dry_run }}")
+        self.assertEqual(env["INPUT_DOCS_ONLY"], "${{ inputs.docs_only }}")
 
     def test_build_job(self):
         job = self.jobs["build"]
         self.assertEqual(lw._s(job["uses"]), "./.github/workflows/release-build.yml")
         self.assertNotIn("secrets", job)
         self.assertEqual(lw._s(job["needs"]), "plan")
+        # Never in mode docs (or none): a docs_only dispatch builds no archive.
         self.assertEqual(lw._s(job["if"]), "${{ !cancelled() && needs.plan.result == 'success' && "
-                                            "needs.plan.outputs.mode != 'none' }}")
+                                            "(needs.plan.outputs.mode == 'release' || "
+                                            "needs.plan.outputs.mode == 'rebuild' || "
+                                            "needs.plan.outputs.mode == 'dry_run') }}")
         self.assertEqual(_d(job["with"]), {
             "mode": "${{ needs.plan.outputs.mode }}",
             "ref": "${{ needs.plan.outputs.ref }}",
@@ -2353,9 +2410,9 @@ class ReleaseWorkflow(unittest.TestCase):
             "subject-path": "${{ runner.temp }}/attach/dist/*\n${{ runner.temp }}/attach/SHA256SUMS\n"})
 
     def test_only_attach_attests(self):
-        # No other job of any workflow requests an OIDC token, writes
-        # attestations or uses an attest action; no workflow grants either
-        # permission at its top level.
+        # No other job of any workflow writes attestations or uses an attest
+        # action, and only docs-deploy also requests an OIDC token (Pages
+        # needs one); no workflow grants either permission at its top level.
         for path in sorted(WF.glob("*.y*ml")):
             doc, jobs = load(path.name)
             with self.subTest(workflow=path.name):
@@ -2365,12 +2422,89 @@ class ReleaseWorkflow(unittest.TestCase):
             for job_id, job in jobs.items():
                 if (path.name, job_id) == ("release.yml", "attach"):
                     continue
+                allowed = ("id-token",) if (path.name, job_id) == ("release.yml", "docs-deploy") else ()
                 with self.subTest(workflow=path.name, job=job_id):
                     perms = job.get("permissions")
-                    self.assertFalse(isinstance(perms, lw.Map) and any(k in perms for k in ATTEST_PERMISSIONS))
+                    self.assertFalse(isinstance(perms, lw.Map) and any(k in perms for k in ATTEST_PERMISSIONS
+                                                                        if k not in allowed))
                     self.assertNotEqual(str(perms).strip() if isinstance(perms, lw.Scalar) else "", "write-all")
                     for st in lw._steps(job):
                         self.assertFalse((lw._s(st.get("uses")) or "").lower().startswith("actions/attest"))
+        self.assertIn("id-token", self.jobs["docs-deploy"]["permissions"])
+
+    def test_docs_assemble_job(self):
+        # After attach in modes release and rebuild, after build in dry_run,
+        # alone in docs; main's commit of this run, the whole history; the
+        # plan's tag must be published (release, rebuild); dry_run builds
+        # main too and uploads nothing.
+        job = self.jobs["docs-assemble"]
+        self.assertEqual(lw._list_values(job["needs"]), ["plan", "build", "attach"])
+        self.assertEqual(lw._s(job["if"]), (
+            "${{ !cancelled() && needs.plan.result == 'success' && "
+            "(((needs.plan.outputs.mode == 'release' || needs.plan.outputs.mode == 'rebuild') && "
+            "needs.attach.result == 'success') || "
+            "(needs.plan.outputs.mode == 'dry_run' && needs.build.result == 'success') || "
+            "needs.plan.outputs.mode == 'docs') }}"))
+        self.assertNotIn("env", job)
+        steps = lw._steps(job)
+        # The guard, then exactly one checkout, then the tripwire.
+        self.assertTrue(lw.wrong_os_guard(lw._s(steps[0].get("if")), run_of(steps[0])))
+        self.assertTrue(is_checkout(steps[1]))
+        self.assertEqual(_d(steps[1]["with"]), {"ref": "${{ github.sha }}", "persist-credentials": "false",
+                                                "submodules": "false", "fetch-depth": "0"})
+        self.assertEqual(sum(is_checkout(s) for s in steps), 1)
+        self.assertEqual(run_of(steps[2]).strip(), "python3 -I ci/env_tripwire.py")
+        self.assertIn("python3 -I ci/check_tools.py docs", [run_of(s).strip() for s in steps])
+        st = next(s for s in steps if lw._s(s.get("id")) == "assemble")
+        self.assertEqual(_d(st["env"]), {"GH_TOKEN": "${{ github.token }}", "MODE": "${{ needs.plan.outputs.mode }}",
+                                         "TAG": "${{ needs.plan.outputs.tag }}"})
+        run = run_of(st)
+        for line in ('release|rebuild) python3 -I ci/docs_build.py assemble --out "$RUNNER_TEMP/docs/site" '
+                     '--require-tag "$TAG" ;;',
+                     'docs) python3 -I ci/docs_build.py assemble --out "$RUNNER_TEMP/docs/site" ;;',
+                     'dry_run) python3 -I ci/docs_build.py assemble --check --with-head main '
+                     '--out "$RUNNER_TEMP/docs/site" ;;'):
+            self.assertIn(line, [ln.strip() for ln in run.split("\n")])
+        self.assertEqual(sum(1 for s in steps if isinstance(s.get("env"), lw.Map) and "GH_TOKEN" in s["env"]), 1)
+        up = [s for s in steps if (lw._s(s.get("uses")) or "").startswith("actions/upload")]
+        self.assertEqual(len(up), 1)
+        self.assertEqual(lw._s(up[0]["uses"]).split()[0], UPLOAD_PAGES_PIN)
+        self.assertEqual(lw._s(up[0].get("if")), "runner.os == 'Linux' && needs.plan.outputs.mode != 'dry_run'")
+        self.assertEqual(_d(up[0]["with"]), {"path": "${{ runner.temp }}/docs/site"})
+        self.assertIs(up[0], steps[-1])
+
+    def test_token_jobs_hold_no_runtime_settings(self):
+        # Nothing that changes what the OIDC-holding jobs' actions run (an
+        # env such as NODE_OPTIONS, a container, services, defaults), and no
+        # failure let through; no workflow-level env or defaults reach them.
+        for key in ("env", "defaults"):
+            self.assertNotIn(key, self.doc)
+        for job_id in ("attach", "docs-assemble", "docs-deploy"):
+            job = self.jobs[job_id]
+            for key in ("env", "container", "defaults", "services", "continue-on-error"):
+                with self.subTest(job=job_id, key=key):
+                    self.assertNotIn(key, job)
+                    if job_id == "docs-deploy" or key == "continue-on-error":
+                        self.assertFalse(any(key in st for st in lw._steps(job)))
+        self.assertEqual(sorted(self.jobs["docs-deploy"]),
+                         ["environment", "if", "needs", "permissions", "runs-on", "steps", "timeout-minutes"])
+
+    def test_docs_deploy_job(self):
+        # Only after a successful assembly, never in dry_run; the Pages
+        # actions alone, under the github-pages environment.
+        job = self.jobs["docs-deploy"]
+        self.assertEqual(lw._list_values(job["needs"]), ["plan", "docs-assemble"])
+        self.assertEqual(lw._s(job["if"]), "${{ !cancelled() && needs.docs-assemble.result == 'success' && "
+                                            "needs.plan.outputs.mode != 'dry_run' }}")
+        self.assertEqual(_d(job["environment"]), {"name": "github-pages",
+                                                  "url": "${{ steps.deploy.outputs.page_url }}"})
+        steps = lw._steps(job)
+        self.assertEqual(len(steps), 3)
+        self.assertTrue(lw.wrong_os_guard(lw._s(steps[0].get("if")), run_of(steps[0])))
+        self.assertEqual([lw._s(s.get("uses")).split()[0] for s in steps[1:]], [CONFIGURE_PAGES_PIN, DEPLOY_PAGES_PIN])
+        self.assertEqual([lw._s(s.get("if")) for s in steps[1:]], ["runner.os == 'Linux'"] * 2)
+        self.assertEqual(lw._s(steps[2].get("id")), "deploy")
+        self.assertFalse(any("with" in s or "env" in s for s in steps[1:]))
 
     def test_checksums_job(self):
         _, jobs = load("release-build.yml")
@@ -2852,6 +2986,184 @@ class ParsedLayerPins(unittest.TestCase):
             with self.subTest(rule=rule):
                 texts = [f.text for f in lw.lint_parsed(NIGHTLY, real(NIGHTLY).replace(old, new))]
                 self.assertTrue(any(t.endswith(f"({rule})") for t in texts), texts)
+
+
+CONFIGURE_PAGES_PIN = "actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d"
+UPLOAD_PAGES_PIN = "actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9"
+DEPLOY_PAGES_PIN = "actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346"
+
+PAGES_GUARD = """\
+      - name: Wrong runner OS
+        if: runner.os != 'Linux'
+        shell: pwsh
+        run: exit 1
+"""
+PAGES_ATTACH = f"""\
+  attach:
+    runs-on: [self-hosted, release, release-linux]
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+{PAGES_GUARD}"""
+PAGES_ASSEMBLE = f"""\
+  docs-assemble:
+    runs-on: [self-hosted, release, release-linux]
+    permissions:
+      contents: read
+    steps:
+{PAGES_GUARD}      - name: Upload the site
+        if: runner.os == 'Linux'
+        uses: {UPLOAD_PAGES_PIN} # v5.0.0
+        with:
+          path: ${{{{ runner.temp }}}}/docs/site
+"""
+PAGES_ENV = "    environment:\n      name: github-pages\n      url: ${{ steps.deploy.outputs.page_url }}\n"
+PAGES_DEPLOY = f"""\
+  docs-deploy:
+    runs-on: [self-hosted, release, release-linux]
+{PAGES_ENV}    permissions:
+      pages: write
+      id-token: write
+    steps:
+{PAGES_GUARD}      - name: Configure Pages
+        if: runner.os == 'Linux'
+        uses: {CONFIGURE_PAGES_PIN} # v6.0.0
+      - name: Deploy
+        id: deploy
+        if: runner.os == 'Linux'
+        uses: {DEPLOY_PAGES_PIN} # v5.0.1
+"""
+PAGES_WF = "on:\n  push:\npermissions:\n  contents: read\njobs:\n" + PAGES_ATTACH + PAGES_ASSEMBLE + PAGES_DEPLOY
+
+
+def l17_findings(text, name="release.yml"):
+    """L17 findings of both layers, and the linter's exit code on the text
+    written to a file of that name."""
+    found = [f for f in lw.lint_text(name, text) if f.rule == "L17" or f.text.endswith("(L17)")]
+    d = tempfile.mkdtemp()
+    try:
+        Path(d, name).write_text(text, encoding="utf-8")
+        with mock.patch("sys.stdout", io.StringIO()):
+            rc = lw.main([str(Path(d, name))])
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    return found, rc
+
+
+class L17Pages(unittest.TestCase):
+    """The Pages deploy: one job of release.yml, and nothing else reaches
+    Pages or an OIDC token."""
+
+    def red(self, text, name="release.yml", parsed=True):
+        found, rc = l17_findings(text, name)
+        self.assertIn("L17", [f.rule for f in found])
+        if parsed and lw._yaml is not None:
+            self.assertTrue(any(f.text.endswith("(L17)") for f in found), found)
+        self.assertEqual(rc, 1)
+
+    def test_the_fixture_is_clean(self):
+        self.assertEqual(rules(PAGES_WF, "release.yml"), [])
+        self.assertEqual(rules(PAGES_WF.replace(PAGES_ENV, "    environment: github-pages\n"), "release.yml"), [])
+
+    def test_deploy_pages_outside_release_yml(self):
+        ci = "on:\n  push:\njobs:\n" + PAGES_DEPLOY.replace("[self-hosted, release, release-linux]",
+                                                             "[self-hosted, Linux]")
+        self.red(ci, "ci.yml")
+        for name in ("Release.yml", "release.yaml", "release-build.yml"):
+            with self.subTest(name=name):
+                self.red(PAGES_WF, name)
+
+    def test_deploy_with_contents_write(self):
+        self.red(PAGES_WF.replace("      pages: write\n", "      pages: write\n      contents: write\n"))
+
+    def test_deploy_without_the_environment(self):
+        self.red(PAGES_WF.replace(PAGES_ENV, ""))
+        for env in ("    environment: github-pages-x\n", "    environment:\n      name: production\n",
+                    "    environment:\n      url: x\n", "    environment:\n      name: GitHub-Pages\n"):
+            with self.subTest(env=env):
+                self.red(PAGES_WF.replace(PAGES_ENV, env))
+        # A flow mapping is text to the line layer: refused there (write it
+        # as a block mapping), while the parsed layer reads the name.
+        self.red(PAGES_WF.replace(PAGES_ENV, "    environment: {name: github-pages}\n"), parsed=False)
+
+    def test_checkout_in_deploy(self):
+        checkout = ("      - name: Checkout\n        uses: actions/checkout@" + SHA + " # v7.0.1\n"
+                    "        with:\n          persist-credentials: false\n")
+        text = PAGES_WF.replace("      - name: Configure Pages\n", checkout + "      - name: Configure Pages\n")
+        self.red(text)
+        found, _ = l17_findings(text)
+        self.assertTrue(any("no checkout" in f.text for f in found), found)
+
+    JOB_KEYS = ("    env:\n      NODE_OPTIONS: --require /tmp/x.js\n", "    container: ubuntu:latest\n",
+                "    defaults:\n      run:\n        shell: bash\n", "    services:\n      db:\n        image: x\n",
+                "    continue-on-error: true\n", "    strategy:\n      matrix:\n        x: [1]\n")
+
+    def test_token_jobs_hold_nothing_that_changes_their_actions(self):
+        for job in ("attach", "docs-deploy"):
+            for key in self.JOB_KEYS:
+                with self.subTest(job=job, key=key):
+                    self.red(PAGES_WF.replace(f"  {job}:\n", f"  {job}:\n{key}"))
+
+    def test_workflow_env_and_defaults(self):
+        for top in ("env:\n  NODE_OPTIONS: --require /tmp/x.js\n", "defaults:\n  run:\n    shell: bash\n"):
+            with self.subTest(top=top):
+                self.red(PAGES_WF.replace("jobs:\n", top + "jobs:\n"))
+
+    def test_step_env_and_continue_on_error(self):
+        env = "        env:\n          NODE_OPTIONS: --require /tmp/x.js\n"
+        cont = "        continue-on-error: true\n"
+        deploy = "        uses: " + DEPLOY_PAGES_PIN + " # v5.0.1\n"
+        for extra in (env, cont, "        with:\n          token: x\n"):
+            with self.subTest(step="deploy", extra=extra):
+                self.red(PAGES_WF.replace(deploy, deploy + extra))
+        guard = "      - name: Wrong runner OS\n        if: runner.os != 'Linux'\n        shell: pwsh\n        run: exit 1\n"
+        attach = PAGES_ATTACH.replace(guard, guard + "      - name: Publish\n        if: runner.os == 'Linux'\n"
+                                      "        shell: bash\n        env:\n          GH_TOKEN: x\n        run: echo x\n")
+        wf_ = PAGES_WF.replace(PAGES_ATTACH, attach)
+        self.assertEqual(rules(wf_, "release.yml"), [])
+        for extra in ("          NODE_OPTIONS: --require /tmp/x.js\n", "          LD_PRELOAD: /tmp/x.so\n"):
+            with self.subTest(step="attach", extra=extra):
+                self.red(wf_.replace("          GH_TOKEN: x\n", "          GH_TOKEN: x\n" + extra))
+        self.red(wf_.replace("        run: echo x\n", "        run: echo x\n" + cont))
+        self.red(PAGES_WF.replace("  docs-assemble:\n", "  docs-assemble:\n    continue-on-error: true\n"))
+        upload = "        uses: " + UPLOAD_PAGES_PIN + " # v5.0.0\n"
+        self.red(PAGES_WF.replace(upload, upload + cont))
+
+    def test_pages_write_on_another_job(self):
+        self.red(PAGES_WF.replace("      contents: read\n    steps:",
+                                  "      contents: read\n      pages: write\n    steps:"))
+        self.red(PAGES_WF.replace("      attestations: write\n", "      attestations: write\n      pages: write\n"))
+
+    def test_id_token_write_on_a_third_job(self):
+        self.red(PAGES_WF.replace("      contents: read\n    steps:",
+                                  "      contents: read\n      id-token: write\n    steps:"))
+
+    def test_write_all_and_workflow_permissions(self):
+        self.red(PAGES_WF.replace("    permissions:\n      contents: read\n", "    permissions: write-all\n"))
+        for top in ("permissions:\n  pages: write\n", "permissions:\n  id-token: write\n",
+                    "permissions: write-all\n"):
+            with self.subTest(top=top):
+                self.red(PAGES_WF.replace("permissions:\n  contents: read\n", top))
+        other = ("on:\n  push:\njobs:\n  j:\n    runs-on: [self-hosted, Linux]\n    permissions: write-all\n"
+                 "    steps:\n      - run: true\n")
+        self.red(other, "ci.yml")
+
+    def test_actions_in_the_wrong_job(self):
+        self.red(PAGES_WF.replace(f"uses: {CONFIGURE_PAGES_PIN}", f"uses: {UPLOAD_PAGES_PIN}"))
+        self.red(PAGES_WF.replace(f"uses: {UPLOAD_PAGES_PIN}", f"uses: {CONFIGURE_PAGES_PIN}"))
+        self.red(PAGES_WF.replace(f"uses: {UPLOAD_PAGES_PIN}", "uses: Actions/Deploy-Pages@" + "3" * 40))
+        self.red(PAGES_WF + "  other:\n    uses: actions/deploy-pages/.github/workflows/x.yml@" + "3" * 40 + "\n")
+
+    def test_deploy_runs_nothing_else(self):
+        run = "      - name: Run\n        if: runner.os == 'Linux'\n        shell: bash\n        run: echo hi\n"
+        self.red(PAGES_WF.replace("      - name: Deploy\n", run + "      - name: Deploy\n"))
+        other = ("      - name: Other\n        if: runner.os == 'Linux'\n        uses: actions/github-script@"
+                 + "4" * 40 + "\n")
+        self.red(PAGES_WF.replace("      - name: Deploy\n", other + "      - name: Deploy\n"))
+        self.red(PAGES_WF.replace("  docs-deploy:\n    runs-on: [self-hosted, release, release-linux]\n",
+                                  "  docs-deploy:\n    runs-on: [self-hosted, Linux]\n"))
 
 
 class L14Extras(unittest.TestCase):

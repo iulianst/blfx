@@ -485,8 +485,9 @@ class ReleasePlanTest(_GhBase):
 
     def plan(self, api=None, errors=None, **env):
         d = Path(tempfile.mkdtemp(dir=self.tmp))
+        # An unset boolean input reaches the step as "false".
         e = {"EVENT": "workflow_dispatch", "REF": "refs/heads/main", "INPUT_TAG": "", "INPUT_DRY_RUN": "false",
-             "RP_CREATED": "", "RP_TAG": "", "RP_VERSION": "", "RP_SHA": "", "GH_TOKEN": "t", "GH_REPO": REPO_NAME,
+             "INPUT_DOCS_ONLY": "false", "RP_CREATED": "", "RP_TAG": "", "RP_VERSION": "", "RP_SHA": "", "GH_TOKEN": "t", "GH_REPO": REPO_NAME,
              "GITHUB_SHA": MAIN_SHA, "GITHUB_REPOSITORY": REPO_NAME}
         e.update(self.gh_env(d, {"api": api or {}, "errors": errors or {}}))
         e.update(env)
@@ -535,8 +536,8 @@ class ReleasePlanTest(_GhBase):
         # Checked before any input is read: malformed inputs do not change
         # the answer, and nothing is looked up.
         for ref in ("refs/heads/feature", "refs/tags/v0.1.0", "", "refs/heads/main2"):
-            for inputs in ({"INPUT_TAG": "v0.1.0"}, {"INPUT_DRY_RUN": "true"},
-                           {"INPUT_TAG": "x;y", "INPUT_DRY_RUN": "maybe"}):
+            for inputs in ({"INPUT_TAG": "v0.1.0"}, {"INPUT_DRY_RUN": "true"}, {"INPUT_DOCS_ONLY": "true"},
+                           {"INPUT_TAG": "x;y", "INPUT_DRY_RUN": "maybe", "INPUT_DOCS_ONLY": "maybe"}):
                 with self.subTest(ref=ref, inputs=inputs):
                     self.bad("from main only", REF=ref, api=self.rebuild_api(), **inputs)
                     self.assertEqual(self.calls(), [])
@@ -546,6 +547,35 @@ class ReleasePlanTest(_GhBase):
     def test_dry_run(self):
         self.ok("dry_run", MAIN_SHA, "", "", INPUT_DRY_RUN="true")
         self.assertEqual(self.calls(), [])
+
+    def test_docs_only(self):
+        # Deploys the documentation of the published releases again: no
+        # build, no tag, the dispatched commit's script.
+        self.ok("docs", MAIN_SHA, "", "", INPUT_DOCS_ONLY="true")
+        self.assertEqual(self.calls(), [])
+        self.bad("the dispatched commit is not known", INPUT_DOCS_ONLY="true", GITHUB_SHA="HEAD")
+
+    def test_docs_only_alone(self):
+        for inputs in ({"INPUT_TAG": "v0.1.0"}, {"INPUT_DRY_RUN": "true"},
+                       {"INPUT_TAG": "v0.1.0", "INPUT_DRY_RUN": "true"}, {"INPUT_DRY_RUN": "maybe"}):
+            with self.subTest(inputs=inputs):
+                self.bad("give only one of tag, dry_run, docs_only", INPUT_DOCS_ONLY="true",
+                         api=self.rebuild_api(), **inputs)
+                self.assertEqual(self.calls(), [])
+
+    def test_docs_only_true_or_false(self):
+        for value in ("", "True", "1", "yes", "true ", "maybe"):
+            for inputs in ({"INPUT_DRY_RUN": "true"}, {"INPUT_TAG": "v0.1.0"}):
+                with self.subTest(value=value, inputs=inputs):
+                    self.bad("docs_only must be true or false", INPUT_DOCS_ONLY=value, api=self.rebuild_api(),
+                             **inputs)
+                    self.assertEqual(self.calls(), [])
+
+    def test_push_ignores_the_dispatch_inputs(self):
+        # The input check follows the event check: a push carries no inputs.
+        self.ok("none", "", "", "", EVENT="push", INPUT_DOCS_ONLY="")
+        self.ok("release", RP_SHA, "v0.1.0", "0.1.0", EVENT="push", INPUT_DOCS_ONLY="", RP_CREATED="true",
+                RP_TAG="v0.1.0", RP_VERSION="0.1.0", RP_SHA=RP_SHA)
 
     def test_rebuild(self):
         for status in ("behind", "identical"):

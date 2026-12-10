@@ -1124,6 +1124,40 @@ class Assemble(Temp):
         self.assertEqual(f, [])
         self.assertFalse(os.path.exists(out))
 
+    def test_nothing_published_with_docs_yet(self):
+        # What CI meets until the first minor with docs is published: the
+        # releases before it hold no zensical.toml and are skipped, so the
+        # check passes with its notice and a deploy has nothing to deploy.
+        repo = os.path.join(self.tmp, "repo")
+        files = fixture_files()
+        del files["zensical.toml"]
+        make_repo(repo, files)
+        for tag in ("v0.1.0", "v0.2.0"):
+            run_git(repo, "tag", tag)
+        gh = Path(self.tmp, "gh")
+        gh.write_text(f"#!/bin/sh\ncat {self.tmp}/list.json\n")
+        gh.chmod(0o755)
+        for tags in (["v0.2.0", "v0.1.0"], []):
+            Path(self.tmp, "list.json").write_text(json.dumps(releases(tags)))
+            for check in (True, False):
+                with self.subTest(tags=tags, check=check):
+                    out = os.path.join(self.tmp, "out")
+                    stdout = io.StringIO()
+                    with mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": "o/blfx"}), \
+                            mock.patch("sys.stdout", stdout), mock.patch("sys.stderr", io.StringIO()):
+                        try:
+                            db.cmd_assemble(repo, out, check=check, require_tag=None, with_head=False,
+                                            gh=str(gh), wait=0)
+                            findings = []
+                        except db.Failed as e:
+                            findings = e.findings
+                    self.assertFalse(os.path.exists(out))
+                    if check:
+                        self.assertEqual(findings, [])
+                        self.assertIn("no published minor with docs yet", stdout.getvalue())
+                    else:
+                        self.assertIn("nothing to deploy", " ".join(map(str, findings)))
+
     def test_a_ref_named_like_a_tag(self):
         repo, gh = self.repo()
         broken = run_git(repo, "commit-tree", "-m", "decoy", run_git(repo, "mktree", data=b"").decode().strip())
