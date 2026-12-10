@@ -29,6 +29,34 @@ environment) and stays experimental until promoted
 
 Licence: [Apache-2.0](LICENSE).
 
+## Contents
+
+- [Documentation](#documentation)
+- [Building](#building)
+- [C++ interface notes](#c-interface-notes)
+- [C interface notes](#c-interface-notes-1)
+- [Differences from binlog](#differences-from-binlog)
+- [Local checks](#local-checks)
+- [Versioning and releases](#versioning-and-releases)
+- [Contributing](#contributing)
+- [How the format was reverse-engineered](#how-the-format-was-reverse-engineered)
+- [Third-party code](#third-party-code)
+- [Trademarks](#trademarks)
+
+## Documentation
+
+The documentation is published at <https://iulianst.github.io/blfx/>:
+
+- [Latest release](https://iulianst.github.io/blfx/latest/): the guides,
+  including the [format notes](https://iulianst.github.io/blfx/latest/format-notes/);
+- [API reference](https://iulianst.github.io/blfx/latest/api/), generated
+  from the comments of the public headers in `include/blfx/`.
+
+Each minor release has its own copy under `/X.Y/`, starting with 0.3. The
+site is deployed when a release is published; in the repository the same
+guides are in [`docs/`](docs/). "Versioning and releases" describes how the
+site is built, and "Local checks" how to build it locally.
+
 ---
 
 ## Building
