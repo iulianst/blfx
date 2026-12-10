@@ -88,7 +88,7 @@ bytes three_containers(const container_options& middle = {}) {
 // stream) declaring `declared` bytes.
 bytes three_with_zlib_data(bytes data, std::uint32_t declared) {
   container_options o;
-  o.method = 2;
+  o.method = std::uint16_t{2};
   o.declared_length = declared;
   o.data = std::move(data);
   return three_containers(o);
@@ -254,17 +254,17 @@ void container_rows(row_list& r) {
   };
   damaged("ct_method_3", "ContainerHostile.UnknownMethod", "unsupported_compression", [] {
     container_options o;
-    o.method = 3;
+    o.method = std::uint16_t{3};
     return three_containers(o);
   });
   damaged("ct_method_ffff", "ContainerHostile.UnknownMethod", "unsupported_compression", [] {
     container_options o;
-    o.method = 0xFFFF;
+    o.method = std::uint16_t{0xFFFF};
     return three_containers(o);
   });
   damaged("ct_method_2_on_stored_bytes", "ContainerHostile.Method2OnStoredBytes", "corrupt_container", [] {
     container_options o;
-    o.method = 2;
+    o.method = std::uint16_t{2};
     return three_containers(o);
   });
   damaged("ct_zlib_byte_flipped", "ContainerHostile.FlippedZlibBytes", "corrupt_container", [] {
@@ -302,7 +302,7 @@ void container_rows(row_list& r) {
   });
   damaged("ct_header_size_32", "ContainerRecovery.CorruptHeaderSkipsToNext", "corrupt_container", [] {
     container_options o;
-    o.header_size = 32;
+    o.header_size = std::uint16_t{32};
     return three_containers(o);
   });
   damaged("ct_osz_20", "ContainerHostile.OszBelow32", "corrupt_container", [] {
@@ -432,7 +432,7 @@ void cap_rows(row_list& r) {
           cxx(2, 0, "corrupt_container"), cxx(3, 0, "corrupt_container"), [] {
             container_options o;
             o.data = zlib_compress(bytes(16 * mib + 1), 9);
-            o.method = 2;
+            o.method = std::uint16_t{2};
             o.declared_length = 16 * mib + 1;
             return three_containers(o);
           });
@@ -477,7 +477,7 @@ void cap_rows(row_list& r) {
             const auto declared = static_cast<std::uint32_t>(stream.size());
             stream.resize(stream.size() + mib);
             tail_file_options o;
-            o.tail_container.method = 2;
+            o.tail_container.method = std::uint16_t{2};
             o.tail_container.declared_length = declared;
             o.tail_container.data = zlib_compress(stream, 9);
             return tail_file(o).bytes();
@@ -1094,7 +1094,7 @@ void metadata_rows(row_list& r) {
           metadata_file f;
           const std::uint64_t k1 = f.add(c1.bytes());
           container_options bad;
-          bad.method = 3;
+          bad.method = std::uint16_t{3};
           f.add(join({can(2 * ms)}), bad);
           const std::uint64_t k3 = f.add(c3.bytes());
           f.close(std::vector<entry_place>{{k1, static_cast<std::uint32_t>(at_a)},
