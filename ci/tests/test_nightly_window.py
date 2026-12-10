@@ -94,7 +94,7 @@ class TargetSeconds(unittest.TestCase):
     END = utc(2026, 1, 15, 3, 0)
 
     def test_nominal_when_the_night_is_long(self):
-        self.assertEqual(nw.target_seconds(utc(2026, 1, 14, 23, 40), self.END, 7), 20 * 60)
+        self.assertEqual(nw.target_seconds(utc(2026, 1, 14, 23, 40), self.END, 11), 15 * 60)
 
     def test_share_of_what_is_left(self):
         # 70 min left, 10 min margin: 60 min over 4 targets = 15 min each.

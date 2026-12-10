@@ -329,7 +329,8 @@ jobs:
     # runs, so a PR cannot poison a later one and every result can be
     # reproduced from the tree. Two legs: the default build runs every
     # target, the zlib-ng build the targets that inflate compressed
-    # containers (through the C++ reader and the C interface). The targets
+    # containers (through the C++ reader and the C interface) and those
+    # that deflate them (the C++ writer and the C write calls). The targets
     # are listed by name; a test keeps the default leg's list equal to
     # tests/fuzz/CMakeLists.txt and the other a subset.
     # ci/run_fuzz.sh keeps each target's output (it holds the crash input and
@@ -349,9 +350,9 @@ jobs:
         preset: [linux-clang-fuzz, linux-clang-fuzz-zlib-ng-vendored]
         include:
           - preset: linux-clang-fuzz
-            targets: fuzz_reader fuzz_decode fuzz_zlib_container fuzz_cabi
+            targets: fuzz_reader fuzz_decode fuzz_zlib_container fuzz_cabi fuzz_writer fuzz_cabi_write
           - preset: linux-clang-fuzz-zlib-ng-vendored
-            targets: fuzz_reader fuzz_zlib_container fuzz_cabi
+            targets: fuzz_reader fuzz_zlib_container fuzz_cabi fuzz_writer fuzz_cabi_write
     env:
       FUZZ_TARGETS: ${{ matrix.targets }}
     steps:

@@ -1,6 +1,7 @@
 // Shared pieces of the fuzz targets and the seed corpus generator: the
-// input layout of fuzz_decode and fuzz_cabi, and the typed round trip both
-// the reader and the decode targets assert.
+// input layout of fuzz_decode and fuzz_cabi, that of the two write targets
+// (fuzz_writer, fuzz_cabi_write), and the typed
+// round trip both the reader and the decode targets assert.
 //
 // A failed assertion calls __builtin_trap(), which libFuzzer reports as a
 // crash with the input that caused it.
@@ -139,6 +140,125 @@ inline void decode_and_round_trip(const object_view& view, const encode_options&
     }
   });
 }
+
+// fuzz_writer's and fuzz_cabi_write's input: one options byte, then
+// records, each a control byte (its low 3 bits the call, its high 5 bits an
+// argument) and the bytes that call takes:
+// - object, typed object, object then flush: an object, its 16-byte base
+//   header first; its size field (+8) says how many bytes it takes,
+//   raised to 16 and cut to the bytes left (and to write_max_object), and
+//   is rewritten to that count, so every object's size field matches its
+//   bytes;
+// - flush, compression level: nothing more;
+// - header: by the argument's low 2 bits, the application (4 bytes), the
+//   measurement start (16 bytes, a SYSTEMTIME's eight 16-bit fields), the
+//   start with nanoseconds and time zone (those 16, then 4, 1 and 2
+//   bytes), or nothing (a second compression level call);
+// - attribute: a byte holding the name's length in units (low 4 bits) and
+//   the value's (high 4 bits), then the units, 2 bytes each, name first,
+//   cut to the whole units left;
+// - metadata: a 2-byte length, the type byte, then that many bytes, cut to
+//   the bytes left.
+// Fewer than 16 bytes where an object starts end the script.
+namespace write_input {
+
+inline constexpr std::size_t write_max_object = std::size_t{1} << 20;
+
+enum op : unsigned {
+  op_object = 0,
+  op_typed = 1,
+  op_flush = 2,
+  op_level = 3,
+  op_header = 4,
+  op_attribute = 5,
+  op_metadata = 6,
+  op_object_then_flush = 7,
+};
+
+class cursor {
+public:
+  cursor(const std::uint8_t* data, std::size_t size) : p_(data), left_(size) {}
+  std::size_t left() const { return left_; }
+  std::uint8_t byte() {
+    if (left_ == 0) {
+      return 0;
+    }
+    --left_;
+    return *p_++;
+  }
+  // Up to `n` bytes (fewer when fewer are left).
+  std::span<const std::uint8_t> take(std::size_t n) {
+    n = n < left_ ? n : left_;
+    std::span<const std::uint8_t> s(p_, n);
+    p_ += n;
+    left_ -= n;
+    return s;
+  }
+  // `width` bytes, little-endian, zero past the input's end.
+  std::uint64_t number(std::size_t width) {
+    const auto s = take(width);
+    std::uint64_t v = 0;
+    for (std::size_t i = 0; i < s.size(); ++i) {
+      v |= std::uint64_t{s[i]} << (8 * i);
+    }
+    return v;
+  }
+  // The next object (see above); empty, and the input used up, when fewer
+  // than 16 bytes are left.
+  std::vector<std::byte> object() {
+    if (left_ < 16) {
+      left_ = 0;
+      return {};
+    }
+    std::size_t n = load_u32(p_ + 8);
+    n = n < 16 ? 16 : n;
+    n = n < left_ ? n : left_;
+    n = n < write_max_object ? n : write_max_object;
+    const auto s = take(n);
+    std::vector<std::byte> o(s.size());
+    std::memcpy(o.data(), s.data(), s.size());
+    const auto size_field = static_cast<std::uint32_t>(o.size());
+    std::memcpy(o.data() + 8, &size_field, sizeof size_field);
+    return o;
+  }
+  // `count` 2-byte units, cut to the whole units left.
+  std::vector<std::uint16_t> units(std::size_t count) {
+    const auto s = take(count * 2);
+    std::vector<std::uint16_t> u(s.size() / 2);
+    for (std::size_t i = 0; i < u.size(); ++i) {
+      u[i] = load_u16(s.data() + 2 * i);
+    }
+    return u;
+  }
+
+private:
+  const std::uint8_t* p_;
+  std::size_t left_;
+};
+
+// Whether an object of at least 16 bytes is clear of the writer's time
+// offset rule by a wide margin: under 32 bytes, neither time unit bit set
+// at +16, or a timestamp at +24 below 2^40.
+inline bool clear_of_time_rule(std::span<const std::byte> o) {
+  if (o.size() < 32) {
+    return true;
+  }
+  const auto* p = reinterpret_cast<const std::uint8_t*>(o.data());
+  const std::uint64_t raw = load_u32(p + 24) | (std::uint64_t{load_u32(p + 28)} << 32);
+  return (load_u32(p + 16) & 3u) == 0 || raw < (std::uint64_t{1} << 40);
+}
+
+// Whether a writer must accept `o`, an object the cursor made (its size
+// field matches its bytes, 16 bytes to write_max_object): the signature
+// "LOBJ", a type no row knows (`known_type` false: not a log container,
+// no C structure), and clear of the time offset rule, the one refusal left
+// for such an object (writer.hpp).
+inline bool must_accept_unknown(std::span<const std::byte> o, bool known_type) {
+  const auto* p = reinterpret_cast<const std::uint8_t*>(o.data());
+  return !known_type && o.size() >= 16 && load_u32(p) == 0x4A424F4Cu && clear_of_time_rule(o);
+}
+
+}  // namespace write_input
 
 }  // namespace blfx::fuzz
 

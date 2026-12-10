@@ -162,7 +162,8 @@ class Patterns(unittest.TestCase):
                 self.assertEqual(ns.scan("\n".join(lines), ns.target_names(), CACHE), [])
 
     def test_targets_from_the_list(self):
-        self.assertEqual(ns.target_names(), ["fuzz_cabi", "fuzz_decode", "fuzz_reader", "fuzz_zlib_container"])
+        self.assertEqual(ns.target_names(), ["fuzz_cabi", "fuzz_cabi_write", "fuzz_decode", "fuzz_reader", "fuzz_writer",
+                                             "fuzz_zlib_container"])
 
 
 def nf_stopped():

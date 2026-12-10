@@ -581,10 +581,13 @@ into a private root, which it tries), and none of `latex`, `pdflatex`, `dvips`, 
 best run in a distribution or container set up for it alone. The site is
 written to the `--out` directory, which must not exist yet.
 
-**Fuzzing** (Linux, Clang). The preset `linux-clang-fuzz` builds four
+**Fuzzing** (Linux, Clang). The preset `linux-clang-fuzz` builds six
 libFuzzer targets (`fuzz_reader`, `fuzz_decode`, `fuzz_cabi`,
-`fuzz_zlib_container`) with AddressSanitizer and UBSan, and a seed corpus
-written by blfx's own writer into the build tree (the preset
+`fuzz_zlib_container`, and `fuzz_writer` and `fuzz_cabi_write`, which write
+their input as objects and read the file back) with AddressSanitizer and
+UBSan, and a seed corpus
+(files written by blfx's own writer, and input scripts for the two write
+targets) into the build tree (the preset
 `linux-clang-fuzz-zlib-ng-vendored` builds the same targets with
 `BLFX_USE_VENDORED_ZLIB_NG=ON`):
 

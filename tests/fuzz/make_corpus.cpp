@@ -25,8 +25,12 @@
 // and must read as the tail it was built to be: its status, its objects,
 // whether an index was decoded, each attribute's width, raw units and
 // converted name and value (or a malformed one's raw bytes), and for the
-// valid index that every entry validates on a seek. No real log and no file
-// written by another library is used.
+// valid index that every entry validates on a seek. The write targets
+// (fuzz_writer, fuzz_cabi_write) get scripts in their input layout
+// (fuzz_support.hpp) that write those objects, all in one script at several
+// options, with the other write calls between them, one script per
+// object, and scripts of objects of types no row knows. No real log and no
+// file written by another library is used.
 #include "format/seek_index.hpp"
 #include "format/zlib_codec.hpp"
 #include "types/type_table.hpp"
@@ -45,6 +49,7 @@
 #include <blfx/writer.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -257,6 +262,70 @@ bytes cabi_seed(const std::vector<std::uint8_t>& script, const bytes& file) {
 }
 
 constexpr std::uint8_t op(unsigned code, unsigned arg) { return static_cast<std::uint8_t>(code | (arg << 3)); }
+
+// The write targets' seed (fuzz_support.hpp's write layout): the options
+// byte, then each object under the control byte `objects_op`; with
+// `extras`, after every eighth object a container flush, a compression
+// level, the application, the start with its nanoseconds and time zone, a
+// comment attribute and a metadata document of three chunks, then at the
+// end the plain start, a file flush and a second attribute of the same
+// name.
+bytes write_seed(std::uint8_t options, const std::vector<bytes>& objects, std::uint8_t objects_op, bool extras) {
+  namespace wi = blfx::fuzz::write_input;
+  bytes s;
+  const auto byte = [&](unsigned v) { s.push_back(static_cast<std::byte>(v & 0xFFu)); };
+  const auto number = [&](std::uint64_t v, int width) {
+    for (int i = 0; i < width; ++i) {
+      byte(static_cast<unsigned>(v >> (8 * i)));
+    }
+  };
+  const auto start = [&]() {
+    for (const unsigned f : {2026u, 12u, 4u, 10u, 13u, 14u, 15u, 16u}) {
+      number(f, 2);
+    }
+  };
+  const auto attribute = [&](std::u16string_view name, std::u16string_view value) {
+    byte(op(wi::op_attribute, 0));
+    byte(static_cast<unsigned>(name.size() | (value.size() << 4)));
+    for (const char16_t u : name) {
+      number(u, 2);
+    }
+    for (const char16_t u : value) {
+      number(u, 2);
+    }
+  };
+  byte(options);
+  std::size_t n = 0;
+  for (const bytes& o : objects) {
+    byte(objects_op);
+    s.insert(s.end(), o.begin(), o.end());
+    if (extras && ++n % 8 == 0) {
+      byte(op(wi::op_flush, 1));
+      byte(op(wi::op_level, static_cast<unsigned>(n % 10)));
+      byte(op(wi::op_header, 0));
+      number(0x01020304u + n, 4);
+      byte(op(wi::op_header, 2));
+      start();
+      number(123456 + n, 4);
+      byte(static_cast<unsigned>(n % 4));
+      number(120, 2);
+      attribute(u"key" + std::u16string(1, static_cast<char16_t>(u'a' + n % 26)), u"value");
+      byte(op(wi::op_metadata, 0));
+      number(5000, 2);
+      byte(static_cast<unsigned>(n % 256));
+      for (std::size_t i = 0; i < 5000; ++i) {
+        byte(static_cast<unsigned>('a' + (i + n) % 26));
+      }
+    }
+  }
+  if (extras) {
+    byte(op(wi::op_header, 1));
+    start();
+    byte(op(wi::op_flush, 2));
+    attribute(u"keya", u"last");
+  }
+  return s;
+}
 
 // Scripts (fuzz_cabi.cpp's calls): peek and timestamp, read at the
 // structure's size plus 64, free, the comment attributes; peek, a 16-byte
@@ -772,10 +841,15 @@ int main(int argc, char** argv) {
   const fs::path decode_dir = root / "fuzz_decode";
   const fs::path cabi_dir = root / "fuzz_cabi";
   const fs::path zlib_dir = root / "fuzz_zlib_container";
+  const fs::path writer_dir = root / "fuzz_writer";
+  const fs::path cabi_write_dir = root / "fuzz_cabi_write";
   const fs::path work = root / "work";
-  for (const auto& d : {reader_dir, decode_dir, cabi_dir, zlib_dir, work}) {
+  for (const auto& d : {reader_dir, decode_dir, cabi_dir, zlib_dir, writer_dir, work}) {
     fs::create_directories(d);
   }
+#if BLFX_FUZZ_C_ABI
+  fs::create_directories(cabi_write_dir);
+#endif
 
   const std::vector<std::pair<std::string, bytes>> named = all_objects();
   std::vector<bytes> objects;
@@ -809,6 +883,65 @@ int main(int argc, char** argv) {
     }
   }
 #endif
+
+  // The write targets: every object in one script, at several levels,
+  // with the other calls between them (fuzz_writer also with 4-byte wide
+  // text, the compact CAN FD 64 form, and a version field without a
+  // closing tail; fuzz_cabi_write also with a null part pointer); one
+  // script per object; and scripts of objects of unknown types.
+  {
+    namespace wi = blfx::fuzz::write_input;
+    for (const std::uint8_t options : std::array<std::uint8_t, 7>{0x00, 0x06, 0x09, 0x16, 0x26, 0x31, 0x46}) {
+      save(writer_dir / ("all_typed_" + std::to_string(options)),
+           write_seed(options, objects, op(wi::op_typed, 0), true));
+      save(writer_dir / ("all_bytes_" + std::to_string(options)),
+           write_seed(options, objects, op(wi::op_object_then_flush, 0), options == 0x46));
+    }
+    for (const auto& [object_name, o] : named) {
+      save(writer_dir / (object_name + "_typed"), write_seed(0x06, {o}, op(wi::op_typed, 0), false));
+      save(writer_dir / (object_name + "_bytes"), write_seed(0x10, {o}, op(wi::op_object, 0), false));
+    }
+    // Objects of types no row knows (written as their bytes, as every
+    // type without a C structure is), one per script and three in one.
+    std::vector<bytes> unknown;
+    for (const std::uint32_t type : std::array<std::uint32_t, 4>{0, 9999, 0x10000, 0xFFFFFFFFu}) {
+      if (blfx::detail::find_type(type) != nullptr) {
+        fail("type " + std::to_string(type) + " is known");
+      }
+      bytes u(48, std::byte{0});
+      put(u, 0, 0x4A424F4Cu, 4);
+      put(u, 4, 32, 2);
+      put(u, 6, 1, 2);
+      put(u, 8, u.size(), 4);
+      put(u, 12, type, 4);
+      put(u, 16, 2, 4);  // flags: nanoseconds
+      put(u, 24, 5000000 + type % 1000, 8);
+      put(u, 32, 0x0102030405060708u, 8);
+      unknown.push_back(u);
+      const std::string name = "unknown_type" + std::to_string(type);
+      save(writer_dir / name, write_seed(0x06, {u}, op(wi::op_object, 0), false));
+#if BLFX_FUZZ_C_ABI
+      save(cabi_write_dir / name, write_seed(0x06, {u}, op(wi::op_object, 0), false));
+#endif
+    }
+    unknown.pop_back();
+    save(writer_dir / "unknown_types", write_seed(0x01, unknown, op(wi::op_object_then_flush, 0), false));
+#if BLFX_FUZZ_C_ABI
+    save(cabi_write_dir / "unknown_types", write_seed(0x01, unknown, op(wi::op_object_then_flush, 0), false));
+#endif
+#if BLFX_FUZZ_C_ABI
+    for (const std::uint8_t options : std::array<std::uint8_t, 3>{0x00, 0x06, 0x09}) {
+      save(cabi_write_dir / ("all_" + std::to_string(options)),
+           write_seed(options, objects, op(wi::op_object, 0), true));
+      save(cabi_write_dir / ("all_flush_" + std::to_string(options)),
+           write_seed(options, objects, op(wi::op_object_then_flush, 0), false));
+    }
+    save(cabi_write_dir / "all_null_part", write_seed(0x06, objects, op(wi::op_object, 1), false));
+    for (const auto& [object_name, o] : named) {
+      save(cabi_write_dir / object_name, write_seed(0x06, {o}, op(wi::op_object, 0), false));
+    }
+#endif
+  }
 
   // Whole files: every level; 4-byte wide text with the compact CAN FD 64
   // form; a container per object; and the files with a closing tail and

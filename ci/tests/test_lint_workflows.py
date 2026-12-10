@@ -1973,7 +1973,7 @@ class FuzzJob(unittest.TestCase):
     def test_targets_equal_the_cmake_targets(self):
         text = (REPO / "tests" / "fuzz" / "CMakeLists.txt").read_text(encoding="utf-8")
         cmake = re.findall(r"(?m)^\s*blfx_add_fuzzer\((\w+)\s", text)
-        self.assertEqual(len(cmake), 4, cmake)
+        self.assertEqual(len(cmake), 6, cmake)
         legs = self.legs()
         self.assertEqual(sorted(legs["linux-clang-fuzz"]), sorted(cmake))
         for preset, listed in legs.items():
@@ -1982,8 +1982,9 @@ class FuzzJob(unittest.TestCase):
                 self.assertEqual(len(listed), len(set(listed)))
                 self.assertTrue(set(listed) <= set(cmake), set(listed) - set(cmake))
         # The zlib-ng leg fuzzes what inflates the compressed containers,
-        # through the C++ reader and through the C interface.
-        self.assertTrue({"fuzz_reader", "fuzz_zlib_container", "fuzz_cabi"}
+        # through the C++ reader and through the C interface, and what
+        # deflates them, through the C++ writer and through the C interface.
+        self.assertTrue({"fuzz_reader", "fuzz_zlib_container", "fuzz_cabi", "fuzz_writer", "fuzz_cabi_write"}
                         <= set(legs["linux-clang-fuzz-zlib-ng-vendored"]))
 
     def test_zlib_ng_preset(self):
@@ -2817,7 +2818,7 @@ class NightlyWorkflow(unittest.TestCase):
         import nightly_fuzz as nf
         runs = nf.read_targets()
         self.assertEqual(sorted(runs), sorted((p, t) for p, ts in legs.items() for t in ts))
-        self.assertEqual(len(runs), 7)
+        self.assertEqual(len(runs), 11)
         self.assertTrue({p for p, _ in runs} <= configured_presets())
 
     def test_tripwire_first_after_checkout(self):

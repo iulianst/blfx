@@ -34,7 +34,7 @@ preset is configured and built once (vcpkg manifest mode at the pinned
 commit, as ci.yml's fuzz job), the targets and their seed corpus only.
 Each target runs in-process from its persistent corpus plus the build's
 seeds, with the flags and sanitizer options of ci/nightly_count.py, for
-min(20 min, its share of the time left before the end); a target that
+min(15 min, its share of the time left before the end); a target that
 would get less than 5 min is not started and the night does not count.
 
 Time: the end is 05:00 local (night mode) or JOB_BUDGET_S after the
