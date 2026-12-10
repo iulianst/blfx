@@ -2604,10 +2604,6 @@ typedef struct VBLDiagRequestInterpretation_t {
   (reinterpret_cast<VBLCANFDExtFrameData*>(reinterpret_cast<uintptr_t>(p) + \
                                            static_cast<uintptr_t>((p)->mExtDataOffset)))
 #else
-/** The extended bit timing block of the CAN FD 64 structure `p` (see
- * BLHasExtFrameData): its address plus its extended data offset,
- * unchecked, as a non-const VBLCANFDExtFrameData pointer, written with C
- * casts in C. */
 #define BLExtFrameDataPtr(p) \
   ((VBLCANFDExtFrameData*)((uintptr_t)(p) + (uintptr_t)(p)->mExtDataOffset))
 #endif

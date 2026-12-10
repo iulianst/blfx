@@ -147,6 +147,8 @@ private:
 /// Reads a BLF file object by object (see blfx/reader.hpp).
 class BLFX_API reader {
 public:
+  /// Opens the file at `path` and checks its statistics header and its
+  /// closing tail claim.
   static result<reader> open(const std::filesystem::path& path, reader_options options = {});
   /// Reads from `source` (a memory source, or a caller's own). A null source
   /// is errc::invalid_argument.
