@@ -2201,7 +2201,8 @@ class TsanJob(unittest.TestCase):
 
     def test_death_executables_labelled(self):
         text = (REPO / "tests" / "CMakeLists.txt").read_text(encoding="utf-8")
-        for name in ("blfx_view_death_tests", "blfx_codec_death_tests", "blfx_writer_death_tests"):
+        for name in ("blfx_view_death_tests", "blfx_codec_death_tests", "blfx_writer_death_tests",
+                     "blfx_concurrent_call_death_tests"):
             with self.subTest(name=name):
                 self.assertRegex(text, r"blfx_add_test_executable\(" + name + r" LABELS death ")
         # The helper hands the labels to the discovered tests; LABELS takes

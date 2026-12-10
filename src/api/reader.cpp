@@ -20,6 +20,8 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdio>
+#include <cstdlib>
 #include <optional>
 #include <utility>
 
@@ -57,11 +59,32 @@ file_info info_from(const detail::raw_header& h, std::uint64_t actual_size) noex
   return fi;
 }
 
+#if BLFX_DEBUG_VIEWS
+// Before a reader's state is moved, replaced or destroyed (call_owner.hpp):
+// a call on it running on another thread stops the program; so does one
+// running on this thread, whose source callback is moving from, assigning to
+// or destroying the reader: the call would go on through a reader that is
+// gone (the writer aborts the same way, from its sink's callbacks).
+void check_no_call(const detail::call_owner* calls) noexcept {
+  if (calls != nullptr && calls->held_by_this_thread("reader")) {
+    std::fputs("blfx: a reader was destroyed, assigned to or moved from during one of its own calls (from a byte "
+               "source callback)\n",
+               stderr);
+    std::fflush(stderr);
+    std::abort();
+  }
+}
+#endif
+
 }  // namespace
 
 reader::reader(std::unique_ptr<impl> state) noexcept : impl_(std::move(state)) {}
 
-reader::reader(reader&& other) noexcept : impl_(std::move(other.impl_)) {
+reader::reader(reader&& other) noexcept {
+#if BLFX_DEBUG_VIEWS
+  check_no_call(other.impl_ ? &other.impl_->calls : nullptr);
+#endif
+  impl_ = std::move(other.impl_);
   if (impl_) {
     ++impl_->generation;  // views taken before the move fail the debug check
   }
@@ -69,6 +92,10 @@ reader::reader(reader&& other) noexcept : impl_(std::move(other.impl_)) {
 
 reader& reader::operator=(reader&& other) noexcept {
   if (this != &other) {
+#if BLFX_DEBUG_VIEWS
+    check_no_call(impl_ ? &impl_->calls : nullptr);
+    check_no_call(other.impl_ ? &other.impl_->calls : nullptr);
+#endif
     impl_ = std::move(other.impl_);
     if (impl_) {
       ++impl_->generation;
@@ -77,7 +104,11 @@ reader& reader::operator=(reader&& other) noexcept {
   return *this;
 }
 
-reader::~reader() = default;
+reader::~reader() {
+#if BLFX_DEBUG_VIEWS
+  check_no_call(impl_ ? &impl_->calls : nullptr);
+#endif
+}
 
 result<reader> reader::open(const std::filesystem::path& path, reader_options options) {
   auto source = open_file_source(path);
@@ -146,6 +177,7 @@ result<std::optional<object_header>> reader::peek() {
   if (!impl_) {
     return detail::fail(invalid_state());
   }
+  BLFX_CALL_SCOPE(impl_->calls, "reader");
   impl_->invalidate();
   const impl::claim_sync sync{*impl_};
   detail::object_stream& s = impl_->stream;
@@ -184,6 +216,7 @@ result<std::optional<object_view>> reader::next() {
   if (!impl_) {
     return detail::fail(invalid_state());
   }
+  BLFX_CALL_SCOPE(impl_->calls, "reader");
   impl_->invalidate();
   const impl::claim_sync sync{*impl_};
   detail::object_stream& s = impl_->stream;
@@ -237,6 +270,7 @@ result<bool> reader::skip() {
   if (!impl_) {
     return detail::fail(invalid_state());
   }
+  BLFX_CALL_SCOPE(impl_->calls, "reader");
   impl_->invalidate();
   const impl::claim_sync sync{*impl_};
   // Recorded before anything can throw; a skip() that threw part-way is
@@ -249,6 +283,7 @@ result<void> reader::rewind() {
   if (!impl_) {
     return detail::fail(invalid_state());
   }
+  BLFX_CALL_SCOPE(impl_->calls, "reader");
   impl_->invalidate();
   return impl_->restart();
 }
@@ -257,6 +292,7 @@ result<bool> reader::seek_time(std::uint64_t ns, seek_options options) {
   if (!impl_) {
     return detail::fail(invalid_state());
   }
+  BLFX_CALL_SCOPE(impl_->calls, "reader");
   impl_->invalidate();
   const impl::claim_sync sync{*impl_};
   return impl_->seek(ns, options);
@@ -266,6 +302,7 @@ result<detail::hooked_seek> detail::reader_access::seek_time(reader& r, std::uin
   if (!r.impl_) {
     return detail::fail(invalid_state());
   }
+  BLFX_CALL_SCOPE(r.impl_->calls, "reader");
   r.impl_->invalidate();
   const reader::impl::claim_sync sync{*r.impl_};
   bool cancelled = false;
@@ -284,6 +321,7 @@ result<void> detail::reader_access::for_each_metadata(reader& r, void* context, 
   if (!r.impl_) {
     return detail::fail(invalid_state());
   }
+  BLFX_CALL_SCOPE(r.impl_->calls, "reader");
   // Only the reader's source and what open() kept are used: no stream, view
   // or peek of the reader is touched.
   detail::metadata_region region;
@@ -299,7 +337,11 @@ result<void> detail::reader_access::for_each_metadata(reader& r, void* context, 
 const tail_info& reader::tail() {
   // Only what open() stored: no file byte is read and no view invalidated.
   static const tail_info empty{};
-  return impl_ ? impl_->tail : empty;
+  if (!impl_) {
+    return empty;
+  }
+  BLFX_CALL_SCOPE(impl_->calls, "reader");
+  return impl_->tail;
 }
 
 std::span<const object> tail_info::objects() const noexcept {

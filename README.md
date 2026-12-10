@@ -119,7 +119,14 @@ Options that matter:
 - `BLFX_DEBUG_VIEWS` (ON with a sanitizer, else OFF): check object views
   for use after the reader has moved on, and that a typed decode finds a
   view's header unchanged (a view's header is decoded once, when the view
-  is made; changing its bytes under a live view is not supported).
+  is made; changing its bytes under a live view is not supported); and stop
+  the program when a call that changes a reader or writer, or its move or
+  destruction, starts while another thread is inside such a call on the
+  same reader or writer. In every build such calls must not run at the
+  same time: for a reader, every non-const call (`tail()` included); for a
+  writer, every call but its const ones such as `statistics()`. Const
+  calls may run at the same time only as each other, never beside a call
+  that changes the same reader or writer.
 - `BLFX_WARNINGS_AS_ERRORS` (OFF): treat compiler warnings as errors.
 - `BLFX_BUILD_TESTS` and `BLFX_INSTALL` (ON when blfx is the top-level
   project, OFF when a parent project adds it with `add_subdirectory`):

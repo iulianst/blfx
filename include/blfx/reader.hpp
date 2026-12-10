@@ -145,6 +145,17 @@ private:
 };
 
 /// Reads a BLF file object by object (see blfx/reader.hpp).
+///
+/// Threads: the calls that change a reader (every non-const member
+/// function, tail() included, and its move or destruction) must not run at
+/// the same time as each other or as any other call on the same reader, on
+/// any threads; const calls such as info() may run at the same time as each
+/// other. Builds with BLFX_DEBUG_VIEWS stop the program when a call that
+/// changes a reader, or its move or destruction, starts while such a call
+/// runs on another thread. Moving from, assigning to or destroying a reader
+/// from a callback of its own source, during one of its calls, is forbidden
+/// too: the call would go on through a reader that is gone (builds with
+/// BLFX_DEBUG_VIEWS stop the program).
 class BLFX_API reader {
 public:
   /// Opens the file at `path` and checks its statistics header and its
@@ -155,7 +166,9 @@ public:
   static result<reader> open(std::unique_ptr<byte_source> source, reader_options options = {});
 
   /// A move invalidates every view taken from the moved-from reader; the
-  /// moved-from reader then reports errc::invalid_state.
+  /// moved-from reader then reports errc::invalid_state. Moving from,
+  /// assigning to or destroying a reader from its own source's callback is
+  /// forbidden (see the class comment).
   reader(reader&& other) noexcept;
   /// Every view taken from `other` or from this reader is invalidated;
   /// `other` then reports errc::invalid_state, as after the move constructor.

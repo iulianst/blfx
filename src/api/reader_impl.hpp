@@ -17,6 +17,7 @@
 #include "../result_util.hpp"
 #include "../types/seek_key.hpp"
 #include "../types/type_table.hpp"
+#include "call_owner.hpp"
 #include "reader_access.hpp"
 #include "view_access.hpp"
 
@@ -96,6 +97,12 @@ struct reader::impl {
   std::uint64_t generation = 0;
   // BLFX_DEBUG_VIEWS: the object last handed out, in its own allocation.
   std::unique_ptr<std::byte[]> handed;
+#if BLFX_DEBUG_VIEWS
+  // The thread inside a call that changes the reader (call_owner.hpp): a
+  // call from another thread meanwhile aborts. It lives here, on the heap,
+  // so that a move keeps it with the state it guards.
+  detail::call_owner calls;
+#endif
   // A skip() has started and not returned: set before its first step, so a
   // throw anywhere in it (framing included) leaves it to be finished.
   bool skip_pending = false;

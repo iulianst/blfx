@@ -149,6 +149,14 @@ concept encodable_with =
 }  // namespace detail
 
 /// Writes a BLF file object by object (see blfx/writer.hpp).
+///
+/// Threads: the calls that change a writer (every non-const member
+/// function, and its move or destruction) must not run at the same time as
+/// each other or as any other call on the same writer, on any threads;
+/// const calls such as statistics() may run at the same time as each other
+/// (see statistics()). Builds with BLFX_DEBUG_VIEWS stop the program when a
+/// call that changes a writer, or its move or destruction, starts while
+/// such a call runs on another thread.
 class BLFX_API writer {
 public:
   /// Creates (or empties) the file and writes the provisional header. The
@@ -401,7 +409,10 @@ public:
   /// statistics() asks it is refused (see the top of this file).
   /// statistics() calls may run at the same time as each other, on other
   /// threads too (the sink's size() must allow that); like any const call,
-  /// not at the same time as a call that changes the writer.
+  /// not at the same time as a call that changes the writer. A call the
+  /// sink's size() makes on the writer counts as a call that changes it,
+  /// although it is refused: such calls from statistics() on several threads
+  /// must not overlap (builds with BLFX_DEBUG_VIEWS stop the program).
   file_info statistics() const;
 
   /// Writes the current container when it holds bytes, then, unless the

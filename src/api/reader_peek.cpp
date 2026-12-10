@@ -22,6 +22,7 @@ result<bool> reader_access::peek_for_read(reader& r, std::optional<object_header
   if (!r.impl_) {
     return fail(moved_from());
   }
+  BLFX_CALL_SCOPE(r.impl_->calls, "reader");
   reader::impl& state = *r.impl_;
   state.invalidate();
   const reader::impl::claim_sync sync{state};
@@ -68,6 +69,7 @@ result<std::optional<object_view>> reader_access::next_for_read(reader& r) {
   if (!r.impl_) {
     return fail(moved_from());
   }
+  BLFX_CALL_SCOPE(r.impl_->calls, "reader");
   reader::impl& state = *r.impl_;
   state.invalidate();
   const reader::impl::claim_sync sync{state};
