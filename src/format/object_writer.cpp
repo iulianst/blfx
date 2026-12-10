@@ -52,6 +52,8 @@ result<void> object_error(std::size_t object_size, object_verdict verdict) {
       return fail(errc::invalid_object,
                   "a type-10 object (a log container) would end the reference reader's read; "
                   "writer_options::allow_container_objects writes it");
+    case object_class::time_offset:
+      return fail(errc::invalid_object, "the object's time offset reaches 2^63 nanoseconds");
   }
   internal_error("an object class without an error");
 }

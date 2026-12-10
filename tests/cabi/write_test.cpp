@@ -808,6 +808,37 @@ TEST(CabiWrite, Type10Refused) {
   EXPECT_EQ(objects[0], sentinel_bytes());
 }
 
+// An object of 32 bytes or more whose exact time offset reaches 2^63 ns
+// (format-notes §3 step 2, §8; the cases and their worked values:
+// time_offset_cases() in writer_helpers.hpp) returns 0 and writes nothing,
+// the handle still usable (the sentinel after it is written); every other
+// case returns 1 and is written. The same for a converted (variable-length)
+// type, the environment variable, built from its members.
+TEST(CabiWrite, TimeOffsetReaching2To63Refused) {
+  for (const auto& c : blfx::test::time_offset_cases()) {
+    SCOPED_TRACE(::testing::Message() << c.flags << " " << c.raw);
+    scratch_dir dir;
+    write_file f(dir);
+    auto m = can_message(0);
+    m.mHeader.mObjectFlags = c.flags;
+    m.mHeader.mObjectTimeStamp = c.raw;
+    EXPECT_EQ(f.write(m), c.refused ? 0 : 1);
+    auto e = env_var("abc", 3, "defgh", 5);
+    e.mHeader.mObjectFlags = c.flags;
+    e.mHeader.mObjectTimeStamp = c.raw;
+    EXPECT_EQ(f.write(e), c.refused ? 0 : 1);
+    f.write_sentinel();
+    const auto objects = f.close();
+    ASSERT_EQ(objects.size(), c.refused ? 1u : 3u);
+    if (!c.refused) {
+      EXPECT_EQ(objects[0], bytes_of(&m, sizeof m));
+      EXPECT_EQ(blfx::test::read_le(objects[1], 16, 4), c.flags);
+      EXPECT_EQ(blfx::test::read_le(objects[1], 24, 8), c.raw);
+    }
+    EXPECT_EQ(objects.back(), sentinel_bytes());
+  }
+}
+
 TEST(CabiWrite, SizeBelow16) {
   scratch_dir dir;
   write_file f(dir);
@@ -865,6 +896,8 @@ TEST(CabiWrite, FixedVerbatim) {
   ef.mHeader.mBase.mHeaderVersion = 1;
   ef.mHeader.mBase.mObjectSize = sizeof ef;
   ef.mHeader.mBase.mObjectType = BL_OBJ_TYPE_CAN_ERROR;
+  // Flags 0xEEEEEEEE take bit 1 (ns): a timestamp below 2^63 ns is written.
+  ef.mHeader.mObjectTimeStamp = 0x00EEEEEEEEEEEEEEull;
   EXPECT_EQ(f.write(ef), 1);
   std::array<unsigned char, 64> big{};
   for (std::size_t i = 0; i < big.size(); ++i) {
@@ -1074,6 +1107,9 @@ TEST(CabiWrite, CanFd64AsGiven) {
   err.mHeader.mBase.mHeaderVersion = 1;
   err.mHeader.mBase.mObjectSize = sizeof err;
   err.mHeader.mBase.mObjectType = BL_OBJ_TYPE_CAN_FD_ERROR_64;
+  // Flags 0x6D6D6D6D take bit 0 (10 us): a timestamp whose offset stays
+  // below 2^63 ns is written.
+  err.mHeader.mObjectTimeStamp = 0x0000006D6D6D6D6Dull;
   EXPECT_EQ(f.write(err), 1);
   const auto objects = f.close();
   ASSERT_EQ(objects.size(), 3u);

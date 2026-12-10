@@ -404,9 +404,12 @@ TEST(WriterTail, PlacementAndThinning) {
 // Each entry holds the largest seek key of the objects up to and including
 // its own (format-notes §16): increasing keys; a spike at ordinal 1500,
 // which later entries carry; a restart (keys drop, the entries keep the
-// maximum); and flags-1 keys, raw x 10000 wrapping modulo 2^64 (ordinal 500
-// holds 2^60 + 1, whose key wraps to 10000, so the maximum at ordinal 1000
-// is 10^7 = 1000 x 10000).
+// maximum); and flags-1 keys, raw x 10000, at the largest raw value the
+// writer takes (ordinal 500 holds 922337203685477, key
+// 9223372036854770000, which every entry carries). A flags-1 key that
+// wraps modulo 2^64 comes from an object the writer refuses (format-notes
+// §8): that row is the index builder's own (tests/unit/
+// writer_internal_test.cpp, Writer.IndexBuilderKeyWrapsModulo2To64).
 TEST(WriterTail, EntryKeyRunningMaximum) {
   const auto entries_of = [](const auto& ts_of, std::uint32_t flags) {
     auto s = make_sink_writer(level(0));
@@ -441,12 +444,12 @@ TEST(WriterTail, EntryKeyRunningMaximum) {
     EXPECT_EQ(e[2].key, 15020u);  // ordinal 3002: 10 x 1502
   }
   {
-    SCOPED_TRACE("flags 1, wrapping");
-    const auto e = entries_of(
-        [](std::uint64_t i) { return i == 500 ? (std::uint64_t{1} << 60) + 1 : i; }, 1);
+    SCOPED_TRACE("flags 1, largest written");
+    const auto e = entries_of([](std::uint64_t i) { return i == 500 ? std::uint64_t{922337203685477} : i; }, 1);
     ASSERT_EQ(e.size(), 3u);
-    EXPECT_EQ(e[0].key, 10000000u);
-    EXPECT_EQ(e[1].key, 20010000u);
+    EXPECT_EQ(e[0].key, 9223372036854770000u);
+    EXPECT_EQ(e[1].key, 9223372036854770000u);
+    EXPECT_EQ(e[2].key, 9223372036854770000u);
   }
 }
 

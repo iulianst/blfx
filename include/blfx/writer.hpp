@@ -206,7 +206,12 @@ public:
   // errc::invalid_object, writing nothing, for an object of fewer than 16
   // bytes, without the signature "LOBJ", whose size field is below 16 or
   // differs from its bytes, or of type 10 unless
-  // writer_options::allow_container_objects is set; errc::invalid_argument,
+  // writer_options::allow_container_objects is set, and for an object of 32
+  // bytes or more whose time offset reaches 2^63 ns: with bit 0 of the flags
+  // at +16 set, the timestamp at +24 times 10000 ns, judged exactly (a
+  // product past 2^64 is refused too); else with bit 1 set, the timestamp in
+  // ns; with neither bit there is no offset (docs/format-notes.md §3, §8);
+  // each such refusal leaves the writer usable; errc::invalid_argument,
   // writing nothing, for an object larger than reader_options'
   // default max_object_size (64 MiB), which blfx's reader refuses by
   // default; errc::invalid_state, writing nothing, for a closed, closing or
@@ -469,7 +474,8 @@ private:
 // one: the copy lists no document. Stops at the
 // first error of either side and returns it; the objects before it are
 // written. A type-10 object stops the copy with
-// errc::invalid_object unless `to` allows container objects; an object
+// errc::invalid_object unless `to` allows container objects, and so does an
+// object whose time offset reaches 2^63 ns (as write() states); an object
 // above 64 MiB (readable when `from` was opened with a larger
 // max_object_size) stops it with errc::invalid_argument.
 BLFX_API result<void> copy(reader& from, writer& to);

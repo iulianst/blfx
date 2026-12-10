@@ -275,6 +275,22 @@ timestamp whose nanosecond value would pass 2^64 is still exact (raw
 − 10 µs and shows as start − 1 ms; nanosecond timestamps from 2^63 up are
 unsigned and land centuries ahead. The result's year is at most 30828.
 
+**Offsets of 2^63 ns and more are not written.** blfx's writer refuses an
+object of 32 bytes or more whose offset, as step 2 takes it and computed
+exactly, reaches 2^63 ns (§8): under bit 0 a raw value above
+922337203685477 (whose × 10000 product reaches 2^63 or passes 2^64), under
+bit 1 a raw value of 2^63 or more. An object with neither bit is not
+refused, whatever its raw value: it has no offset. This is where the
+libraries disagree (the Windows and Linux results below, and the two
+versions, §14), and it takes the wrap of step 3 and step 5's disagreement
+out of the files blfx writes: every offset it writes is below 2^63 ns, so
+bit 0's units stay below 2^64. Step 4's zeros remain reachable through
+the start alone: with an offset below 2^63 ns and any start nanoseconds,
+T reaches 2^63 only for a start from 30536-06-05 on (S at least 2^63
+minus ⌊(2^32 − 1 + 2^63 − 1) / 100⌋), late in the range the start check
+accepts. The steps above, and the observations below with larger
+offsets, still describe what the observed library wrote.
+
 **The start's nanoseconds** (start time 2, §2), from the library writing
 5090200, with a start of 13:14:15.678 (the same on Linux x86-64 and
 64-bit Windows): with 999950 ns and an object at 50 ns in nanoseconds,
@@ -874,7 +890,7 @@ and level byte as last set, 0x28 the start time exactly as set (zeros
 when none), 0x38 by §3, 0x48 the tail region's first container, 0x50 and
 0x54 the lengths of the tail and final regions with their pads. Every
 field the observed library leaves unspecified is written 0 (container
-+18, +20, +28; an entry's last 4 bytes; an attribute object's +44). Each tail object's header is
++28; an entry's last 4 bytes; an attribute object's +44..+47). Each tail object's header is
 LOBJ, header size 32, version 1, type 115, client 0, with the flags and
 timestamp of the last object written of 32 bytes or more (0 and 0 when
 none), as the observed library writes them. A file with no object is the
@@ -909,7 +925,8 @@ no empty one; blfx writes a full container at once and marks it); with bit 1
 container but wrote it only with its next write; with flag 2 alone the file
 grew only by the pending pad of the previous container; with 1 and 2 it
 closed and wrote the container. Writing the container at once differs only
-in when the bytes reach the file, not in what the closed file holds.
+in when the bytes reach the file, not in what the closed file holds,
+except after a level change right after an exact fill (above).
 
 **Metadata documents.** write_metadata (C: BLWriteMetadata) writes a
 document as the observed library does (§12.1): its bytes in chunks of at
@@ -974,6 +991,28 @@ blfx writes reads back with them (no observed limit is claimed: the
 observed library's handling of such objects was not tried). Type 115 is
 written as an ordinary object. The header size and version are written as
 given.
+
+blfx also refuses, as an invalid object and with nothing written, an
+object of 32 bytes or more whose time offset reaches 2^63 ns. The offset
+is the one the header's last-object time takes (§3 step 2, by the flags'
+bits; CAN_and_General §3.1.4): with bit 0 set, the raw timestamp × 10000
+ns, judged exactly, so a raw value of 10^17 (10^21 ns, which a 64-bit
+product would wrap to about 3.9 × 10^18, below 2^63) is refused; else with
+bit 1 set, the raw value in ns; with neither bit (flags 0, 4 or
+0x80000000, say) there is no offset and nothing is refused. An object
+shorter than 32 bytes holds no timestamp and is not looked at; the header
+version is not looked at either. This rule is checked last, after the
+rules above, on every path: an object written as bytes, a typed struct
+after it is encoded, an object `BLWriteObject` builds from its structure
+(which returns 0), and each object `copy()` writes (the copy stops there).
+The writer is left as it was, so later writes go on. The observed library
+wrote such objects; its Windows and Linux builds, and its two versions,
+then wrote different last-object times (§3, §14). The seek key (§16)
+takes its unit by bit 0 alone, so it is not this rule: an object with
+neither bit is written and keyed by its raw value in ns. The writer's own
+objects are not checked: metadata chunks and comment attributes carry
+flags 0, and the closing tail's objects the flags and timestamp of an
+object the writer accepted.
 
 **After a failed write.** If writing a container fails, the bytes after the
 last container written whole may hold a container header whose object size
@@ -2917,7 +2956,7 @@ treats every object shorter than its structure alike. blfx writes zeros
 there, and the test compares only the object's own bytes. No header time
 case whose exact time offset (§3) reaches 2^63 ns is compared with either
 version: that is where the versions' Windows libraries can disagree, and
-an offset blfx is to refuse. The object types added in 2026 are compared
+an offset blfx's writer refuses (§8). The object types added in 2026 are compared
 only with the library that knows them.
 
 Established by: the same type-118 object, with texts of 3, 5 and 15
@@ -3136,6 +3175,13 @@ that falls due right after a container that ended exactly full gets that
 full container and the offset 131072, as the library, which holds a full
 container until its next write, gives it; after a flush in between it gets
 the next container and offset 0. The 4 unspecified bytes are written 0.
+Two differences remain, both deliberate. For an object of 16 to 31 bytes
+the observed library fed the running maximum, and the tail objects' flags
+and time stamp, from the caller's memory past the object; blfx reads
+nothing past an object, gives it no key and keeps the earlier values. And
+its 0x20 did not count type-115 objects, nor type-65 objects of source 0,
+written through its documented write call; blfx's counts every object it
+accepts (§8).
 blfx's reader takes such an entry by step 3 of "Using the index" (§16).
 
 **Comment attributes.** A comment attribute is a type-65 object (the
@@ -3234,7 +3280,14 @@ has no UTF-16 form (a surrogate value, one above 0x10FFFF), threw an
 exception out of the setter and the process ended; blfx refuses the set
 (returns 0) instead. A character above 0xFFFF was stored as its surrogate
 pair, and that library's value call then gave a size one unit larger than
-the text.
+the text. On Linux x86-64 neither version read the other's attributes:
+the library writing 5050600 read the text of the newer one's files as
+4-byte units (wrong names and values, and reads past the text), the
+library writing 5090200 read the older one's 4-byte text as 2-byte units
+(each name cut to its first character, names merged where those agree).
+blfx reads either width (§14) and writes 2-byte text by default, which
+the newer Linux library and both Windows libraries read; its
+wide_char_width 4 writes the older Linux library's form.
 
 **How the reference reader uses the tail.** With a version field (0x08) of
 4010600 or more the reader uses 0x48:
@@ -3469,7 +3522,11 @@ target on the 1-ms object. blfx's seek key is that same wrapped product,
 computed by a function of its own: object_header::timestamp_ns() still
 gives no value on that overflow (§9), and the two are kept apart on
 purpose. The wrap feeds a comparison and a reported value only; it never
-sizes, offsets or indexes anything.
+sizes, offsets or indexes anything. blfx's writer refuses an object whose
+time offset reaches 2^63 ns (§8), so a wrapped key, or a bit-0 key of
+2^63 or more, comes only from a file another writer made; an object with
+neither unit bit is written whatever its raw value and keyed by that value
+in ns, up to 2^64 − 1.
 
 **Metadata documents have key 0.** A document's chunks (§12.1) carry flags
 0 and timestamp 0, so a seek treats each as an object with key 0, as any
@@ -4420,7 +4477,9 @@ signature is not "LOBJ", whose size field is below 16, or whose type is 10
   type the conversion was chosen for), not read from the structure a
   second time. Every other header field
   (header size and version, flags, client index or the version-2 status
-  bytes, object version, timestamps) is written as given.
+  bytes, object version, timestamps) is written as given, once the object
+  built passes the writer's checks (§8; a time offset of 2^63 ns or more
+  is refused, and the call returns 0).
 - **What is read of the caller's memory** for these types: each part's
   length member, first; then the pointer slot of each part whose length
   is not 0 (the slot of an empty part is never read); the other members
@@ -4565,9 +4624,11 @@ same before and after the handle was closed). It is listed also when the
 file has no tail or its tail check fails (observed: the reference library
 listed such sets for all three), and after a claim falls (§15) the
 handle's own sets stay listed while the file's go. The attribute count is
-the number of attributes listed. The reference library returned 1 with a
-count of 0 for a file holding two attributes; blfx returns the real count
-(a deliberate difference). The getters
+the number of attributes listed, as in the reference library: in the
+later experiments every count tried (2, 3, 1000, 3000 and 10000
+attributes) was listed correctly. An earlier note that it returned 1
+with a count of 0 for a file holding two attributes did not reproduce:
+the same two attributes gave a count of 2. The getters
 below answer on a write handle too, from the attributes set so far, with
 the same rules, as the reference library does.
 
