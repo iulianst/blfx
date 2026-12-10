@@ -74,7 +74,8 @@ blfx_add_test_executable(blfx_unit_tests
   unit/writer_test.cpp
   unit/writer_tail_test.cpp
   unit/writer_attributes_test.cpp
-  unit/metadata_test.cpp)
+  unit/metadata_test.cpp
+  unit/throwing_io_test.cpp)
 target_link_libraries(blfx_unit_tests PRIVATE blfx_test_support)
 # The empty zlib container's size is pinned for zlib only (zlib-ng may make
 # another stream of no bytes).
