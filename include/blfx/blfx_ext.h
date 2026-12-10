@@ -1,4 +1,5 @@
-/* blfx's own C functions beside its binlog-compatible C interface
+/** @file
+ * blfx's own C functions beside its binlog-compatible C interface
  * (blfx/binlog_compat.h, which this header includes): calls the reference
  * library does not have, on the same handles. C99 and C++; installed and
  * built only with the C interface (BLFX_WITH_C_ABI). */
@@ -11,7 +12,7 @@
 extern "C" {
 #endif
 
-/* Whether closing the write handle `handle` (BLCloseHandle) has the
+/** Whether closing the write handle `handle` (BLCloseHandle) has the
  * operating system write its file to disk (fsync on POSIX, FlushFileBuffers
  * on Windows) before it returns: on by default. `on` 0 turns the sync off,
  * any other value on. Off, every byte still reaches the file, but when the
