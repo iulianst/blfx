@@ -1,18 +1,19 @@
-// The object type numbers of BLF files (+12 of every object).
-//
-// Each enumerator is the snake_case of the object's name in Vector's
-// published BLF documents, without the "VBL" prefix (VBLCANMessage2 is
-// can_message2); a leading digit is spelled out in words, so
-// VBL10BaseT1SStatus is ten_base_t1s_status. Types 6 to 9 are the four
-// kinds of one environment variable object, and 121 and 123 share the
-// objects of 120 and 122. Types 10 (the log container) and 115 (the
-// reference library's tail index objects) have no object in the documents.
-// The numbers are file facts: how each was
-// established, and with what evidence, is in docs/format-notes.md §10.
-//
-// A file may hold any other number too: such an object is read and written
-// back unchanged as an opaque object, so an object_type is converted from a
-// raw number with static_cast and need not name an enumerator.
+/// @file
+/// The object type numbers of BLF files (+12 of every object).
+///
+/// Each enumerator is the snake_case of the object's name in Vector's
+/// published BLF documents, without the "VBL" prefix (VBLCANMessage2 is
+/// can_message2); a leading digit is spelled out in words, so
+/// VBL10BaseT1SStatus is ten_base_t1s_status. Types 6 to 9 are the four
+/// kinds of one environment variable object, and 121 and 123 share the
+/// objects of 120 and 122. Types 10 (the log container) and 115 (the
+/// reference library's tail index objects) have no object in the documents.
+/// The numbers are file facts: how each was
+/// established, and with what evidence, is in docs/format-notes.md §10.
+///
+/// A file may hold any other number too: such an object is read and written
+/// back unchanged as an opaque object, so an object_type is converted from a
+/// raw number with static_cast and need not name an enumerator.
 #ifndef BLFX_OBJECT_TYPE_HPP
 #define BLFX_OBJECT_TYPE_HPP
 
@@ -23,6 +24,7 @@
 
 namespace blfx {
 
+/// The object type number of an object (see blfx/object_type.hpp).
 enum class object_type : std::uint32_t {
   can_message = 1,
   can_error_frame = 2,
@@ -149,9 +151,9 @@ enum class object_type : std::uint32_t {
   ten_base_t1s_cycle_statistic = 141
 };
 
-// The name of the type's object in the published documents
-// ("VBLCANMessage2"; "VBLEnvironmentVariable" for 6 to 9), or "" for a number
-// with no object there: 10, 115, and every number not listed above.
+/// The name of the type's object in the published documents
+/// ("VBLCANMessage2"; "VBLEnvironmentVariable" for 6 to 9), or "" for a number
+/// with no object there: 10, 115, and every number not listed above.
 BLFX_API std::string_view name(object_type type) noexcept;
 
 }  // namespace blfx

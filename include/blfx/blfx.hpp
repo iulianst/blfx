@@ -1,4 +1,6 @@
-// blfx umbrella header.
+/// @file
+/// blfx umbrella header.
+/// Includes every public C++ header of blfx.
 #ifndef BLFX_BLFX_HPP
 #define BLFX_BLFX_HPP
 

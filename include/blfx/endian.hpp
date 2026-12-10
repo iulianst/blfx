@@ -1,11 +1,12 @@
-// Host byte order and bounds-checked little-endian loads and stores.
-//
-// blfx reads and writes BLF's little-endian fields in place, so it supports
-// little-endian hosts only. Every load and store takes a 64-bit offset (BLF
-// sizes and offsets are 64-bit, and std::size_t is 32-bit on the experimental
-// 32-bit Windows target) and checks it against the span before touching a
-// byte: an offset that would run past the end, wrap around or lie beyond the
-// span gives an empty result and reads or writes nothing.
+/// @file
+/// Host byte order and bounds-checked little-endian loads and stores.
+///
+/// blfx reads and writes BLF's little-endian fields in place, so it supports
+/// little-endian hosts only. Every load and store takes a 64-bit offset (BLF
+/// sizes and offsets are 64-bit, and std::size_t is 32-bit on the experimental
+/// 32-bit Windows target) and checks it against the span before touching a
+/// byte: an offset that would run past the end, wrap around or lie beyond the
+/// span gives an empty result and reads or writes nothing.
 #ifndef BLFX_ENDIAN_HPP
 #define BLFX_ENDIAN_HPP
 
@@ -38,19 +39,19 @@ constexpr bool le_range_fits(std::uint64_t size, std::uint64_t offset, std::uint
 }
 }  // namespace detail
 
-// The little-endian value of type T at `offset` in `bytes`, or empty when
-// sizeof(T) bytes do not lie inside the span there.
-//
-// A double keeps every bit found, a signalling NaN's included: at run time
-// its bytes are copied into the returned optional, never returned from a
-// function as a double. On 32-bit Windows (x86) a function returning a
-// double by value returns it on the x87 register stack, and loading a
-// signalling NaN there sets its quiet bit (0x7FF0000000000001 becomes
-// 0x7FF8000000000001); std::bit_cast is such a function in a Debug build.
-// The optional itself is returned through memory. A caller that takes the
-// double out and passes it through its own function returning a double by
-// value on x86 (value_or is one) may see the quiet bit set; read
-// std::bit_cast<std::uint64_t>(*v) or memcpy from &*v to keep the bits.
+/// The little-endian value of type T at `offset` in `bytes`, or empty when
+/// sizeof(T) bytes do not lie inside the span there.
+///
+/// A double keeps every bit found, a signalling NaN's included: at run time
+/// its bytes are copied into the returned optional, never returned from a
+/// function as a double. On 32-bit Windows (x86) a function returning a
+/// double by value returns it on the x87 register stack, and loading a
+/// signalling NaN there sets its quiet bit (0x7FF0000000000001 becomes
+/// 0x7FF8000000000001); std::bit_cast is such a function in a Debug build.
+/// The optional itself is returned through memory. A caller that takes the
+/// double out and passes it through its own function returning a double by
+/// value on x86 (value_or is one) may see the quiet bit set; read
+/// `std::bit_cast<std::uint64_t>(*v)` or memcpy from `&*v` to keep the bits.
 template <detail::le_value T>
 [[nodiscard]] constexpr std::optional<T> load_le(std::span<const std::byte> bytes,
                                                  std::uint64_t offset) noexcept {
@@ -72,11 +73,11 @@ template <detail::le_value T>
   return std::bit_cast<T>(raw);
 }
 
-// Writes `value` little-endian at `offset` in `out`. Returns false and writes
-// nothing when sizeof(T) bytes do not lie inside the span there. T is always
-// named by the caller (store_le<std::uint32_t>(...)), never deduced from the
-// value: a deduced `long` would be 8 bytes on Linux and not a store_le type
-// at all on Windows.
+/// Writes `value` little-endian at `offset` in `out`. Returns false and writes
+/// nothing when sizeof(T) bytes do not lie inside the span there. T is always
+/// named by the caller (`store_le<std::uint32_t>(...)`), never deduced from the
+/// value: a deduced `long` would be 8 bytes on Linux and not a store_le type
+/// at all on Windows.
 template <detail::le_value T>
 [[nodiscard]] constexpr bool store_le(std::span<std::byte> out, std::uint64_t offset,
                                       std::type_identity_t<T> value) noexcept {
