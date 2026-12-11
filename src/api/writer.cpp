@@ -15,6 +15,7 @@
 #include "../result_util.hpp"
 #include "../types/wide.hpp"
 #include "attribute_store.hpp"
+#include "call_owner.hpp"
 #include "writer_access.hpp"
 
 #include <algorithm>
@@ -270,6 +271,13 @@ struct writer::impl {
   alignas(std::atomic_ref<std::uint32_t>::required_alignment) std::uint32_t busy_word = 0;
   static constexpr std::uint32_t building_bit = 1;
   static constexpr std::uint32_t asking_size_unit = 2;
+
+#if BLFX_DEBUG_VIEWS
+  // The thread inside a call that changes the writer (call_owner.hpp): a
+  // call from another thread meanwhile aborts, one from the same thread (a
+  // callback) goes on to the busy check above.
+  detail::call_owner calls;
+#endif
 
   [[nodiscard]] bool is_busy() const noexcept {
     // atomic_ref needs a non-const object; the word is never const (impl is
@@ -877,7 +885,23 @@ file_info info_from(const detail::raw_header& h, std::uint64_t sink_size, bool c
 
 writer::writer(std::unique_ptr<impl> state) noexcept : impl_(std::move(state)) {}
 
+// Before the writer is moved from, assigned to or destroyed
+// (call_owner.hpp): another thread inside a call on it stops the program;
+// so does this thread inside one (a callback of its own sink or encoder),
+// with the busy message, since the call would go on through a writer that
+// is gone. Every call that runs a callback is busy then too, so the busy
+// check below would stop it as well; this one does not rely on that.
+#if BLFX_DEBUG_VIEWS
+#define BLFX_CHECK_NO_OTHER_CALL(state)                         \
+  if ((state) && (state)->calls.held_by_this_thread("writer")) { \
+    busy_writer_abort();                                        \
+  }
+#else
+#define BLFX_CHECK_NO_OTHER_CALL(state)
+#endif
+
 writer::writer(writer&& other) noexcept {
+  BLFX_CHECK_NO_OTHER_CALL(other.impl_)
   if (other.impl_ && other.impl_->is_busy()) {
     busy_writer_abort();
   }
@@ -885,6 +909,8 @@ writer::writer(writer&& other) noexcept {
 }
 
 writer& writer::operator=(writer&& other) noexcept {
+  BLFX_CHECK_NO_OTHER_CALL(impl_)
+  BLFX_CHECK_NO_OTHER_CALL(other.impl_)
   if ((impl_ && impl_->is_busy()) || (other.impl_ && other.impl_->is_busy())) {
     busy_writer_abort();
   }
@@ -896,11 +922,14 @@ writer& writer::operator=(writer&& other) noexcept {
 }
 
 writer::~writer() {
+  BLFX_CHECK_NO_OTHER_CALL(impl_)
   if (impl_ && impl_->is_busy()) {
     busy_writer_abort();
   }
   close_for_good();
 }
+
+#undef BLFX_CHECK_NO_OTHER_CALL
 
 // A close() that throws is called once more, its second throw swallowed: an
 // interrupted close is finished as far as it can be (a throw while the
@@ -998,6 +1027,7 @@ result<void> writer::write_typed(std::uint64_t size, const encode_options& optio
   if (!impl_) {
     return detail::fail(invalid_state(moved_from));
   }
+  BLFX_CALL_SCOPE(impl_->calls, "writer");
   // The span is zeroed before the encoder runs, so bytes it leaves unwritten
   // are zeros, never an earlier object's or container's.
   const auto build = [&](std::span<std::byte> out) BLFX_WRITE_LAMBDA_INLINE -> result<void> {
@@ -1011,6 +1041,7 @@ result<void> writer::write_typed_with(const encode_options& options, encoder_wit
   if (!impl_) {
     return detail::fail(invalid_state(moved_from));
   }
+  BLFX_CALL_SCOPE(impl_->calls, "writer");
   impl& s = *impl_;
   if (!s.ready()) {
     return detail::fail(s.state_error());
@@ -1038,6 +1069,7 @@ result<std::span<std::byte>> writer::typed_write_buffer(std::uint64_t size) {
   if (!impl_) {
     return detail::fail(invalid_state(moved_from));
   }
+  BLFX_CALL_SCOPE(impl_->calls, "writer");
   // The buffer below may be the one a building write's object lies in.
   if (impl_->is_busy()) {
     return detail::fail(invalid_state(busy_text));
@@ -1069,6 +1101,7 @@ result<void> writer::write_encoded(std::span<const std::byte> bytes) {
   if (!impl_) {
     return detail::fail(invalid_state(moved_from));
   }
+  BLFX_CALL_SCOPE(impl_->calls, "writer");
   impl& s = *impl_;
   if (!s.ready()) {
     return detail::fail(s.state_error());
@@ -1111,6 +1144,7 @@ result<void> writer::set_application(std::uint8_t id, std::uint8_t major, std::u
   if (!impl_) {
     return detail::fail(invalid_state(moved_from));
   }
+  BLFX_CALL_SCOPE(impl_->calls, "writer");
   if (impl_->is_busy()) {
     return detail::fail(invalid_state(busy_text));
   }
@@ -1131,6 +1165,7 @@ result<void> writer::set_compression_level(int level) {
   if (!impl_) {
     return detail::fail(invalid_state(moved_from));
   }
+  BLFX_CALL_SCOPE(impl_->calls, "writer");
   if (impl_->is_busy()) {
     return detail::fail(invalid_state(busy_text));
   }
@@ -1151,6 +1186,7 @@ result<void> writer::set_sync_on_close(bool on) {
   if (!impl_) {
     return detail::fail(invalid_state(moved_from));
   }
+  BLFX_CALL_SCOPE(impl_->calls, "writer");
   if (impl_->is_busy()) {
     return detail::fail(invalid_state(busy_text));
   }
@@ -1168,6 +1204,7 @@ result<void> writer::set_measurement_start(const system_time& start) {
   if (!impl_) {
     return detail::fail(invalid_state(moved_from));
   }
+  BLFX_CALL_SCOPE(impl_->calls, "writer");
   if (impl_->is_busy()) {
     return detail::fail(invalid_state(busy_text));
   }
@@ -1185,6 +1222,13 @@ result<void> writer::set_measurement_start(const system_time& start) {
 
 result<void> writer::set_measurement_start(const system_time& start, std::uint32_t start_ns,
                                            std::optional<time_zone_info> zone) {
+#if BLFX_DEBUG_VIEWS
+  // Held over the inner call too: this call changes the writer after it.
+  if (!impl_) {
+    return detail::fail(invalid_state(moved_from));
+  }
+  BLFX_CALL_SCOPE(impl_->calls, "writer");
+#endif
   auto set = set_measurement_start(start);
   if (!set) {
     return set;
@@ -1198,6 +1242,7 @@ result<void> writer::set_comment_attribute(std::u16string_view name, std::u16str
   if (!impl_) {
     return detail::fail(invalid_state(moved_from));
   }
+  BLFX_CALL_SCOPE(impl_->calls, "writer");
   impl& s = *impl_;
   if (s.is_busy()) {
     return detail::fail(invalid_state(busy_text));
@@ -1301,6 +1346,7 @@ result<void> writer::write_metadata(std::span<const std::byte> document, std::ui
   if (!impl_) {
     return detail::fail(invalid_state(moved_from));
   }
+  BLFX_CALL_SCOPE(impl_->calls, "writer");
   impl& s = *impl_;
   if (!s.ready()) {
     return detail::fail(s.state_error());
@@ -1391,6 +1437,7 @@ result<void> writer::flush(flush_mode mode) {
   if (!impl_) {
     return detail::fail(invalid_state(moved_from));
   }
+  BLFX_CALL_SCOPE(impl_->calls, "writer");
   impl& s = *impl_;
   if (!s.ready()) {
     return detail::fail(s.state_error());
@@ -1452,6 +1499,7 @@ result<void> writer::close() {
   if (!impl_) {
     return detail::fail(invalid_state(moved_from));
   }
+  BLFX_CALL_SCOPE(impl_->calls, "writer");
   impl& s = *impl_;
   if (s.is_busy()) {
     return detail::fail(invalid_state(busy_text));
@@ -1649,6 +1697,7 @@ result<void> writer_access::write_disk_form(writer& w, std::uint64_t size, fill_
   if (!w.impl_) {
     return detail::fail(invalid_state(moved_from));
   }
+  BLFX_CALL_SCOPE(w.impl_->calls, "writer");
   // Built in the slot in every build: no caller code runs, so nothing can
   // keep the span (and the build runs under the sanitizers in place).
   const auto build = [&](std::span<std::byte> out) BLFX_WRITE_LAMBDA_INLINE -> bool {

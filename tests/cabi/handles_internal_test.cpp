@@ -26,10 +26,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <mutex>
 #include <set>
+#include <span>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -402,6 +404,108 @@ TEST(CabiEx2, CallbackKeptWithTheHandle) {
   for (BLHANDLE h : {ex2, ex2w, ex3w, none, ex}) {
     EXPECT_EQ(BLCloseHandle(h), 1);
   }
+}
+
+// Replaces the writer of the write handle `h` (closing the one it opened)
+// by `replacement`.
+void replace_writer(BLHANDLE h, blfx::writer replacement) {
+  const auto entry = blfx::detail::cabi::registry().find(h);
+  ASSERT_NE(entry, nullptr);
+  const std::lock_guard<std::mutex> lock(entry->mutex);
+  ASSERT_TRUE(entry->write.has_value());
+  ASSERT_TRUE(entry->write->close().has_value());
+  entry->write.reset();
+  entry->write.emplace(std::move(replacement));
+}
+
+// How many attributes the handle `h` lists.
+std::uint32_t attributes_listed(BLHANDLE h) {
+  std::uint32_t count = 0xDEADBEEFu;
+  EXPECT_EQ(BLGetNumCommentAttributes(h, &count), 1);
+  return count;
+}
+
+// A comment attribute set through the C interface on a writer whose version
+// field is 4010599, below the first that has a closing tail
+// (docs/format-notes.md §15, §18): 0, nothing stored.
+TEST(CabiAttrSet, RefusedBelowVersion4010600) {
+  blfx::test::scratch_dir dir;
+  BLHANDLE h = BLCreateFile(blfx::test::narrow(dir / "w.blf").c_str(), 0x40000000u);
+  ASSERT_NE(h, BLINVALID_HANDLE_VALUE);
+  blfx::writer_options o;
+  o.version_field = 4010599;
+  auto old =
+      blfx::writer::create(std::make_unique<blfx::test::failing_sink>(std::make_shared<blfx::test::sink_state>()), o);
+  ASSERT_TRUE(old.has_value());
+  ASSERT_NO_FATAL_FAILURE(replace_writer(h, std::move(old).value()));
+  EXPECT_EQ(BLSetCommentAttributeString(h, L"n", L"v"), 0);
+  EXPECT_EQ(attributes_listed(h), 0u);
+  EXPECT_EQ(BLCloseHandle(h), 1);
+}
+
+// A set on a failed writer: 0, nothing stored, since a failed writer
+// writes no closing tail and the attribute would be lost
+// (docs/format-notes.md §18). The writer fails at a flag-2 flush whose sink
+// flush fails.
+TEST(CabiAttrSet, RefusedOnAFailedWriter) {
+  blfx::test::scratch_dir dir;
+  BLHANDLE h = BLCreateFile(blfx::test::narrow(dir / "w.blf").c_str(), 0x40000000u);
+  ASSERT_NE(h, BLINVALID_HANDLE_VALUE);
+  const auto state = std::make_shared<blfx::test::sink_state>();
+  auto failing = blfx::writer::create(std::make_unique<blfx::test::failing_sink>(state));
+  ASSERT_TRUE(failing.has_value());
+  ASSERT_NO_FATAL_FAILURE(replace_writer(h, std::move(failing).value()));
+  EXPECT_EQ(BLSetCommentAttributeString(h, L"before", L"v"), 1);
+  state->fail_flush = true;
+  ASSERT_EQ(BLFlushFileBuffers(h, 2), 0);  // the writer is failed now
+  EXPECT_EQ(BLSetCommentAttributeString(h, L"after", L"v"), 0);
+  EXPECT_EQ(attributes_listed(h), 1u);
+  (void)BLCloseHandle(h);
+}
+
+// A sink whose write() first calls `hook` once it is armed (disarming it).
+class hooked_sink final : public blfx::test::failing_sink {
+public:
+  hooked_sink(std::shared_ptr<blfx::test::sink_state> s, std::function<void()>* hook)
+      : failing_sink(std::move(s)), hook_(hook) {}
+  blfx::result<void> write(std::span<const std::byte> data) override {
+    if (*hook_) {
+      const std::function<void()> once = std::move(*hook_);
+      *hook_ = nullptr;
+      once();
+    }
+    return failing_sink::write(data);
+  }
+
+private:
+  std::function<void()>* hook_;
+};
+
+// A set through the C interface while the handle's writer is busy: its own
+// sink calls it during a container flush made on the writer directly (the C
+// interface itself never runs caller code during a write, so the test
+// drives the writer as a sink callback would). 0, nothing stored; once the
+// flush is over a set is kept.
+TEST(CabiAttrSet, RefusedWhileTheWriterIsBusy) {
+  blfx::test::scratch_dir dir;
+  BLHANDLE h = BLCreateFile(blfx::test::narrow(dir / "w.blf").c_str(), 0x40000000u);
+  ASSERT_NE(h, BLINVALID_HANDLE_VALUE);
+  std::function<void()> hook;
+  auto hooked = blfx::writer::create(
+      std::make_unique<hooked_sink>(std::make_shared<blfx::test::sink_state>(), &hook));
+  ASSERT_TRUE(hooked.has_value());
+  ASSERT_NO_FATAL_FAILURE(replace_writer(h, std::move(hooked).value()));
+  const auto entry = blfx::detail::cabi::registry().find(h);
+  ASSERT_NE(entry, nullptr);
+  int during = -1;
+  hook = [&] { during = BLSetCommentAttributeString(h, L"busy", L"v"); };
+  ASSERT_TRUE(entry->write->flush(blfx::flush_mode::container).has_value());
+  EXPECT_FALSE(hook);  // the sink was written to
+  EXPECT_EQ(during, 0);
+  EXPECT_EQ(attributes_listed(h), 0u);
+  EXPECT_EQ(BLSetCommentAttributeString(h, L"after", L"v"), 1);
+  EXPECT_EQ(attributes_listed(h), 1u);
+  EXPECT_EQ(BLCloseHandle(h), 1);
 }
 
 }  // namespace

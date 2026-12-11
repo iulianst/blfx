@@ -119,7 +119,14 @@ Options that matter:
 - `BLFX_DEBUG_VIEWS` (ON with a sanitizer, else OFF): check object views
   for use after the reader has moved on, and that a typed decode finds a
   view's header unchanged (a view's header is decoded once, when the view
-  is made; changing its bytes under a live view is not supported).
+  is made; changing its bytes under a live view is not supported); and stop
+  the program when a call that changes a reader or writer, or its move or
+  destruction, starts while another thread is inside such a call on the
+  same reader or writer. In every build such calls must not run at the
+  same time: for a reader, every non-const call (`tail()` included); for a
+  writer, every call but its const ones such as `statistics()`. Const
+  calls may run at the same time only as each other, never beside a call
+  that changes the same reader or writer.
 - `BLFX_WARNINGS_AS_ERRORS` (OFF): treat compiler warnings as errors.
 - `BLFX_BUILD_TESTS` and `BLFX_INSTALL` (ON when blfx is the top-level
   project, OFF when a parent project adds it with `add_subdirectory`):
@@ -211,8 +218,25 @@ own C functions).
   - the provider and the span are valid during the call only, as above
     (`BLFX_DEBUG_VIEWS` builds give both an allocation of their own);
   - a second request, a refused request, or a return without a request
-    writes nothing, as do an error or exception from it; calls on the
-    writer from it are refused as from `encode_to`.
+    writes nothing, as do an error or exception from it, or from its
+    request (a `std::bad_alloc` taking the span), and the writer is left
+    as it was; calls on the writer from it are refused as from
+    `encode_to`.
+- **A source or sink that throws.** A caller's own `byte_source` or
+  `byte_sink` may throw from any function but `size()`: the exception
+  leaves the reader's or writer's call (the writer's destructor and move
+  assignment swallow it). `size()` is `noexcept`, so a throw from it ends
+  the program. A reader's `next()`, `peek()`, `seek_time()` and `rewind()`
+  leave the reader as it was (views excepted, a pending skip they finished
+  stays finished, and what they learnt about the file stays learnt), so
+  the call can be made again; a `skip()` that throws stays pending and the
+  next call finishes it, passing over one object, not two; `reader::open`
+  destroys the source. A writer whose sink throws during `write`, `flush`
+  or `close` is failed, as after an I/O error: the sink is cut back to the
+  last container written whole, later writes, flushes and closes return
+  `errc::io_error` naming the exception, and a `close` that threw leaves
+  the writer unclosed, so the next `close` finishes it (`blfx/io.hpp`,
+  `blfx/reader.hpp`, `blfx/writer.hpp`).
 - **`copy()` copies objects, not the closing tail's lists.** The source's
   metadata documents reach the copy as their chunks, plain type-65
   objects the copy's closing tail does not list, so the copy lists no
@@ -253,6 +277,34 @@ own C functions).
   That is a double free on the caller's side;
   blfx's own memory stays sound, but the newer structure is left pointing
   at released memory ([format notes](docs/format-notes.md) §18).
+- **Rules the C interface cannot check** (format notes §16, §18):
+  - a read into a structure whose earlier read was not freed leaves the
+    earlier blocks held by the handle until the handle closes (or a copy
+    of the earlier structure is freed): free each read before reusing its
+    buffer;
+  - pointer members point at released memory after the free or the close:
+    using them is a use after free (each block is its own allocation,
+    never reused, so AddressSanitizer reports it);
+  - every size the caller states (a read's buffer size, an object's size
+    field given to `BLWriteObject`, the statistics size, the attribute
+    getters' sizes) is taken as the size of the memory behind its
+    pointer: a smaller buffer is overrun;
+  - a seek's progress callback, and an enumeration's callback, must
+    return normally: a throw or `longjmp` out of it is undefined
+    behaviour, and one that never returns keeps the handle locked for
+    good: calls on it from other threads wait for ever, and so does a
+    close from another thread (the handle is already gone for later
+    calls, which return 0);
+  - after `fork()` the child shares the parent's open files and holds a
+    copy of every blfx lock, one held by another thread at the fork never
+    released: a child must not use, close or destroy a handle, reader or
+    writer it inherited, and a child of a process with other threads
+    must not call any blfx function before an exec.
+
+  What it does check, the create functions refuse before touching any
+  file: a null name, an access mode other than read, read-write or write,
+  a name that is not valid text (a wide name, or a narrow name on
+  Windows), and a non-empty provider string (§18).
 - **blfx's own C functions** live in `blfx/blfx_ext.h` (which includes
   `blfx/binlog_compat.h`), so the binlog-compatible header stays exactly
   binlog's surface. `blfx_set_sync_on_close(handle, on)` turns the sync to

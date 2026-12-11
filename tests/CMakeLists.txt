@@ -74,7 +74,9 @@ blfx_add_test_executable(blfx_unit_tests
   unit/writer_test.cpp
   unit/writer_tail_test.cpp
   unit/writer_attributes_test.cpp
-  unit/metadata_test.cpp)
+  unit/metadata_test.cpp
+  unit/throwing_io_test.cpp
+  unit/concurrent_call_test.cpp)
 target_link_libraries(blfx_unit_tests PRIVATE blfx_test_support)
 # The empty zlib container's size is pinned for zlib only (zlib-ng may make
 # another stream of no bytes).
@@ -496,7 +498,7 @@ endif()
 # typed write's encode_to past its write) must be a use after free
 # AddressSanitizer reports, and a stale view's accessor must abort. They
 # need both, and gtest death tests (fork) are run on Linux only.
-# The three death-test executables carry the CTest label `death`: the
+# The death-test executables carry the CTest label `death`: the
 # ThreadSanitizer job runs `ctest -LE death` by design, and the other Linux
 # legs run them.
 if(NOT WIN32 AND "address" IN_LIST BLFX_SANITIZE AND BLFX_DEBUG_VIEWS)
@@ -535,6 +537,21 @@ if(NOT WIN32 AND NOT BLFX_BUILD_SHARED)
 else()
   blfx_add_skipped_test(blfx_writer_death_tests
     "the writer's death tests need a static blfx and run on Linux only")
+endif()
+
+# The concurrent-call detector of BLFX_DEBUG_VIEWS builds: a call that
+# changes a reader or writer, or its move or destruction, made while such a
+# call runs on another thread aborts, and so does a reader's move or
+# destruction from its own source's callback. What it must not stop (calls
+# made again on the same thread, calls on several threads one after
+# another) is in blfx_unit_tests, which the ThreadSanitizer job runs. gtest
+# death tests (fork) are run on Linux only.
+if(NOT WIN32 AND BLFX_DEBUG_VIEWS)
+  blfx_add_test_executable(blfx_concurrent_call_death_tests LABELS death death/concurrent_call_test.cpp)
+  target_link_libraries(blfx_concurrent_call_death_tests PRIVATE blfx_test_support)
+else()
+  blfx_add_skipped_test(blfx_concurrent_call_death_tests
+    "the concurrent-call tests need BLFX_DEBUG_VIEWS and run on Linux only")
 endif()
 
 # Defines fsync to inject EINTR; it reaches blfx's call only when blfx is

@@ -34,10 +34,13 @@
 /// call began placing or writing bytes makes the writer failed, exactly as an
 /// I/O error would (errc::io_error, "interrupted by an exception"): the
 /// object being written and every object after the last container written
-/// whole are dropped, and close() cuts the sink back and rewrites the header
-/// as above. One thrown before that, while the arguments or the object are
-/// checked or while the error of a refused object or of a writer that had
-/// already failed is made, leaves the writer as it was. One thrown while the
+/// whole are dropped: the sink is cut back to the end of that container
+/// before the exception leaves the call (a cut that fails or throws is
+/// tried again by close()), later writes and flushes return that error, and
+/// close() rewrites the header as above. One thrown before that, while the
+/// arguments or the object are checked or while the error of a refused
+/// object or of a writer that had already failed is made, leaves the writer
+/// as it was. One thrown while the
 /// error of a new I/O failure is made leaves the writer failed by that I/O
 /// error, as if the error had been returned. A throw from close() leaves it
 /// unclosed: calling close() again finishes it (and returns that failure).
@@ -149,6 +152,14 @@ concept encodable_with =
 }  // namespace detail
 
 /// Writes a BLF file object by object (see blfx/writer.hpp).
+///
+/// Threads: the calls that change a writer (every non-const member
+/// function, and its move or destruction) must not run at the same time as
+/// each other or as any other call on the same writer, on any threads;
+/// const calls such as statistics() may run at the same time as each other
+/// (see statistics()). Builds with BLFX_DEBUG_VIEWS stop the program when a
+/// call that changes a writer, or its move or destruction, starts while
+/// such a call runs on another thread.
 class BLFX_API writer {
 public:
   /// Creates (or empties) the file and writes the provisional header. The
@@ -157,7 +168,9 @@ public:
   static result<writer> create(const std::filesystem::path& path, writer_options options = {});
   /// Writes to `sink`, which must be empty. A null sink or a sink holding
   /// bytes is errc::invalid_argument, as are a negative compression level and
-  /// a wide character width other than 2 or 4.
+  /// a wide character width other than 2 or 4. On an error or an exception
+  /// (one from the sink's write of the provisional header included) the sink
+  /// is destroyed.
   static result<writer> create(std::unique_ptr<byte_sink> sink, writer_options options = {});
 
   /// A moved-from writer reports errc::invalid_state. Assigning to a writer
@@ -266,8 +279,10 @@ public:
   /// (errc::invalid_state, or the first request's refusal again). write()
   /// returns the error of encode_with, else the first refused request's
   /// error, else errc::invalid_object when encode_with returned without a
-  /// granted request; in each case nothing is written. Calls on the writer
-  /// from encode_with are refused as from encode_to.
+  /// granted request; in each case nothing is written. An exception from
+  /// encode_with, or from its request (a std::bad_alloc taking the span),
+  /// propagates, writes nothing and leaves the writer as it was. Calls on the
+  /// writer from encode_with are refused as from encode_to.
   template <detail::encodable_object T>
   result<void> write(const T& typed) {
     auto options = typed_write_options();
@@ -401,7 +416,10 @@ public:
   /// statistics() asks it is refused (see the top of this file).
   /// statistics() calls may run at the same time as each other, on other
   /// threads too (the sink's size() must allow that); like any const call,
-  /// not at the same time as a call that changes the writer.
+  /// not at the same time as a call that changes the writer. A call the
+  /// sink's size() makes on the writer counts as a call that changes it,
+  /// although it is refused: such calls from statistics() on several threads
+  /// must not overlap (builds with BLFX_DEBUG_VIEWS stop the program).
   file_info statistics() const;
 
   /// Writes the current container when it holds bytes, then, unless the

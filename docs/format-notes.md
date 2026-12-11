@@ -3783,6 +3783,17 @@ thread only: two threads whose seeks' callbacks each call the other's
 handle wait for each other for ever, so a callback should not call a
 handle that another thread may be seeking.
 
+The callback must return normally; blfx cannot guard against the other
+ways out. A throw out of it is undefined behaviour: it is a C callback,
+which a compiler may assume never throws, so the exception may not be
+caught at all (below). A longjmp out of it is undefined behaviour too: it
+skips the seek's release of the handle and of the seeking-thread mark, so the
+handle stays locked and its seeking thread's later calls on it fail. A
+callback that never returns keeps the handle locked for good: calls on it
+from other threads wait for ever, and so does a close from another thread
+(the handle is already gone for later calls, which return 0). The same
+holds for BLEnumMetadata's callback (§18), which runs under the same lock.
+
 A seek that fails by an exception inside blfx (an allocation failure)
 returns 0, and leaves the reader where it was before the call (above); an
 exception escaping the callback is not promised to be caught at all. The
@@ -4349,14 +4360,33 @@ the reference library's does. A handle reads with the default reader
 settings (strict, with the default size caps) and writes with the default
 writer settings (2-byte wide characters).
 
+**fork().** blfx does nothing at a fork (POSIX only; Windows has no
+fork). The child gets a copy of the handle table, of every handle's
+reader or writer state, and of every lock: the table's and each handle's
+mutex, and the spin lock of the process-wide list of the C++ interface's
+file sinks (`create_file_sink`). A lock another thread held at the fork
+stays held in the child, where nothing will release it: the child's next
+call that needs it blocks, or spins, for ever. The open files are shared,
+not copied: each handle's file descriptor is the same open file in both
+processes (until an exec, which closes it), and the writer writes at
+offsets it keeps itself, so a write or a close of an inherited write
+handle in the child writes over the same bytes of the same file as the
+parent. So a child must not use or close a handle it inherited (a C++
+child must not use, close or destroy an inherited reader or writer
+either: a writer's destructor closes its file), and a child of a process
+that had other threads must not call any blfx function before an exec.
+
 **Access modes.** The access argument takes the Windows generic access
 bits: 0x80000000 opens an existing file for reading, 0x40000000 creates or
 empties a file for writing. Observed: both worked; read and write together
 opened the file (as a reader; what else it allows was not explored); 0
 failed. blfx opens for reading with 0x80000000 and with 0xC0000000, for
 writing with 0x40000000, and refuses every other value, before any file is
-touched. Opening for reading checks the header as §2 says; a missing file
-fails.
+touched. Every create function also refuses, before any file is touched, a
+null name, a name that is not valid text in its encoding (a wide name, or
+a narrow name on Windows; below) and a non-empty provider string (below),
+returning the all-ones value. Opening
+for reading checks the header as §2 says; a missing file fails.
 
 **File names.** A narrow name is passed to the file system as the platform
 takes narrow names. On Windows that is the code page of the narrow file
@@ -4689,7 +4719,8 @@ included: its value is never given. The units are written into the
 caller's buffer as the platform's wchar_t values in its own byte order;
 blfx builds only for little-endian hosts, where that order is the
 little-endian one the converter writes. A null
-size pointer or name, and a write handle, return 0 with nothing changed.
+size pointer or name returns 0 with nothing changed. On a write handle
+the getters answer from the attributes set so far, as above.
 
 **Peeking.** A peek announces the next object: it writes the object's
 16-byte base header (signature, header size, header version, object size,
@@ -4976,6 +5007,31 @@ whose record came from a small read (a read whose size left some members
 out) is freed through the members within that small size only: the
 blocks its other members name are not released by that free, and stay
 until the handle closes, which releases every block and record still held.
+
+What the caller must keep to, since blfx cannot check it:
+- **Reading again without a free.** A sized read of a type with pointer
+  members into a structure whose earlier read was not freed overwrites
+  the members that named the earlier blocks. Those blocks stay the
+  handle's, released by a free of a copy of the earlier structure or by
+  the close, not before: memory grows with each such read until then.
+  Nothing is lost to blfx (the close releases it all), but a long-running
+  reader should free each read before reading into its buffer again.
+- **Pointer members after a free or a close.** After the free that
+  released a block, or the close of the handle, the members that named it
+  point at released memory: reading through them is a use after free on
+  the caller's side, which blfx cannot prevent. Each block is an
+  allocation of its own, returned to the allocator at the free or the
+  close and never kept for a later read (no pool), so a memory checker
+  such as AddressSanitizer reports such a use.
+- **Buffers smaller than their stated size.** Every size the caller
+  states is taken as the size of the memory behind its pointer:
+  BLReadObjectSecure's buffer size (the read writes exactly that many
+  bytes), the size field of an object given to BLWriteObject (a type
+  without pointer members is read for that many bytes; one with pointer
+  members, its whole structure and the lengths its members state), the
+  statistics
+  structures' size member, and the attribute getters' buffer sizes. A
+  buffer smaller than the size stated is overrun; blfx has no way to tell.
 
 **Statistics.** The two statistics structures (§17) start with a 32-bit
 size the caller sets. Observed: the basic call fills, after that size, the
