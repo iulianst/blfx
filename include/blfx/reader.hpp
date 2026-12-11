@@ -22,6 +22,25 @@
 /// after it; the damaged object is not counted, so the next object read has
 /// the index the error named.
 ///
+/// Exceptions: std::bad_alloc, and anything a caller's byte_source throws
+/// (blfx/io.hpp), propagate out of the call, and every view taken before the
+/// call is invalidated. Beyond that:
+/// - next() and peek() leave the reader as it was before the call, except
+///   that a skip() left pending (below) which the call finished before the
+///   throw stays finished, and that what the call learnt about the file
+///   stays learnt (a tail claim it refuted stays refuted, as for
+///   seek_time()): the same call made again gives what it would have given
+///   without the throw, no object lost or read twice;
+/// - seek_time() leaves the reader as it was (see seek_time());
+/// - skip() is not undone: it stays pending. The next peek() or next()
+///   finishes it first, then does its own work; the next skip() finishes it
+///   and passes over nothing more. Either way one object is passed over, not
+///   two. A seek_time() that returns, or a rewind() that succeeds, drops it
+///   with the rest of the position;
+/// - rewind() leaves the reader as it was: the new position is built before
+///   the old one is replaced;
+/// - open() destroys the source it was given, as when it returns an error.
+///
 /// Views from next() are valid until the next call of next(), skip(), peek(),
 /// seek_time() or rewind(), or the reader's move or destruction
 /// (blfx/object.hpp).
@@ -162,7 +181,8 @@ public:
   /// closing tail claim.
   static result<reader> open(const std::filesystem::path& path, reader_options options = {});
   /// Reads from `source` (a memory source, or a caller's own). A null source
-  /// is errc::invalid_argument.
+  /// is errc::invalid_argument. On an error or an exception the source is
+  /// destroyed (see the top of this file).
   static result<reader> open(std::unique_ptr<byte_source> source, reader_options options = {});
 
   /// A move invalidates every view taken from the moved-from reader; the

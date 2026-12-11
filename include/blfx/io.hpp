@@ -6,6 +6,17 @@
 /// close) and can be truncated (to drop a container torn by a failed write).
 /// Files and memory buffers are provided; callers may implement their own.
 ///
+/// A caller's own source or sink may throw from any member function but
+/// size(). blfx does not swallow the exception: it propagates out of the
+/// reader's or writer's call that called the source or sink (except the
+/// writer's destructor and move assignment, which swallow it). What that
+/// reader or writer is left in is stated per call in blfx/reader.hpp and
+/// blfx/writer.hpp (their "Exceptions" paragraphs). size() is noexcept, so an
+/// exception thrown from it ends the program (std::terminate). A source that
+/// becomes shorter, or whose reads fail, is covered at byte_source::read_at();
+/// a sink's errors at byte_sink::write(). The rules on threads are in
+/// blfx/reader.hpp and blfx/writer.hpp.
+///
 /// Files (open_file_source() and create_file_sink()): only a regular file is
 /// accepted (errc::io_error for a directory,
 /// FIFO, pipe or device; opening never waits for a FIFO's other end). On
@@ -41,17 +52,21 @@ class BLFX_API byte_source {
 public:
   /// Destroys the source.
   virtual ~byte_source();
-  /// The source's size in bytes.
+  /// The source's size in bytes. It must not throw: the function is
+  /// noexcept, so an exception from it ends the program (std::terminate).
   virtual std::uint64_t size() const noexcept = 0;
   /// Fills all of `out` from `offset`, or returns an error. A range that does
   /// not lie inside size() is errc::truncated and leaves `out` unchanged. A
   /// failure during the read itself (an I/O error, or a file that became
   /// shorter than size() since it was opened, also errc::truncated) may leave
-  /// `out` partly written: its contents are then unspecified.
+  /// `out` partly written: its contents are then unspecified. It may throw;
+  /// the exception propagates out of the reader's call (blfx/reader.hpp).
   virtual result<void> read_at(std::uint64_t offset, std::span<std::byte> out) = 0;
 };
 
-/// Where a writer writes a file to (see blfx/io.hpp).
+/// Where a writer writes a file to (see blfx/io.hpp). write(), write_at(),
+/// flush() and truncate() may throw: the exception propagates out of the
+/// writer's call, which leaves the writer failed (blfx/writer.hpp).
 class BLFX_API byte_sink {
 public:
   /// Destroys the sink.
@@ -70,7 +85,9 @@ public:
   virtual result<void> truncate(std::uint64_t size);
   /// The number of bytes the sink holds.
   /// A writer's statistics() calls it; when statistics() runs on several
-  /// threads at once, size() is called concurrently.
+  /// threads at once, size() is called concurrently. It must not throw: the
+  /// function is noexcept, so an exception from it ends the program
+  /// (std::terminate).
   virtual std::uint64_t size() const noexcept = 0;
 };
 

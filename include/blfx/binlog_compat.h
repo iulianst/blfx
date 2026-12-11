@@ -29,6 +29,17 @@
  * types, constness included, and the macros' result types are those of the
  * reference interface (docs/format-notes.md section 17).
  *
+ * What the caller must keep to, since blfx cannot check it
+ * (docs/format-notes.md sections 16 and 18): every size the caller states
+ * (BLReadObjectSecure's `size`, an object's size field given to
+ * BLWriteObject, mStatisticsSize, the attribute getters' `*sizeInBytes`) is
+ * taken as the size of the memory behind its pointer; the memory a read
+ * hands out through pointer members is the handle's and must not be used
+ * after BLFreeObject released it or the handle was closed; a callback must
+ * return normally; and a child made by fork() must not use or close a
+ * handle it inherited, nor call any of these functions when the parent had
+ * other threads running.
+ *
  * On Windows the header includes <windows.h>, which supplies SYSTEMTIME and
  * the GENERIC_* access bits, and it defines neither WIN32_LEAN_AND_MEAN nor
  * NOMINMAX: the includer decides those. Elsewhere the header defines
@@ -2621,8 +2632,8 @@ typedef struct VBLDiagRequestInterpretation_t {
  * and BLPeekTimestamp's header are const, as in the reference interface. */
 /** Opens the file `fileName` for `access`: GENERIC_READ, or
  * GENERIC_READ|GENERIC_WRITE, reads an existing file; GENERIC_WRITE
- * creates or empties it; any other mode fails before a file is touched.
- * The name is passed on as the
+ * creates or empties it; any other mode, and a null `fileName`, fail
+ * before a file is touched. The name is passed on as the
  * platform's narrow file functions take it. Returns the handle, or
  * BLINVALID_HANDLE_VALUE on failure (docs/format-notes.md section 18). */
 BLFX_C_API BLHANDLE BLFX_CALL BLCreateFile(const char* fileName, uint32_t access);
@@ -2742,7 +2753,8 @@ BLFX_C_API int BLFX_CALL BLSkipObject(BLHANDLE handle, VBLObjectHeaderBase* base
  * buffer is read. A type whose structure holds pointers receives parts
  * that belong to the handle (see BLFreeObject); any other type is copied
  * as stored, cut at `size` or followed by zeros (docs/format-notes.md
- * section 18). */
+ * section 18). `object` must point to at least `size` writable bytes:
+ * blfx cannot check that, and a smaller buffer is overrun. */
 BLFX_C_API int BLFX_CALL BLReadObjectSecure(BLHANDLE handle, VBLObjectHeaderBase* object,
                                             size_t size);
 /** Always returns 0 and leaves the stream as it was, an announced object
@@ -2760,11 +2772,22 @@ BLFX_C_API int BLFX_CALL BLReadObject(BLHANDLE handle, VBLObjectHeaderBase* obje
  * the type's whole structure, which must then be there
  * (docs/format-notes.md section 18). Returns 0 for a null object;
  * otherwise 1 for a type without pointer members, or when a member named
- * a block the handle handed out or an empty part, else 0. */
+ * a block the handle handed out or an empty part, else 0. A read into the
+ * same structure without a free in between leaves the earlier read's
+ * blocks held by the handle until a copy of the earlier structure is freed
+ * or the handle is closed: memory grows with each such read. After the free or
+ * the close, the pointer members name released memory: using them is a use
+ * after free blfx cannot guard against (each block is its own allocation,
+ * never handed out again, so a memory checker reports it). */
 BLFX_C_API int BLFX_CALL BLFreeObject(BLHANDLE handle, VBLObjectHeaderBase* object);
 /** The seek's progress callback receives `argument` and a progress value from
  * 0 to 1, and returns 0 to go on or anything else to cancel. It is a C
- * callback: it must not throw. The handle is busy until the seek returns:
+ * callback: it must return normally. A throw or a longjmp out of it is
+ * undefined behaviour (a longjmp skips the seek's release of the handle),
+ * and a callback that never returns keeps the handle locked for good:
+ * calls on it from other threads wait for ever, and so does a close from
+ * another thread (the handle is already gone for later calls, which return
+ * 0). The handle is busy until the seek returns:
  * any function the callback calls on the same handle returns 0 at once and
  * does nothing (BLCloseHandle included, which leaves the handle open);
  * other handles can be used, as long as no other thread's seek calls back
@@ -2782,7 +2805,8 @@ BLFX_C_API int BLFX_CALL BLSeekTime(BLHANDLE handle, uint64_t timestampNs, void*
  * receives each document in a buffer of length + 1 bytes, the last a NUL
  * that is not counted in `length`, valid only during that call, the
  * document's type, and `context`; it returns 0 to stop or anything else to
- * go on. It is a C callback: it must not throw. Returns 1 on a read handle
+ * go on. It is a C callback: it must return normally, as the seek's
+ * callback must (see BLSeekTime). Returns 1 on a read handle
  * with a callback, also when entries name no document, a container is
  * damaged, the file cannot be read or the enumeration's work bound is
  * reached (the documents found before are delivered); 0 for a write
