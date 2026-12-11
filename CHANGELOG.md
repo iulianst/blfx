@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/iulianst/blfx/compare/v0.3.0...v0.4.0) (2026-12-11)
+
+
+### Features
+
+* detect concurrent calls on one reader or writer in debug-views builds ([44798b3](https://github.com/iulianst/blfx/commit/44798b38ef074ccd8732a481e208f4a59fb4f528))
+
 ## [0.3.0](https://github.com/iulianst/blfx/compare/v0.2.0...v0.3.0) (2026-12-10)
 
 
