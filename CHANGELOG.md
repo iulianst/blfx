@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.4.0](https://github.com/iulianst/blfx/compare/v0.3.0...v0.4.0) (2026-12-16)
+
+
+### Features
+
+* detect concurrent calls on one reader or writer in debug-views builds ([44798b3](https://github.com/iulianst/blfx/commit/44798b38ef074ccd8732a481e208f4a59fb4f528))
+
+
+### Performance
+
+* copy the C write path's fixed rows in runs ([aab5d25](https://github.com/iulianst/blfx/commit/aab5d25fdad95fb86deab62193e228c9c8961976))
+
 ## [0.3.0](https://github.com/iulianst/blfx/compare/v0.2.0...v0.3.0) (2026-12-10)
 
 
