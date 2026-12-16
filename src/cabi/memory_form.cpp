@@ -286,6 +286,136 @@ constexpr bool index_table_matches_scan() {
 }
 static_assert(index_table_matches_scan(), "the layout index table disagrees with the entries");
 
+// The fill's copies of the caller's members (fill_disk_form): an entry's
+// rows that are neither pointers nor length members, joined where one ends
+// at the next one's offset, so each run is one memcpy. Built at compile
+// time from the rows. A run never spans an alignment gap, a pointer slot or
+// a length member: those bytes stay as the fill writes them (zero, or the
+// planned length), and a gap is never read (memory_form.hpp). Kept apart
+// from memory_layout, which the read side shares.
+struct copy_run {
+  std::uint32_t offset = 0;  // the same in the structure and on disk
+  std::uint32_t bytes = 0;
+};
+constexpr std::size_t max_runs = 8;  // room for every entry's runs (checked below)
+struct copy_runs {
+  std::array<copy_run, max_runs> runs{};
+  std::size_t count = 0;
+  bool fits = true;  // false: the entry needs more than max_runs
+};
+
+// Whether row `index` of `m` is the length member of one of its parts.
+constexpr bool is_length_index(const memory_layout& m, std::size_t index) {
+  for (std::size_t j = 0; j < m.parts.size() && j < max_parts; ++j) {
+    if (m.length_rows[j] == index) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Whether row `r` (row `index` of `m`) is copied from the caller's memory.
+constexpr bool copied_row(const memory_layout& m, std::size_t index) {
+  return m.members[index].kind != member_kind::pointer && !is_length_index(m, index);
+}
+
+// `m`'s runs, its rows taken in order (they go up in disk offset without
+// overlapping, all_sound()).
+constexpr copy_runs runs_of(const memory_layout& m) {
+  copy_runs out;
+  for (std::size_t i = 0; i < m.members.size(); ++i) {
+    const member_row& r = m.members[i];
+    if (!copied_row(m, i) || r.size == 0) {
+      continue;
+    }
+    if (out.count != 0 && out.runs[out.count - 1].offset + out.runs[out.count - 1].bytes == r.disk_offset) {
+      out.runs[out.count - 1].bytes += r.size;
+      continue;
+    }
+    if (out.count == max_runs) {
+      out.fits = false;
+      return out;
+    }
+    out.runs[out.count] = copy_run{r.disk_offset, r.size};
+    ++out.count;
+  }
+  return out;
+}
+
+constexpr std::array<copy_runs, layouts_by_number.size()> make_runs_table() {
+  std::array<copy_runs, layouts_by_number.size()> t{};
+  for (std::size_t i = 0; i < t.size(); ++i) {
+    t[i] = runs_of(layouts_by_number[i]);
+  }
+  return t;
+}
+constexpr std::array<copy_runs, layouts_by_number.size()> runs_by_entry = make_runs_table();
+
+// Every entry's runs cover exactly the bytes of its copied rows: the runs
+// fit, are not empty, go up with a byte not copied between two of them,
+// and end inside the fixed part; every copied row lies inside one run; and
+// the runs hold as many bytes as the copied rows. The rows do not overlap
+// (all_sound()), so together these leave no byte of a run outside a copied
+// row (no gap, pointer slot or length member) and no copied byte outside
+// a run. A copied row is told here from the part rows' length offsets, not
+// through copied_row(), so a builder that copies a length fails the check.
+constexpr bool is_length_offset(const memory_layout& m, std::uint32_t disk_offset) {
+  for (const variable_part_row& p : m.parts) {
+    if (p.length_disk_offset == disk_offset) {
+      return true;
+    }
+  }
+  return false;
+}
+constexpr bool runs_cover_exactly() {
+  for (std::size_t e = 0; e < layouts_by_number.size(); ++e) {
+    const memory_layout& m = layouts_by_number[e];
+    const copy_runs& c = runs_by_entry[e];
+    if (!c.fits) {
+      return false;
+    }
+    std::uint64_t run_bytes = 0;
+    for (std::size_t k = 0; k < c.count; ++k) {
+      const copy_run& run = c.runs[k];
+      if (run.bytes == 0 || std::uint64_t{run.offset} + run.bytes > m.start ||
+          (k > 0 && run.offset <= std::uint64_t{c.runs[k - 1].offset} + c.runs[k - 1].bytes)) {
+        return false;
+      }
+      run_bytes += run.bytes;
+    }
+    std::uint64_t row_bytes = 0;
+    for (const member_row& r : m.members) {
+      if (r.kind == member_kind::pointer || is_length_offset(m, r.disk_offset) || r.size == 0) {
+        continue;
+      }
+      row_bytes += r.size;
+      bool inside = false;
+      for (std::size_t k = 0; k < c.count && !inside; ++k) {
+        inside = c.runs[k].offset <= r.disk_offset &&
+                 std::uint64_t{r.disk_offset} + r.size <= std::uint64_t{c.runs[k].offset} + c.runs[k].bytes;
+      }
+      if (!inside) {
+        return false;
+      }
+    }
+    if (run_bytes != row_bytes) {
+      return false;
+    }
+  }
+  return true;
+}
+static_assert(runs_cover_exactly(), "the fill's runs do not cover exactly its members that are not pointers or lengths");
+
+// The runs of `layout`, an entry of the table (find_memory_layout()).
+const copy_runs& runs_for(const memory_layout& layout) noexcept {
+  const std::size_t i =
+      layout.number < index_by_number.size() ? index_by_number[layout.number] : layouts_by_number.size();
+  if (i >= layouts_by_number.size() || &layouts_by_number[i] != &layout) {
+    internal_error("a disk form filled from a layout outside the table");
+  }
+  return runs_by_entry[i];
+}
+
 constexpr bool pointer64 = sizeof(void*) == 8;
 static_assert(sizeof(void*) == 8 || sizeof(void*) == 4);
 
@@ -303,15 +433,6 @@ std::uint32_t read_length(const unsigned char* object, const member_row& r) noex
   std::uint32_t v = 0;
   std::memcpy(&v, object + r.disk_offset, sizeof v);
   return v;
-}
-
-bool is_length_row(const memory_layout& layout, std::size_t index) noexcept {
-  for (std::size_t j = 0; j < layout.parts.size(); ++j) {
-    if (layout.length_rows[j] == index) {
-      return true;
-    }
-  }
-  return false;
 }
 
 constexpr std::uint32_t object_signature = 0x4A424F4Cu;  // "LOBJ" read little-endian
@@ -462,15 +583,15 @@ bool fill_disk_form(const disk_plan& plan, const memory_layout& layout, const un
   // `out` may hold bytes of an earlier object or container (it is the
   // writer's fallback buffer or the current container's payload): every
   // byte of this object is written below. The fixed part: zeroed, then
-  // each member that is not a pointer or a length at its offset (the same
-  // in the structure and on disk), each length member from the plan; every
-  // other byte of it (pointer slots, gaps, tail padding) stays zero.
+  // the members that are not pointers or lengths at their offsets (the same
+  // in the structure and on disk), one copy for each run of adjacent ones
+  // (runs_by_entry), each length member from the plan; every other byte of
+  // it (pointer slots, gaps, tail padding) stays zero.
   std::memset(out.data(), 0, static_cast<std::size_t>(plan.start));
-  for (std::size_t i = 0; i < layout.members.size(); ++i) {
-    const member_row& r = layout.members[i];
-    if (r.kind != member_kind::pointer && !is_length_row(layout, i)) {
-      std::memcpy(out.data() + r.disk_offset, object + r.disk_offset, r.size);
-    }
+  const copy_runs& runs = runs_for(layout);
+  for (std::size_t k = 0; k < runs.count; ++k) {
+    const copy_run& run = runs.runs[k];
+    std::memcpy(out.data() + run.offset, object + run.offset, run.bytes);
   }
   // The signature and the type number as the caller checked them (the
   // signature "LOBJ", the type this layout was found for), not a second

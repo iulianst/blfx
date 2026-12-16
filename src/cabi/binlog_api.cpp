@@ -832,7 +832,9 @@ int BLFX_CALL BLWriteObject(BLHANDLE handle, VBLObjectHeaderBase* object) {
     if (signature != BL_OBJ_SIGNATURE || size < 16 || type == BL_OBJ_TYPE_LOG_CONTAINER) {
       return false;
     }
-    const std::uint64_t max_object_size = blfx::reader_options{}.max_object_size;
+    // The reader's default object cap, a constant: no reader_options is made
+    // on a call.
+    constexpr std::uint64_t max_object_size = blfx::reader_options{}.max_object_size;
     // A variable-length type: converted to its disk form (write_converted).
     if (const blfx::detail::cabi::memory_layout* layout = blfx::detail::cabi::find_memory_layout(type)) {
       return write_converted(*e.write, *layout, bytes, max_object_size);

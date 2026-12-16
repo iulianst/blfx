@@ -35,6 +35,7 @@
 #include <optional>
 #include <set>
 #include <span>
+#include <string>
 #include <vector>
 
 namespace {
@@ -657,6 +658,136 @@ TEST(CabiWriteInternal, PlacePartsEndsWhereTheLastPartEnds) {
     EXPECT_EQ(out[72 + i], static_cast<std::byte>(i + 1)) << i;
   }
   EXPECT_EQ(out[71], std::byte{0xEE});
+}
+
+// Little-endian `value` into `width` bytes of `out` at `at`.
+void put_le_bytes(unsigned char* out, std::size_t at, std::uint64_t value, std::size_t width) {
+  for (std::size_t i = 0; i < width; ++i) {
+    out[at + i] = static_cast<unsigned char>((value >> (8 * i)) & 0xFFu);
+  }
+}
+
+// Byte identity of every converted type's disk form with the form its rows
+// give member by member (docs/format-notes.md §11, §18): a structure whose
+// every byte is non-zero and differs from its neighbours (gaps, pointer
+// bytes and tail padding included; the header size and version are filler,
+// which the C write does not check), each part 3 units long, is written
+// with BLWriteObject after an earlier container of 0xFF text; a second file
+// gets, through the writer's raw write, the disk form this test builds
+// from the rows: the fixed part zero, each member that is not a pointer or a
+// length copied from the structure, "LOBJ", the type and the size, the
+// structure length 30 (types 120 to 123), the static size (version-3
+// types), the length members, then the parts. The two closed files, tail
+// and final regions included, are equal byte for byte: a member the fill
+// leaves out, or a gap or pointer slot it copies, makes them differ. A run
+// widened onto a length member, the static size (+20) or the structure
+// length (+32) is written over after the copies and does not show here:
+// the static_assert on the runs in memory_form.cpp refuses it at build
+// time.
+TEST(CabiWriteInternal, ConvertedObjectsMatchTheirRowsByteForByte) {
+  using blfx::detail::cabi::memory_layout;
+  constexpr std::uint64_t part_units = 3;
+  std::size_t checked = 0;
+  for (std::uint32_t number = 0; number < 0x10000u; ++number) {
+    const memory_layout* const m = blfx::detail::cabi::find_memory_layout(number);
+    if (m == nullptr) {
+      continue;
+    }
+    SCOPED_TRACE("type " + std::to_string(number));
+    ++checked;
+    alignas(16) unsigned char s[blfx::detail::cabi::max_memory_size];
+    for (std::size_t k = 0; k < sizeof s; ++k) {
+      s[k] = static_cast<unsigned char>(1u + (k * 7u + number) % 251u);
+    }
+    put_le_bytes(s, 0, BL_OBJ_SIGNATURE, 4);
+    put_le_bytes(s, 8, 0xFFFFu, 4);  // a size field the write does not use
+    put_le_bytes(s, 12, number, 4);
+    put_le_bytes(s, 16, BL_OBJ_FLAG_TIME_ONE_NANS, 4);
+    put_le_bytes(s, 24, 1000 + number, 8);
+
+    // The parts: wide text as wchar_t units in memory, 2-byte units on
+    // disk (the writer's default width); any other part as its bytes.
+    const std::size_t part_count = m->parts.size();
+    std::vector<std::vector<wchar_t>> wide(part_count);
+    std::vector<std::vector<unsigned char>> narrow_parts(part_count);
+    std::vector<std::vector<std::byte>> disk_parts(part_count);
+    for (std::size_t j = 0; j < part_count; ++j) {
+      const blfx::detail::member_row& length_row = m->members[m->length_rows[j]];
+      put_le_bytes(s, length_row.disk_offset, part_units, length_row.size);
+      const void* data = nullptr;
+      for (std::uint64_t u = 0; u < part_units; ++u) {
+        const auto value = static_cast<unsigned>(0x41u + 8u * j + u);
+        if (m->wide_text) {
+          wide[j].push_back(static_cast<wchar_t>(value));
+          disk_parts[j].push_back(static_cast<std::byte>(value));
+          disk_parts[j].push_back(std::byte{0});
+        } else {
+          narrow_parts[j].push_back(static_cast<unsigned char>(value));
+          disk_parts[j].push_back(static_cast<std::byte>(value));
+        }
+      }
+      data = m->wide_text ? static_cast<const void*>(wide[j].data()) : static_cast<const void*>(narrow_parts[j].data());
+      const std::uint32_t slot =
+          sizeof(void*) == 8 ? m->parts[j].pointer_mem64_offset : m->parts[j].pointer_mem32_offset;
+      std::memcpy(s + slot, &data, sizeof data);
+    }
+
+    // The disk form from the rows.
+    std::uint64_t size = m->start;
+    for (const auto& part : disk_parts) {
+      size += part.size();
+    }
+    std::vector<unsigned char> expected(static_cast<std::size_t>(size), 0);
+    for (std::size_t i = 0; i < m->members.size(); ++i) {
+      const blfx::detail::member_row& r = m->members[i];
+      bool length = false;
+      for (std::size_t j = 0; j < part_count; ++j) {
+        length = length || m->length_rows[j] == i;
+      }
+      if (r.kind != blfx::detail::member_kind::pointer && !length) {
+        std::memcpy(expected.data() + r.disk_offset, s + r.disk_offset, r.size);
+      }
+    }
+    put_le_bytes(expected.data(), 0, BL_OBJ_SIGNATURE, 4);
+    put_le_bytes(expected.data(), 8, size, 4);
+    put_le_bytes(expected.data(), 12, number, 4);
+    if (number >= 120 && number <= 123) {
+      put_le_bytes(expected.data(), 32, 30, 2);
+    }
+    if (m->static_size != 0) {
+      put_le_bytes(expected.data(), 20, m->static_size, 2);
+    }
+    std::size_t at = m->start;
+    for (std::size_t j = 0; j < part_count; ++j) {
+      put_le_bytes(expected.data(), m->parts[j].length_disk_offset, part_units, m->parts[j].length_width);
+      std::memcpy(expected.data() + at, disk_parts[j].data(), disk_parts[j].size());
+      at += disk_parts[j].size();
+    }
+
+    scratch_dir dir;
+    std::vector<std::vector<std::byte>> files;
+    for (const bool through_fill : {true, false}) {
+      const auto path = dir / (through_fill ? "fill.blf" : "rows.blf");
+      BLHANDLE h = BLCreateFile(narrow(path).c_str(), 0x40000000u);
+      ASSERT_NE(h, BLINVALID_HANDLE_VALUE);
+      fill_with_ff(h);
+      if (through_fill) {
+        EXPECT_EQ(BLWriteObject(h, reinterpret_cast<VBLObjectHeaderBase*>(s)), 1);
+      } else {
+        const std::shared_ptr<blfx::detail::cabi::handle_entry> entry = blfx::detail::cabi::registry().find(h);
+        ASSERT_NE(entry, nullptr);
+        const std::lock_guard<std::mutex> lock(entry->mutex);
+        ASSERT_TRUE(entry->write.has_value());
+        const auto bytes = std::as_bytes(std::span<const unsigned char>(expected));
+        EXPECT_TRUE(blfx::detail::writer_access::write_bytes(*entry->write, bytes).has_value());
+      }
+      ASSERT_EQ(BLCloseHandle(h), 1);
+      files.push_back(file_bytes(path));
+    }
+    ASSERT_FALSE(files[0].empty());
+    EXPECT_EQ(files[0], files[1]);
+  }
+  EXPECT_EQ(checked, 33u);
 }
 
 }  // namespace
