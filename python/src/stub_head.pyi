@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import os
+from datetime import datetime
 from enum import IntEnum, IntFlag
 from types import TracebackType
-from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple, Type, Union, final
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple, Type, TypedDict, Union, final
 
 from _typeshed import structseq
-from typing_extensions import Buffer
+from typing_extensions import Buffer, Self, Unpack
 
 __version__: str
 
@@ -23,7 +24,7 @@ class BlfError(Exception):
 
 
 class Object(Buffer):
-    """An object read from a BLF file, holding its own copy of its bytes."""
+    """An object of a BLF file, holding its own copy of its bytes."""
 
     @property
     def type(self) -> Union[ObjectType, int]: ...
@@ -38,6 +39,11 @@ class Object(Buffer):
     @property
     def body(self) -> bytes: ...
     def to_dict(self) -> Dict[str, Any]: ...
+    @classmethod
+    def from_bytes(cls, data: Buffer, /) -> Self:
+        """The object these bytes are, of the class of its type."""
+    def replace(self, *, timestamp_ns: int = ...) -> Self:
+        """A copy with these members changed."""
     def __buffer__(self, flags: int, /) -> memoryview: ...
 
 
@@ -87,6 +93,47 @@ class Reader:
     def info(self) -> FileInfo: ...
     @property
     def tail(self) -> TailInfo: ...
+
+
+@final
+class Writer:
+    """Writes a BLF file."""
+
+    def __new__(
+        cls,
+        path: Union[str, bytes, os.PathLike[str], os.PathLike[bytes]],
+        *,
+        overwrite: bool = False,
+        like: Optional[FileInfo] = None,
+        compression_level: int = 6,
+        measurement_start: Union[datetime, SystemTime, Tuple[int, ...], Dict[str, int], None] = None,
+        measurement_start_ns: int = 0,
+        time_zone: Union[TimeZoneInfo, Tuple[int, bool], Dict[str, int], None] = None,
+        application_id: int = 0,
+        application_major: int = 0,
+        application_minor: int = 0,
+        application_build: int = 0,
+    ) -> Writer: ...
+    def write(self, object: Object, /) -> None:
+        """Writes an object, new or read from a file, byte for byte."""
+    def set_comment_attribute(self, name: str, value: str, /) -> None:
+        """Sets a text of the file, which Reader.tail shows."""
+    def flush(self) -> None:
+        """Puts everything written so far on the disk."""
+    def close(self) -> None:
+        """Writes what is left and marks the file as closed."""
+    def __enter__(self) -> Writer: ...
+    def __exit__(
+        self,
+        exc_type: Optional[Type[BaseException]],
+        exc: Optional[BaseException],
+        tb: Optional[TracebackType],
+        /,
+    ) -> None: ...
+    @property
+    def closed(self) -> bool: ...
+    @property
+    def info(self) -> FileInfo: ...
 
 
 @final
@@ -203,3 +250,8 @@ class TailInfo(structseq[Any], Tuple[Tuple[Object, ...], Tuple[CommentAttribute,
     def index_decoded(self) -> bool: ...
     @property
     def metadata_index_decoded(self) -> bool: ...
+
+
+class _Header(TypedDict, total=False):
+    timestamp_ns: int
+    header: Union[ObjectHeader, Tuple[Any, ...], Dict[str, int]]

@@ -1,7 +1,9 @@
 """blfx/_blfx.pyi says what the module holds."""
 
 import ast
+import inspect
 import pathlib
+import sys
 import unittest
 
 import blfx
@@ -16,10 +18,13 @@ class Stub(unittest.TestCase):
 
     def test_classes(self):
         self.assertTrue(pathlib.Path(blfx.__file__).with_name("py.typed").is_file())
-        self.assertEqual(set(self.classes), {n for n, v in vars(blfx).items() if isinstance(v, type)})
+        named = {n for n in self.classes if not n.startswith("_")}  # the others only type arguments
+        self.assertEqual(named, {n for n, v in vars(blfx).items() if isinstance(v, type)})
 
     def test_members(self):
         for name, node in self.classes.items():
+            if name.startswith("_"):
+                continue
             cls = getattr(blfx, name)
             first = node.bases[0] if node.bases else None
             base = first.value.id if isinstance(first, ast.Subscript) else first.id if first else ""
@@ -43,7 +48,16 @@ class Stub(unittest.TestCase):
                 else:
                     written = {f.name for f in node.body if isinstance(f, ast.FunctionDef)}
                     public = {n for n in vars(cls) if not n.startswith("_")}
+                    if issubclass(cls, blfx.Object):
+                        self.assertIn("replace", written)
+                        public.add("replace")  # inherited, with each class's own arguments
                     self.assertEqual({n for n in written if not n.startswith("_")}, public)
+                    # Python 3.9 drops the signature.
+                    if issubclass(cls, blfx.Object) and cls is not blfx.Object and sys.version_info >= (3, 10):
+                        (taken,) = [n for n in self.classes.values() if n.name == "_%sMembers" % name]
+                        self.assertEqual([a.target.id for a in taken.body],
+                                         [n for n in inspect.signature(cls).parameters
+                                          if n not in ("type", "timestamp_ns", "header")])
 
 
 if __name__ == "__main__":

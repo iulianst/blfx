@@ -61,6 +61,7 @@ enum slot : std::size_t {
   s_no_flags,
   s_object,
   s_reader,
+  s_writer,
   s_column_reader,
   s_batch,
   s_table,
@@ -72,6 +73,7 @@ enum slot : std::size_t {
   s_key_timestamp_ns,
   s_key_anomalies,
   s_key_body,
+  s_key_header,
   s_types,                             // ObjectType members by number
   s_errors = s_types + type_numbers,   // ErrorCode members by number
   s_typed = s_errors + error_numbers,  // the classes of typed_structs
