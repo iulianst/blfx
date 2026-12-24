@@ -85,6 +85,17 @@ The scripts under `ci/` have their own tests:
 python3 -I -m unittest discover -s ci/tests
 ```
 
+`python/make_typed.py` writes the Python classes' table and type stubs from
+the public headers. Run it after changing a struct, an object type or an
+error code in `include/blfx` (the tests above fail when it was not), then
+build the package and run its tests:
+
+```sh
+python python/make_typed.py
+python ci/python_build.py --out ../blfx-build/python
+python ci/wheel_smoke.py ../blfx-build/python/dist
+```
+
 ## What a change must bring
 
 - **Memory safety first, then speed.** Every size, count, offset or

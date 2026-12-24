@@ -1,0 +1,41 @@
+# The Python package: scikit-build-core configures python/CMakeLists.txt, which
+# compiles this tree's library and vendors/zlib-ng into the extension
+# blfx/_blfx. A wheel needs a compiler and nothing installed. The version is
+# written once, in the project(blfx VERSION ...) line of CMakeLists.txt.
+
+[build-system]
+requires = ["scikit-build-core>=0.11.6"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "blfx"
+description = "Read BLF (Binary Logging Format) files"
+readme = "README.md"
+requires-python = ">=3.9"
+license = "Apache-2.0 AND Zlib"
+license-files = ["LICENSE", "vendors/zlib-ng/LICENSE.md"]
+authors = [{ name = "Iulian Stoian" }]
+dynamic = ["version"]
+
+[tool.scikit-build]
+minimum-version = "0.11"
+cmake.version = ">=3.21"
+cmake.source-dir = "python"
+wheel.packages = ["python/blfx"]
+# What building a wheel does not need. .gitignore's exclusions apply too, and
+# zlib-ng's own .gitignore names nothing it needs.
+sdist.exclude = [
+    "/.github/",
+    "/ci/",
+    "/docs/",
+    "/doxygen/",
+    "/tests/",
+    "/vcpkg.json",
+    "/vendors/zlib/",
+    "/vendors/zlib-ng/test/",
+]
+
+[tool.scikit-build.metadata.version]
+provider = "scikit_build_core.metadata.regex"
+input = "CMakeLists.txt"
+regex = '^project\(blfx VERSION (?P<value>\d+\.\d+\.\d+)[ )]'

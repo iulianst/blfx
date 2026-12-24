@@ -15,7 +15,9 @@ source could appear:
 - release-please-config.json lists CMakeLists.txt as a generic extra file
   of its one package "." and its bootstrap-sha is 40 lower-case hex digits;
 - there is no version.txt, and vcpkg.json has no version field
-  (`version`, `version-string`, `version-semver`, `version-date`, ...).
+  (`version`, `version-string`, `version-semver`, `version-date`, ...);
+- pyproject.toml has no project.version: it is dynamic, read from the
+  project() line of CMakeLists.txt.
 
 Usage: version_consistency.py [<repository root>]   (default: .)
 Exit 0 when consistent, 1 with one `::error::` line per finding, 2 on a
@@ -113,7 +115,25 @@ def check(root: Path) -> List[str]:
             for key in sorted(k for k in vcpkg if k.lower().startswith("version")):
                 findings.append(f"vcpkg.json: field {key!r} is a second version source")
 
+    findings += _python_findings(root, text or "", version)
     findings += _docs_findings(root)
+    return findings
+
+
+def _python_findings(root: Path, cmake: str, version: Optional[str]) -> List[str]:
+    findings: List[str] = []
+    pyproject = root / "pyproject.toml"
+    try:
+        doc = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+        project = doc["project"]
+        source = doc["tool"]["scikit-build"]["metadata"]["version"]
+        if "version" in project or "version" not in project["dynamic"]:
+            findings.append("pyproject.toml: project.version is a second version source; it must be dynamic")
+        m = re.search(source["regex"], cmake, re.MULTILINE)
+        if source["input"] != "CMakeLists.txt" or m is None or m.group("value") != version:
+            findings.append("pyproject.toml: the version is not read from CMakeLists.txt's project() line")
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, KeyError, TypeError, IndexError, re.error) as e:
+        findings.append(f"pyproject.toml: no version read from CMakeLists.txt ({e.__class__.__name__})")
     return findings
 
 
