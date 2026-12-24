@@ -52,7 +52,8 @@ L10 no `run:` value fetches anything by URL: the words curl, wget,
     Invoke-WebRequest, iwr, Invoke-RestMethod, irm and Start-BitsTransfer
     (whole words, any letter case) and `git ... clone` are refused. The
     only network inputs are pinned actions, submodules, vcpkg through
-    ci/ensure_vcpkg.py, and the read-only list of published releases that
+    ci/ensure_vcpkg.py, the hash-pinned Python build tools and headers of
+    ci/python_build.py, and the read-only list of published releases that
     ci/docs_build.py reads through gh;
 L12 the required check ci-ok. A ci-ok job is any job whose id folds to
     ci-ok or whose `name:` (GitHub reports a job under its name) folds to

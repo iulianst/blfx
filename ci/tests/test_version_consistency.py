@@ -17,7 +17,7 @@ import version_consistency as vc  # noqa: E402
 REPO = Path(__file__).resolve().parents[2]
 SCRIPT = REPO / "ci" / "version_consistency.py"
 FILES = ("CMakeLists.txt", ".release-please-manifest.json", "release-please-config.json", "vcpkg.json",
-         "Doxyfile", "zensical.toml")
+         "Doxyfile", "zensical.toml", "pyproject.toml")
 
 
 class VersionConsistency(unittest.TestCase):
@@ -49,6 +49,20 @@ class VersionConsistency(unittest.TestCase):
     def test_repository_passes(self):
         self.assertEqual(vc.check(REPO), [])
         self.assertEqual(vc.check(self.root), [])
+
+    def test_pyproject(self):
+        p = self.root / "pyproject.toml"
+        text = p.read_text(encoding="utf-8")
+        for old, new, why in (('dynamic = ["version"]', 'version = "0.1.0"', "second version source"),
+                              ('dynamic = ["version"]', 'dynamic = []', "second version source"),
+                              ('input = "CMakeLists.txt"', 'input = "README.md"', "not read from CMakeLists.txt"),
+                              ("project\\(blfx", "project\\(other", "not read from CMakeLists.txt"),
+                              ("regex =", "pattern =", "no version read"),
+                              ("[project]", "[project", "no version read")):
+            with self.subTest(new=new):
+                self.assertIn(old, text)
+                p.write_text(text.replace(old, new, 1), encoding="utf-8")
+                self.refused(why)
 
     def test_manifest_differs(self):
         # A version that differs from the repository's own, whatever that is:

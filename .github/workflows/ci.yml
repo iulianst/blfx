@@ -9,7 +9,11 @@ name: CI
 # - every job runs only for same-repository events (defence in depth: a fork
 #   PR runs its own copy of this file, so the barrier is the repository
 #   setting that keeps fork-PR workflows off);
-# - no step fetches anything by URL; nothing is installed at run time.
+# - no step fetches anything by URL; nothing is installed on a runner at run
+#   time. What a job needs beyond its runner's tools comes through a script
+#   that pins it (vcpkg: ci/ensure_vcpkg.py; the Python build tools and
+#   headers, by hash, into the job's temporary directory:
+#   ci/python_build.py).
 
 on:
   pull_request:
@@ -321,6 +325,66 @@ jobs:
       linux_labels: '["self-hosted","Linux"]'
       windows_labels: '["self-hosted","Windows"]'
 
+  python-linux:
+    # The Python package as a user gets it: the sdist, the wheel built from
+    # that sdist alone, and the wheel installed into a clean environment away
+    # from the source tree, with the Python tests run against it. zlib-ng is
+    # compiled in; vcpkg plays no part. One interpreter, the runner's: the
+    # other supported versions (CPython 3.9 to 3.14) are not covered here.
+    needs: gate
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Linux]
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout with the vendored submodules
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: Environment tripwire
+        id: tripwire
+        run: python3 -I ci/env_tripwire.py
+      - name: Tools
+        run: python3 -I ci/check_tools.py archive-linux
+      - name: Build the sdist and the wheel
+        run: python3 -I ci/python_build.py --out "$RUNNER_TEMP/python"
+      - name: Use the wheel
+        run: python3 -I ci/wheel_smoke.py "$RUNNER_TEMP/python/dist"
+
+  python-windows:
+    # As python-linux, with MSVC.
+    needs: gate
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Windows]
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout with the vendored submodules
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: Environment tripwire
+        id: tripwire
+        shell: pwsh
+        run: py -3 -I ci/env_tripwire.py
+      - name: MSVC developer environment
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        with:
+          arch: x64
+      - name: Tools
+        shell: pwsh
+        run: py -3 -I ci/check_tools.py archive-windows
+      - name: Build the sdist and the wheel
+        shell: pwsh
+        run: py -3 -I ci/python_build.py --out "$env:RUNNER_TEMP\python"
+      - name: Use the wheel
+        shell: pwsh
+        run: py -3 -I ci/wheel_smoke.py "$env:RUNNER_TEMP\python\dist"
+
   fuzz:
     # The libFuzzer targets for 60 seconds each, one at a time and in-process
     # (with -jobs or -workers libFuzzer moves the crash report into a log
@@ -553,7 +617,7 @@ jobs:
     # otherwise count as passed), and, on a release-please branch, while the
     # repository has a release-hold label (ci/release_hold.py; issues: read
     # lets the job's token list the labels).
-    needs: [gate, workflow-lint, ci-scripts, build-linux, build-windows, package, fuzz, tsan, version-consistency]
+    needs: [gate, workflow-lint, ci-scripts, build-linux, build-windows, package, python-linux, python-windows, fuzz, tsan, version-consistency]
     if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: [self-hosted, Linux]
     timeout-minutes: 10

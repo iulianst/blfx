@@ -1317,6 +1317,7 @@ class JobShape(unittest.TestCase):
         "ci-ok": ("Linux", "10"), "build-linux": ("Linux", "60"), "build-windows": ("Windows", "60"),
         "package": None, "fuzz": ("Linux", "30"), "build-x86": ("Windows", "60"),
         "version-consistency": ("Linux", "10"), "tsan": ("Linux", "60"),
+        "python-linux": ("Linux", "30"), "python-windows": ("Windows", "30"),
     }
 
     def test_ci_jobs(self):
@@ -1346,8 +1347,10 @@ class JobShape(unittest.TestCase):
                     uses = lw._s(st.get("uses"))
                     if uses and uses.startswith("actions/checkout@"):
                         # Only a vendored-zlib leg checks out the submodule
-                        # (the tsan job builds one vendored preset only).
-                        if lw._s(st.get("if")) == "endsWith(matrix.preset, '-vendored')" or job_id == "tsan":
+                        # (the tsan job builds one vendored preset only, and
+                        # the Python package is always built with zlib-ng).
+                        if lw._s(st.get("if")) == "endsWith(matrix.preset, '-vendored')" or job_id in (
+                                "tsan", "python-linux", "python-windows"):
                             self.assertEqual(str(st["with"].get("submodules")), "recursive")
                         else:
                             self.assertEqual(str(st["with"].get("submodules")), "false")
