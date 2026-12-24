@@ -14,6 +14,8 @@ proprietary `binlog.dll` / `libbinlog.so`:
   identifiers, so source code written against binlog compiles against
   blfx's `blfx/binlog_compat.h` unchanged apart from the include line
   (with one exception, under "C interface notes");
+- a [Python package](#python) that reads files, written directly on
+  CPython's C API;
 - zlib-compressed containers, using a system/vcpkg zlib (1.2.12 or later),
   a vendored fallback, or optionally a vendored zlib-ng;
 - Windows and Linux (MSVC, GCC, Clang), little-endian hosts; 32-bit
@@ -33,6 +35,7 @@ Licence: [Apache-2.0](LICENSE).
 
 - [Documentation](#documentation)
 - [Building](#building)
+- [Python](#python)
 - [C++ interface notes](#c-interface-notes)
 - [C interface notes](#c-interface-notes-1)
 - [Differences from binlog](#differences-from-binlog)
@@ -136,6 +139,76 @@ An installed blfx is used with `find_package(blfx CONFIG REQUIRED)` and the
 target `blfx::blfx`. The C++ API is in `blfx/blfx.hpp`, the C interface in
 `blfx/binlog_compat.h` (binlog's functions) and `blfx/blfx_ext.h` (blfx's
 own C functions).
+
+---
+
+## Python
+
+The Python package `blfx` reads BLF files on CPython 3.9 or later. It is
+one extension module written on CPython's C API, with blfx and zlib-ng
+compiled in and no dependency at run time. It is not on PyPI: build it from
+a checkout, which needs a C++20 compiler, CMake and Ninja:
+
+```sh
+git submodule update --init vendors/zlib-ng
+python -m pip install .
+```
+
+```python
+import blfx
+
+with blfx.Reader("log.blf", types=[blfx.CanMessage2, blfx.CanFdMessage64], channels=1) as log:
+    for msg in log:
+        print(msg.timestamp_ns, hex(msg.id), msg.data.hex())
+```
+
+**Objects.** Iterating a `Reader` gives the file's objects in file order.
+Each object type blfx has a C++ struct for has a class of the struct's name
+in CapWords (`can_message2` is `CanMessage2`), with the struct's members
+under their C++ names; the [API reference](https://iulianst.github.io/blfx/latest/api/)
+describes them. A member the object is too short to hold is `None`. Byte
+members are `bytes`, wide texts `str`, nested structs tuples with
+named fields (as `os.stat_result` is). Any
+other type comes as a plain `blfx.Object`. Every object has `type`,
+`timestamp_ns`, `channel`, `header`, `anomalies` (what blfx noticed about
+it), `body` (the bytes after the header) and `to_dict()`; `bytes(obj)` is
+the whole object and `memoryview(obj)` the same without a copy. An object
+owns its bytes, so it stays valid after the next one is read and after the
+file is closed.
+
+**Selecting.** `types` and `channels` pick objects before a Python object
+is made, which is much cheaper than an `if` in the loop. `channels` leaves
+out the types that have no channel. It never leaves out an object whose
+channel blfx cannot tell: one too short to hold it, or one of a type
+without a class of its own (type 100, `CAN_FD_MESSAGE`, is one). Add
+`types` to leave those out.
+
+**Moving.** `log.seek_time(ns)` moves to the first object at or after a
+time and `log.rewind()` to the start, also inside a loop. `log.info` holds
+the file header's fields and `log.tail` the comment attributes.
+
+**Errors.** Damage in the file is a `BlfError` with a `code`, a `message`
+and the place (`file_offset`, `object_index`); the end of the file is the
+end of the loop, never an error, and an error is raised even when only
+objects you did not select are affected. By default the read ends there.
+With `recover=True` it can go on after the damage:
+
+```python
+with blfx.Reader("damaged.blf", recover=True) as log:
+    while True:
+        try:
+            obj = next(log, None)
+        except blfx.BlfError as error:
+            print("skipped:", error)
+            continue
+        if obj is None:
+            break
+```
+
+A `for` loop ends at the first exception, so it cannot do this. A member
+of an object whose bytes do not decode raises `BlfError` too; its `header`,
+`body` and bytes stay readable. A call on a closed `Reader` is a
+`ValueError`.
 
 ---
 
@@ -920,8 +993,8 @@ No open-source BLF implementation or its documentation was consulted.
 - **zlib-ng** 2.3.3 ([zlib-ng/zlib-ng](https://github.com/zlib-ng/zlib-ng),
   release tag 2.3.3, commit 12731092979c6d07f42da27da673a9f6c7b13586),
   vendored as the git submodule `vendors/zlib-ng` and built only with
-  `BLFX_USE_VENDORED_ZLIB_NG=ON`, is distributed under the zlib licence
-  (`vendors/zlib-ng/LICENSE.md`). The submodule moves only to a zlib-ng
+  `BLFX_USE_VENDORED_ZLIB_NG=ON` and into the Python package, is
+  distributed under the zlib licence (`vendors/zlib-ng/LICENSE.md`). The submodule moves only to a zlib-ng
   release tag.
 
 An install puts blfx's licence at `share/licenses/blfx/LICENSE` under the
