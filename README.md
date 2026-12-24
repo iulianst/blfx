@@ -14,7 +14,7 @@ proprietary `binlog.dll` / `libbinlog.so`:
   identifiers, so source code written against binlog compiles against
   blfx's `blfx/binlog_compat.h` unchanged apart from the include line
   (with one exception, under "C interface notes");
-- a [Python package](#python) that reads files, written directly on
+- a [Python package](#python) that reads and writes files, written directly on
   CPython's C API;
 - zlib-compressed containers, using a system/vcpkg zlib (1.2.12 or later),
   a vendored fallback, or optionally a vendored zlib-ng;
@@ -144,7 +144,7 @@ own C functions).
 
 ## Python
 
-The Python package `blfx` reads BLF files on CPython 3.9 or later. It is
+The Python package `blfx` reads and writes BLF files on CPython 3.9 or later. It is
 one extension module written on CPython's C API, with blfx and zlib-ng
 compiled in and no dependency at run time. It is not on PyPI: build it from
 a checkout, which needs a C++20 compiler, CMake and Ninja:
@@ -294,6 +294,67 @@ the `Reader`. A table keeps the bytes of its whole batch in memory.
 Iteration, `read()` and `columns()` share the `Reader`'s one position and
 its selection, and can be mixed. An error met after a batch's first object
 ends the batch there; the next reading call raises it, once.
+
+### Writing
+
+```python
+from datetime import datetime
+
+with blfx.Writer("new.blf", measurement_start=datetime.now()) as out:
+    out.write(blfx.CanMessage2(timestamp_ns=1_000_000, channel=1, id=0x123, data=b"\x01\x02\x03"))
+
+with blfx.Reader("log.blf", types=blfx.CanMessage2) as log, blfx.Writer("part.blf", like=log.info) as out:
+    for msg in log:
+        out.write(msg.replace(channel=2) if msg.channel == 1 else msg)
+```
+
+**The file.** `Writer` refuses a path that exists (`FileExistsError`) unless
+`overwrite=True`. `measurement_start` is the time that timestamp 0 stands
+for: a `datetime`, whose time zone is kept too, or a `SystemTime`.
+`like=log.info` takes it and the application's numbers from another file.
+`compression_level` is 0 to 9. `out.set_comment_attribute(name, value)` sets
+a text of the file; a copy does not get those of the file it is made from
+by itself. `out.flush()` puts everything so far on the disk.
+
+**Whole or not.** A file is marked as closed (`Reader.info.closed`) only when
+its `Writer` was closed without an error. When the `with` block ends in an
+exception, Ctrl-C included, when a write failed (a full disk), or when the
+`Writer` was never closed, the file keeps the objects written and can be
+read, but says that it was not closed. An I/O error is a `BlfError`; after
+one, every later call raises it again, `close()` too. The last object of
+such a file may be cut off, and reading it raises a `BlfError`.
+
+**Objects.** `write()` takes any object, also of a type without a class or
+one that does not decode, and writes its bytes as they are. The timestamps
+are written as given and in the order given; `seek_time()` expects them in
+ascending order. A log container, a timestamp of 2**63 ns or more and an
+object above 64 MiB are a `ValueError`, after which the `Writer` goes on.
+
+**New objects.** Each class takes its members as keywords, `timestamp_ns`,
+and `header` for the header's other fields:
+
+- A member that is not given is 0, or empty. `CanFdMessage64` has no
+  `ext_frame_data` unless it is given.
+- The lengths and counts follow the data: `CanMessage(data=b"abc")` has a
+  `dlc` of 3, and the array is filled up with zeros. For CAN FD data of a
+  length without a code, and for CAN XL data, give `dlc` as well. To make a
+  frame from the data of another, use its `valid_data`.
+- A value that the object could not hold as given is refused: one out of
+  range is an `OverflowError`; one of the wrong type a `TypeError` (a `bool`
+  or a `float` for an `int` too); a length that does not fit the data, data
+  too long, or a number a double cannot hold exactly, a `ValueError`. Nothing
+  is cut or rounded to fit.
+- A nested struct is given as a tuple of all its fields or as a dict of
+  some: `ext_frame_data={"btr_ext_arb": 5}`. Bytes are anything with the
+  buffer protocol.
+- A class that stands for several object types needs `type`:
+  `EnvironmentVariable`, `EthernetFrameEx` and `EthernetErrorEx`.
+
+`obj.replace(...)` gives a copy with some members changed and everything
+else kept; where the object holds bytes that no member shows and the change
+would lose them, it is a `ValueError`. `replace(timestamp_ns=...)` works for
+every object that has a timestamp. `blfx.Object.from_bytes(data)` makes an
+object of any type from its bytes.
 
 ---
 

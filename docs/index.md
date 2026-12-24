@@ -3,8 +3,8 @@
 blfx is a standalone C++20 library that reads and writes BLF (Binary
 Logging Format) files, the measurement log format of Vector's CANoe and
 CANalyzer tools. It offers a C++20 API and a C interface that uses binlog's
-own identifiers, on Windows and Linux, and a Python package that reads
-files (see the README in the repository).
+own identifiers, on Windows and Linux, and a Python package that reads and
+writes files (see the README in the repository).
 
 - [Format notes](format-notes.md): how blfx reads and writes each object
   type, with the observations behind each fact.

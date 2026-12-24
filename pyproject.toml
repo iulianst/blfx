@@ -9,7 +9,7 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "blfx"
-description = "Read BLF (Binary Logging Format) files"
+description = "Read and write BLF (Binary Logging Format) files"
 readme = "README.md"
 requires-python = ">=3.9"
 license = "Apache-2.0 AND Zlib"

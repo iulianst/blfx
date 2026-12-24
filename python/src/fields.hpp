@@ -53,18 +53,21 @@ struct index_of<T, blfx::detail::type_list<First, Rest...>>
     : std::integral_constant<std::size_t, 1 + index_of<T, blfx::detail::type_list<Rest...>>::value> {};
 
 // The LIN event structures nest one another; the innermost holds the channel.
-inline std::uint16_t event_channel(const blfx::lin_bus_event& e) noexcept { return e.channel; }
-inline std::uint16_t event_channel(const blfx::lin_synch_field_event& e) noexcept {
-  return event_channel(e.lin_bus_event);
-}
-inline std::uint16_t event_channel(const blfx::lin_message_descriptor& e) noexcept {
-  return event_channel(e.lin_synch_field_event);
-}
-inline std::uint16_t event_channel(const blfx::lin_databyte_timestamp_event& e) noexcept {
-  return event_channel(e.lin_msg_descr_event);
+// `Event` is one of them, const or not.
+template <class Event>
+auto& event_channel(Event& e) noexcept {
+  if constexpr (requires { e.channel; }) {
+    return e.channel;
+  } else if constexpr (requires { e.lin_bus_event; }) {
+    return event_channel(e.lin_bus_event);
+  } else if constexpr (requires { e.lin_synch_field_event; }) {
+    return event_channel(e.lin_synch_field_event);
+  } else {
+    return event_channel(e.lin_msg_descr_event);
+  }
 }
 template <class Event>
-std::optional<std::uint32_t> event_channel(const std::optional<Event>& e) noexcept {
+std::optional<std::uint32_t> held_channel(const std::optional<Event>& e) noexcept {
   return e ? std::optional<std::uint32_t>(event_channel(*e)) : std::nullopt;
 }
 
@@ -74,14 +77,14 @@ template <class T>
 auto channel_of(const T& s) noexcept {
   if constexpr (requires { s.channel; }) {
     return s.channel ? std::optional<std::uint32_t>(*s.channel) : std::nullopt;
-  } else if constexpr (requires { event_channel(s.lin_bus_event); }) {
-    return event_channel(s.lin_bus_event);
-  } else if constexpr (requires { event_channel(s.lin_synch_field_event); }) {
-    return event_channel(s.lin_synch_field_event);
-  } else if constexpr (requires { event_channel(s.lin_msg_descr_event); }) {
-    return event_channel(s.lin_msg_descr_event);
-  } else if constexpr (requires { event_channel(s.lin_timestamp_event); }) {
-    return event_channel(s.lin_timestamp_event);
+  } else if constexpr (requires { held_channel(s.lin_bus_event); }) {
+    return held_channel(s.lin_bus_event);
+  } else if constexpr (requires { held_channel(s.lin_synch_field_event); }) {
+    return held_channel(s.lin_synch_field_event);
+  } else if constexpr (requires { held_channel(s.lin_msg_descr_event); }) {
+    return held_channel(s.lin_msg_descr_event);
+  } else if constexpr (requires { held_channel(s.lin_timestamp_event); }) {
+    return held_channel(s.lin_timestamp_event);
   }
 }
 template <class T>

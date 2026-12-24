@@ -185,10 +185,10 @@ class Bytes(unittest.TestCase):
 class Classes(unittest.TestCase):
     def test_not_made_or_copied(self):
         (msg,) = read(bf.can())
-        for cls in (blfx.Object, blfx.CanMessage):
-            for make in (cls, lambda: cls.__new__(cls), lambda: object.__new__(cls)):
-                with self.assertRaises(TypeError):
-                    make()
+        for make in (blfx.Object, lambda: blfx.Object.__new__(blfx.Object), lambda: object.__new__(blfx.Object),
+                     lambda: object.__new__(blfx.CanMessage)):
+            with self.assertRaises(TypeError):
+                make()
         with self.assertRaises(TypeError):
             type("Sub", (blfx.Object,), {})()
         with self.assertRaises(TypeError):
@@ -286,7 +286,7 @@ class References(unittest.TestCase):
                     except blfx.BlfError:
                         pass
             for call in (lambda: list(blfx.Reader(bad)), lambda: blfx.Reader(path / "x"), lambda: next(log),
-                         lambda: blfx.Reader(path, types=[1, "x"]), lambda: blfx.CanMessage()):
+                         lambda: blfx.Reader(path, types=[1, "x"]), blfx.Object):
                 try:
                     call()
                 except (blfx.BlfError, TypeError, ValueError):

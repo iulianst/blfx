@@ -1,5 +1,7 @@
 #include "objects.hpp"
 
+#include "arguments.hpp"
+
 #include <algorithm>
 #include <cstring>
 #include <functional>
@@ -22,17 +24,6 @@ namespace {
 PyObject* bytes_of(const void* data, std::size_t size) {
   return PyBytes_FromStringAndSize(static_cast<const char*>(data), static_cast<Py_ssize_t>(size));
 }
-
-template <class T>
-struct array_traits : std::false_type {};
-template <class E, std::size_t N>
-struct array_traits<std::array<E, N>> : std::true_type {
-  using element = E;
-};
-template <class T>
-struct is_optional : std::false_type {};
-template <class T>
-struct is_optional<std::optional<T>> : std::true_type {};
 
 template <class T>
 PyObject* record_to_python(const module_state& state, const T& value);
@@ -65,7 +56,7 @@ PyObject* to_python(const module_state& state, const V& v) {
     return PyObject_CallFunction(state[s_tail_status], "i", static_cast<int>(v));
   } else if constexpr (array_traits<V>::value) {
     using E = typename array_traits<V>::element;
-    if constexpr (std::is_same_v<E, std::byte> || std::is_same_v<E, char>) {
+    if constexpr (is_character<E>) {
       return bytes_of(v.data(), v.size());
     } else {
       ref out(PyTuple_New(static_cast<Py_ssize_t>(v.size())));
@@ -238,17 +229,728 @@ channel_answer channel_in(const blfx::object_view& view) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Making objects
+// ---------------------------------------------------------------------------
+// An object with room for `size` bytes, which the caller fills before
+// describe_bytes(). Null with MemoryError set.
+object_base* allocate(const module_state& state, int kind, std::size_t size) {
+  auto* type = reinterpret_cast<PyTypeObject*>(state[kind < 0 ? std::size_t{s_object}
+                                                              : s_typed + static_cast<std::size_t>(kind)]);
+  if (size > static_cast<std::size_t>(PY_SSIZE_T_MAX - type->tp_basicsize)) {
+    PyErr_NoMemory();
+    return nullptr;
+  }
+  object_base* o = PyObject_NewVar(object_base, type, static_cast<Py_ssize_t>(size));
+  if (o != nullptr) {
+    o->data = reinterpret_cast<std::byte*>(o) + type->tp_basicsize;
+    o->kind = static_cast<std::int16_t>(kind);
+    o->is_decoded = false;
+  }
+  return o;
+}
+
+std::byte* room_of(object_base* o) noexcept { return const_cast<std::byte*>(o->data); }
+
+// `view` shows the object's bytes, here or where they were copied from.
+void describe_bytes(object_base* o, const blfx::object_view& view, blfx::object_flags framing) noexcept {
+  ::new (static_cast<void*>(&o->header)) blfx::object_header(view.header());
+  o->body_offset = static_cast<std::uint32_t>(view.bytes().size() - view.body().size());
+  o->framing = framing;
+}
+
+// The arguments of a constructor or of replace(), by name.
+struct given_arguments {
+  ref type;
+  ref timestamp;
+  ref header;
+  static constexpr std::size_t most = 64;
+  std::array<ref, most> fields;  // by place in fields_of<T>
+};
+
+// Takes the references of all arguments before any is converted, since that
+// may run Python code. `takes`: "CanMessage()" or "replace()", for the errors.
+bool sort_arguments(const module_state& state, int kind, std::span<const field> fields, const char* takes,
+                    PyObject* args, PyObject* kwargs, given_arguments& out) {
+  if (PyTuple_GET_SIZE(args) != 0) {
+    PyErr_Format(PyExc_TypeError, "%s takes keyword arguments only", takes);
+    return false;
+  }
+  PyObject* names = kind < 0 ? nullptr : state[s_names + static_cast<std::size_t>(kind)];
+  const auto place_for = [&](PyObject* key) -> ref* {
+    for (const bool by_pointer : {true, false}) {
+      const auto is = [&](PyObject* name) {
+        return by_pointer ? key == name : PyUnicode_Compare(key, name) == 0;
+      };
+      if (is(state[s_key_timestamp_ns])) {
+        return &out.timestamp;
+      }
+      if (kind < 0) {
+        continue;
+      }
+      if (is(state[s_key_type])) {
+        return &out.type;
+      }
+      if (is(state[s_key_header])) {
+        return &out.header;
+      }
+      Py_ssize_t i = 0;
+      for (std::size_t at = 0; at < fields.size(); ++at) {
+        if (!fields[at].is_helper && is(PyTuple_GET_ITEM(names, i++))) {
+          return &out.fields[at];
+        }
+      }
+    }
+    return nullptr;
+  };
+  PyObject* key = nullptr;
+  PyObject* value = nullptr;
+  for (Py_ssize_t at = 0; kwargs != nullptr && PyDict_Next(kwargs, &at, &key, &value) != 0;) {
+    ref* place = PyUnicode_Check(key) ? place_for(key) : nullptr;
+    if (place == nullptr) {
+      PyErr_Format(PyExc_TypeError, kind < 0 ? "%s of a type without a class takes only timestamp_ns, not %R"
+                                             : "%s has no argument %R",
+                   takes, key);
+      return false;
+    }
+    *place = ref(new_ref(value));
+  }
+  return true;
+}
+
+// The frame data in a fixed array, and the count of the bytes in use, which
+// data that is given sets. So it sets a further count, that of the bytes on
+// the bus, which may be more.
+template <auto Data, auto Count, auto... More>
+struct counts_of {
+  static constexpr auto data = Data;
+  static constexpr auto count = Count;
+  static constexpr auto more = std::tuple{More...};
+};
+struct nested_dlc {};  // the dlc of the message descriptor inside the LIN event
+
+template <class T>
+struct counted : std::false_type {};
+template <>
+struct counted<blfx::can_message> : std::true_type, counts_of<&blfx::can_message::data, &blfx::can_message::dlc> {};
+template <>
+struct counted<blfx::can_message2> : std::true_type, counts_of<&blfx::can_message2::data, &blfx::can_message2::dlc> {};
+template <>
+struct counted<blfx::can_error_frame_ext>
+    : std::true_type, counts_of<&blfx::can_error_frame_ext::data, &blfx::can_error_frame_ext::dlc> {};
+template <>
+struct counted<blfx::lin_message> : std::true_type, counts_of<&blfx::lin_message::data, &blfx::lin_message::dlc> {};
+template <>
+struct counted<blfx::lin_crc_error> : std::true_type, counts_of<&blfx::lin_crc_error::data, &blfx::lin_crc_error::dlc> {
+};
+template <>
+struct counted<blfx::lin_message2> : std::true_type, counts_of<&blfx::lin_message2::data, nested_dlc{}> {};
+template <>
+struct counted<blfx::lin_crc_error2> : std::true_type, counts_of<&blfx::lin_crc_error2::data, nested_dlc{}> {};
+template <>
+struct counted<blfx::lin_receive_error2> : std::true_type, counts_of<&blfx::lin_receive_error2::data, nested_dlc{}> {};
+template <>
+struct counted<blfx::lin_short_or_slow_response>
+    : std::true_type,
+      counts_of<&blfx::lin_short_or_slow_response::resp_bytes, &blfx::lin_short_or_slow_response::number_or_resp_bytes> {
+};
+template <>
+struct counted<blfx::lin_short_or_slow_response2>
+    : std::true_type,
+      counts_of<&blfx::lin_short_or_slow_response2::resp_bytes,
+                &blfx::lin_short_or_slow_response2::number_or_resp_bytes> {};
+template <>
+struct counted<blfx::flexray_vfr_receive_msg>
+    : std::true_type,
+      counts_of<&blfx::flexray_vfr_receive_msg::data_bytes, &blfx::flexray_vfr_receive_msg::data_count,
+                &blfx::flexray_vfr_receive_msg::byte_count> {};
+template <>
+struct counted<blfx::flexray_vfr_receive_msg_ex>
+    : std::true_type,
+      counts_of<&blfx::flexray_vfr_receive_msg_ex::data_bytes, &blfx::flexray_vfr_receive_msg_ex::data_count,
+                &blfx::flexray_vfr_receive_msg_ex::byte_count> {};
+template <>
+struct counted<blfx::flexray_vfr_start_cycle>
+    : std::true_type, counts_of<&blfx::flexray_vfr_start_cycle::data_bytes, &blfx::flexray_vfr_start_cycle::nm_size> {};
+template <>
+struct counted<blfx::most_reg> : std::true_type, counts_of<&blfx::most_reg::reg_data, &blfx::most_reg::reg_data_len> {};
+
+template <class T>
+inline constexpr bool is_fd64 = std::is_same_v<T, blfx::can_fd_message64> || std::is_same_v<T, blfx::can_fd_error_frame64>;
+template <class T>
+inline constexpr bool is_xl =
+    std::is_same_v<T, blfx::can_xl_channel_frame> || std::is_same_v<T, blfx::can_xl_channel_error_frame>;
+template <class T>
+inline constexpr bool has_kinds = requires(T& s) { s.kind; };
+
+// Whether two template arguments of any type are the same.
+template <auto A, auto B>
+inline constexpr bool is_same_value = [] {
+  if constexpr (std::is_same_v<decltype(A), decltype(B)>) {
+    return A == B;
+  } else {
+    return false;
+  }
+}();
+// Whether Read is the counted data of T.
+template <class T, auto Read>
+consteval bool is_counted_data() {
+  if constexpr (counted<T>::value) {
+    return is_same_value<Read, counted<T>::data>;
+  } else {
+    return false;
+  }
+}
+
+// The place of a data member in fields_of<T>.
+template <class T, auto Wanted>
+consteval std::size_t place_of() {
+  return std::apply(
+      [](const auto&... m) {
+        std::size_t i = 0;
+        const bool found = ((is_same_value<std::remove_cvref_t<decltype(m)>::read, Wanted> || (++i, false)) || ...);
+        return found ? i : throw "no such member";
+      },
+      typed<T>::members);
+}
+
+// The channel lies in the event structure for such a struct. Null: no event.
+template <class T>
+std::uint16_t* nested_channel(T& s) {
+  const auto in = [](auto& event) -> std::uint16_t* {
+    return event ? &event_channel(*event) : nullptr;
+  };
+  if constexpr (requires { s.lin_bus_event; }) {
+    return in(s.lin_bus_event);
+  } else if constexpr (requires { s.lin_synch_field_event; }) {
+    return in(s.lin_synch_field_event);
+  } else if constexpr (requires { s.lin_msg_descr_event; }) {
+    return in(s.lin_msg_descr_event);
+  } else {
+    return in(s.lin_timestamp_event);
+  }
+}
+
+template <class T, auto Read>
+bool put_member(const module_state& state, T& s, const char* name, PyObject* value, conversions& made,
+                std::optional<std::size_t>& data_size) {
+  const place at{name};
+  if constexpr (!is_data_member<Read>) {
+    std::uint16_t* const held = nested_channel(s);
+    if (held == nullptr) {
+      PyErr_SetString(PyExc_ValueError, "channel lies in the event structure, which the object does not hold");
+      return false;
+    }
+    std::uint16_t& channel = *held;
+    const std::uint16_t before = channel;
+    if (!from_python(state, value, at, made, channel)) {
+      return false;
+    }
+    if (made.nested_channel && channel != before) {  // the event comes first in the table
+      PyErr_Format(PyExc_ValueError, "channel is given twice: %u, and %u in the event", unsigned{channel},
+                   unsigned{before});
+      return false;
+    }
+    return true;
+  } else {
+    using V = std::remove_cvref_t<decltype(s.*Read)>;
+    if (!from_python(state, value, at, made, s.*Read)) {
+      return false;
+    }
+    if (value == Py_None) {
+      return true;
+    }
+    if constexpr (is_counted_data<T, Read>()) {
+      data_size = made.byte_count;
+    } else if constexpr (is_optional<V>::value) {
+      if constexpr (array_traits<typename is_optional<V>::value_type>::value) {
+        using A = array_traits<typename is_optional<V>::value_type>;
+        // A text may be shorter: zeros end it.
+        if constexpr (std::is_same_v<typename A::element, std::byte>) {
+          if (made.byte_count != A::size) {
+            PyErr_Format(PyExc_ValueError, "%s takes %zu bytes, not %zu", name, A::size, made.byte_count);
+            return false;
+          }
+        }
+      }
+    }
+    return true;
+  }
+}
+
+bool refuse_count(const char* name, unsigned long long count, std::size_t size) {
+  PyErr_Format(PyExc_ValueError, "%s=%llu does not fit data of %zu bytes", name, count, size);
+  return false;
+}
+
+// The size of a CAN FD 64 or CAN XL struct's data.
+template <class T>
+std::size_t part_size([[maybe_unused]] const T& s) noexcept {
+  if constexpr (is_fd64<T> || is_xl<T>) {
+    return s.data ? s.data->size() : 0;
+  } else {
+    return 0;
+  }
+}
+
+template <auto Count, class T>
+void follow_size(T& s, const given_arguments& given, std::size_t size) {
+  if (!given.fields[place_of<T, Count>()]) {
+    s.*Count = static_cast<typename std::remove_cvref_t<decltype(s.*Count)>::value_type>(size);
+  }
+}
+
+// The counts of a fixed array: set by the data unless they are given too.
+// Data as long as the array goes with any count, as in an object that was read.
+template <class T>
+bool follow_data(T& s, const given_arguments& given, const conversions& made,
+                 std::optional<std::size_t> data_size, std::size_t old_size) {
+  if constexpr (counted<T>::value) {
+    using C = counted<T>;
+    if (!data_size) {
+      return true;
+    }
+    const std::size_t size = *data_size;
+    const bool whole = size == (s.*C::data)->size();
+    if constexpr (std::is_same_v<std::remove_cvref_t<decltype(C::count)>, nested_dlc>) {
+      if (!s.lin_timestamp_event) {
+        return true;
+      }
+      std::uint8_t& dlc = s.lin_timestamp_event->lin_msg_descr_event.dlc;
+      if (!made.nested_dlc) {
+        dlc = static_cast<std::uint8_t>(size);
+      }
+      return whole || dlc == size || refuse_count("dlc", dlc, size);
+    } else {
+      follow_size<C::count>(s, given, size);
+      if constexpr (std::tuple_size_v<std::remove_cvref_t<decltype(C::more)>> != 0) {
+        follow_size<std::get<0>(C::more)>(s, given, size);
+      }
+      const auto& held = s.*C::count;
+      return whole || !held || *held == size || refuse_count(fields_of<T>[place_of<T, C::count>()].name, *held, size);
+    }
+  } else if constexpr (is_fd64<T>) {
+    static constexpr std::uint8_t lengths[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 20, 24, 32, 48, 64};
+    const bool has_dlc = static_cast<bool>(given.fields[place_of<T, &T::dlc>()]);
+    if (!given.fields[place_of<T, &T::data>()] && !has_dlc) {
+      return true;
+    }
+    const std::size_t size = part_size(s);
+    if (!has_dlc && size != old_size) {
+      const auto* code = std::find(std::begin(lengths), std::end(lengths), size);
+      if (code == std::end(lengths)) {
+        PyErr_Format(PyExc_ValueError, "%zu bytes are no CAN FD data length: give dlc too", size);
+        return false;
+      }
+      s.dlc = static_cast<std::uint8_t>(code - lengths);
+    }
+    return !s.dlc || size == 0 || (*s.dlc < std::size(lengths) && lengths[*s.dlc] >= size) ||
+           refuse_count("dlc", *s.dlc, size);
+  } else if constexpr (is_xl<T>) {
+    if (part_size(s) != old_size && !given.fields[place_of<T, &T::dlc>()]) {
+      PyErr_SetString(PyExc_TypeError, "data needs dlc too: what it counts depends on the frame's flags");
+      return false;
+    }
+    return true;
+  } else {
+    return true;
+  }
+}
+
+// A struct with every member there, 0 or empty unless the struct says
+// otherwise. The extension block of the CAN FD 64 types, which the format
+// leaves out as a whole, is left out.
+template <class T>
+T blank() {
+  T s{};
+  s.header.flags = 2;  // nanoseconds
+  std::apply(
+      [&](const auto&... m) {
+        const auto one = [&](const auto& field) {
+          constexpr auto read = std::remove_cvref_t<decltype(field)>::read;
+          if constexpr (is_data_member<read>) {
+            using V = std::remove_cvref_t<decltype(s.*read)>;
+            if constexpr (is_optional<V>::value &&
+                          !(is_fd64<T> && std::is_same_v<V, std::optional<blfx::can_fd_ext_frame_data>>)) {
+              if (!(s.*read)) {
+                (s.*read).emplace();
+              }
+            }
+          }
+        };
+        (one(m), ...);
+      },
+      typed<T>::members);
+  return s;
+}
+
+// Gives the header the time. Its unit stays when the time fits it.
+bool set_time(blfx::object_header& header, std::uint64_t ns) {
+  constexpr std::uint64_t ten_us = 10000;
+  if ((header.flags & 1u) == 0) {
+    header.timestamp = ns;
+    return true;
+  }
+  if (ns % ten_us == 0) {
+    header.timestamp = ns / ten_us;
+    return true;
+  }
+  if (header.original_timestamp) {  // in the same unit
+    if (*header.original_timestamp > std::numeric_limits<std::uint64_t>::max() / ten_us) {
+      PyErr_SetString(PyExc_ValueError, "the object's original timestamp does not fit nanoseconds");
+      return false;
+    }
+    *header.original_timestamp *= ten_us;
+  }
+  header.flags = (header.flags & ~3u) | 2u;
+  header.timestamp = ns;
+  return true;
+}
+
+bool to_time(PyObject* value, std::uint64_t& out) {
+  unsigned long long ns = 0;
+  const bool ok = to_unsigned(value, place{"timestamp_ns"}, std::numeric_limits<std::int64_t>::max(), ns);
+  out = ns;
+  return ok;
+}
+
+bool differs(const char* name, PyObject* is, PyObject* wanted) {
+  const ref a(is);
+  const ref b(wanted);
+  if (a && b) {
+    PyErr_Format(PyExc_ValueError, "%s would be %.80R in the object, not %.80R", name, a.get(), b.get());
+  }
+  return false;
+}
+
+// Whether the header's fields of the mask are as wanted; a ValueError if not.
+bool same_header(const module_state& state, const blfx::object_header& is, const blfx::object_header& wanted,
+                 std::uint32_t mask) {
+  return std::apply(
+      [&](const auto&... m) {
+        std::uint32_t at = 0;
+        const auto one = [&](const auto& field) {
+          constexpr auto read = std::remove_cvref_t<decltype(field)>::read;
+          const bool is_given = ((mask >> at++) & 1u) != 0;
+          if constexpr (is_data_member<read>) {
+            if (is_given && !same(is.*read, wanted.*read)) {
+              return differs((std::string("header.") + field.name).c_str(), to_python(state, is.*read),
+                             to_python(state, wanted.*read));
+            }
+          }
+          return true;
+        };
+        return (one(m) && ...);
+      },
+      record<blfx::object_header>::members);
+}
+
+// Puts the arguments into the struct.
+template <class T>
+bool fill(const module_state& state, T& s, const given_arguments& given, conversions& made) {
+  if (given.type) {
+    unsigned long long type = 0;
+    if (!to_unsigned(given.type.get(), place{"type"}, std::numeric_limits<std::uint32_t>::max(), type)) {
+      return false;
+    }
+    if (!blfx::detail::accepts_type<T>(static_cast<std::uint32_t>(type))) {
+      PyErr_Format(PyExc_ValueError, "%s objects have no type %llu", typed<T>::name, type);
+      return false;
+    }
+    if constexpr (has_kinds<T>) {
+      s.kind = static_cast<blfx::object_type>(type);
+    }
+  }
+  if (given.header && !from_python(state, given.header.get(), place{"header"}, made, s.header)) {
+    return false;
+  }
+  std::optional<std::size_t> data_size;
+  const std::size_t old_size = part_size(s);
+  const bool ok = std::apply(
+      [&](const auto&... m) {
+        std::size_t at = 0;
+        const auto one = [&](const auto& field) {
+          PyObject* value = given.fields[at++].get();
+          if constexpr (std::remove_cvref_t<decltype(field)>::is_helper) {
+            return true;
+          } else {
+            return value == nullptr ||
+                   put_member<T, std::remove_cvref_t<decltype(field)>::read>(state, s, field.name, value, made,
+                                                                             data_size);
+          }
+        };
+        return (one(m) && ...);
+      },
+      typed<T>::members);
+  if (!ok || !follow_data(s, given, made, data_size, old_size)) {
+    return false;
+  }
+  if (!given.timestamp) {
+    return true;
+  }
+  const blfx::object_header asked = s.header;
+  std::uint64_t ns = 0;
+  return to_time(given.timestamp.get(), ns) && set_time(s.header, ns) &&
+         same_header(state, s.header, asked, made.header_fields);
+}
+
+template <class T>
+PyObject* refuse(const blfx::error& e) {
+  PyErr_Format(PyExc_ValueError, "%s: %s", typed<T>::name, e.message.c_str());
+  return nullptr;
+}
+
+template <class T>
+std::optional<std::vector<std::byte>> bytes_of_struct(const T& s, const blfx::encode_options& options) {
+  const auto size = s.encoded_size(options);
+  if (!size) {
+    return std::nullopt;
+  }
+  std::vector<std::byte> out(static_cast<std::size_t>(size.value()));
+  return s.encode_to(out, options) ? std::optional(std::move(out)) : std::nullopt;
+}
+
+// What replace() started from: every member not given stays as it was.
+struct original {
+  const blfx::encode_options& options;
+  bool padding_may_change;  // CAN FD 64 data or its block was given: what follows is laid out anew
+};
+
+// Whether the encoder writes the same bytes whatever the integer member is: it
+// computes the member itself.
+template <class T, auto Read>
+bool is_computed(T s, const blfx::encode_options& options) {
+  const auto before = bytes_of_struct(s, options);
+  *(s.*Read) = static_cast<typename std::remove_cvref_t<decltype(s.*Read)>::value_type>(*(s.*Read) ^ 1u);
+  return before && before == bytes_of_struct(s, options);
+}
+
+// Reads the bytes of `o` back. Every member given must be in them as it is in
+// `wanted`, or it is a ValueError; when `from` is set so must every other,
+// but for the lengths the encoder computes.
+template <class T>
+bool holds(const module_state& state, object_base* o, const T& wanted, const given_arguments& given,
+           std::uint32_t header_fields, const original* from) {
+  const auto view = blfx::object_view::from_bytes(bytes_held(o));
+  if (!view) {
+    refuse<T>(view.error());
+    return false;
+  }
+  describe_bytes(o, view.value(), view.value().anomalies());
+  std::optional<blfx::error> error;
+  const T* held = decode_in_place<T>(o, error);
+  if (held == nullptr) {
+    refuse<T>(*error);
+    return false;
+  }
+  const std::uint64_t unit = (wanted.header.flags & 1u) != 0 ? 10000 : 1;
+  if (given.timestamp && o->header.timestamp_ns() != wanted.header.timestamp * unit) {
+    PyErr_SetString(PyExc_ValueError, "the object would not hold this timestamp_ns");
+    return false;
+  }
+  if (!same_header(state, held->header, wanted.header, header_fields)) {
+    return false;
+  }
+  return std::apply(
+      [&](const auto&... m) {
+        std::size_t at = 0;
+        const auto one = [&](const auto& field) {
+          using M = std::remove_cvref_t<decltype(field)>;
+          const bool is_given = static_cast<bool>(given.fields[at++]);
+          if constexpr (!M::is_helper) {
+            if (!is_given && from == nullptr) {
+              return true;
+            }
+            const auto& now = std::invoke(M::read, *held);
+            const auto& then = std::invoke(M::read, wanted);
+            if (same(now, then)) {
+              return true;
+            }
+            using V = std::remove_cvref_t<decltype(now)>;
+            if constexpr (is_data_member<M::read> && is_optional<V>::value) {
+              if constexpr (std::is_integral_v<typename is_optional<V>::value_type>) {
+                if (!is_given && now && then && is_computed<T, M::read>(wanted, from->options)) {
+                  return true;
+                }
+              }
+            }
+            if constexpr (is_fd64<T>) {
+              if (!is_given && from->padding_may_change &&
+                  (std::strcmp(field.name, "trailing") == 0 || std::strcmp(field.name, "data_gap") == 0)) {
+                return true;
+              }
+            }
+            return differs(field.name, to_python(state, now), to_python(state, then));
+          } else {
+            return true;
+          }
+        };
+        return (one(m) && ...);
+      },
+      typed<T>::members);
+}
+
+template <class T>
+inline constexpr int kind_number = static_cast<int>(index_of<T, typed_structs>::value);
+
+// The object of the struct.
+template <class T>
+PyObject* encoded(const module_state& state, const T& s, const blfx::encode_options& options,
+                  const given_arguments& given, std::uint32_t header_fields, const original* from) {
+  struct room {
+    const module_state& state;
+    ref object;
+  } made{state, ref()};
+  const auto request = [](void* context, std::uint64_t size) -> blfx::result<std::span<std::byte>> {
+    room& r = *static_cast<room*>(context);
+    object_base* o = allocate(r.state, kind_number<T>, static_cast<std::size_t>(size));
+    if (o == nullptr) {
+      return blfx::detail::error_result<std::span<std::byte>>(blfx::error{blfx::errc::invalid_state, 0, 0, 0, false, {}});
+    }
+    r.object = ref(reinterpret_cast<PyObject*>(o));
+    return std::span<std::byte>(room_of(o), static_cast<std::size_t>(size));
+  };
+  const auto done = s.encode_with(options, blfx::output_provider(&made, request));
+  if (!done) {
+    return PyErr_Occurred() != nullptr ? nullptr : refuse<T>(done.error());
+  }
+  return holds(state, as_object(made.object.get()), s, given, header_fields, from) ? made.object.release() : nullptr;
+}
+
+template <class T>
+PyObject* typed_new(PyTypeObject* type, PyObject* args, PyObject* kwargs) noexcept {
+  return guarded([&]() -> PyObject* {
+    const auto* state = static_cast<const module_state*>(PyType_GetModuleState(type));
+    given_arguments given;
+    if (state == nullptr ||
+        !sort_arguments(*state, kind_number<T>, fields_of<T>, typed<T>::name, args, kwargs, given)) {
+      return nullptr;
+    }
+    if (has_kinds<T> && !given.type) {
+      std::string types;
+      for (std::uint32_t n = 0; n < type_numbers; ++n) {
+        if (blfx::detail::accepts_type<T>(n)) {
+          types.append(types.empty() ? "" : ", ").append(std::to_string(n));
+        }
+      }
+      PyErr_Format(PyExc_TypeError, "%s needs type, one of %s", typed<T>::name, types.c_str());
+      return nullptr;
+    }
+    T s = blank<T>();
+    conversions made;
+    return fill(*state, s, given, made) ? encoded(*state, s, {}, given, made.header_fields, nullptr) : nullptr;
+  });
+}
+
+// Whether the object can be given a time, with these flags; a ValueError if not.
+bool takes_time(const object_base* o, std::uint32_t flags) {
+  if (bytes_held(o).size() < 32 || o->header.header_version < 1 || o->header.header_version > 3) {
+    PyErr_SetString(PyExc_ValueError, "the object holds no timestamp");
+    return false;
+  }
+  // The unit is that of the original timestamp too, and the header's version
+  // says whether there is one.
+  if (((flags ^ o->header.flags) & 1u) != 0 &&
+      (o->framing & blfx::object_flags::header_mismatch) != blfx::object_flags::none) {
+    PyErr_SetString(PyExc_ValueError, "the object's header is not of its type's version: its time stays a multiple of "
+                                      "10000 ns");
+    return false;
+  }
+  return true;
+}
+
+template <class T>
+PyObject* replaced(const module_state& state, PyObject* self, const given_arguments& given) {
+  std::optional<blfx::error> error;
+  const T* old = decode_in_place<T>(as_object(self), error);
+  if (old == nullptr) {
+    return raise_error(state, *error, false);
+  }
+  const auto bytes = bytes_held(as_object(self));
+  // The options that give the object's own bytes back, if any do.
+  blfx::encode_options options;
+  std::optional<std::vector<std::byte>> again;
+  bool is_whole = false;  // the struct holds all that the bytes do
+  for (const int width : {2, 4}) {
+    for (const auto form : {blfx::fd64_form::full, blfx::fd64_form::compact}) {
+      if (is_whole) {
+        break;
+      }
+      auto tried = bytes_of_struct(*old, blfx::encode_options{width, form});
+      is_whole = tried && std::ranges::equal(*tried, bytes);
+      // Else those of the first that work, or of a text's own width.
+      if (is_whole || (tried && (!again || (again->size() != bytes.size() && tried->size() == bytes.size())))) {
+        options = {width, form};
+        again = std::move(tried);
+      }
+    }
+  }
+  T s = *old;  // its spans show self's bytes
+  original from{options, false};
+  if constexpr (is_fd64<T>) {
+    const auto is_padding = [](std::span<const std::byte> rest) {
+      return std::ranges::all_of(rest, [](std::byte b) { return b == std::byte{0}; });
+    };
+    if ((given.fields[place_of<T, &T::data>()] || given.fields[place_of<T, &T::ext_frame_data>()]) &&
+        !given.fields[place_of<T, &T::data_gap>()] &&
+        !given.fields[place_of<T, &T::trailing>()] && is_padding(s.trailing) &&
+        (!s.data_gap || is_padding(*s.data_gap))) {
+      s.trailing = {};
+      if (s.data_gap) {
+        s.data_gap = std::span<const std::byte>();
+      }
+      from.padding_may_change = true;
+    }
+  }
+  conversions made;
+  if (!fill(state, s, given, made) || (given.timestamp && !takes_time(as_object(self), s.header.flags))) {
+    return nullptr;
+  }
+  if (is_whole) {
+    return encoded(state, s, options, given, made.header_fields, &from);
+  }
+  // The bytes hold something that no member shows. A change that leaves all
+  // others in place is made in them.
+  const auto changed = bytes_of_struct(s, options);
+  bool fits = again && changed && changed->size() == again->size();
+  object_base* copy = fits ? allocate(state, kind_number<T>, bytes.size()) : nullptr;
+  if (fits && copy == nullptr) {
+    return nullptr;
+  }
+  ref object(reinterpret_cast<PyObject*>(copy));
+  if (fits) {
+    std::byte* out = room_of(copy);
+    std::memcpy(out, bytes.data(), bytes.size());
+    for (std::size_t i = 0; i < changed->size() && fits; ++i) {
+      if ((*changed)[i] != (*again)[i]) {
+        fits = i < bytes.size() && bytes[i] == (*again)[i];
+        if (fits) {
+          out[i] = (*changed)[i];
+        }
+      }
+    }
+  }
+  if (!fits) {
+    PyErr_SetString(PyExc_ValueError,
+                    "the object holds bytes that no member shows, and this change would lose them");
+    return nullptr;
+  }
+  return holds(state, copy, s, given, made.header_fields, &from) ? object.release() : nullptr;
+}
+
 // What the code that does not know the struct at compile time needs of it.
 struct kind_info {
   const char* name;
   std::span<const field> fields;
   blfx::object_flags (*flags)(object_base*);
   channel_answer (*channel)(const blfx::object_view&);
+  PyObject* (*replaced)(const module_state&, PyObject*, const given_arguments&);
 };
 template <class... Ts>
 constexpr auto make_kinds(blfx::detail::type_list<Ts...>) {
   return std::array<kind_info, sizeof...(Ts)>{
-      kind_info{typed<Ts>::name, fields_of<Ts>, &all_flags<Ts>, &channel_in<Ts>}...};
+      kind_info{typed<Ts>::name, fields_of<Ts>, &all_flags<Ts>, &channel_in<Ts>,
+                &replaced<Ts>}...};
 }
 constexpr auto kinds = make_kinds(typed_structs{});
 
@@ -426,10 +1128,111 @@ PyGetSetDef object_getset[] = {
     {"body", object_body, nullptr, "The bytes after the header; memoryview(obj) is the whole object, uncopied.",
      nullptr},
     {nullptr, nullptr, nullptr, nullptr, nullptr}};
+PyObject* object_new(PyTypeObject*, PyObject*, PyObject*) noexcept {
+  PyErr_SetString(PyExc_TypeError, "make an object with its class, as in blfx.CanMessage(id=1), or from its bytes "
+                                   "with blfx.Object.from_bytes()");
+  return nullptr;
+}
+
+PyObject* object_from_bytes(PyObject* cls, PyObject* data) noexcept {
+  return guarded([&]() -> PyObject* {
+    auto* type = reinterpret_cast<PyTypeObject*>(cls);
+    const auto* state = static_cast<const module_state*>(PyType_GetModuleState(type));
+    conversions made;
+    std::span<const std::byte> bytes;
+    if (state == nullptr || !to_bytes(data, place{"data"}, made, bytes)) {
+      return nullptr;
+    }
+    const auto view = blfx::object_view::from_bytes(bytes);
+    if (!view) {
+      PyErr_SetString(PyExc_ValueError, view.error().message.c_str());
+      return nullptr;
+    }
+    ref object(make_object(*state, view.value(), view.value().anomalies()));
+    if (object && PyObject_TypeCheck(object.get(), type) == 0) {
+      PyErr_Format(PyExc_ValueError, "the bytes are an object of type %lu, not a %s",
+                   static_cast<unsigned long>(view.value().type()), type->tp_name);
+      return nullptr;
+    }
+    return object.release();
+  });
+}
+
+// A copy with another time in the header, and nothing else changed.
+PyObject* with_time(const module_state& state, PyObject* self, PyObject* time) {
+  std::uint64_t ns = 0;
+  if (!to_time(time, ns)) {
+    return nullptr;
+  }
+  const object_base* o = as_object(self);
+  const auto bytes = bytes_held(o);
+  if (!takes_time(o, o->header.flags)) {
+    return nullptr;
+  }
+  blfx::object_header header = o->header;
+  if (!set_time(header, ns)) {
+    return nullptr;
+  }
+  if (!takes_time(o, header.flags)) {
+    return nullptr;
+  }
+  object_base* copy = allocate(state, o->kind, bytes.size());
+  if (copy == nullptr) {
+    return nullptr;
+  }
+  ref object(reinterpret_cast<PyObject*>(copy));
+  const std::span<std::byte> room(room_of(copy), bytes.size());
+  std::memcpy(room.data(), bytes.data(), bytes.size());
+  bool ok = blfx::store_le<std::uint32_t>(room, 16, header.flags) &&
+            blfx::store_le<std::uint64_t>(room, 24, header.timestamp);
+  if (header.original_timestamp) {
+    ok = blfx::store_le<std::uint64_t>(room, 32, *header.original_timestamp) && ok;
+  }
+  const auto view = blfx::object_view::from_bytes(room);
+  if (!ok || !view) {
+    PyErr_SetString(PyExc_SystemError, "blfx: the copy is no object");
+    return nullptr;
+  }
+  describe_bytes(copy, view.value(), o->framing);
+  return object.release();
+}
+
+PyObject* object_replace(PyObject* self, PyObject* args, PyObject* kwargs) noexcept {
+  return guarded([&]() -> PyObject* {
+    const module_state* state = state_of(self);
+    if (state == nullptr) {
+      return nullptr;
+    }
+    const object_base* o = as_object(self);
+    const kind_info* kind = kind_of(o);
+    const Py_ssize_t count = kwargs != nullptr ? PyDict_GET_SIZE(kwargs) : 0;
+    given_arguments given;
+    if (!sort_arguments(*state, o->kind, kind != nullptr ? kind->fields : std::span<const field>{}, "replace()", args,
+                        kwargs, given)) {
+      return nullptr;
+    }
+    if (count == 0) {
+      return new_ref(self);
+    }
+    return count == 1 && given.timestamp ? with_time(*state, self, given.timestamp.get())
+                                         : kind->replaced(*state, self, given);
+  });
+}
+
+template <class F>
+PyCFunction as_method(F* f) noexcept {
+  return reinterpret_cast<PyCFunction>(reinterpret_cast<void (*)()>(f));
+}
+
 PyMethodDef object_methods[] = {
     {"to_dict", object_to_dict, METH_NOARGS,
      "to_dict()\n--\n\nThe object as a dict: type, timestamp_ns, anomalies, then every member (body for a type "
      "without a class of its own)."},
+    {"replace", as_method(object_replace), METH_VARARGS | METH_KEYWORDS,
+     "replace(**members)\n--\n\nA copy with these members changed, as the class takes them; every other byte that "
+     "is not computed from them stays. Any object with a timestamp takes timestamp_ns."},
+    {"from_bytes", object_from_bytes, METH_O | METH_CLASS,
+     "from_bytes(data, /)\n--\n\nThe object these bytes are, of the class of its type: what bytes(obj) gives."},
     {nullptr, nullptr, 0, nullptr}};
 
 // ---------------------------------------------------------------------------
@@ -441,10 +1244,10 @@ int add_to_module(PyObject* module, const char* full_name, PyObject* object) {
 
 int add_object(PyObject* module, module_state& state) {
   static const char doc[] =
-      "An object read from a BLF file, holding its own copy of the object's bytes. A type blfx has a "
-      "layout for comes as the subclass of its name; any other as an Object.";
+      "An object of a BLF file, holding its own copy of its bytes. A type blfx has a layout for has the "
+      "subclass of its name, which also makes new ones; any other is an Object, made by from_bytes().";
   PyType_Slot slots[] = {{Py_tp_doc, const_cast<char*>(doc)},
-                         {Py_tp_new, reinterpret_cast<void*>(not_made_directly)},
+                         {Py_tp_new, reinterpret_cast<void*>(object_new)},
                          {Py_tp_dealloc, reinterpret_cast<void*>(object_dealloc)},
                          {Py_tp_repr, reinterpret_cast<void*>(object_repr)},
                          {Py_tp_getset, object_getset},
@@ -462,10 +1265,22 @@ int add_typed(PyObject* module, module_state& state) {
   static auto getset = make_getset<T>();
   static_assert(static_cast<std::uint32_t>(T::type) < type_numbers);
   constexpr std::size_t kind = index_of<T, typed_structs>::value;
-  std::string doc = "An object of type " + std::to_string(static_cast<std::uint32_t>(T::type)) + " (";
+  // The first line is what help() and inspect.signature() show.
+  std::string doc = std::strrchr(typed<T>::name, '.') + 1;
+  doc += has_kinds<T> ? "(*, type, timestamp_ns=0, header=..." : "(*, timestamp_ns=0, header=...";
+  for (const field& f : fields_of<T>) {
+    if (!f.is_helper) {
+      doc.append(", ").append(f.name).append("=...");
+    }
+  }
+  doc += ")\n--\n\nAn object of type " + std::to_string(static_cast<std::uint32_t>(T::type)) + " (";
   doc += blfx::name(T::type);
-  doc += "). A member the object is too short to hold is None.";
-  PyType_Slot slots[] = {{Py_tp_doc, doc.data()}, {Py_tp_getset, getset.data()}, {0, nullptr}};
+  doc += "). A member the object is too short to hold is None. In a new object, members not given are 0 or empty, "
+         "and the lengths and counts of its data follow the data.";
+  PyType_Slot slots[] = {{Py_tp_doc, doc.data()},
+                         {Py_tp_new, reinterpret_cast<void*>(typed_new<T>)},
+                         {Py_tp_getset, getset.data()},
+                         {0, nullptr}};
   PyType_Spec spec{typed<T>::name, static_cast<int>(sizeof(typed_object<T>)), 1,
                    static_cast<unsigned int>(final_flags), slots};
   const ref bases(PyTuple_Pack(1, state[s_object]));
@@ -559,21 +1374,12 @@ channel_answer channel_of_view(const blfx::object_view& view) {
 
 PyObject* make_object(const module_state& state, const blfx::object_view& view, blfx::object_flags framing) {
   const auto bytes = view.bytes();
-  const int kind = typed_index(view.type());
-  auto* type = reinterpret_cast<PyTypeObject*>(state[kind < 0 ? std::size_t{s_object}
-                                                              : s_typed + static_cast<std::size_t>(kind)]);
-  object_base* o = PyObject_NewVar(object_base, type, static_cast<Py_ssize_t>(bytes.size()));
+  object_base* o = allocate(state, typed_index(view.type()), bytes.size());
   if (o == nullptr) {
     return nullptr;
   }
-  std::byte* data = reinterpret_cast<std::byte*>(o) + type->tp_basicsize;
-  std::memcpy(data, bytes.data(), bytes.size());
-  o->data = data;
-  ::new (static_cast<void*>(&o->header)) blfx::object_header(view.header());
-  o->body_offset = static_cast<std::uint32_t>(bytes.size() - view.body().size());
-  o->framing = framing;
-  o->kind = static_cast<std::int16_t>(kind);
-  o->is_decoded = false;
+  std::memcpy(room_of(o), bytes.data(), bytes.size());
+  describe_bytes(o, view, framing);
   return reinterpret_cast<PyObject*>(o);
 }
 

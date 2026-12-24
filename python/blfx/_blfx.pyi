@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import os
+from datetime import datetime
 from enum import IntEnum, IntFlag
 from types import TracebackType
-from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple, Type, Union, final
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple, Type, TypedDict, Union, final
 
 from _typeshed import structseq
-from typing_extensions import Buffer
+from typing_extensions import Buffer, Self, Unpack
 
 __version__: str
 
@@ -24,7 +25,7 @@ class BlfError(Exception):
 
 
 class Object(Buffer):
-    """An object read from a BLF file, holding its own copy of its bytes."""
+    """An object of a BLF file, holding its own copy of its bytes."""
 
     @property
     def type(self) -> Union[ObjectType, int]: ...
@@ -39,6 +40,11 @@ class Object(Buffer):
     @property
     def body(self) -> bytes: ...
     def to_dict(self) -> Dict[str, Any]: ...
+    @classmethod
+    def from_bytes(cls, data: Buffer, /) -> Self:
+        """The object these bytes are, of the class of its type."""
+    def replace(self, *, timestamp_ns: int = ...) -> Self:
+        """A copy with these members changed."""
     def __buffer__(self, flags: int, /) -> memoryview: ...
 
 
@@ -88,6 +94,47 @@ class Reader:
     def info(self) -> FileInfo: ...
     @property
     def tail(self) -> TailInfo: ...
+
+
+@final
+class Writer:
+    """Writes a BLF file."""
+
+    def __new__(
+        cls,
+        path: Union[str, bytes, os.PathLike[str], os.PathLike[bytes]],
+        *,
+        overwrite: bool = False,
+        like: Optional[FileInfo] = None,
+        compression_level: int = 6,
+        measurement_start: Union[datetime, SystemTime, Tuple[int, ...], Dict[str, int], None] = None,
+        measurement_start_ns: int = 0,
+        time_zone: Union[TimeZoneInfo, Tuple[int, bool], Dict[str, int], None] = None,
+        application_id: int = 0,
+        application_major: int = 0,
+        application_minor: int = 0,
+        application_build: int = 0,
+    ) -> Writer: ...
+    def write(self, object: Object, /) -> None:
+        """Writes an object, new or read from a file, byte for byte."""
+    def set_comment_attribute(self, name: str, value: str, /) -> None:
+        """Sets a text of the file, which Reader.tail shows."""
+    def flush(self) -> None:
+        """Puts everything written so far on the disk."""
+    def close(self) -> None:
+        """Writes what is left and marks the file as closed."""
+    def __enter__(self) -> Writer: ...
+    def __exit__(
+        self,
+        exc_type: Optional[Type[BaseException]],
+        exc: Optional[BaseException],
+        tb: Optional[TracebackType],
+        /,
+    ) -> None: ...
+    @property
+    def closed(self) -> bool: ...
+    @property
+    def info(self) -> FileInfo: ...
 
 
 @final
@@ -204,6 +251,11 @@ class TailInfo(structseq[Any], Tuple[Tuple[Object, ...], Tuple[CommentAttribute,
     def index_decoded(self) -> bool: ...
     @property
     def metadata_index_decoded(self) -> bool: ...
+
+
+class _Header(TypedDict, total=False):
+    timestamp_ns: int
+    header: Union[ObjectHeader, Tuple[Any, ...], Dict[str, int]]
 
 
 class ObjectType(IntEnum):
@@ -575,8 +627,19 @@ class LinDatabyteTimestampEvent(structseq[Any], Tuple[LinMessageDescriptor, Tupl
     def databyte_timestamps(self) -> Tuple[int, ...]: ...
 
 
+class _CanMessageMembers(_Header, total=False):
+    channel: Optional[int]
+    flags: Optional[int]
+    dlc: Optional[int]
+    id: Optional[int]
+    data: Optional[Buffer]
+    trailing: Buffer
+
+
 @final
 class CanMessage(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_CanMessageMembers]) -> CanMessage: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_CanMessageMembers]) -> CanMessage: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -593,8 +656,16 @@ class CanMessage(Object):
     def valid_data(self) -> bytes: ...
 
 
+class _CanErrorFrameMembers(_Header, total=False):
+    channel: Optional[int]
+    length: Optional[int]
+    trailing: Buffer
+
+
 @final
 class CanErrorFrame(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_CanErrorFrameMembers]) -> CanErrorFrame: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_CanErrorFrameMembers]) -> CanErrorFrame: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -603,8 +674,16 @@ class CanErrorFrame(Object):
     def trailing(self) -> bytes: ...
 
 
+class _CanOverloadFrameMembers(_Header, total=False):
+    channel: Optional[int]
+    dummy: Optional[int]
+    trailing: Buffer
+
+
 @final
 class CanOverloadFrame(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_CanOverloadFrameMembers]) -> CanOverloadFrame: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_CanOverloadFrameMembers]) -> CanOverloadFrame: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -613,8 +692,22 @@ class CanOverloadFrame(Object):
     def trailing(self) -> bytes: ...
 
 
+class _CanDriverStatisticMembers(_Header, total=False):
+    channel: Optional[int]
+    bus_load: Optional[int]
+    standard_data_frames: Optional[int]
+    extended_data_frames: Optional[int]
+    standard_remote_frames: Optional[int]
+    extended_remote_frames: Optional[int]
+    error_frames: Optional[int]
+    overload_frames: Optional[int]
+    trailing: Buffer
+
+
 @final
 class CanDriverStatistic(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_CanDriverStatisticMembers]) -> CanDriverStatistic: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_CanDriverStatisticMembers]) -> CanDriverStatistic: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -635,8 +728,19 @@ class CanDriverStatistic(Object):
     def trailing(self) -> bytes: ...
 
 
+class _AppTriggerMembers(_Header, total=False):
+    pre_trigger_time: Optional[int]
+    post_trigger_time: Optional[int]
+    channel: Optional[int]
+    flags: Optional[int]
+    app_secific2: Optional[int]
+    trailing: Buffer
+
+
 @final
 class AppTrigger(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_AppTriggerMembers]) -> AppTrigger: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_AppTriggerMembers]) -> AppTrigger: ...
     @property
     def pre_trigger_time(self) -> Optional[int]: ...
     @property
@@ -651,8 +755,18 @@ class AppTrigger(Object):
     def trailing(self) -> bytes: ...
 
 
+class _CanDriverErrorMembers(_Header, total=False):
+    channel: Optional[int]
+    tx_errors: Optional[int]
+    rx_errors: Optional[int]
+    error_code: Optional[int]
+    trailing: Buffer
+
+
 @final
 class CanDriverError(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_CanDriverErrorMembers]) -> CanDriverError: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_CanDriverErrorMembers]) -> CanDriverError: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -665,8 +779,17 @@ class CanDriverError(Object):
     def trailing(self) -> bytes: ...
 
 
+class _CanDriverHwSyncMembers(_Header, total=False):
+    channel: Optional[int]
+    flags: Optional[int]
+    dummy: Optional[int]
+    trailing: Buffer
+
+
 @final
 class CanDriverHwSync(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_CanDriverHwSyncMembers]) -> CanDriverHwSync: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_CanDriverHwSyncMembers]) -> CanDriverHwSync: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -677,8 +800,26 @@ class CanDriverHwSync(Object):
     def trailing(self) -> bytes: ...
 
 
+class _CanErrorFrameExtMembers(_Header, total=False):
+    channel: Optional[int]
+    length: Optional[int]
+    flags: Optional[int]
+    ecc: Optional[int]
+    position: Optional[int]
+    dlc: Optional[int]
+    reserved1: Optional[int]
+    frame_length_in_ns: Optional[int]
+    id: Optional[int]
+    flags_ext: Optional[int]
+    reserved2: Optional[int]
+    data: Optional[Buffer]
+    trailing: Buffer
+
+
 @final
 class CanErrorFrameExt(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_CanErrorFrameExtMembers]) -> CanErrorFrameExt: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_CanErrorFrameExtMembers]) -> CanErrorFrameExt: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -707,8 +848,23 @@ class CanErrorFrameExt(Object):
     def trailing(self) -> bytes: ...
 
 
+class _CanDriverErrorExtMembers(_Header, total=False):
+    channel: Optional[int]
+    tx_errors: Optional[int]
+    rx_errors: Optional[int]
+    error_code: Optional[int]
+    flags: Optional[int]
+    state: Optional[int]
+    reserved1: Optional[int]
+    reserved2: Optional[int]
+    reserved3: Optional[Union[List[int], Tuple[int, ...]]]
+    trailing: Buffer
+
+
 @final
 class CanDriverErrorExt(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_CanDriverErrorExtMembers]) -> CanDriverErrorExt: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_CanDriverErrorExtMembers]) -> CanDriverErrorExt: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -731,8 +887,23 @@ class CanDriverErrorExt(Object):
     def trailing(self) -> bytes: ...
 
 
+class _CanMessage2Members(_Header, total=False):
+    channel: Optional[int]
+    flags: Optional[int]
+    dlc: Optional[int]
+    id: Optional[int]
+    data: Optional[Buffer]
+    frame_length: Optional[int]
+    bit_count: Optional[int]
+    reserved1: Optional[int]
+    reserved2: Optional[int]
+    trailing: Buffer
+
+
 @final
 class CanMessage2(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_CanMessage2Members]) -> CanMessage2: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_CanMessage2Members]) -> CanMessage2: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -757,8 +928,17 @@ class CanMessage2(Object):
     def valid_data(self) -> bytes: ...
 
 
+class _CanSettingsChangedMembers(_Header, total=False):
+    channel: Optional[int]
+    change_type: Optional[int]
+    bit_timings: Optional[Union[CanFdExtFrameData, Tuple[Any, ...], Dict[str, Any]]]
+    trailing: Buffer
+
+
 @final
 class CanSettingsChanged(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_CanSettingsChangedMembers]) -> CanSettingsChanged: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_CanSettingsChangedMembers]) -> CanSettingsChanged: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -769,8 +949,32 @@ class CanSettingsChanged(Object):
     def trailing(self) -> bytes: ...
 
 
+class _CanFdMessage64Members(_Header, total=False):
+    channel: Optional[int]
+    dlc: Optional[int]
+    valid_data_bytes: Optional[int]
+    tx_count: Optional[int]
+    id: Optional[int]
+    frame_length: Optional[int]
+    flags: Optional[int]
+    btr_cfg_arb: Optional[int]
+    btr_cfg_data: Optional[int]
+    time_offset_brs_ns: Optional[int]
+    time_offset_crc_del_ns: Optional[int]
+    bit_count: Optional[int]
+    dir: Optional[int]
+    ext_data_offset: Optional[int]
+    crc: Optional[int]
+    data: Optional[Buffer]
+    data_gap: Optional[Buffer]
+    ext_frame_data: Optional[Union[CanFdExtFrameData, Tuple[Any, ...], Dict[str, Any]]]
+    trailing: Buffer
+
+
 @final
 class CanFdMessage64(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_CanFdMessage64Members]) -> CanFdMessage64: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_CanFdMessage64Members]) -> CanFdMessage64: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -811,8 +1015,35 @@ class CanFdMessage64(Object):
     def trailing(self) -> bytes: ...
 
 
+class _CanFdErrorFrame64Members(_Header, total=False):
+    channel: Optional[int]
+    dlc: Optional[int]
+    valid_data_bytes: Optional[int]
+    ecc: Optional[int]
+    flags: Optional[int]
+    error_code_ext: Optional[int]
+    ext_flags: Optional[int]
+    ext_data_offset: Optional[int]
+    reserved1: Optional[int]
+    id: Optional[int]
+    frame_length: Optional[int]
+    btr_cfg_arb: Optional[int]
+    btr_cfg_data: Optional[int]
+    time_offset_brs_ns: Optional[int]
+    time_offset_crc_del_ns: Optional[int]
+    crc: Optional[int]
+    error_position: Optional[int]
+    reserved2: Optional[int]
+    data: Optional[Buffer]
+    data_gap: Optional[Buffer]
+    ext_frame_data: Optional[Union[CanFdExtFrameData, Tuple[Any, ...], Dict[str, Any]]]
+    trailing: Buffer
+
+
 @final
 class CanFdErrorFrame64(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_CanFdErrorFrame64Members]) -> CanFdErrorFrame64: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_CanFdErrorFrame64Members]) -> CanFdErrorFrame64: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -859,8 +1090,37 @@ class CanFdErrorFrame64(Object):
     def trailing(self) -> bytes: ...
 
 
+class _CanXlChannelFrameMembers(_Header, total=False):
+    channel: Optional[int]
+    tx_count: Optional[int]
+    dir: Optional[int]
+    frame_length: Optional[int]
+    bit_count: Optional[int]
+    id: Optional[int]
+    sdt: Optional[int]
+    dlc: Optional[int]
+    data_length: Optional[int]
+    sbc: Optional[int]
+    pcrc: Optional[int]
+    vcid: Optional[int]
+    af: Optional[int]
+    stuff_count: Optional[int]
+    fcrc: Optional[int]
+    time_offset_brs_ns: Optional[int]
+    time_offset_crc_del_ns: Optional[int]
+    flags: Optional[int]
+    reserved: Optional[int]
+    arbitration_data: Optional[Union[CanXlBitTimingData, Tuple[Any, ...], Dict[str, Any]]]
+    fd_phase_data: Optional[Union[CanXlBitTimingData, Tuple[Any, ...], Dict[str, Any]]]
+    xl_phase_data: Optional[Union[CanXlBitTimingData, Tuple[Any, ...], Dict[str, Any]]]
+    data: Optional[Buffer]
+    trailing: Buffer
+
+
 @final
 class CanXlChannelFrame(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_CanXlChannelFrameMembers]) -> CanXlChannelFrame: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_CanXlChannelFrameMembers]) -> CanXlChannelFrame: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -911,8 +1171,39 @@ class CanXlChannelFrame(Object):
     def trailing(self) -> bytes: ...
 
 
+class _CanXlChannelErrorFrameMembers(_Header, total=False):
+    channel: Optional[int]
+    validity_flags: Optional[int]
+    error_code: Optional[int]
+    error_position: Optional[int]
+    message_flags: Optional[int]
+    frame_length: Optional[int]
+    id: Optional[int]
+    ads: Optional[int]
+    sdt: Optional[int]
+    dlc: Optional[int]
+    data_length: Optional[int]
+    sbc: Optional[int]
+    pcrc: Optional[int]
+    vcid: Optional[int]
+    af: Optional[int]
+    fcrc: Optional[int]
+    fcp: Optional[int]
+    das: Optional[int]
+    time_offset_arb2data_ns: Optional[int]
+    time_offset_data2arb_ns: Optional[int]
+    reserved: Optional[int]
+    arbitration_data: Optional[Union[CanXlBitTimingData, Tuple[Any, ...], Dict[str, Any]]]
+    fd_phase_data: Optional[Union[CanXlBitTimingData, Tuple[Any, ...], Dict[str, Any]]]
+    xl_phase_data: Optional[Union[CanXlBitTimingData, Tuple[Any, ...], Dict[str, Any]]]
+    data: Optional[Buffer]
+    trailing: Buffer
+
+
 @final
 class CanXlChannelErrorFrame(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_CanXlChannelErrorFrameMembers]) -> CanXlChannelErrorFrame: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_CanXlChannelErrorFrameMembers]) -> CanXlChannelErrorFrame: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -967,8 +1258,22 @@ class CanXlChannelErrorFrame(Object):
     def trailing(self) -> bytes: ...
 
 
+class _GpsEventMembers(_Header, total=False):
+    flags: Optional[int]
+    channel: Optional[int]
+    reserved: Optional[int]
+    latitude: Optional[float]
+    longitude: Optional[float]
+    altitude: Optional[float]
+    speed: Optional[float]
+    course: Optional[float]
+    trailing: Buffer
+
+
 @final
 class GpsEvent(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_GpsEventMembers]) -> GpsEvent: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_GpsEventMembers]) -> GpsEvent: ...
     @property
     def flags(self) -> Optional[int]: ...
     @property
@@ -989,8 +1294,22 @@ class GpsEvent(Object):
     def trailing(self) -> bytes: ...
 
 
+class _WlanStatisticMembers(_Header, total=False):
+    channel: Optional[int]
+    flags: Optional[int]
+    rx_packet_count: Optional[int]
+    rx_byte_count: Optional[int]
+    tx_packet_count: Optional[int]
+    tx_byte_count: Optional[int]
+    collision_count: Optional[int]
+    error_count: Optional[int]
+    trailing: Buffer
+
+
 @final
 class WlanStatistic(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_WlanStatisticMembers]) -> WlanStatistic: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_WlanStatisticMembers]) -> WlanStatistic: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -1011,8 +1330,29 @@ class WlanStatistic(Object):
     def trailing(self) -> bytes: ...
 
 
+class _AfdxStatisticMembers(_Header, total=False):
+    channel: Optional[int]
+    flags: Optional[int]
+    rx_packet_count: Optional[int]
+    rx_byte_count: Optional[int]
+    tx_packet_count: Optional[int]
+    tx_byte_count: Optional[int]
+    collision_count: Optional[int]
+    error_count: Optional[int]
+    stat_dropped_redundant_packet_count: Optional[int]
+    stat_dropped_redundant_error_count: Optional[int]
+    stat_dropped_integrity_error_count: Optional[int]
+    stat_avrg_period_msec: Optional[int]
+    stat_avrg_jitter_mysec: Optional[int]
+    vl_id: Optional[int]
+    stat_duration: Optional[int]
+    trailing: Buffer
+
+
 @final
 class AfdxStatistic(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_AfdxStatisticMembers]) -> AfdxStatistic: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_AfdxStatisticMembers]) -> AfdxStatistic: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -1047,8 +1387,17 @@ class AfdxStatistic(Object):
     def trailing(self) -> bytes: ...
 
 
+class _AfdxStatusMembers(_Header, total=False):
+    channel: Optional[int]
+    status_a: Optional[Union[AfdxLineStatus, Tuple[Any, ...], Dict[str, Any]]]
+    status_b: Optional[Union[AfdxLineStatus, Tuple[Any, ...], Dict[str, Any]]]
+    trailing: Buffer
+
+
 @final
 class AfdxStatus(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_AfdxStatusMembers]) -> AfdxStatus: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_AfdxStatusMembers]) -> AfdxStatus: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -1059,8 +1408,32 @@ class AfdxStatus(Object):
     def trailing(self) -> bytes: ...
 
 
+class _AfdxBusStatisticMembers(_Header, total=False):
+    channel: Optional[int]
+    flags: Optional[int]
+    stat_duration: Optional[int]
+    stat_rx_packet_count_hw: Optional[int]
+    stat_tx_packet_count_hw: Optional[int]
+    stat_rx_error_count_hw: Optional[int]
+    stat_tx_error_count_hw: Optional[int]
+    stat_rx_bytes_hw: Optional[int]
+    stat_tx_bytes_hw: Optional[int]
+    stat_rx_packet_count: Optional[int]
+    stat_tx_packet_count: Optional[int]
+    stat_dropped_packet_count: Optional[int]
+    stat_invalid_packet_count: Optional[int]
+    stat_lost_packet_count: Optional[int]
+    line: Optional[int]
+    link_status: Optional[int]
+    link_speed: Optional[int]
+    link_lost: Optional[int]
+    trailing: Buffer
+
+
 @final
 class AfdxBusStatistic(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_AfdxBusStatisticMembers]) -> AfdxBusStatistic: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_AfdxBusStatisticMembers]) -> AfdxBusStatistic: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -1101,8 +1474,19 @@ class AfdxBusStatistic(Object):
     def trailing(self) -> bytes: ...
 
 
+class _AfdxErrorEventMembers(_Header, total=False):
+    channel: Optional[int]
+    error_level: Optional[int]
+    source_identifier: Optional[int]
+    error_text: Optional[Buffer]
+    error_attributes: Optional[Buffer]
+    trailing: Buffer
+
+
 @final
 class AfdxErrorEvent(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_AfdxErrorEventMembers]) -> AfdxErrorEvent: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_AfdxErrorEventMembers]) -> AfdxErrorEvent: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -1121,8 +1505,20 @@ class AfdxErrorEvent(Object):
     def error_attributes_view(self) -> bytes: ...
 
 
+class _A429ErrorEventMembers(_Header, total=False):
+    channel: Optional[int]
+    error_type: Optional[int]
+    source_identifier: Optional[int]
+    err_reason: Optional[int]
+    error_text: Optional[Buffer]
+    error_attributes: Optional[Buffer]
+    trailing: Buffer
+
+
 @final
 class A429ErrorEvent(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_A429ErrorEventMembers]) -> A429ErrorEvent: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_A429ErrorEventMembers]) -> A429ErrorEvent: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -1143,8 +1539,21 @@ class A429ErrorEvent(Object):
     def error_attributes_view(self) -> bytes: ...
 
 
+class _A429StatusMembers(_Header, total=False):
+    channel: Optional[int]
+    dir: Optional[int]
+    parity: Optional[int]
+    min_gap: Optional[int]
+    bitrate: Optional[int]
+    min_bitrate: Optional[int]
+    max_bitrate: Optional[int]
+    trailing: Buffer
+
+
 @final
 class A429Status(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_A429StatusMembers]) -> A429Status: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_A429StatusMembers]) -> A429Status: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -1163,8 +1572,31 @@ class A429Status(Object):
     def trailing(self) -> bytes: ...
 
 
+class _A429BusStatisticMembers(_Header, total=False):
+    channel: Optional[int]
+    dir: Optional[int]
+    busload: Optional[int]
+    data_total: Optional[int]
+    error_total: Optional[int]
+    bitrate: Optional[int]
+    parity_errors: Optional[int]
+    bitrate_errors: Optional[int]
+    gap_errors: Optional[int]
+    line_errors: Optional[int]
+    format_errors: Optional[int]
+    duty_factor_errors: Optional[int]
+    word_len_errors: Optional[int]
+    coding_errors: Optional[int]
+    idle_errors: Optional[int]
+    level_errors: Optional[int]
+    label_count: Optional[Union[List[int], Tuple[int, ...]]]
+    trailing: Buffer
+
+
 @final
 class A429BusStatistic(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_A429BusStatisticMembers]) -> A429BusStatistic: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_A429BusStatisticMembers]) -> A429BusStatistic: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -1203,8 +1635,27 @@ class A429BusStatistic(Object):
     def trailing(self) -> bytes: ...
 
 
+class _A429MessageMembers(_Header, total=False):
+    a429_data: Optional[Buffer]
+    channel: Optional[int]
+    dir: Optional[int]
+    reserved_39: Optional[int]
+    bitrate: Optional[int]
+    err_reason: Optional[int]
+    err_position: Optional[int]
+    frame_gap: Optional[int]
+    frame_length: Optional[int]
+    msg_ctrl: Optional[int]
+    cycle_time: Optional[int]
+    error: Optional[int]
+    bit_len_of_last_bit: Optional[int]
+    trailing: Buffer
+
+
 @final
 class A429Message(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_A429MessageMembers]) -> A429Message: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_A429MessageMembers]) -> A429Message: ...
     @property
     def a429_data(self) -> Optional[bytes]: ...
     @property
@@ -1235,16 +1686,32 @@ class A429Message(Object):
     def trailing(self) -> bytes: ...
 
 
+class _DataLostBeginMembers(_Header, total=False):
+    queue_identifier: Optional[int]
+    trailing: Buffer
+
+
 @final
 class DataLostBegin(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_DataLostBeginMembers]) -> DataLostBegin: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_DataLostBeginMembers]) -> DataLostBegin: ...
     @property
     def queue_identifier(self) -> Optional[int]: ...
     @property
     def trailing(self) -> bytes: ...
 
 
+class _DataLostEndMembers(_Header, total=False):
+    queue_identifier: Optional[int]
+    first_object_lost_time_stamp: Optional[int]
+    number_of_lost_events: Optional[int]
+    trailing: Buffer
+
+
 @final
 class DataLostEnd(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_DataLostEndMembers]) -> DataLostEnd: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_DataLostEndMembers]) -> DataLostEnd: ...
     @property
     def queue_identifier(self) -> Optional[int]: ...
     @property
@@ -1255,16 +1722,34 @@ class DataLostEnd(Object):
     def trailing(self) -> bytes: ...
 
 
+class _WaterMarkEventMembers(_Header, total=False):
+    queue_state: Optional[int]
+    trailing: Buffer
+
+
 @final
 class WaterMarkEvent(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_WaterMarkEventMembers]) -> WaterMarkEvent: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_WaterMarkEventMembers]) -> WaterMarkEvent: ...
     @property
     def queue_state(self) -> Optional[int]: ...
     @property
     def trailing(self) -> bytes: ...
 
 
+class _TunnelProtocolDecoderEventMembers(_Header, total=False):
+    decoder_type: Optional[int]
+    event_type: Optional[int]
+    device_id: Optional[int]
+    stream_id: Optional[int]
+    interface_id: Optional[int]
+    trailing: Buffer
+
+
 @final
 class TunnelProtocolDecoderEvent(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_TunnelProtocolDecoderEventMembers]) -> TunnelProtocolDecoderEvent: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_TunnelProtocolDecoderEventMembers]) -> TunnelProtocolDecoderEvent: ...
     @property
     def decoder_type(self) -> Optional[int]: ...
     @property
@@ -1279,16 +1764,33 @@ class TunnelProtocolDecoderEvent(Object):
     def trailing(self) -> bytes: ...
 
 
+class _VideoSyncMembers(_Header, total=False):
+    frame_number: Optional[int]
+    trailing: Buffer
+
+
 @final
 class VideoSync(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_VideoSyncMembers]) -> VideoSync: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_VideoSyncMembers]) -> VideoSync: ...
     @property
     def frame_number(self) -> Optional[int]: ...
     @property
     def trailing(self) -> bytes: ...
 
 
+class _EnvironmentVariableMembers(_Header, total=False):
+    name_length: Optional[int]
+    data_length: Optional[int]
+    name: Optional[Buffer]
+    data: Optional[Buffer]
+    trailing: Buffer
+
+
 @final
 class EnvironmentVariable(Object):
+    def __new__(cls, *, type: int, **members: Unpack[_EnvironmentVariableMembers]) -> EnvironmentVariable: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_EnvironmentVariableMembers]) -> EnvironmentVariable: ...
     @property
     def name_length(self) -> Optional[int]: ...
     @property
@@ -1301,8 +1803,18 @@ class EnvironmentVariable(Object):
     def trailing(self) -> bytes: ...
 
 
+class _AppTextMembers(_Header, total=False):
+    source: Optional[int]
+    reserved: Optional[int]
+    text_length: Optional[int]
+    text: Optional[Buffer]
+    trailing: Buffer
+
+
 @final
 class AppText(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_AppTextMembers]) -> AppText: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_AppTextMembers]) -> AppText: ...
     @property
     def source(self) -> Optional[int]: ...
     @property
@@ -1323,8 +1835,21 @@ class AppText(Object):
     def db_channel_is_can_fd(self) -> Optional[bool]: ...
 
 
+class _SystemVariableMembers(_Header, total=False):
+    variable_type: Optional[int]
+    representation: Optional[int]
+    reserved: Optional[Union[List[int], Tuple[int, ...]]]
+    name_length: Optional[int]
+    data_length: Optional[int]
+    name: Optional[Buffer]
+    data: Optional[Buffer]
+    trailing: Buffer
+
+
 @final
 class SystemVariable(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_SystemVariableMembers]) -> SystemVariable: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_SystemVariableMembers]) -> SystemVariable: ...
     @property
     def variable_type(self) -> Optional[int]: ...
     @property
@@ -1345,8 +1870,17 @@ class SystemVariable(Object):
     def element_count(self) -> Optional[int]: ...
 
 
+class _EventCommentMembers(_Header, total=False):
+    commented_event_type: Optional[int]
+    text_length: Optional[int]
+    text: Optional[Buffer]
+    trailing: Buffer
+
+
 @final
 class EventComment(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_EventCommentMembers]) -> EventComment: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_EventCommentMembers]) -> EventComment: ...
     @property
     def commented_event_type(self) -> Optional[int]: ...
     @property
@@ -1357,8 +1891,22 @@ class EventComment(Object):
     def trailing(self) -> bytes: ...
 
 
+class _WlanFrameMembers(_Header, total=False):
+    channel: Optional[int]
+    flags: Optional[int]
+    dir: Optional[int]
+    radio_channel: Optional[int]
+    signal_strength: Optional[int]
+    signal_quality: Optional[int]
+    frame_length: Optional[int]
+    frame_data: Optional[Buffer]
+    trailing: Buffer
+
+
 @final
 class WlanFrame(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_WlanFrameMembers]) -> WlanFrame: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_WlanFrameMembers]) -> WlanFrame: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -1379,8 +1927,24 @@ class WlanFrame(Object):
     def trailing(self) -> bytes: ...
 
 
+class _GlobalMarkerMembers(_Header, total=False):
+    commented_event_type: Optional[int]
+    foreground_color: Optional[int]
+    background_color: Optional[int]
+    is_relocatable: Optional[int]
+    group_name_length: Optional[int]
+    marker_name_length: Optional[int]
+    description_length: Optional[int]
+    group_name: Optional[Buffer]
+    marker_name: Optional[Buffer]
+    description: Optional[Buffer]
+    trailing: Buffer
+
+
 @final
 class GlobalMarker(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_GlobalMarkerMembers]) -> GlobalMarker: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_GlobalMarkerMembers]) -> GlobalMarker: ...
     @property
     def commented_event_type(self) -> Optional[int]: ...
     @property
@@ -1405,8 +1969,26 @@ class GlobalMarker(Object):
     def trailing(self) -> bytes: ...
 
 
+class _AfdxFrameMembers(_Header, total=False):
+    source_address: Optional[Buffer]
+    channel: Optional[int]
+    destination_address: Optional[Buffer]
+    dir: Optional[int]
+    ether_type: Optional[int]
+    tpid: Optional[int]
+    tci: Optional[int]
+    eth_channel: Optional[int]
+    afdx_flags: Optional[int]
+    bag_usec: Optional[int]
+    payload_length: Optional[int]
+    payload: Optional[Buffer]
+    trailing: Buffer
+
+
 @final
 class AfdxFrame(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_AfdxFrameMembers]) -> AfdxFrame: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_AfdxFrameMembers]) -> AfdxFrame: ...
     @property
     def source_address(self) -> Optional[bytes]: ...
     @property
@@ -1435,8 +2017,19 @@ class AfdxFrame(Object):
     def trailing(self) -> bytes: ...
 
 
+class _TriggerConditionMembers(_Header, total=False):
+    state: Optional[int]
+    trigger_block_name_length: Optional[int]
+    trigger_condition_length: Optional[int]
+    trigger_block_name: Optional[Buffer]
+    trigger_condition_text: Optional[Buffer]
+    trailing: Buffer
+
+
 @final
 class TriggerCondition(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_TriggerConditionMembers]) -> TriggerCondition: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_TriggerConditionMembers]) -> TriggerCondition: ...
     @property
     def state(self) -> Optional[int]: ...
     @property
@@ -1451,8 +2044,25 @@ class TriggerCondition(Object):
     def trailing(self) -> bytes: ...
 
 
+class _TestStructureMembers(_Header, total=False):
+    executing_object_identity: Optional[int]
+    element_type: Optional[int]
+    unique_no: Optional[int]
+    action: Optional[int]
+    verdict: Optional[int]
+    executing_object_name_length: Optional[int]
+    name_length: Optional[int]
+    text_length: Optional[int]
+    executing_object_name: Optional[str]
+    name: Optional[str]
+    text: Optional[str]
+    trailing: Buffer
+
+
 @final
 class TestStructure(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_TestStructureMembers]) -> TestStructure: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_TestStructureMembers]) -> TestStructure: ...
     @property
     def executing_object_identity(self) -> Optional[int]: ...
     @property
@@ -1479,8 +2089,26 @@ class TestStructure(Object):
     def trailing(self) -> bytes: ...
 
 
+class _EthernetStatusMembers(_Header, total=False):
+    channel: Optional[int]
+    flags: Optional[int]
+    link_status: Optional[int]
+    ethernet_phy: Optional[int]
+    duplex: Optional[int]
+    mdi: Optional[int]
+    connector: Optional[int]
+    clock_mode: Optional[int]
+    pairs: Optional[int]
+    hardware_channel: Optional[int]
+    bitrate: Optional[int]
+    link_up_duration: Optional[int]
+    trailing: Buffer
+
+
 @final
 class EthernetStatus(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_EthernetStatusMembers]) -> EthernetStatus: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_EthernetStatusMembers]) -> EthernetStatus: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -1509,8 +2137,19 @@ class EthernetStatus(Object):
     def trailing(self) -> bytes: ...
 
 
+class _EthernetPhyStateMembers(_Header, total=False):
+    channel: Optional[int]
+    flags: Optional[int]
+    phy_state: Optional[int]
+    phy_event: Optional[int]
+    hardware_channel: Optional[int]
+    trailing: Buffer
+
+
 @final
 class EthernetPhyState(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_EthernetPhyStateMembers]) -> EthernetPhyState: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_EthernetPhyStateMembers]) -> EthernetPhyState: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -1525,8 +2164,24 @@ class EthernetPhyState(Object):
     def trailing(self) -> bytes: ...
 
 
+class _EthernetStatisticMembers(_Header, total=False):
+    channel: Optional[int]
+    rcv_ok_hw: Optional[int]
+    xmit_ok_hw: Optional[int]
+    rcv_error_hw: Optional[int]
+    xmit_error_hw: Optional[int]
+    rcv_bytes_hw: Optional[int]
+    xmit_bytes_hw: Optional[int]
+    rcv_no_buffer_hw: Optional[int]
+    sqi: Optional[int]
+    hardware_channel: Optional[int]
+    trailing: Buffer
+
+
 @final
 class EthernetStatistic(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_EthernetStatisticMembers]) -> EthernetStatistic: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_EthernetStatisticMembers]) -> EthernetStatistic: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -1551,8 +2206,21 @@ class EthernetStatistic(Object):
     def trailing(self) -> bytes: ...
 
 
+class _MacsecStatusMembers(_Header, total=False):
+    channel: Optional[int]
+    flags: Optional[int]
+    link_status: Optional[int]
+    addr: Optional[Buffer]
+    port: Optional[int]
+    an: Optional[int]
+    hardware_channel: Optional[int]
+    trailing: Buffer
+
+
 @final
 class MacsecStatus(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_MacsecStatusMembers]) -> MacsecStatus: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_MacsecStatusMembers]) -> MacsecStatus: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -1571,8 +2239,17 @@ class MacsecStatus(Object):
     def trailing(self) -> bytes: ...
 
 
+class _TenBaseT1sStatusMembers(_Header, total=False):
+    channel: Optional[int]
+    status_field: Optional[int]
+    hardware_channel: Optional[int]
+    trailing: Buffer
+
+
 @final
 class TenBaseT1sStatus(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_TenBaseT1sStatusMembers]) -> TenBaseT1sStatus: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_TenBaseT1sStatusMembers]) -> TenBaseT1sStatus: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -1583,8 +2260,18 @@ class TenBaseT1sStatus(Object):
     def trailing(self) -> bytes: ...
 
 
+class _TenBaseT1sStatisticMembers(_Header, total=False):
+    channel: Optional[int]
+    remote_jabber_count: Optional[int]
+    corrupted_transmit_count: Optional[int]
+    hardware_channel: Optional[int]
+    trailing: Buffer
+
+
 @final
 class TenBaseT1sStatistic(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_TenBaseT1sStatisticMembers]) -> TenBaseT1sStatistic: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_TenBaseT1sStatisticMembers]) -> TenBaseT1sStatistic: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -1597,8 +2284,22 @@ class TenBaseT1sStatistic(Object):
     def trailing(self) -> bytes: ...
 
 
+class _TenBaseT1sCycleStatisticMembers(_Header, total=False):
+    channel: Optional[int]
+    cycle_counter: Optional[int]
+    observed_empty_cycles: Optional[int]
+    observed_cycles: Optional[int]
+    curr_shortest_cycle_time: Optional[int]
+    curr_longest_cycle_time: Optional[int]
+    flags: Optional[int]
+    hardware_channel: Optional[int]
+    trailing: Buffer
+
+
 @final
 class TenBaseT1sCycleStatistic(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_TenBaseT1sCycleStatisticMembers]) -> TenBaseT1sCycleStatistic: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_TenBaseT1sCycleStatisticMembers]) -> TenBaseT1sCycleStatistic: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -1619,8 +2320,23 @@ class TenBaseT1sCycleStatistic(Object):
     def trailing(self) -> bytes: ...
 
 
+class _EthernetFrameMembers(_Header, total=False):
+    source_address: Optional[Buffer]
+    channel: Optional[int]
+    destination_address: Optional[Buffer]
+    dir: Optional[int]
+    ether_type: Optional[int]
+    tpid: Optional[int]
+    tci: Optional[int]
+    payload_length: Optional[int]
+    payload: Optional[Buffer]
+    trailing: Buffer
+
+
 @final
 class EthernetFrame(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_EthernetFrameMembers]) -> EthernetFrame: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_EthernetFrameMembers]) -> EthernetFrame: ...
     @property
     def source_address(self) -> Optional[bytes]: ...
     @property
@@ -1643,8 +2359,23 @@ class EthernetFrame(Object):
     def trailing(self) -> bytes: ...
 
 
+class _EthernetRxErrorMembers(_Header, total=False):
+    struct_length: Optional[int]
+    channel: Optional[int]
+    dir: Optional[int]
+    hardware_channel: Optional[int]
+    fcs: Optional[int]
+    frame_data_length: Optional[int]
+    reserved_46: Optional[int]
+    error: Optional[int]
+    frame_data: Optional[Buffer]
+    trailing: Buffer
+
+
 @final
 class EthernetRxError(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_EthernetRxErrorMembers]) -> EthernetRxError: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_EthernetRxErrorMembers]) -> EthernetRxError: ...
     @property
     def struct_length(self) -> Optional[int]: ...
     @property
@@ -1667,8 +2398,25 @@ class EthernetRxError(Object):
     def trailing(self) -> bytes: ...
 
 
+class _EthernetFrameExMembers(_Header, total=False):
+    struct_length: Optional[int]
+    flags: Optional[int]
+    channel: Optional[int]
+    hardware_channel: Optional[int]
+    frame_duration: Optional[int]
+    frame_checksum: Optional[int]
+    dir: Optional[int]
+    frame_length: Optional[int]
+    frame_handle: Optional[int]
+    reserved: Optional[int]
+    frame_data: Optional[Buffer]
+    trailing: Buffer
+
+
 @final
 class EthernetFrameEx(Object):
+    def __new__(cls, *, type: int, **members: Unpack[_EthernetFrameExMembers]) -> EthernetFrameEx: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_EthernetFrameExMembers]) -> EthernetFrameEx: ...
     @property
     def struct_length(self) -> Optional[int]: ...
     @property
@@ -1695,8 +2443,25 @@ class EthernetFrameEx(Object):
     def trailing(self) -> bytes: ...
 
 
+class _EthernetErrorExMembers(_Header, total=False):
+    struct_length: Optional[int]
+    flags: Optional[int]
+    channel: Optional[int]
+    hardware_channel: Optional[int]
+    frame_duration: Optional[int]
+    frame_checksum: Optional[int]
+    dir: Optional[int]
+    frame_length: Optional[int]
+    frame_handle: Optional[int]
+    error: Optional[int]
+    frame_data: Optional[Buffer]
+    trailing: Buffer
+
+
 @final
 class EthernetErrorEx(Object):
+    def __new__(cls, *, type: int, **members: Unpack[_EthernetErrorExMembers]) -> EthernetErrorEx: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_EthernetErrorExMembers]) -> EthernetErrorEx: ...
     @property
     def struct_length(self) -> Optional[int]: ...
     @property
@@ -1723,8 +2488,23 @@ class EthernetErrorEx(Object):
     def trailing(self) -> bytes: ...
 
 
+class _FlexrayV6StartCycleEventMembers(_Header, total=False):
+    channel: Optional[int]
+    dir: Optional[int]
+    low_time: Optional[int]
+    fpga_tick: Optional[int]
+    fpga_tick_overflow: Optional[int]
+    client_index: Optional[int]
+    cluster_time: Optional[int]
+    data_bytes: Optional[Buffer]
+    reserved: Optional[int]
+    trailing: Buffer
+
+
 @final
 class FlexrayV6StartCycleEvent(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_FlexrayV6StartCycleEventMembers]) -> FlexrayV6StartCycleEvent: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_FlexrayV6StartCycleEventMembers]) -> FlexrayV6StartCycleEvent: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -1747,8 +2527,30 @@ class FlexrayV6StartCycleEvent(Object):
     def trailing(self) -> bytes: ...
 
 
+class _FlexrayV6MessageMembers(_Header, total=False):
+    channel: Optional[int]
+    dir: Optional[int]
+    low_time: Optional[int]
+    fpga_tick: Optional[int]
+    fpga_tick_overflow: Optional[int]
+    client_index: Optional[int]
+    cluster_time: Optional[int]
+    frame_id: Optional[int]
+    header_crc: Optional[int]
+    frame_state: Optional[int]
+    length: Optional[int]
+    cycle: Optional[int]
+    header_bit_mask: Optional[int]
+    reserved1: Optional[int]
+    reserved2: Optional[int]
+    data_bytes: Optional[Buffer]
+    trailing: Buffer
+
+
 @final
 class FlexrayV6Message(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_FlexrayV6MessageMembers]) -> FlexrayV6Message: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_FlexrayV6MessageMembers]) -> FlexrayV6Message: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -1785,8 +2587,31 @@ class FlexrayV6Message(Object):
     def trailing(self) -> bytes: ...
 
 
+class _FlexrayVfrReceiveMsgMembers(_Header, total=False):
+    channel: Optional[int]
+    version: Optional[int]
+    channel_mask: Optional[int]
+    dir: Optional[int]
+    client_index: Optional[int]
+    cluster_no: Optional[int]
+    frame_id: Optional[int]
+    header_crc1: Optional[int]
+    header_crc2: Optional[int]
+    byte_count: Optional[int]
+    data_count: Optional[int]
+    cycle: Optional[int]
+    tag: Optional[int]
+    data: Optional[int]
+    frame_flags: Optional[int]
+    app_parameter: Optional[int]
+    data_bytes: Optional[Buffer]
+    trailing: Buffer
+
+
 @final
 class FlexrayVfrReceiveMsg(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_FlexrayVfrReceiveMsgMembers]) -> FlexrayVfrReceiveMsg: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_FlexrayVfrReceiveMsgMembers]) -> FlexrayVfrReceiveMsg: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -1825,8 +2650,38 @@ class FlexrayVfrReceiveMsg(Object):
     def trailing(self) -> bytes: ...
 
 
+class _FlexrayVfrReceiveMsgExMembers(_Header, total=False):
+    channel: Optional[int]
+    version: Optional[int]
+    channel_mask: Optional[int]
+    dir: Optional[int]
+    client_index: Optional[int]
+    cluster_no: Optional[int]
+    frame_id: Optional[int]
+    header_crc1: Optional[int]
+    header_crc2: Optional[int]
+    byte_count: Optional[int]
+    data_count: Optional[int]
+    cycle: Optional[int]
+    tag: Optional[int]
+    data: Optional[int]
+    frame_flags: Optional[int]
+    app_parameter: Optional[int]
+    frame_crc: Optional[int]
+    frame_length_ns: Optional[int]
+    frame_id1: Optional[int]
+    pdu_offset: Optional[int]
+    blf_log_mask: Optional[int]
+    reserved_w: Optional[int]
+    reserved: Optional[Union[List[int], Tuple[int, ...]]]
+    data_bytes: Optional[Buffer]
+    trailing: Buffer
+
+
 @final
 class FlexrayVfrReceiveMsgEx(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_FlexrayVfrReceiveMsgExMembers]) -> FlexrayVfrReceiveMsgEx: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_FlexrayVfrReceiveMsgExMembers]) -> FlexrayVfrReceiveMsgEx: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -1879,8 +2734,26 @@ class FlexrayVfrReceiveMsgEx(Object):
     def trailing(self) -> bytes: ...
 
 
+class _FlexrayVfrStartCycleMembers(_Header, total=False):
+    channel: Optional[int]
+    version: Optional[int]
+    channel_mask: Optional[int]
+    dir: Optional[int]
+    cycle: Optional[int]
+    client_index: Optional[int]
+    cluster_no: Optional[int]
+    nm_size: Optional[int]
+    data_bytes: Optional[Buffer]
+    tag: Optional[int]
+    data: Optional[Union[List[int], Tuple[int, ...]]]
+    reserved: Optional[int]
+    trailing: Buffer
+
+
 @final
 class FlexrayVfrStartCycle(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_FlexrayVfrStartCycleMembers]) -> FlexrayVfrStartCycle: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_FlexrayVfrStartCycleMembers]) -> FlexrayVfrStartCycle: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -1909,8 +2782,25 @@ class FlexrayVfrStartCycle(Object):
     def trailing(self) -> bytes: ...
 
 
+class _FlexrayVfrStatusMembers(_Header, total=False):
+    channel: Optional[int]
+    version: Optional[int]
+    channel_mask: Optional[int]
+    cycle: Optional[int]
+    client_index: Optional[int]
+    cluster_no: Optional[int]
+    wus: Optional[int]
+    cc_sync_state: Optional[int]
+    tag: Optional[int]
+    data: Optional[Union[List[int], Tuple[int, ...]]]
+    reserved: Optional[Union[List[int], Tuple[int, ...]]]
+    trailing: Buffer
+
+
 @final
 class FlexrayVfrStatus(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_FlexrayVfrStatusMembers]) -> FlexrayVfrStatus: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_FlexrayVfrStatusMembers]) -> FlexrayVfrStatus: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -1937,8 +2827,23 @@ class FlexrayVfrStatus(Object):
     def trailing(self) -> bytes: ...
 
 
+class _FlexrayVfrErrorMembers(_Header, total=False):
+    channel: Optional[int]
+    version: Optional[int]
+    channel_mask: Optional[int]
+    cycle: Optional[int]
+    client_index: Optional[int]
+    cluster_no: Optional[int]
+    tag: Optional[int]
+    data: Optional[Union[List[int], Tuple[int, ...]]]
+    reserved: Optional[int]
+    trailing: Buffer
+
+
 @final
 class FlexrayVfrError(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_FlexrayVfrErrorMembers]) -> FlexrayVfrError: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_FlexrayVfrErrorMembers]) -> FlexrayVfrError: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -1961,8 +2866,25 @@ class FlexrayVfrError(Object):
     def trailing(self) -> bytes: ...
 
 
+class _LinMessageMembers(_Header, total=False):
+    channel: Optional[int]
+    id: Optional[int]
+    dlc: Optional[int]
+    data: Optional[Buffer]
+    fsm_id: Optional[int]
+    fsm_state: Optional[int]
+    header_time: Optional[int]
+    full_time: Optional[int]
+    crc: Optional[int]
+    dir: Optional[int]
+    reserved: Optional[int]
+    trailing: Buffer
+
+
 @final
 class LinMessage(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_LinMessageMembers]) -> LinMessage: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_LinMessageMembers]) -> LinMessage: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -1987,10 +2909,27 @@ class LinMessage(Object):
     def reserved(self) -> Optional[int]: ...
     @property
     def trailing(self) -> bytes: ...
+
+
+class _LinCrcErrorMembers(_Header, total=False):
+    channel: Optional[int]
+    id: Optional[int]
+    dlc: Optional[int]
+    data: Optional[Buffer]
+    fsm_id: Optional[int]
+    fsm_state: Optional[int]
+    header_time: Optional[int]
+    full_time: Optional[int]
+    crc: Optional[int]
+    dir: Optional[int]
+    reserved: Optional[int]
+    trailing: Buffer
 
 
 @final
 class LinCrcError(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_LinCrcErrorMembers]) -> LinCrcError: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_LinCrcErrorMembers]) -> LinCrcError: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -2017,8 +2956,25 @@ class LinCrcError(Object):
     def trailing(self) -> bytes: ...
 
 
+class _LinReceiveErrorMembers(_Header, total=False):
+    channel: Optional[int]
+    id: Optional[int]
+    dlc: Optional[int]
+    fsm_id: Optional[int]
+    fsm_state: Optional[int]
+    header_time: Optional[int]
+    full_time: Optional[int]
+    state_reason: Optional[int]
+    offending_byte: Optional[int]
+    short_error: Optional[int]
+    timeout_during_dlc_detection: Optional[int]
+    trailing: Buffer
+
+
 @final
 class LinReceiveError(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_LinReceiveErrorMembers]) -> LinReceiveError: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_LinReceiveErrorMembers]) -> LinReceiveError: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -2045,8 +3001,21 @@ class LinReceiveError(Object):
     def trailing(self) -> bytes: ...
 
 
+class _LinSendErrorMembers(_Header, total=False):
+    channel: Optional[int]
+    id: Optional[int]
+    dlc: Optional[int]
+    fsm_id: Optional[int]
+    fsm_state: Optional[int]
+    header_time: Optional[int]
+    full_time: Optional[int]
+    trailing: Buffer
+
+
 @final
 class LinSendError(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_LinSendErrorMembers]) -> LinSendError: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_LinSendErrorMembers]) -> LinSendError: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -2065,8 +3034,17 @@ class LinSendError(Object):
     def trailing(self) -> bytes: ...
 
 
+class _LinSyncErrorMembers(_Header, total=False):
+    channel: Optional[int]
+    dummy: Optional[int]
+    time_diff: Optional[Union[List[int], Tuple[int, ...]]]
+    trailing: Buffer
+
+
 @final
 class LinSyncError(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_LinSyncErrorMembers]) -> LinSyncError: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_LinSyncErrorMembers]) -> LinSyncError: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -2077,8 +3055,17 @@ class LinSyncError(Object):
     def trailing(self) -> bytes: ...
 
 
+class _LinWakeupEventMembers(_Header, total=False):
+    channel: Optional[int]
+    signal: Optional[int]
+    external: Optional[int]
+    trailing: Buffer
+
+
 @final
 class LinWakeupEvent(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_LinWakeupEventMembers]) -> LinWakeupEvent: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_LinWakeupEventMembers]) -> LinWakeupEvent: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -2089,8 +3076,16 @@ class LinWakeupEvent(Object):
     def trailing(self) -> bytes: ...
 
 
+class _LinSpikeEventMembers(_Header, total=False):
+    channel: Optional[int]
+    width: Optional[int]
+    trailing: Buffer
+
+
 @final
 class LinSpikeEvent(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_LinSpikeEventMembers]) -> LinSpikeEvent: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_LinSpikeEventMembers]) -> LinSpikeEvent: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -2099,8 +3094,18 @@ class LinSpikeEvent(Object):
     def trailing(self) -> bytes: ...
 
 
+class _LinLongDomSignalEventMembers(_Header, total=False):
+    lin_bus_event: Optional[Union[LinBusEvent, Tuple[Any, ...], Dict[str, Any]]]
+    signal_state: Optional[int]
+    reserved: Optional[Buffer]
+    trailing: Buffer
+    channel: int
+
+
 @final
 class LinLongDomSignalEvent(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_LinLongDomSignalEventMembers]) -> LinLongDomSignalEvent: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_LinLongDomSignalEventMembers]) -> LinLongDomSignalEvent: ...
     @property
     def lin_bus_event(self) -> Optional[LinBusEvent]: ...
     @property
@@ -2113,8 +3118,21 @@ class LinLongDomSignalEvent(Object):
     def channel(self) -> Optional[int]: ...
 
 
+class _LinStatisticEventMembers(_Header, total=False):
+    channel: Optional[int]
+    bus_load: Optional[float]
+    bursts_total: Optional[int]
+    bursts_overrun: Optional[int]
+    frames_sent: Optional[int]
+    frames_received: Optional[int]
+    frames_unanswered: Optional[int]
+    trailing: Buffer
+
+
 @final
 class LinStatisticEvent(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_LinStatisticEventMembers]) -> LinStatisticEvent: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_LinStatisticEventMembers]) -> LinStatisticEvent: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -2133,8 +3151,20 @@ class LinStatisticEvent(Object):
     def trailing(self) -> bytes: ...
 
 
+class _LinWakeupEvent2Members(_Header, total=False):
+    lin_bus_event: Optional[Union[LinBusEvent, Tuple[Any, ...], Dict[str, Any]]]
+    length_info: Optional[int]
+    signal: Optional[int]
+    external: Optional[int]
+    reserved: Optional[int]
+    trailing: Buffer
+    channel: int
+
+
 @final
 class LinWakeupEvent2(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_LinWakeupEvent2Members]) -> LinWakeupEvent2: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_LinWakeupEvent2Members]) -> LinWakeupEvent2: ...
     @property
     def lin_bus_event(self) -> Optional[LinBusEvent]: ...
     @property
@@ -2151,8 +3181,19 @@ class LinWakeupEvent2(Object):
     def channel(self) -> Optional[int]: ...
 
 
+class _LinSpikeEvent2Members(_Header, total=False):
+    lin_bus_event: Optional[Union[LinBusEvent, Tuple[Any, ...], Dict[str, Any]]]
+    width: Optional[int]
+    internal: Optional[int]
+    reserved: Optional[Buffer]
+    trailing: Buffer
+    channel: int
+
+
 @final
 class LinSpikeEvent2(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_LinSpikeEvent2Members]) -> LinSpikeEvent2: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_LinSpikeEvent2Members]) -> LinSpikeEvent2: ...
     @property
     def lin_bus_event(self) -> Optional[LinBusEvent]: ...
     @property
@@ -2167,8 +3208,19 @@ class LinSpikeEvent2(Object):
     def channel(self) -> Optional[int]: ...
 
 
+class _LinLongDomSignalEvent2Members(_Header, total=False):
+    lin_bus_event: Optional[Union[LinBusEvent, Tuple[Any, ...], Dict[str, Any]]]
+    signal_state: Optional[int]
+    reserved: Optional[Buffer]
+    length: Optional[int]
+    trailing: Buffer
+    channel: int
+
+
 @final
 class LinLongDomSignalEvent2(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_LinLongDomSignalEvent2Members]) -> LinLongDomSignalEvent2: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_LinLongDomSignalEvent2Members]) -> LinLongDomSignalEvent2: ...
     @property
     def lin_bus_event(self) -> Optional[LinBusEvent]: ...
     @property
@@ -2183,8 +3235,17 @@ class LinLongDomSignalEvent2(Object):
     def channel(self) -> Optional[int]: ...
 
 
+class _LinDlcInfoMembers(_Header, total=False):
+    channel: Optional[int]
+    id: Optional[int]
+    dlc: Optional[int]
+    trailing: Buffer
+
+
 @final
 class LinDlcInfo(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_LinDlcInfoMembers]) -> LinDlcInfo: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_LinDlcInfoMembers]) -> LinDlcInfo: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -2195,8 +3256,17 @@ class LinDlcInfo(Object):
     def trailing(self) -> bytes: ...
 
 
+class _LinChecksumInfoMembers(_Header, total=False):
+    channel: Optional[int]
+    id: Optional[int]
+    checksum_model: Optional[int]
+    trailing: Buffer
+
+
 @final
 class LinChecksumInfo(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_LinChecksumInfoMembers]) -> LinChecksumInfo: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_LinChecksumInfoMembers]) -> LinChecksumInfo: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -2207,8 +3277,18 @@ class LinChecksumInfo(Object):
     def trailing(self) -> bytes: ...
 
 
+class _LinSlaveTimeoutMembers(_Header, total=False):
+    channel: Optional[int]
+    slave_id: Optional[int]
+    state_id: Optional[int]
+    follow_state_id: Optional[int]
+    trailing: Buffer
+
+
 @final
 class LinSlaveTimeout(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_LinSlaveTimeoutMembers]) -> LinSlaveTimeout: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_LinSlaveTimeoutMembers]) -> LinSlaveTimeout: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -2221,8 +3301,17 @@ class LinSlaveTimeout(Object):
     def trailing(self) -> bytes: ...
 
 
+class _LinBaudrateEventMembers(_Header, total=False):
+    channel: Optional[int]
+    dummy: Optional[int]
+    baudrate: Optional[int]
+    trailing: Buffer
+
+
 @final
 class LinBaudrateEvent(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_LinBaudrateEventMembers]) -> LinBaudrateEvent: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_LinBaudrateEventMembers]) -> LinBaudrateEvent: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -2233,8 +3322,17 @@ class LinBaudrateEvent(Object):
     def trailing(self) -> bytes: ...
 
 
+class _LinSleepModeEventMembers(_Header, total=False):
+    channel: Optional[int]
+    reason: Optional[int]
+    flags: Optional[int]
+    trailing: Buffer
+
+
 @final
 class LinSleepModeEvent(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_LinSleepModeEventMembers]) -> LinSleepModeEvent: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_LinSleepModeEventMembers]) -> LinSleepModeEvent: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -2245,8 +3343,19 @@ class LinSleepModeEvent(Object):
     def trailing(self) -> bytes: ...
 
 
+class _LinUnexpectedWakeupMembers(_Header, total=False):
+    lin_bus_event: Optional[Union[LinBusEvent, Tuple[Any, ...], Dict[str, Any]]]
+    width: Optional[int]
+    signal: Optional[int]
+    reserved: Optional[Buffer]
+    trailing: Buffer
+    channel: int
+
+
 @final
 class LinUnexpectedWakeup(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_LinUnexpectedWakeupMembers]) -> LinUnexpectedWakeup: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_LinUnexpectedWakeupMembers]) -> LinUnexpectedWakeup: ...
     @property
     def lin_bus_event(self) -> Optional[LinBusEvent]: ...
     @property
@@ -2261,8 +3370,22 @@ class LinUnexpectedWakeup(Object):
     def channel(self) -> Optional[int]: ...
 
 
+class _LinDisturbanceEventMembers(_Header, total=False):
+    channel: Optional[int]
+    id: Optional[int]
+    disturbing_frame_id: Optional[int]
+    disturbance_type: Optional[int]
+    byte_index: Optional[int]
+    bit_index: Optional[int]
+    bit_offset_in_sixteenth_bits: Optional[int]
+    disturbance_length_in_sixteenth_bits: Optional[int]
+    trailing: Buffer
+
+
 @final
 class LinDisturbanceEvent(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_LinDisturbanceEventMembers]) -> LinDisturbanceEvent: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_LinDisturbanceEventMembers]) -> LinDisturbanceEvent: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -2283,8 +3406,17 @@ class LinDisturbanceEvent(Object):
     def trailing(self) -> bytes: ...
 
 
+class _LinSyncError2Members(_Header, total=False):
+    lin_synch_field_event: Optional[Union[LinSynchFieldEvent, Tuple[Any, ...], Dict[str, Any]]]
+    time_diff: Optional[Union[List[int], Tuple[int, ...]]]
+    trailing: Buffer
+    channel: int
+
+
 @final
 class LinSyncError2(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_LinSyncError2Members]) -> LinSyncError2: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_LinSyncError2Members]) -> LinSyncError2: ...
     @property
     def lin_synch_field_event(self) -> Optional[LinSynchFieldEvent]: ...
     @property
@@ -2295,8 +3427,21 @@ class LinSyncError2(Object):
     def channel(self) -> Optional[int]: ...
 
 
+class _LinShortOrSlowResponseMembers(_Header, total=False):
+    lin_timestamp_event: Optional[Union[LinDatabyteTimestampEvent, Tuple[Any, ...], Dict[str, Any]]]
+    number_or_resp_bytes: Optional[int]
+    resp_bytes: Optional[Buffer]
+    slow_response: Optional[int]
+    interrupted_by_break: Optional[int]
+    reserved: Optional[Buffer]
+    trailing: Buffer
+    channel: int
+
+
 @final
 class LinShortOrSlowResponse(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_LinShortOrSlowResponseMembers]) -> LinShortOrSlowResponse: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_LinShortOrSlowResponseMembers]) -> LinShortOrSlowResponse: ...
     @property
     def lin_timestamp_event(self) -> Optional[LinDatabyteTimestampEvent]: ...
     @property
@@ -2315,8 +3460,23 @@ class LinShortOrSlowResponse(Object):
     def channel(self) -> Optional[int]: ...
 
 
+class _LinShortOrSlowResponse2Members(_Header, total=False):
+    lin_timestamp_event: Optional[Union[LinDatabyteTimestampEvent, Tuple[Any, ...], Dict[str, Any]]]
+    number_or_resp_bytes: Optional[int]
+    resp_bytes: Optional[Buffer]
+    slow_response: Optional[int]
+    interrupted_by_break: Optional[int]
+    reserved: Optional[Buffer]
+    exact_header_baudrate: Optional[float]
+    early_stopbit_offset: Optional[int]
+    trailing: Buffer
+    channel: int
+
+
 @final
 class LinShortOrSlowResponse2(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_LinShortOrSlowResponse2Members]) -> LinShortOrSlowResponse2: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_LinShortOrSlowResponse2Members]) -> LinShortOrSlowResponse2: ...
     @property
     def lin_timestamp_event(self) -> Optional[LinDatabyteTimestampEvent]: ...
     @property
@@ -2339,8 +3499,20 @@ class LinShortOrSlowResponse2(Object):
     def channel(self) -> Optional[int]: ...
 
 
+class _LinSchedulerModeChangeMembers(_Header, total=False):
+    channel: Optional[int]
+    old_mode: Optional[int]
+    new_mode: Optional[int]
+    old_slot: Optional[int]
+    new_slot: Optional[int]
+    first_event_after_wake_up: Optional[int]
+    trailing: Buffer
+
+
 @final
 class LinSchedulerModeChange(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_LinSchedulerModeChangeMembers]) -> LinSchedulerModeChange: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_LinSchedulerModeChangeMembers]) -> LinSchedulerModeChange: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -2357,8 +3529,30 @@ class LinSchedulerModeChange(Object):
     def trailing(self) -> bytes: ...
 
 
+class _LinMessage2Members(_Header, total=False):
+    lin_timestamp_event: Optional[Union[LinDatabyteTimestampEvent, Tuple[Any, ...], Dict[str, Any]]]
+    data: Optional[Buffer]
+    crc: Optional[int]
+    dir: Optional[int]
+    simulated: Optional[int]
+    is_etf: Optional[int]
+    etf_assoc_index: Optional[int]
+    etf_assoc_etf_id: Optional[int]
+    fsm_id: Optional[int]
+    fsm_state: Optional[int]
+    reserved: Optional[Buffer]
+    resp_baudrate: Optional[int]
+    exact_header_baudrate: Optional[float]
+    early_stopbit_offset: Optional[int]
+    early_stopbit_offset_response: Optional[int]
+    trailing: Buffer
+    channel: int
+
+
 @final
 class LinMessage2(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_LinMessage2Members]) -> LinMessage2: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_LinMessage2Members]) -> LinMessage2: ...
     @property
     def lin_timestamp_event(self) -> Optional[LinDatabyteTimestampEvent]: ...
     @property
@@ -2395,8 +3589,24 @@ class LinMessage2(Object):
     def channel(self) -> Optional[int]: ...
 
 
+class _LinSendError2Members(_Header, total=False):
+    lin_msg_descr_event: Optional[Union[LinMessageDescriptor, Tuple[Any, ...], Dict[str, Any]]]
+    eoh: Optional[int]
+    is_etf: Optional[int]
+    fsm_id: Optional[int]
+    fsm_state: Optional[int]
+    reserved: Optional[int]
+    reserved2: Optional[Buffer]
+    exact_header_baudrate: Optional[float]
+    early_stopbit_offset: Optional[int]
+    trailing: Buffer
+    channel: int
+
+
 @final
 class LinSendError2(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_LinSendError2Members]) -> LinSendError2: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_LinSendError2Members]) -> LinSendError2: ...
     @property
     def lin_msg_descr_event(self) -> Optional[LinMessageDescriptor]: ...
     @property
@@ -2421,8 +3631,28 @@ class LinSendError2(Object):
     def channel(self) -> Optional[int]: ...
 
 
+class _LinCrcError2Members(_Header, total=False):
+    lin_timestamp_event: Optional[Union[LinDatabyteTimestampEvent, Tuple[Any, ...], Dict[str, Any]]]
+    data: Optional[Buffer]
+    crc: Optional[int]
+    dir: Optional[int]
+    fsm_id: Optional[int]
+    fsm_state: Optional[int]
+    simulated: Optional[int]
+    reserved: Optional[Buffer]
+    resp_baudrate: Optional[int]
+    reserved2: Optional[Buffer]
+    exact_header_baudrate: Optional[float]
+    early_stopbit_offset: Optional[int]
+    early_stopbit_offset_response: Optional[int]
+    trailing: Buffer
+    channel: int
+
+
 @final
 class LinCrcError2(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_LinCrcError2Members]) -> LinCrcError2: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_LinCrcError2Members]) -> LinCrcError2: ...
     @property
     def lin_timestamp_event(self) -> Optional[LinDatabyteTimestampEvent]: ...
     @property
@@ -2455,8 +3685,30 @@ class LinCrcError2(Object):
     def channel(self) -> Optional[int]: ...
 
 
+class _LinReceiveError2Members(_Header, total=False):
+    lin_timestamp_event: Optional[Union[LinDatabyteTimestampEvent, Tuple[Any, ...], Dict[str, Any]]]
+    data: Optional[Buffer]
+    fsm_id: Optional[int]
+    fsm_state: Optional[int]
+    state_reason: Optional[int]
+    offending_byte: Optional[int]
+    short_error: Optional[int]
+    timeout_during_dlc_detection: Optional[int]
+    is_etf: Optional[int]
+    has_databytes: Optional[int]
+    resp_baudrate: Optional[int]
+    reserved: Optional[Buffer]
+    exact_header_baudrate: Optional[float]
+    early_stopbit_offset: Optional[int]
+    early_stopbit_offset_response: Optional[int]
+    trailing: Buffer
+    channel: int
+
+
 @final
 class LinReceiveError2(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_LinReceiveError2Members]) -> LinReceiveError2: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_LinReceiveError2Members]) -> LinReceiveError2: ...
     @property
     def lin_timestamp_event(self) -> Optional[LinDatabyteTimestampEvent]: ...
     @property
@@ -2493,8 +3745,27 @@ class LinReceiveError2(Object):
     def channel(self) -> Optional[int]: ...
 
 
+class _MostSpyMembers(_Header, total=False):
+    channel: Optional[int]
+    dir: Optional[int]
+    reserved_35: Optional[int]
+    source_adr: Optional[int]
+    dest_adr: Optional[int]
+    msg: Optional[Buffer]
+    reserved_61: Optional[int]
+    r_typ: Optional[int]
+    r_typ_adr: Optional[int]
+    state: Optional[int]
+    reserved_66: Optional[int]
+    ack_nack: Optional[int]
+    crc: Optional[int]
+    trailing: Buffer
+
+
 @final
 class MostSpy(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_MostSpyMembers]) -> MostSpy: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_MostSpyMembers]) -> MostSpy: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -2525,8 +3796,26 @@ class MostSpy(Object):
     def trailing(self) -> bytes: ...
 
 
+class _MostCtrlMembers(_Header, total=False):
+    channel: Optional[int]
+    dir: Optional[int]
+    reserved_35: Optional[int]
+    source_adr: Optional[int]
+    dest_adr: Optional[int]
+    msg: Optional[Buffer]
+    reserved_61: Optional[int]
+    r_typ: Optional[int]
+    r_typ_adr: Optional[int]
+    state: Optional[int]
+    reserved_66: Optional[int]
+    ack_nack: Optional[int]
+    trailing: Buffer
+
+
 @final
 class MostCtrl(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_MostCtrlMembers]) -> MostCtrl: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_MostCtrlMembers]) -> MostCtrl: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -2555,8 +3844,16 @@ class MostCtrl(Object):
     def trailing(self) -> bytes: ...
 
 
+class _MostLightLockMembers(_Header, total=False):
+    channel: Optional[int]
+    state: Optional[int]
+    trailing: Buffer
+
+
 @final
 class MostLightLock(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_MostLightLockMembers]) -> MostLightLock: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_MostLightLockMembers]) -> MostLightLock: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -2565,8 +3862,19 @@ class MostLightLock(Object):
     def trailing(self) -> bytes: ...
 
 
+class _MostStatisticMembers(_Header, total=False):
+    channel: Optional[int]
+    pkt_cnt: Optional[int]
+    frm_cnt: Optional[int]
+    light_cnt: Optional[int]
+    buffer_level: Optional[int]
+    trailing: Buffer
+
+
 @final
 class MostStatistic(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_MostStatisticMembers]) -> MostStatistic: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_MostStatisticMembers]) -> MostStatistic: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -2581,8 +3889,18 @@ class MostStatistic(Object):
     def trailing(self) -> bytes: ...
 
 
+class _MostHwModeMembers(_Header, total=False):
+    channel: Optional[int]
+    reserved_42: Optional[int]
+    hw_mode: Optional[int]
+    hw_mode_mask: Optional[int]
+    trailing: Buffer
+
+
 @final
 class MostHwMode(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_MostHwModeMembers]) -> MostHwMode: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_MostHwModeMembers]) -> MostHwMode: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -2595,8 +3913,22 @@ class MostHwMode(Object):
     def trailing(self) -> bytes: ...
 
 
+class _MostRegMembers(_Header, total=False):
+    channel: Optional[int]
+    sub_type: Optional[int]
+    reserved_43: Optional[int]
+    handle: Optional[int]
+    offset: Optional[int]
+    chip: Optional[int]
+    reg_data_len: Optional[int]
+    reg_data: Optional[Buffer]
+    trailing: Buffer
+
+
 @final
 class MostReg(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_MostRegMembers]) -> MostReg: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_MostRegMembers]) -> MostReg: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -2617,8 +3949,22 @@ class MostReg(Object):
     def trailing(self) -> bytes: ...
 
 
+class _MostGenRegMembers(_Header, total=False):
+    channel: Optional[int]
+    sub_type: Optional[int]
+    reserved_43: Optional[int]
+    handle: Optional[int]
+    reg_id: Optional[int]
+    reserved_50: Optional[int]
+    reserved_52: Optional[int]
+    reg_value: Optional[int]
+    trailing: Buffer
+
+
 @final
 class MostGenReg(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_MostGenRegMembers]) -> MostGenReg: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_MostGenRegMembers]) -> MostGenReg: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -2639,8 +3985,18 @@ class MostGenReg(Object):
     def trailing(self) -> bytes: ...
 
 
+class _MostNetStateMembers(_Header, total=False):
+    channel: Optional[int]
+    state_new: Optional[int]
+    state_old: Optional[int]
+    reserved_46: Optional[int]
+    trailing: Buffer
+
+
 @final
 class MostNetState(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_MostNetStateMembers]) -> MostNetState: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_MostNetStateMembers]) -> MostNetState: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -2653,8 +4009,21 @@ class MostNetState(Object):
     def trailing(self) -> bytes: ...
 
 
+class _MostDataLostMembers(_Header, total=False):
+    channel: Optional[int]
+    reserved_42: Optional[int]
+    info: Optional[int]
+    lost_msgs_ctrl: Optional[int]
+    lost_msgs_async: Optional[int]
+    last_good_time_stamp_ns: Optional[int]
+    next_good_time_stamp_ns: Optional[int]
+    trailing: Buffer
+
+
 @final
 class MostDataLost(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_MostDataLostMembers]) -> MostDataLost: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_MostDataLostMembers]) -> MostDataLost: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -2673,8 +4042,20 @@ class MostDataLost(Object):
     def trailing(self) -> bytes: ...
 
 
+class _MostTriggerMembers(_Header, total=False):
+    channel: Optional[int]
+    reserved_42: Optional[int]
+    mode: Optional[int]
+    hw: Optional[int]
+    previous_trigger_value: Optional[int]
+    current_trigger_value: Optional[int]
+    trailing: Buffer
+
+
 @final
 class MostTrigger(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_MostTriggerMembers]) -> MostTrigger: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_MostTriggerMembers]) -> MostTrigger: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -2691,8 +4072,18 @@ class MostTrigger(Object):
     def trailing(self) -> bytes: ...
 
 
+class _MostStatisticExMembers(_Header, total=False):
+    channel: Optional[int]
+    reserved_42: Optional[int]
+    coding_errors: Optional[int]
+    frame_counter: Optional[int]
+    trailing: Buffer
+
+
 @final
 class MostStatisticEx(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_MostStatisticExMembers]) -> MostStatisticEx: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_MostStatisticExMembers]) -> MostStatisticEx: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -2705,8 +4096,16 @@ class MostStatisticEx(Object):
     def trailing(self) -> bytes: ...
 
 
+class _MostTxLightMembers(_Header, total=False):
+    channel: Optional[int]
+    state: Optional[int]
+    trailing: Buffer
+
+
 @final
 class MostTxLight(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_MostTxLightMembers]) -> MostTxLight: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_MostTxLightMembers]) -> MostTxLight: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -2715,8 +4114,18 @@ class MostTxLight(Object):
     def trailing(self) -> bytes: ...
 
 
+class _MostStressMembers(_Header, total=False):
+    channel: Optional[int]
+    state: Optional[int]
+    mode: Optional[int]
+    reserved_46: Optional[int]
+    trailing: Buffer
+
+
 @final
 class MostStress(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_MostStressMembers]) -> MostStress: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_MostStressMembers]) -> MostStress: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -2729,8 +4138,18 @@ class MostStress(Object):
     def trailing(self) -> bytes: ...
 
 
+class _MostSystemEventMembers(_Header, total=False):
+    channel: Optional[int]
+    id: Optional[int]
+    value: Optional[int]
+    value_old: Optional[int]
+    trailing: Buffer
+
+
 @final
 class MostSystemEvent(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_MostSystemEventMembers]) -> MostSystemEvent: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_MostSystemEventMembers]) -> MostSystemEvent: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -2743,8 +4162,18 @@ class MostSystemEvent(Object):
     def trailing(self) -> bytes: ...
 
 
+class _MostEclMembers(_Header, total=False):
+    channel: Optional[int]
+    mode: Optional[int]
+    ecl_state: Optional[int]
+    reserved_46: Optional[int]
+    trailing: Buffer
+
+
 @final
 class MostEcl(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_MostEclMembers]) -> MostEcl: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_MostEclMembers]) -> MostEcl: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -2757,8 +4186,28 @@ class MostEcl(Object):
     def trailing(self) -> bytes: ...
 
 
+class _MostPkt2Members(_Header, total=False):
+    channel: Optional[int]
+    dir: Optional[int]
+    reserved_43: Optional[int]
+    source_adr: Optional[int]
+    dest_adr: Optional[int]
+    arbitration: Optional[int]
+    time_res: Optional[int]
+    quads_to_follow: Optional[int]
+    crc: Optional[int]
+    priority: Optional[int]
+    transfer_type: Optional[int]
+    state: Optional[int]
+    pkt_data_length: Optional[int]
+    pkt_data: Optional[Buffer]
+    trailing: Buffer
+
+
 @final
 class MostPkt2(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_MostPkt2Members]) -> MostPkt2: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_MostPkt2Members]) -> MostPkt2: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -2791,8 +4240,17 @@ class MostPkt2(Object):
     def trailing(self) -> bytes: ...
 
 
+class _MostAllocTabMembers(_Header, total=False):
+    channel: Optional[int]
+    length: Optional[int]
+    table_data: Optional[Buffer]
+    trailing: Buffer
+
+
 @final
 class MostAllocTab(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_MostAllocTabMembers]) -> MostAllocTab: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_MostAllocTabMembers]) -> MostAllocTab: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -2803,8 +4261,30 @@ class MostAllocTab(Object):
     def trailing(self) -> bytes: ...
 
 
+class _Most150MessageMembers(_Header, total=False):
+    channel: Optional[int]
+    dir: Optional[int]
+    reserved_43: Optional[int]
+    source_adr: Optional[int]
+    dest_adr: Optional[int]
+    transfer_type: Optional[int]
+    state: Optional[int]
+    ack_nack: Optional[int]
+    reserved_55: Optional[int]
+    crc: Optional[int]
+    p_ack: Optional[int]
+    c_ack: Optional[int]
+    priority: Optional[int]
+    p_index: Optional[int]
+    msg_len: Optional[int]
+    msg: Optional[Buffer]
+    trailing: Buffer
+
+
 @final
 class Most150Message(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_Most150MessageMembers]) -> Most150Message: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_Most150MessageMembers]) -> Most150Message: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -2841,8 +4321,30 @@ class Most150Message(Object):
     def trailing(self) -> bytes: ...
 
 
+class _Most150PktMembers(_Header, total=False):
+    channel: Optional[int]
+    dir: Optional[int]
+    reserved_43: Optional[int]
+    source_adr: Optional[int]
+    dest_adr: Optional[int]
+    transfer_type: Optional[int]
+    state: Optional[int]
+    ack_nack: Optional[int]
+    reserved_55: Optional[int]
+    crc: Optional[int]
+    p_ack: Optional[int]
+    c_ack: Optional[int]
+    priority: Optional[int]
+    p_index: Optional[int]
+    pkt_data_length: Optional[int]
+    pkt_data: Optional[Buffer]
+    trailing: Buffer
+
+
 @final
 class Most150Pkt(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_Most150PktMembers]) -> Most150Pkt: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_Most150PktMembers]) -> Most150Pkt: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -2879,8 +4381,29 @@ class Most150Pkt(Object):
     def trailing(self) -> bytes: ...
 
 
+class _MostEthernetPktMembers(_Header, total=False):
+    channel: Optional[int]
+    dir: Optional[int]
+    reserved_43: Optional[int]
+    source_mac_adr: Optional[int]
+    dest_mac_adr: Optional[int]
+    transfer_type: Optional[int]
+    state: Optional[int]
+    ack_nack: Optional[int]
+    reserved_67: Optional[int]
+    crc: Optional[int]
+    p_ack: Optional[int]
+    c_ack: Optional[int]
+    reserved_74: Optional[int]
+    pkt_data_length: Optional[int]
+    pkt_data: Optional[Buffer]
+    trailing: Buffer
+
+
 @final
 class MostEthernetPkt(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_MostEthernetPktMembers]) -> MostEthernetPkt: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_MostEthernetPktMembers]) -> MostEthernetPkt: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -2915,8 +4438,29 @@ class MostEthernetPkt(Object):
     def trailing(self) -> bytes: ...
 
 
+class _Most150MessageFragmentMembers(_Header, total=False):
+    channel: Optional[int]
+    reserved_42: Optional[int]
+    ack_nack: Optional[int]
+    valid_mask: Optional[int]
+    source_adr: Optional[int]
+    dest_adr: Optional[int]
+    p_ack: Optional[int]
+    c_ack: Optional[int]
+    priority: Optional[int]
+    p_index: Optional[int]
+    crc: Optional[int]
+    data_len: Optional[int]
+    data_len_announced: Optional[int]
+    first_data_len: Optional[int]
+    first_data: Optional[Buffer]
+    trailing: Buffer
+
+
 @final
 class Most150MessageFragment(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_Most150MessageFragmentMembers]) -> Most150MessageFragment: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_Most150MessageFragmentMembers]) -> Most150MessageFragment: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -2949,10 +4493,31 @@ class Most150MessageFragment(Object):
     def first_data(self) -> Optional[bytes]: ...
     @property
     def trailing(self) -> bytes: ...
+
+
+class _Most150PktFragmentMembers(_Header, total=False):
+    channel: Optional[int]
+    reserved_42: Optional[int]
+    ack_nack: Optional[int]
+    valid_mask: Optional[int]
+    source_adr: Optional[int]
+    dest_adr: Optional[int]
+    p_ack: Optional[int]
+    c_ack: Optional[int]
+    priority: Optional[int]
+    p_index: Optional[int]
+    crc: Optional[int]
+    data_len: Optional[int]
+    data_len_announced: Optional[int]
+    first_data_len: Optional[int]
+    first_data: Optional[Buffer]
+    trailing: Buffer
 
 
 @final
 class Most150PktFragment(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_Most150PktFragmentMembers]) -> Most150PktFragment: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_Most150PktFragmentMembers]) -> Most150PktFragment: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -2987,8 +4552,28 @@ class Most150PktFragment(Object):
     def trailing(self) -> bytes: ...
 
 
+class _MostEthernetPktFragmentMembers(_Header, total=False):
+    channel: Optional[int]
+    reserved_42: Optional[int]
+    ack_nack: Optional[int]
+    valid_mask: Optional[int]
+    source_mac_adr: Optional[int]
+    dest_mac_adr: Optional[int]
+    p_ack: Optional[int]
+    c_ack: Optional[int]
+    reserved_66: Optional[int]
+    crc: Optional[int]
+    data_len: Optional[int]
+    data_len_announced: Optional[int]
+    first_data_len: Optional[int]
+    first_data: Optional[Buffer]
+    trailing: Buffer
+
+
 @final
 class MostEthernetPktFragment(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_MostEthernetPktFragmentMembers]) -> MostEthernetPktFragment: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_MostEthernetPktFragmentMembers]) -> MostEthernetPktFragment: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -3021,8 +4606,19 @@ class MostEthernetPktFragment(Object):
     def trailing(self) -> bytes: ...
 
 
+class _Most150AllocTabMembers(_Header, total=False):
+    channel: Optional[int]
+    event_mode_flags: Optional[int]
+    free_bytes: Optional[int]
+    length: Optional[int]
+    table_data: Optional[Buffer]
+    trailing: Buffer
+
+
 @final
 class Most150AllocTab(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_Most150AllocTabMembers]) -> Most150AllocTab: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_Most150AllocTabMembers]) -> Most150AllocTab: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -3037,8 +4633,30 @@ class Most150AllocTab(Object):
     def trailing(self) -> bytes: ...
 
 
+class _Most50MessageMembers(_Header, total=False):
+    channel: Optional[int]
+    dir: Optional[int]
+    reserved_43: Optional[int]
+    source_adr: Optional[int]
+    dest_adr: Optional[int]
+    transfer_type: Optional[int]
+    state: Optional[int]
+    ack_nack: Optional[int]
+    reserved_55: Optional[int]
+    crc: Optional[int]
+    reserved_60: Optional[int]
+    reserved_61: Optional[int]
+    priority: Optional[int]
+    reserved_63: Optional[int]
+    msg_len: Optional[int]
+    msg: Optional[Buffer]
+    trailing: Buffer
+
+
 @final
 class Most50Message(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_Most50MessageMembers]) -> Most50Message: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_Most50MessageMembers]) -> Most50Message: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -3075,8 +4693,30 @@ class Most50Message(Object):
     def trailing(self) -> bytes: ...
 
 
+class _Most50PktMembers(_Header, total=False):
+    channel: Optional[int]
+    dir: Optional[int]
+    reserved_43: Optional[int]
+    source_adr: Optional[int]
+    dest_adr: Optional[int]
+    transfer_type: Optional[int]
+    state: Optional[int]
+    ack_nack: Optional[int]
+    reserved_55: Optional[int]
+    crc: Optional[int]
+    reserved_60: Optional[int]
+    reserved_61: Optional[int]
+    priority: Optional[int]
+    reserved_63: Optional[int]
+    pkt_data_length: Optional[int]
+    pkt_data: Optional[Buffer]
+    trailing: Buffer
+
+
 @final
 class Most50Pkt(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_Most50PktMembers]) -> Most50Pkt: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_Most50PktMembers]) -> Most50Pkt: ...
     @property
     def channel(self) -> Optional[int]: ...
     @property
@@ -3113,8 +4753,23 @@ class Most50Pkt(Object):
     def trailing(self) -> bytes: ...
 
 
+class _DiagRequestInterpretationMembers(_Header, total=False):
+    diag_description_handle: Optional[int]
+    diag_variant_handle: Optional[int]
+    diag_service_handle: Optional[int]
+    ecu_qualifier_length: Optional[int]
+    variant_qualifier_length: Optional[int]
+    service_qualifier_length: Optional[int]
+    ecu_qualifier: Optional[Buffer]
+    variant_qualifier: Optional[Buffer]
+    service_qualifier: Optional[Buffer]
+    trailing: Buffer
+
+
 @final
 class DiagRequestInterpretation(Object):
+    def __new__(cls, *, type: int = ..., **members: Unpack[_DiagRequestInterpretationMembers]) -> DiagRequestInterpretation: ...
+    def replace(self, *, type: int = ..., **members: Unpack[_DiagRequestInterpretationMembers]) -> DiagRequestInterpretation: ...
     @property
     def diag_description_handle(self) -> Optional[int]: ...
     @property

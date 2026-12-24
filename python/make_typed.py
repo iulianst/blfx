@@ -188,7 +188,7 @@ def read_model(include: Path = INCLUDE) -> Model:
     typed = [read_struct(objects, n.strip()) for n in visit.group(1).split(",")]
     for t in typed:
         for m in t.members:
-            if m.name in ("type", "body", "timestamp_ns", "to_dict"):
+            if m.name in ("type", "body", "timestamp_ns", "to_dict", "replace", "from_bytes"):
                 raise HeaderError(f"{t.name}: the member {m.name} would hide Object.{m.name}")
     records: List[Struct] = []
 
@@ -285,6 +285,18 @@ def python_type(m: Member, model: Model) -> str:
     return f"Optional[{p}]" if m.optional else p
 
 
+def argument_type(m: Member, model: Model) -> str:
+    """What a constructor and replace() take for the member."""
+    p = python_type(m._replace(optional=False), model)
+    if p == "bytes":
+        p = "Buffer"
+    elif p.startswith("Tuple["):
+        p = "Union[List[int], Tuple[int, ...]]"
+    elif p == class_name(m.type.replace("blfx::", "")):
+        p = f"Union[{p}, Tuple[Any, ...], Dict[str, Any]]"
+    return f"Optional[{p}]" if m.optional else p
+
+
 def write_stub(model: Model, head: str) -> str:
     out = [f"# {NOTE}", head.rstrip("\n"), ""]
     for _, enum, cls, base in ENUMS:
@@ -298,7 +310,17 @@ def write_stub(model: Model, head: str) -> str:
             out += ["    @property", f"    def {m.name}(self) -> {python_type(m, model)}: ..."]
         out.append("")
     for t in model.typed:
-        out += ["", "@final", f"class {class_name(t.name)}(Object):"]
+        cls = class_name(t.name)
+        # A struct with a kind serves several type numbers: the caller says which.
+        required = "" if any(m.name == "kind" for m in t.members) else " = ..."
+        taken = [m for m in t.members if m.name not in BASE_MEMBERS and not m.call]
+        if lifted_channel(t, model):
+            taken.append(Member("channel", "std::uint16_t", False, False))
+        out += ["", f"class _{cls}Members(_Header, total=False):"]
+        out += [f"    {m.name}: {argument_type(m, model)}" for m in taken]
+        out += ["", "", "@final", f"class {cls}(Object):",
+                f"    def __new__(cls, *, type: int{required}, **members: Unpack[_{cls}Members]) -> {cls}: ...",
+                f"    def replace(self, *, type: int = ..., **members: Unpack[_{cls}Members]) -> {cls}: ..."]
         fields = [m for m in t.members if m.name not in BASE_MEMBERS]
         if lifted_channel(t, model):
             fields.append(Member("channel", "std::uint16_t", True, False))

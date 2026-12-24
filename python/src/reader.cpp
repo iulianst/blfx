@@ -1,5 +1,6 @@
 #include "reader.hpp"
 
+#include "arguments.hpp"
 #include "batch.hpp"
 #include "objects.hpp"
 
@@ -214,34 +215,6 @@ bool to_size(PyObject* value, std::size_t& out) {
   }
   out = PyLong_AsSize_t(index.get());
   return out != static_cast<std::size_t>(-1) || PyErr_Occurred() == nullptr;
-}
-
-// The path as the operating system takes it; false with an exception set
-// (ValueError for an embedded null).
-bool to_path(PyObject* value, std::filesystem::path& out) {
-#ifdef _WIN32
-  PyObject* decoded = nullptr;
-  if (PyUnicode_FSDecoder(value, &decoded) == 0) {
-    return false;
-  }
-  const ref text(decoded);
-  struct free_wide {
-    void operator()(wchar_t* p) const noexcept { PyMem_Free(p); }
-  };
-  const std::unique_ptr<wchar_t, free_wide> wide(PyUnicode_AsWideCharString(text.get(), nullptr));
-  if (!wide) {
-    return false;
-  }
-  out = wide.get();
-#else
-  PyObject* encoded = nullptr;
-  if (PyUnicode_FSConverter(value, &encoded) == 0) {
-    return false;
-  }
-  const ref text(encoded);
-  out = PyBytes_AS_STRING(text.get());
-#endif
-  return true;
 }
 
 // ---------------------------------------------------------------------------

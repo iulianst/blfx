@@ -3,6 +3,7 @@
 #include "columns.hpp"
 #include "objects.hpp"
 #include "reader.hpp"
+#include "writer.hpp"
 
 #include <cstring>
 #include <string>
@@ -107,7 +108,8 @@ int module_exec(PyObject* module) noexcept {
     const std::pair<std::size_t, const char*> keys[] = {{s_key_type, "type"},
                                                         {s_key_timestamp_ns, "timestamp_ns"},
                                                         {s_key_anomalies, "anomalies"},
-                                                        {s_key_body, "body"}};
+                                                        {s_key_body, "body"},
+                                                        {s_key_header, "header"}};
     for (const auto& [where, text] : keys) {
       if ((state.refs[where] = PyUnicode_InternFromString(text)) == nullptr) {
         return nullptr;
@@ -115,7 +117,7 @@ int module_exec(PyObject* module) noexcept {
     }
     if (add_error(module, state) < 0 || add_enums(module, state) < 0 || add_object_types(module, state) < 0 ||
         add_column_types(module, state) < 0 || add_batch_types(module, state) < 0 ||
-        add_reader_types(module, state) < 0 ||
+        add_reader_types(module, state) < 0 || add_writer_type(module, state) < 0 ||
         PyModule_AddStringConstant(module, "__version__", BLFX_VERSION_STRING) < 0) {
       return nullptr;
     }
