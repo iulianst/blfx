@@ -210,6 +210,91 @@ of an object whose bytes do not decode raises `BlfError` too; its `header`,
 `body` and bytes stay readable. A call on a closed `Reader` is a
 `ValueError`.
 
+### Many objects at a time
+
+`log.read()` gives the next objects as a list, up to `max_objects` (4096)
+and about `max_bytes` (16 MiB) of them. It may give fewer than asked; only
+an empty list means the end:
+
+```python
+while objects := log.read():
+    ...
+```
+
+`log.columns()` goes through the file in batches of columns, without a
+Python object for each object in the file. It is the fast way to numbers:
+
+```python
+import numpy as np
+
+with blfx.Reader("log.blf", types=[blfx.CanMessage2, blfx.CanFdMessage64]) as log:
+    for batch in log.columns():
+        frames = batch[blfx.CanMessage2]          # a Table: one row per object
+        t = np.asarray(frames.timestamp_ns)       # uint64, not copied
+        ids = np.asarray(frames["id"])            # uint32, not copied
+        data = np.asarray(frames["data"])         # uint8, shape (rows, 8)
+```
+
+NumPy is not needed: a column has the buffer protocol, so `memoryview`
+takes it too, and `to_list()` gives plain Python values.
+
+**Batches.** A `Batch` holds up to `max_rows` (65536) objects and about
+`max_bytes` (16 MiB), but always at least one. `batch[cls]` is the `Table`
+of a class, with no rows when the batch has none of it (a class that the
+`Reader`'s `types` leave out is a `KeyError`). Iterating gives the tables
+that have rows, and `batch.others` the objects of types without a class. A
+batch may be shorter than asked, also in the middle of a file, so go on
+until the loop ends.
+
+**Tables.** `table["dlc"]` is the column of a member and `table.names` lists
+them all: the header's fields as `header.flags`, then the members, those of
+a nested struct as `ext_frame_data.btr_ext_arb`. A column is made when it
+is first asked for. Some facts have the same name in every table:
+
+| Attribute | Content |
+|---|---|
+| `index` | the object's place in the batch, which restores the order across tables |
+| `type`, `timestamp_ns`, `anomalies` | as an object has them |
+| `channel` | the channel |
+| `id` | the identifier of a CAN, LIN or FlexRay frame, as the file holds it |
+| `flags` | the frame's flag word; what its bits mean differs by type |
+| `payload`, `length` | the frame's data bytes the object holds, and how many they are |
+
+The last five are `None` for a type without them. `payload` is also `None`
+where the format does not tell which bytes are a whole frame's data, as for
+FlexRay type 41, some error types and MOST fragments: look in the type's
+own members there. A remote frame in a `CanMessage` or `CanMessage2` has a
+payload of 0 bytes.
+
+**Rows without a value.** An object too short to hold a member has no value
+in its column, never a 0. `column.valid` tells which rows have one, and
+`to_list()` gives `None` for the others. NumPy and `memoryview` get a
+`BufferError` from such a column; `column.filled(0)` is the same column
+with a value of your choice there. An object whose bytes do not decode keeps
+its row, without members; `table.failed` counts these.
+
+**Bytes of any length.** `payload`, and members like the `data` of a CAN FD
+message, differ in length from row to row. Such a `BlobColumn` has `blob`,
+the bytes of all rows end to end, and `offsets`, which says where each row
+starts and ends. `to_list()` gives a list of `bytes`.
+
+```python
+payload = frames.payload
+blob, offsets = memoryview(payload.blob), memoryview(payload.offsets.filled())
+for i in range(len(payload)):
+    row = blob[offsets[i]:offsets[i + 1]]
+```
+
+`offsets.filled()` takes no value: a row without one has 0 bytes there, and
+`payload.valid` tells it from an empty row.
+
+A column owns its memory and stays valid whatever happens to the batch and
+the `Reader`. A table keeps the bytes of its whole batch in memory.
+
+Iteration, `read()` and `columns()` share the `Reader`'s one position and
+its selection, and can be mixed. An error met after a batch's first object
+ends the batch there; the next reading call raises it, once.
+
 ---
 
 ## C++ interface notes

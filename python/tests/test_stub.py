@@ -26,8 +26,8 @@ class Stub(unittest.TestCase):
             with self.subTest(name):
                 self.assertIn(base, BASES | {""})
                 final = any(isinstance(d, ast.Name) and d.id == "final" for d in node.decorator_list)
-                self.assertEqual(final, base in ("structseq", "") or issubclass(cls, blfx.Object) and
-                                 cls is not blfx.Object)
+                self.assertEqual(final, base in ("structseq", "") or cls is blfx.Column or
+                                 issubclass(cls, blfx.Object) and cls is not blfx.Object)
                 if base in ("IntEnum", "IntFlag"):
                     self.assertEqual([t.id for a in node.body for t in a.targets], list(cls.__members__))
                 elif base == "structseq":

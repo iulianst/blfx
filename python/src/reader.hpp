@@ -1,4 +1,4 @@
-// The class Reader.
+// The classes Reader and ColumnReader.
 #ifndef BLFX_PYTHON_READER_HPP
 #define BLFX_PYTHON_READER_HPP
 
@@ -6,7 +6,7 @@
 
 namespace blfx_py {
 
-int add_reader_type(PyObject* module, module_state& state);
+int add_reader_types(PyObject* module, module_state& state);
 
 }  // namespace blfx_py
 

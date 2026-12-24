@@ -487,8 +487,7 @@ class Closing(FileCase):
         os.remove(path)
 
 
-@unittest.skipUnless(sys.implementation.name == "cpython", "needs CPython's _testcapi")
-class NoMemory(FileCase):
+class MemoryCase(FileCase):
     def fail_at(self, n, call):
         """Runs call() with the n-th allocation from here on failing."""
         _testcapi = self.hooks()
@@ -508,6 +507,8 @@ class NoMemory(FileCase):
             self.skipTest("this Python has no _testcapi")
         return _testcapi
 
+
+class NoMemory(MemoryCase):
     def test_no_object_is_lost(self):
         path = self.log([bf.can(ns=1), bf.can(ns=2)])
         with blfx.Reader(path) as log:
