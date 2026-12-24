@@ -2254,7 +2254,7 @@ class X86Job(unittest.TestCase):
 
 
 RELEASE_LINUX = ["self-hosted", "release", "release-linux"]
-RP_PIN = "googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7"
+RP_PIN = "googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a"
 APP_TOKEN_PIN = "actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc"
 DOWNLOAD_PIN = "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333"
 ATTEST_PIN = "actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8"
