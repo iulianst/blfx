@@ -269,11 +269,6 @@ const kind_info* kind_of(const object_base* o) noexcept {
   return o->kind < 0 ? nullptr : &kinds[static_cast<std::size_t>(o->kind)];
 }
 
-PyObject* object_new(PyTypeObject* type, PyObject*, PyObject*) noexcept {
-  PyErr_Format(PyExc_TypeError, "%s objects come from a blfx.Reader and cannot be made directly", type->tp_name);
-  return nullptr;
-}
-
 void object_dealloc(PyObject* self) noexcept {
   PyTypeObject* type = Py_TYPE(self);
   type->tp_free(self);  // nothing in the object needs a destructor (decode_in_place)
@@ -437,12 +432,6 @@ PyMethodDef object_methods[] = {
      "without a class of its own)."},
     {nullptr, nullptr, 0, nullptr}};
 
-#ifdef Py_TPFLAGS_IMMUTABLETYPE
-constexpr unsigned long final_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_IMMUTABLETYPE;
-#else
-constexpr unsigned long final_flags = Py_TPFLAGS_DEFAULT;  // Python 3.9
-#endif
-
 // ---------------------------------------------------------------------------
 // The classes
 // ---------------------------------------------------------------------------
@@ -455,7 +444,7 @@ int add_object(PyObject* module, module_state& state) {
       "An object read from a BLF file, holding its own copy of the object's bytes. A type blfx has a "
       "layout for comes as the subclass of its name; any other as an Object.";
   PyType_Slot slots[] = {{Py_tp_doc, const_cast<char*>(doc)},
-                         {Py_tp_new, reinterpret_cast<void*>(object_new)},
+                         {Py_tp_new, reinterpret_cast<void*>(not_made_directly)},
                          {Py_tp_dealloc, reinterpret_cast<void*>(object_dealloc)},
                          {Py_tp_repr, reinterpret_cast<void*>(object_repr)},
                          {Py_tp_getset, object_getset},
@@ -568,7 +557,7 @@ channel_answer channel_of_view(const blfx::object_view& view) {
   return kind < 0 ? channel_answer{channel_match::unknown} : kinds[static_cast<std::size_t>(kind)].channel(view);
 }
 
-PyObject* make_object(const module_state& state, const blfx::object_view& view) {
+PyObject* make_object(const module_state& state, const blfx::object_view& view, blfx::object_flags framing) {
   const auto bytes = view.bytes();
   const int kind = typed_index(view.type());
   auto* type = reinterpret_cast<PyTypeObject*>(state[kind < 0 ? std::size_t{s_object}
@@ -582,10 +571,19 @@ PyObject* make_object(const module_state& state, const blfx::object_view& view) 
   o->data = data;
   ::new (static_cast<void*>(&o->header)) blfx::object_header(view.header());
   o->body_offset = static_cast<std::uint32_t>(bytes.size() - view.body().size());
-  o->framing = view.anomalies();
+  o->framing = framing;
   o->kind = static_cast<std::int16_t>(kind);
   o->is_decoded = false;
   return reinterpret_cast<PyObject*>(o);
+}
+
+held_object held_by(PyObject* object) noexcept {
+  const object_base* o = as_object(object);
+  return {bytes_held(o), o->header.object_type_raw, o->framing};
+}
+
+std::size_t size_in_memory(PyObject* object) noexcept {
+  return static_cast<std::size_t>(Py_TYPE(object)->tp_basicsize + Py_SIZE(object));
 }
 
 PyObject* info_to_python(const module_state& state, const blfx::file_info& info) {

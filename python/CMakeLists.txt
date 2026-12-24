@@ -23,7 +23,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 Python_add_library(blfx_extension MODULE WITH_SOABI
-  src/module.cpp src/objects.cpp src/reader.cpp)
+  src/batch.cpp src/columns.cpp src/module.cpp src/objects.cpp src/reader.cpp)
 set_target_properties(blfx_extension PROPERTIES OUTPUT_NAME _blfx)
 target_link_libraries(blfx_extension PRIVATE blfx::blfx)
 if(MSVC)

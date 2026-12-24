@@ -61,6 +61,11 @@ enum slot : std::size_t {
   s_no_flags,
   s_object,
   s_reader,
+  s_column_reader,
+  s_batch,
+  s_table,
+  s_column,
+  s_blob_column,
   s_comment_attribute,
   s_tail_info,
   s_key_type,
@@ -121,6 +126,20 @@ PyObject* guarded(F&& f) noexcept {
     return nullptr;
   }
 }
+
+// tp_new of the classes whose objects only this module makes.
+PyObject* not_made_directly(PyTypeObject* type, PyObject*, PyObject*) noexcept;
+
+#ifdef Py_TPFLAGS_IMMUTABLETYPE
+inline constexpr unsigned long final_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_IMMUTABLETYPE;
+#else
+inline constexpr unsigned long final_flags = Py_TPFLAGS_DEFAULT;  // Python 3.9
+#endif
+
+// Creates a class nothing can derive from and adds it to the module. 0, or
+// -1 with an exception set.
+int add_final_type(PyObject* module, module_state& state, std::size_t where, const char* name, std::size_t size,
+                   PyType_Slot* slots);
 
 // A new BlfError for `e`, or null with another exception set. No Python code
 // runs in it, but on Python before 3.12 it may collect garbage. The positions are None when the error has no

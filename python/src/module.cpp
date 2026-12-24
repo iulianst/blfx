@@ -1,7 +1,10 @@
 // The module blfx._blfx: its state, BlfError and the enums.
+#include "batch.hpp"
+#include "columns.hpp"
 #include "objects.hpp"
 #include "reader.hpp"
 
+#include <cstring>
 #include <string>
 
 namespace blfx_py {
@@ -111,7 +114,8 @@ int module_exec(PyObject* module) noexcept {
       }
     }
     if (add_error(module, state) < 0 || add_enums(module, state) < 0 || add_object_types(module, state) < 0 ||
-        add_reader_type(module, state) < 0 ||
+        add_column_types(module, state) < 0 || add_batch_types(module, state) < 0 ||
+        add_reader_types(module, state) < 0 ||
         PyModule_AddStringConstant(module, "__version__", BLFX_VERSION_STRING) < 0) {
       return nullptr;
     }
@@ -148,6 +152,18 @@ PyModuleDef module_def = {PyModuleDef_HEAD_INIT,
                           module_free};
 
 }  // namespace
+
+PyObject* not_made_directly(PyTypeObject* type, PyObject*, PyObject*) noexcept {
+  PyErr_Format(PyExc_TypeError, "%s objects come from a blfx.Reader and cannot be made directly", type->tp_name);
+  return nullptr;
+}
+
+int add_final_type(PyObject* module, module_state& state, std::size_t where, const char* name, std::size_t size,
+                   PyType_Slot* slots) {
+  PyType_Spec spec{name, static_cast<int>(size), 0, static_cast<unsigned int>(final_flags), slots};
+  state.refs[where] = PyType_FromModuleAndSpec(module, &spec, nullptr);
+  return state[where] != nullptr ? PyObject_SetAttrString(module, std::strrchr(name, '.') + 1, state[where]) : -1;
+}
 
 ref make_error(const module_state& state, const blfx::error& e, bool located, PyObject* path) {
   const ref message(
