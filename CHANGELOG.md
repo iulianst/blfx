@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.4.0](https://github.com/iulianst/blfx/compare/v0.3.0...v0.4.0) (2026-12-25)
+
+
+### Features
+
+* add Python bindings for the reader ([2bc0623](https://github.com/iulianst/blfx/commit/2bc0623d361e52e333808d11ef05a377a07d1130))
+* detect concurrent calls on one reader or writer in debug-views builds ([44798b3](https://github.com/iulianst/blfx/commit/44798b38ef074ccd8732a481e208f4a59fb4f528))
+* read BLF objects in batches and as columns in Python ([6043dd4](https://github.com/iulianst/blfx/commit/6043dd4d47c8b5515df6c688bcaaac317fdc7780))
+* write BLF files from Python ([29eff68](https://github.com/iulianst/blfx/commit/29eff68ef1f666c32c606247a8394958dad3b7be))
+
+
+### Performance
+
+* copy the C write path's fixed rows in runs ([aab5d25](https://github.com/iulianst/blfx/commit/aab5d25fdad95fb86deab62193e228c9c8961976))
+
 ## [0.3.0](https://github.com/iulianst/blfx/compare/v0.2.0...v0.3.0) (2026-12-10)
 
 
