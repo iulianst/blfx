@@ -29,6 +29,7 @@ sdist.exclude = [
     "/ci/",
     "/docs/",
     "/doxygen/",
+    "/examples/",
     "/tests/",
     "/vcpkg.json",
     "/vendors/zlib/",

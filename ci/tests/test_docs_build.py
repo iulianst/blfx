@@ -83,13 +83,19 @@ def make_repo(root, files):
 def fixture_files(doxyfile=None, toml=None):
     """The fixture project, with the repository's Doxyfile, zensical.toml
     and API page templates (tool tests only: they run on POSIX, where all
-    are LF)."""
+    are LF). A page of the repository's nav that the fixture has not is a
+    page with its title only."""
     files = {}
     for p in FIXTURE.rglob("*"):
         if p.is_file():
             files[p.relative_to(FIXTURE).as_posix()] = p.read_bytes()
     files["Doxyfile"] = doxyfile if doxyfile is not None else (REPO / "Doxyfile").read_bytes()
     files["zensical.toml"] = toml if toml is not None else (REPO / "zensical.toml").read_bytes()
+    if toml is None:
+        for entry in tomllib.loads(files["zensical.toml"].decode("utf-8"))["project"]["nav"]:
+            for title, page in entry.items():
+                if page.endswith(".md"):
+                    files.setdefault(f"docs/{page}", f"# {title}\n".encode())
     for name in db.TEMPLATES:
         files[f"doxygen/{name}"] = (REPO / "doxygen" / name).read_bytes()
     return files
@@ -1483,9 +1489,8 @@ class Assemble(Temp):
             with self.subTest(root=vroot, page=rel):
                 self.assertEqual(data.count(b'<nav class="bx-tabs" aria-label="Tabs">\n' + row + b"\n</nav>"), 1)
 
-    NAV_03 = [{"Home": "index.md"}, {"Format notes": "format-notes.md"}, {"API reference": "api/index.html"}]
-    NAV_04 = [{"Home": "index.md"}, {"Usage (C++)": "usage.md"}, {"Format notes": "format-notes.md"},
-              {"API reference": "api/index.html"}]
+    NAV_03 = tomllib.loads((REPO / "zensical.toml").read_text(encoding="utf-8"))["project"]["nav"]
+    NAV_04 = NAV_03[:-2] + [{"Usage (C++)": "usage.md"}] + NAV_03[-2:]  # before "Format notes"
 
     def test_each_minor_has_its_own_tabs(self):
         """Two minors with different navs: every API page of each version

@@ -4,6 +4,9 @@
 # MODE=build, system_zlib and system_zlib_static build and RUN the consumer and
 # fail on any error (system_zlib links the system zlib beside blfx's own;
 # system_zlib_static asks FindZLIB for its static library).
+# MODE=examples has the repository's examples/ as its consumer: it builds and
+# runs the C++ and C ones, in the order of examples/README.md, and compares the
+# counts in their output, which do not depend on the compression library.
 # MODE=force_cxx20 compiles the consumer as C++20 and only prints the output;
 # the test's pass regex judges it.
 # C_ABI is the blfx build's BLFX_WITH_C_ABI: the install must hold
@@ -120,6 +123,39 @@ if(WIN32)
   endif()
   list(APPEND _path "$ENV{PATH}")
   set(ENV{PATH} "${_path}")
+endif()
+if(MODE STREQUAL "examples")
+  set(_programs ${_build})
+  if(EXISTS ${_build}/${CONFIG}/write_log${CMAKE_EXECUTABLE_SUFFIX})  # a multi-config generator
+    set(_programs ${_build}/${CONFIG})
+  endif()
+  function(blfx_run_example expected program)
+    execute_process(COMMAND ${_programs}/${program} ${ARGN}
+      WORKING_DIRECTORY ${WORK_DIR}
+      RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+    if(NOT rc EQUAL 0)
+      message(FATAL_ERROR "${program} ${ARGN} failed (exit ${rc}):\n${out}\n${err}")
+    endif()
+    string(FIND "${out}" "${expected}" _at)
+    if(_at EQUAL -1)
+      message(FATAL_ERROR "${program} ${ARGN} did not print '${expected}':\n${out}")
+    endif()
+  endfunction()
+  blfx_run_example("demo.blf: 10013 objects" write_log demo.blf)
+  blfx_run_example("wrote c_demo.blf" c_write_log c_demo.blf)
+  foreach(_file demo.blf c_demo.blf)  # each language reads the other's file too
+    blfx_run_example("10000 CAN, 10 CAN FD, 2 texts, 1 others" read_log ${_file})
+    blfx_run_example("10000 CAN, 10 CAN FD, 2 texts, 1 others" c_read_log ${_file})
+  endforeach()
+  blfx_run_example("  86 VBLCANMessage2           10000" list_types demo.blf)
+  blfx_run_example("attribute     Location = Test bench 3" file_info demo.blf)
+  blfx_run_example("attribute    Location = Test bench 3" c_file_info demo.blf)
+  blfx_run_example("101 objects, first 5.000000 s, last 5.099000 s" seek_time demo.blf 5 5.1)
+  blfx_run_example("101 objects, first 5.000000 s, last 5.099000 s" c_seek_time demo.blf 5 5.1)
+  blfx_run_example("read 10013 objects, wrote 5010" filter_log demo.blf part.blf 1)
+  blfx_run_example("wrote 5000 CAN messages" c_filter_log demo.blf c_part.blf 1)
+  blfx_run_example("16 bytes overwritten, recover mode" damaged_log demo.blf)
+  return()
 endif()
 execute_process(COMMAND ${_build}/bin/blfx_consumer
   RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)

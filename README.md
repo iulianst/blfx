@@ -48,6 +48,13 @@ Licence: [Apache-2.0](LICENSE).
 
 ## Documentation
 
+- [Getting started](docs/getting-started.md): get the library, then write and
+  read a first file in C++, C or Python;
+- [C++ guide](docs/guide-cpp.md), [C guide](docs/guide-c.md) (with moving over
+  from binlog) and [Python guide](docs/guide-python.md): how to do things, task
+  by task;
+- [Examples](examples/): small complete programs in the three languages.
+
 The documentation is published at <https://iulianst.github.io/blfx/>:
 
 - [Latest release](https://iulianst.github.io/blfx/latest/): the guides,
