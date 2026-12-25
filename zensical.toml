@@ -12,6 +12,10 @@ use_directory_urls = true
 copyright = "blfx, Apache License 2.0"
 nav = [
   { "Home" = "index.md" },
+  { "Getting started" = "getting-started.md" },
+  { "C++ guide" = "guide-cpp.md" },
+  { "C guide" = "guide-c.md" },
+  { "Python guide" = "guide-python.md" },
   { "Format notes" = "format-notes.md" },
   { "API reference" = "api/index.html" },
 ]

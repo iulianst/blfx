@@ -610,7 +610,7 @@ endif()
 # one resource lock; without install rules (BLFX_INSTALL OFF) they are
 # registered as skipped, each where it would otherwise be registered.
 if(NOT BLFX_INSTALL)
-  set(_blfx_install_tests blfx_package_consumer blfx_install_licences)
+  set(_blfx_install_tests blfx_package_consumer blfx_install_licences blfx_examples)
   if(BLFX_CXX_STANDARD STREQUAL "23")
     list(APPEND _blfx_install_tests blfx_package_consumer_cxx20_refused)
   endif()
@@ -649,6 +649,19 @@ else()
             -DMODE=build
             -P ${CMAKE_CURRENT_SOURCE_DIR}/package/run_consumer.cmake)
   set_tests_properties(blfx_package_consumer PROPERTIES LABELS heavy)
+
+  # Builds and runs examples/ the same way.
+  if(BLFX_WITH_C_ABI)
+    add_test(NAME blfx_examples
+      COMMAND ${CMAKE_COMMAND} ${_blfx_consumer_args}
+              "-DCONSUMER_SOURCE_DIR=${PROJECT_SOURCE_DIR}/examples"
+              "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/examples"
+              -DMODE=examples
+              -P ${CMAKE_CURRENT_SOURCE_DIR}/package/run_consumer.cmake)
+    set_tests_properties(blfx_examples PROPERTIES LABELS heavy RESOURCE_LOCK blfx_install_tree)
+  else()
+    blfx_add_skipped_test(blfx_examples "BLFX_WITH_C_ABI is OFF: the C examples need it")
+  endif()
 
   # Installs blfx to a scratch prefix and checks the licence texts in it.
   add_test(NAME blfx_install_licences

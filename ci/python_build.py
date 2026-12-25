@@ -43,7 +43,7 @@ HEADERS_URL = ("https://launchpad.net/ubuntu/+archive/primary/+files/"
                "libpython3.12-dev_3.12.3-1ubuntu0.19_amd64.deb")
 HEADERS_SHA256 = "a62aa289e3fdf2654fab72b10573cd05ba0a6a5bded9abdb9442fe87bddeb26f"
 HEADERS_MAX = 64 << 20
-LEFT_OUT = (".github", "ci", "docs", "doxygen", "tests", "vendors/zlib", "vendors/zlib-ng/test")
+LEFT_OUT = (".github", "ci", "docs", "doxygen", "examples", "tests", "vendors/zlib", "vendors/zlib-ng/test")
 
 
 class BuildError(Exception):
