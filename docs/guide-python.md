@@ -196,7 +196,7 @@ from datetime import datetime
 
 with blfx.Writer("new.blf", measurement_start=datetime.now().astimezone(), overwrite=True) as out:
     out.set_comment_attribute("Location", "Test bench 3")
-    out.write(blfx.CanMessage2(timestamp_ns=1_000_000, channel=1, id=0x123, data=b"\x01\x02\x03"))
+    out.write(blfx.CanMessage2(timestamp_ns=1_000_000, channel=1, id=0x123, data=bytes([1, 2, 3])))
     out.write(blfx.AppText(timestamp_ns=2_000_000, text=b"engine started"))
 ```
 
