@@ -52,7 +52,17 @@ private:
   // only to the C interface's read.
   static object_view make_undecoded(std::span<const std::byte> bytes, const std::uint64_t* generation,
                                     std::uint64_t stamp) noexcept {
+#if defined(_MSC_VER) && !defined(__clang__)
+    // MSVC builds a temporary object_header{} with one store per field and
+    // the view's constructor then copies it in 16-byte blocks, a load that
+    // stalls on store forwarding for every object read. A constant empty
+    // header, never just stored, is copied without it. GCC and Clang keep
+    // the temporary.
+    static constexpr object_header empty_header{};
+    return object_view(empty_header, bytes, 0, object_flags::none, generation, stamp);
+#else
     return object_view(object_header{}, bytes, 0, object_flags::none, generation, stamp);
+#endif
   }
   static inline void decode_header(object_view& view, std::uint32_t object_size, std::uint32_t type,
                                    object_flags stream_flags) noexcept;
