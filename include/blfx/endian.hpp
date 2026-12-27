@@ -59,6 +59,27 @@ template <detail::le_value T>
     return std::nullopt;
   }
   const auto start = static_cast<std::size_t>(offset);  // offset <= bytes.size() here
+#if defined(_MSC_VER) && !defined(__clang__)
+  // MSVC assembles the byte loop below with one store per byte into the
+  // local array and then reads the array back whole, so every load stalls
+  // on store forwarding. At run time it copies the sizeof(T) bytes, all
+  // inside the span (checked above), in one block instead, which it makes a
+  // single load. GCC and Clang already make the loop a single load and keep
+  // it. A double still goes into the optional's storage (see above).
+  // Both bodies give the same result for every input; under MSVC the double
+  // block after the loop below is never reached.
+  if (!std::is_constant_evaluated()) {
+    if constexpr (std::is_floating_point_v<T>) {
+      std::optional<T> v{std::in_place};
+      std::memcpy(&*v, bytes.data() + start, sizeof(T));
+      return v;
+    } else {
+      T v;
+      std::memcpy(&v, bytes.data() + start, sizeof(T));
+      return v;
+    }
+  }
+#endif
   std::array<std::byte, sizeof(T)> raw{};
   for (std::size_t i = 0; i < sizeof(T); ++i) {
     raw[i] = bytes[start + i];
