@@ -33,6 +33,22 @@ static_assert(!store_le_deduces<std::uint32_t>);
 static_assert(!store_le_deduces<long>);
 static_assert(!store_le_deduces<long long>);
 
+// load_le stays usable in constant expressions (its run-time path copies
+// with memcpy, which a constant expression cannot call), each width and a
+// double included, and still refuses a range past the end there.
+namespace {
+constexpr std::array<std::byte, 9> constant_bytes{std::byte{0x01}, std::byte{0x02}, std::byte{0x03},
+                                                  std::byte{0x04}, std::byte{0x05}, std::byte{0x06},
+                                                  std::byte{0x07}, std::byte{0xF0}, std::byte{0x3F}};
+constexpr std::span<const std::byte> constant_span{constant_bytes};
+}  // namespace
+static_assert(blfx::load_le<std::uint8_t>(constant_span, 8) == std::uint8_t{0x3F});
+static_assert(blfx::load_le<std::uint16_t>(constant_span, 1) == std::uint16_t{0x0302});
+static_assert(blfx::load_le<std::int32_t>(constant_span, 3) == std::int32_t{0x07060504});
+static_assert(blfx::load_le<std::uint64_t>(constant_span, 1) == std::uint64_t{0x3FF0070605040302});
+static_assert(std::bit_cast<std::uint64_t>(*blfx::load_le<double>(constant_span, 1)) == 0x3FF0070605040302u);
+static_assert(!blfx::load_le<std::uint64_t>(constant_span, 2).has_value());
+
 // Bytes 01 02 .. 08 read as each width: the first byte is the least significant.
 TEST(Bytes, LoadEachWidthLittleEndian) {
   const auto buf = bytes_of<8>({0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08});
@@ -58,6 +74,31 @@ TEST(Bytes, LoadEachWidthLittleEndian) {
   EXPECT_EQ(blfx::load_le<double>(std::span<const std::byte>{one}, 0), 1.0);
   const auto minus = bytes_of<8>({0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0xC0});
   EXPECT_EQ(blfx::load_le<double>(std::span<const std::byte>{minus}, 0), -2.5);
+}
+
+// Loads at every offset, aligned or not, read the same bytes as a byte-wise
+// assembly would (the run-time path copies the bytes as one block).
+TEST(Bytes, LoadAtUnalignedOffsets) {
+  std::array<std::byte, 24> buf{};
+  for (std::size_t i = 0; i < buf.size(); ++i) {
+    buf[i] = static_cast<std::byte>(0x10 + i * 7);
+  }
+  const std::span<const std::byte> s{buf};
+  for (std::size_t at = 0; at + 8 <= buf.size(); ++at) {
+    std::uint64_t want = 0;
+    for (std::size_t k = 0; k < 8; ++k) {
+      want |= std::uint64_t{std::to_integer<std::uint8_t>(buf[at + k])} << (8 * k);
+    }
+    EXPECT_EQ(blfx::load_le<std::uint64_t>(s, at), want) << at;
+    EXPECT_EQ(blfx::load_le<std::uint32_t>(s, at), static_cast<std::uint32_t>(want)) << at;
+    EXPECT_EQ(blfx::load_le<std::uint16_t>(s, at), static_cast<std::uint16_t>(want)) << at;
+    EXPECT_EQ(blfx::load_le<std::int64_t>(s, at), static_cast<std::int64_t>(want)) << at;
+    EXPECT_EQ(blfx::load_le<std::int32_t>(s, at), static_cast<std::int32_t>(static_cast<std::uint32_t>(want))) << at;
+    EXPECT_EQ(blfx::load_le<std::int16_t>(s, at), static_cast<std::int16_t>(static_cast<std::uint16_t>(want))) << at;
+    const auto d = blfx::load_le<double>(s, at);
+    ASSERT_TRUE(d.has_value()) << at;
+    EXPECT_EQ(std::bit_cast<std::uint64_t>(*d), want) << at;
+  }
 }
 
 // A signalling NaN's bits (0x7FF0000000000001) come back as found: a load
