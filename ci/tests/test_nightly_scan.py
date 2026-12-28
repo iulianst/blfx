@@ -214,7 +214,7 @@ class FakeApi:
 REPO = "owner/blfx"
 ENV = {"REPOSITORY": REPO, "GH_TOKEN": "t", "RUN_ID": "100", "RUN_ATTEMPT": "1", "BLFX_CI_CACHE": CACHE}
 NOW = datetime(2026, 1, 15, 3, 30, tzinfo=timezone.utc)
-RUNS_PATH = f"repos/{REPO}/actions/workflows/nightly-fuzz.yml/runs?event=schedule&per_page=40"
+RUNS_PATH = f"repos/{REPO}/actions/workflows/nightly-fuzz.yml/runs?event=schedule&per_page=100"
 
 
 def job(name, jid, conclusion="success", runner="r1", status="completed"):

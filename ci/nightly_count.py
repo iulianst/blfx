@@ -83,7 +83,7 @@ def fuzzer_env(base: Mapping[str, str]) -> Dict[str, str]:
 MODES = ("night", "proof")
 STATES = ("counted", "skipped", "not-counted", "red", "infrastructure", "proof")
 REASONS = ("none", "outside-window", "guard", "trimmed", "findings", "no-cache", "tools", "vcpkg",
-           "configure", "build", "binary", "status", "killed", "internal")
+           "configure", "build", "binary", "status", "killed", "internal", "missed")
 
 
 def outcome(results: Iterable[Mapping[str, object]], trimmed: bool, proof: bool) -> Dict[str, object]:
@@ -161,6 +161,12 @@ def report(env: Mapping[str, str]) -> int:
     print(line(mode, state, reason, count, total))
     if count > 0:
         print(f"::error::nightly fuzz: {count} target(s) ended with a finding (details stay on the runner)")
+        return 1
+    if reason == "missed":
+        print("::error::nightly fuzz: tonight was not fuzzed (no run started in the window)")
+        return 1
+    if state == "not-counted":
+        print("::error::nightly fuzz: the night ran out of time before every target was fuzzed")
         return 1
     return 0
 

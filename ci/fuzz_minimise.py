@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Minimise the nightly fuzz corpus once a week (stdlib only).
 
-Scheduled for Wednesday 14:17 local time (Europe/Bucharest; the workflow's
-two UTC crons cover summer and winter time), it goes ahead only when its
-real start is in [14:00, 15:00) local: outside the nightly window and the
-benchmarks' 00:30-05:30 ban. A run guard keyed by the ISO week
+Scheduled for Wednesday, three times because GitHub starts scheduled runs
+hours late, it goes ahead only when its real start is in [06:00, 21:30)
+local (Europe/Bucharest), so that it ends before the nightly window. A start
+outside it skips quietly when the week's run was made and is red (missed)
+when it was not. A run guard keyed by the ISO week
 (minimise-<ISO year>-W<week>, created exclusively when the run starts) keeps
 it to one run a week; it never reads or writes the nightly date guard.
 
@@ -40,7 +41,7 @@ What reaches the public log: the fixed lines of ci/nightly_fuzz.py and one
 result line, `minimise: state=<state> reason=<reason> before=<files>
 after=<files> count=<findings> total_s=<seconds>`, also written as the
 step summary; the merge output stays in files on the runner. Exit 0 when
-the run was done or skipped, 1 otherwise.
+the run was done or skipped, 1 otherwise and for a missed week.
 
 Environment: RUNNER_TEMP, BLFX_CI_CACHE, GITHUB_STEP_SUMMARY (optional).
 """
@@ -69,8 +70,8 @@ except BaseException:           # never a traceback in the public log
         sys.exit(1)
     raise
 
-WINDOW_START = dtime(14, 0)
-WINDOW_END = dtime(15, 0)          # exclusive
+WINDOW_START = dtime(6, 0)
+WINDOW_END = dtime(21, 30)          # exclusive
 JOB_BUDGET_S = 105 * 60            # the job's timeout is 120 minutes
 
 STATES = ("done", "skipped", "red", "infrastructure")
@@ -199,11 +200,11 @@ def minimise(env: Mapping[str, str], emit: Callable[[str], None], now: Callable[
         root = Path(cache) / nf.CACHE_DIR
         started = now()
         emit("nightly: checking the window")
-        if not in_window(started):
-            return done("skipped", "outside-window")
         name = guard_name(started)
         if (root / "guards" / name).exists():
             return done("skipped", "guard")
+        if not in_window(started):
+            return done("skipped", "missed")
         end = started + timedelta(seconds=JOB_BUDGET_S)
 
         def left() -> float:
@@ -269,7 +270,7 @@ def main(env: Mapping[str, str] = os.environ, emit: Optional[Callable[[str], Non
             pass
     emit(text)
     emit("nightly: done")
-    return 0 if f["state"] in ("done", "skipped") else 1
+    return 0 if f["state"] in ("done", "skipped") and f["reason"] != "missed" else 1
 
 
 if __name__ == "__main__":

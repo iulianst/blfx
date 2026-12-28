@@ -25,29 +25,31 @@ def utc(*a):
 
 @unittest.skipUnless(HAVE_ZONE, "no IANA time zone database here (zoneinfo cannot load Europe/Bucharest)")
 class Window(unittest.TestCase):
-    def test_summer(self):
-        self.assertTrue(nw.in_window(utc(2026, 7, 14, 22, 17)))      # 01:17 EEST
-        self.assertFalse(nw.in_window(utc(2026, 7, 14, 23, 17)))     # 02:17 EEST
-
-    def test_winter(self):
-        self.assertFalse(nw.in_window(utc(2026, 1, 14, 22, 17)))     # 00:17 EET
-        self.assertTrue(nw.in_window(utc(2026, 1, 14, 23, 17)))      # 01:17 EET
-
     def test_edges(self):
-        self.assertTrue(nw.in_window(utc(2026, 1, 14, 23, 0)))       # 01:00 local
-        self.assertFalse(nw.in_window(utc(2026, 1, 14, 22, 59, 59)))
-        self.assertFalse(nw.in_window(utc(2026, 1, 15, 0, 0)))       # 02:00 local
-        self.assertTrue(nw.in_window(utc(2026, 1, 14, 23, 59, 59)))
+        self.assertTrue(nw.in_window(utc(2026, 1, 14, 22, 0)))       # 00:00 EET
+        self.assertFalse(nw.in_window(utc(2026, 1, 14, 21, 59, 59)))
+        self.assertTrue(nw.in_window(utc(2026, 1, 15, 0, 59, 59)))
+        self.assertFalse(nw.in_window(utc(2026, 1, 15, 1, 0)))       # 03:00 EET
+        self.assertTrue(nw.in_window(utc(2026, 7, 14, 21, 0)))       # 00:00 EEST
+        self.assertFalse(nw.in_window(utc(2026, 7, 15, 0, 0)))       # 03:00 EEST
 
-    def test_delayed_winter_run_inside_the_window_runs(self):
-        # The 22:17 UTC run started late, at 01:05 local: it runs (the guard
-        # then stops the 23:17 run of the same date; see test_nightly_fuzz).
-        start = utc(2026, 1, 14, 23, 5)
-        self.assertTrue(nw.in_window(start))
-        self.assertEqual(nw.night_date(start), nw.night_date(utc(2026, 1, 14, 23, 17)))
+    def test_any_steady_delay_puts_a_start_in_the_window(self):
+        # GitHub starts scheduled runs hours late. The workflow's cron fires
+        # at minute 17 of every second UTC hour: whatever the delay, one of
+        # a day's runs starts in the window, and every night has one.
+        for first in (utc(2026, 1, 14), utc(2026, 7, 14), utc(2026, 3, 28), utc(2026, 10, 24)):
+            for delay in range(0, 24 * 60, 7):
+                starts = [first + timedelta(hours=h, minutes=17 + delay) for h in range(-24, 48, 2)]
+                night = nw.night_date(first + timedelta(days=1, minutes=1))
+                inside = [s for s in starts if nw.in_window(s) and nw.night_date(s) == night]
+                self.assertTrue(inside, (first, delay))
 
-    def test_start_delayed_past_two_skips(self):
-        self.assertFalse(nw.in_window(utc(2026, 7, 14, 23, 1)))      # 02:01 EEST
+    def test_the_latest_start_leaves_every_target_its_minimum(self):
+        # 11 targets, 20 min of building after a start at 02:59 local.
+        start = utc(2026, 1, 15, 0, 59)
+        got = nw.target_seconds(start + timedelta(minutes=20), nw.deadline(start), 11)
+        self.assertIsNotNone(got)
+        self.assertGreaterEqual(got, nw.MINIMUM_S)
 
     def test_both_runs_of_a_night_share_its_date(self):
         for a, b in ((utc(2026, 7, 14, 22, 17), utc(2026, 7, 14, 23, 17)),
@@ -67,10 +69,8 @@ class Deadline(unittest.TestCase):
         self.assertEqual(nw.deadline(utc(2026, 1, 14, 23, 17)), utc(2026, 1, 15, 3, 0))   # 05:00 EET
 
     def test_march_transition_night(self):
-        # Sunday 2026-03-29: 03:00 EET becomes 04:00 EEST. 22:17 UTC on the
-        # 28th is 00:17 local (skips), 23:17 UTC is 01:17 EET (runs); the
-        # deadline is 05:00 EEST = 02:00 UTC; the night is 3 h of real time.
-        self.assertFalse(nw.in_window(utc(2026, 3, 28, 22, 17)))
+        # Sunday 2026-03-29: 03:00 EET becomes 04:00 EEST; the deadline is
+        # 05:00 EEST = 02:00 UTC, 3 h of real time after 01:00 EET.
         start = utc(2026, 3, 28, 23, 17)
         self.assertTrue(nw.in_window(start))
         self.assertEqual(nw.night_date(start), date(2026, 3, 29))
@@ -79,12 +79,11 @@ class Deadline(unittest.TestCase):
         self.assertEqual(end - utc(2026, 3, 28, 23, 0), timedelta(hours=3))
 
     def test_october_transition_night(self):
-        # Sunday 2026-10-25: 04:00 EEST becomes 03:00 EET. 22:17 UTC on the
-        # 24th is 01:17 EEST (runs), 23:17 UTC is 02:17 EEST (skips); the
-        # deadline is 05:00 EET = 03:00 UTC; the night is 5 h of real time.
+        # Sunday 2026-10-25: 04:00 EEST becomes 03:00 EET; the deadline is
+        # 05:00 EET = 03:00 UTC, 5 h of real time after 01:00 EEST.
         start = utc(2026, 10, 24, 22, 17)
         self.assertTrue(nw.in_window(start))
-        self.assertFalse(nw.in_window(utc(2026, 10, 24, 23, 17)))
+        self.assertFalse(nw.in_window(utc(2026, 10, 25, 1, 17)))      # 03:17 EET
         end = nw.deadline(start)
         self.assertEqual(end, utc(2026, 10, 25, 3, 0))
         self.assertEqual(end - utc(2026, 10, 24, 22, 0), timedelta(hours=5))

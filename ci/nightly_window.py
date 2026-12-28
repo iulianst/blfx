@@ -3,16 +3,17 @@
 time (stdlib only).
 
 DEVDESK, the machine the runners live on, keeps Europe/Bucharest time, and
-the nightly window is set in that local time: fuzzing runs from 01:00 to
-05:00 local. GitHub's cron is UTC, so the workflow is scheduled twice,
-22:17 and 23:17 UTC, and a run goes ahead only when its real start (the
-job's own clock, not the cron time) is in [01:00, 02:00) local:
-
-    summer (UTC+3)  22:17 UTC = 01:17 local runs, 23:17 UTC = 02:17 skips
-    winter (UTC+2)  22:17 UTC = 00:17 local skips, 23:17 UTC = 01:17 runs
-
-A start that GitHub delays past 02:00 local skips. The zone is computed
-here from UTC with the IANA rules (zoneinfo), never taken from the host.
+the nightly window is set in that local time: a run that
+starts in [00:00, 03:00) local fuzzes, until 05:00 local at the latest.
+The start is the job's own clock, not the cron time: GitHub starts
+scheduled runs hours late (3 to 18 h over December 2026, when a one-hour
+window with two crons aimed at it was missed every night). So the workflow
+is scheduled every second hour of the day: whatever the delay, one start
+falls in the window. The first one fuzzes; the date guard below stops the
+rest. A start outside the window skips quietly when its local date was
+fuzzed and reports the night as missed (red) when it was not. The zone is
+computed here from UTC with the IANA rules (zoneinfo), never taken from the
+host.
 
 The deadline is 05:00 local on the night's date. On the last Sunday of
 March 03:00 becomes 04:00 (the night is 3 h of real time), on the last
@@ -36,8 +37,8 @@ from pathlib import Path
 from typing import Optional
 
 ZONE = "Europe/Bucharest"
-WINDOW_START = time(1, 0)
-WINDOW_END = time(2, 0)          # exclusive
+WINDOW_START = time(0, 0)
+WINDOW_END = time(3, 0)          # exclusive
 DEADLINE = time(5, 0)
 NOMINAL_S = 15 * 60              # 11 runs a night
 MARGIN_S = 10 * 60

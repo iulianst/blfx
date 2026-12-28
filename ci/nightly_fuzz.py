@@ -386,11 +386,11 @@ def nightly(env: Mapping[str, str], emit: Callable[[str], None], now: Callable[[
                 raise Infra("no-cache")
             root = Path(cache) / CACHE_DIR
             emit("nightly: checking the window")
-            if not nw.in_window(started_utc):
-                return done("skipped", "outside-window")
             night = nw.night_date(started_utc)
             if nw.guard_exists(root, night):
                 return done("skipped", "guard")
+            if not nw.in_window(started_utc):
+                return done("skipped", "missed")
             stamp = night.isoformat()
         end = end_of(started_utc, proof)
 

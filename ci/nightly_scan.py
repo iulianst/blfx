@@ -462,7 +462,7 @@ def main(argv: Sequence[str], env: Mapping[str, str], fetch: Fetch = gh_fetch,
 
 def night_states_from_api(fetch: Fetch, repo: str, now_utc: datetime, logs: Dict[int, str],
                           sleep: Callable[[float], None]) -> List[Tuple[date, str, str]]:
-    data = get_json(fetch, f"repos/{repo}/actions/workflows/{WORKFLOW_FILE}/runs?event=schedule&per_page=40")
+    data = get_json(fetch, f"repos/{repo}/actions/workflows/{WORKFLOW_FILE}/runs?event=schedule&per_page=100")
     runs = data.get("workflow_runs") if isinstance(data, dict) else None
     if not isinstance(runs, list) or not all(isinstance(r, dict) for r in runs):
         raise ApiError("runs")

@@ -126,6 +126,21 @@ class ReportSteps(unittest.TestCase):
         self.assertIn("3 target(s)", out)
         self.assertIn("| total count | 3 |", summary)
 
+    def test_red_when_the_night_was_not_fuzzed(self):
+        for state, reason, text in (("skipped", "missed", "was not fuzzed"),
+                                    ("not-counted", "trimmed", "ran out of time")):
+            with self.subTest(reason=reason):
+                rc, out, summary = self.run_report(self.env(STATE=state, REASON=reason, TOTAL_S="0"))
+                self.assertEqual(rc, 1)
+                self.assertIn("::error::nightly fuzz: ", out)
+                self.assertIn(text, out)
+                self.assertIn(f"| reason | {reason} |", summary)
+
+    def test_a_skip_for_the_guard_is_green(self):
+        rc, out, _ = self.run_report(self.env(STATE="skipped", REASON="guard", TOTAL_S="0"))
+        self.assertEqual(rc, 0)
+        self.assertNotIn("::error::", out)
+
     def test_no_result_echoes_nothing(self):
         # A fuzz step that left a value outside the vocabulary: the report
         # prints a fixed line only, never the value (the infra step is red).

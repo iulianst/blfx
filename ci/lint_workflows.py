@@ -1539,7 +1539,7 @@ def _scan_job(needs: str, kind: str) -> dict:
 NIGHTLY_FILES = {
     "nightly-fuzz.yml": {
         "name": "Nightly fuzz",
-        "on": {"schedule": [{"cron": "17 22 * * *"}, {"cron": "17 23 * * *"}], "workflow_dispatch": None},
+        "on": {"schedule": [{"cron": "17 */2 * * *"}], "workflow_dispatch": None},
         "concurrency": {"group": "nightly-fuzz-${{ github.event_name == 'workflow_dispatch' && github.ref "
                                  "|| 'schedule' }}", "cancel-in-progress": "false"},
         "permissions": {"contents": "read"},
@@ -1564,7 +1564,7 @@ NIGHTLY_FILES = {
     },
     "fuzz-minimise.yml": {
         "name": "Weekly fuzz corpus minimisation",
-        "on": {"schedule": [{"cron": "17 11 * * 3"}, {"cron": "17 12 * * 3"}]},
+        "on": {"schedule": [{"cron": "17 4,8,12 * * 3"}]},
         "concurrency": {"group": "fuzz-minimise", "cancel-in-progress": "false"},
         "permissions": {"contents": "read"},
         "defaults": {"run": {"shell": "bash"}},

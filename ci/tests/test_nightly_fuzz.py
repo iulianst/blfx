@@ -131,9 +131,10 @@ class Modes(Fixture):
 
 @NEEDS_ZONE
 class Night(Fixture):
-    def test_outside_window_skips_before_building(self):
-        f = self.go(self.env(), Clock(datetime(2026, 1, 14, 22, 17, tzinfo=timezone.utc)))   # 00:17 local
-        self.assertEqual((f["state"], f["reason"]), ("skipped", "outside-window"))
+    def test_a_missed_night_says_so_before_building(self):
+        # 08:17 local and no run fuzzed this date: missed, not a quiet skip.
+        f = self.go(self.env(), Clock(datetime(2026, 1, 15, 6, 17, tzinfo=timezone.utc)))
+        self.assertEqual((f["state"], f["reason"], f["infra"]), ("skipped", "missed", False))
         self.assertEqual(self.built, [])
         self.assertFalse((self.root / "guards").exists())
 
@@ -155,6 +156,16 @@ class Night(Fixture):
         second = self.go(self.env(), Clock(WINTER_START))
         self.assertEqual((second["state"], second["reason"]), ("skipped", "guard"))
         self.assertEqual(self.built, [])
+
+    def test_a_later_start_after_a_fuzzed_night_is_a_quiet_skip(self):
+        self.assertEqual(self.go(self.env(), Clock(WINTER_START, timedelta(seconds=10)))["state"], "counted")
+        self.built.clear()
+        for hour in (3, 12, 21):        # 05:17, 14:17 and 23:17 local, the same date
+            f = self.go(self.env(), Clock(datetime(2026, 1, 15, hour, 17, tzinfo=timezone.utc)))
+            self.assertEqual((f["state"], f["reason"]), ("skipped", "guard"))
+        # Past midnight it is the next night's turn.
+        self.assertEqual(self.go(self.env(), Clock(datetime(2026, 1, 15, 22, 17, tzinfo=timezone.utc),
+                                                   timedelta(seconds=10)))["state"], "counted")
 
     def test_guard_left_by_a_crashed_run_skips(self):
         def crash(*a, **k):

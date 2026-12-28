@@ -1,7 +1,7 @@
 name: Nightly fuzz
 
-# Fuzzes main every night on one pinned runner (label blfx-fuzz), from
-# 01:00 to 05:00 local time on the machine the runners live on
+# Fuzzes main every night on one pinned runner (label blfx-fuzz), between
+# 00:00 and 05:00 local time on the machine the runners live on
 # (Europe/Bucharest). Rules this file keeps besides ci.yml's (checked by
 # ci/lint_workflows.py):
 # - one fuzz job, fixed job and step names, no matrix: no name in the log
@@ -15,16 +15,16 @@ name: Nightly fuzz
 # - the fuzz step execs the driver, so a cancel or the job's timeout
 #   reaches it: it kills the running target and stops (targets run under a
 #   neutral process name); every child's time limit ends by 05:00 local.
-# GitHub's cron is UTC: 22:17 and 23:17 cover summer (UTC+3) and winter
-# (UTC+2) time; ci/nightly_window.py lets only a start in [01:00, 02:00)
-# local through, once per local date. A workflow_dispatch of any ref other
+# GitHub starts scheduled runs hours late, so the schedule fires every
+# second hour and ci/nightly_window.py lets the first start in
+# [00:00, 03:00) local through, once per local date. Every other start ends
+# at once: green when that date was fuzzed, red when it was missed. A workflow_dispatch of any ref other
 # than main runs in proof mode (no window, no date guard, 60 s per target,
 # a throwaway corpus under the runner's temp directory).
 
 on:
   schedule:
-    - cron: '17 22 * * *'
-    - cron: '17 23 * * *'
+    - cron: '17 */2 * * *'
   workflow_dispatch:
 
 # Scheduled runs never overlap (one group, nothing cancelled in progress);
