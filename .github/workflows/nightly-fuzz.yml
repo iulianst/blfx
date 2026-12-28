@@ -18,7 +18,9 @@ name: Nightly fuzz
 # GitHub starts scheduled runs hours late, so the schedule fires every
 # second hour and ci/nightly_window.py lets the first start in
 # [00:00, 03:00) local through, once per local date. Every other start ends
-# at once: green when that date was fuzzed, red when it was missed. A workflow_dispatch of any ref other
+# at once: green when that date was fuzzed clean, red when it was
+# missed or its run did not end clean. A start waiting behind a night's
+# run is cancelled when the next one comes. A workflow_dispatch of any ref other
 # than main runs in proof mode (no window, no date guard, 60 s per target,
 # a throwaway corpus under the runner's temp directory).
 

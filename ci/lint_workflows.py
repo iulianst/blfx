@@ -1564,7 +1564,7 @@ NIGHTLY_FILES = {
     },
     "fuzz-minimise.yml": {
         "name": "Weekly fuzz corpus minimisation",
-        "on": {"schedule": [{"cron": "17 4,8,12 * * 3"}]},
+        "on": {"schedule": [{"cron": "17 4,8,12 * * 3"}, {"cron": "17 4 * * 5"}]},
         "concurrency": {"group": "fuzz-minimise", "cancel-in-progress": "false"},
         "permissions": {"contents": "read"},
         "defaults": {"run": {"shell": "bash"}},

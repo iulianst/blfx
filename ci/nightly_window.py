@@ -10,8 +10,10 @@ scheduled runs hours late (3 to 18 h over December 2026, when a one-hour
 window with two crons aimed at it was missed every night). So the workflow
 is scheduled every second hour of the day: whatever the delay, one start
 falls in the window. The first one fuzzes; the date guard below stops the
-rest. A start outside the window skips quietly when its local date was
-fuzzed and reports the night as missed (red) when it was not. The zone is
+rest (a delay that jumps by hours between two starts can still miss it).
+Any other start skips quietly only when its local date was fuzzed clean;
+it is red when the night was missed, or when the night's run found
+something or did not finish (unclean), so no later start hides that. The zone is
 computed here from UTC with the IANA rules (zoneinfo), never taken from the
 host.
 
@@ -94,6 +96,14 @@ def guard_name(d: date) -> str:
 
 def guard_path(root: Path, d: date) -> Path:
     return root / "guards" / guard_name(d)
+
+
+CLEAN_SUFFIX = ".clean"      # beside a guard: that run ended clean
+
+
+def clean_path(root: Path, d: date) -> Path:
+    p = guard_path(root, d)
+    return p.with_name(p.name + CLEAN_SUFFIX)
 
 
 def guard_exists(root: Path, d: date) -> bool:

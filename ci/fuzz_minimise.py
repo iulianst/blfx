@@ -2,10 +2,11 @@
 """Minimise the nightly fuzz corpus once a week (stdlib only).
 
 Scheduled for Wednesday, three times because GitHub starts scheduled runs
-hours late, it goes ahead only when its real start is in [06:00, 21:30)
+hours late, and once more on Friday, it goes ahead only when its real start is in [06:00, 21:30)
 local (Europe/Bucharest), so that it ends before the nightly window. A start
-outside it skips quietly when the week's run was made and is red (missed)
-when it was not. A run guard keyed by the ISO week
+outside it skips quietly while Friday's start can still make the week's
+run, and is red (missed) from Friday on. A start after a week's run that
+did not end clean is red too. A run guard keyed by the ISO week
 (minimise-<ISO year>-W<week>, created exclusively when the run starts) keeps
 it to one run a week; it never reads or writes the nightly date guard.
 
@@ -41,7 +42,8 @@ What reaches the public log: the fixed lines of ci/nightly_fuzz.py and one
 result line, `minimise: state=<state> reason=<reason> before=<files>
 after=<files> count=<findings> total_s=<seconds>`, also written as the
 step summary; the merge output stays in files on the runner. Exit 0 when
-the run was done or skipped, 1 otherwise and for a missed week.
+the run was done or skipped, 1 otherwise and for a missed
+or unclean week.
 
 Environment: RUNNER_TEMP, BLFX_CI_CACHE, GITHUB_STEP_SUMMARY (optional).
 """
@@ -202,9 +204,11 @@ def minimise(env: Mapping[str, str], emit: Callable[[str], None], now: Callable[
         emit("nightly: checking the window")
         name = guard_name(started)
         if (root / "guards" / name).exists():
-            return done("skipped", "guard")
+            clean = (root / "guards" / (name + nw.CLEAN_SUFFIX)).exists()
+            return done("skipped", "guard" if clean else "unclean")
         if not in_window(started):
-            return done("skipped", "missed")
+            friday = nw.local(started).weekday() >= 4
+            return done("skipped", "missed" if friday else "outside-window")
         end = started + timedelta(seconds=JOB_BUDGET_S)
 
         def left() -> float:
@@ -234,6 +238,7 @@ def minimise(env: Mapping[str, str], emit: Callable[[str], None], now: Callable[
             return done("red", "findings")
         if infra is not None:
             return done("infrastructure", infra if infra in REASONS else "status")
+        write_guard(root, name + nw.CLEAN_SUFFIX)
         return done("done", "none")
     except nf.Stopped:
         raise
@@ -270,7 +275,7 @@ def main(env: Mapping[str, str] = os.environ, emit: Optional[Callable[[str], Non
             pass
     emit(text)
     emit("nightly: done")
-    return 0 if f["state"] in ("done", "skipped") and f["reason"] != "missed" else 1
+    return 0 if f["state"] in ("done", "skipped") and f["reason"] not in ("missed", "unclean") else 1
 
 
 if __name__ == "__main__":

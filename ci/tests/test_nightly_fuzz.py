@@ -174,7 +174,16 @@ class Night(Fixture):
         self.assertEqual((first["state"], first["reason"]), ("infrastructure", "internal"))
         self.assertTrue(nw.guard_exists(self.root, WINTER_NIGHT))
         second = self.go(self.env(), Clock(WINTER_START + timedelta(minutes=10)))
-        self.assertEqual((second["state"], second["reason"]), ("skipped", "guard"))
+        self.assertEqual((second["state"], second["reason"]), ("skipped", "unclean"))
+
+    def test_no_later_start_hides_a_night_with_a_finding(self):
+        self.statuses[("p1", "fuzz_b")] = 77
+        self.assertEqual(self.go(self.env(), Clock(WINTER_START, timedelta(seconds=10)))["state"], "red")
+        self.built.clear()
+        for later in (timedelta(hours=1), timedelta(hours=12)):
+            f = self.go(self.env(), Clock(WINTER_START + later))
+            self.assertEqual((f["state"], f["reason"]), ("skipped", "unclean"))
+        self.assertEqual(self.built, [])
 
     def test_a_failed_build_leaves_no_guard(self):
         def broken(*a, **k):

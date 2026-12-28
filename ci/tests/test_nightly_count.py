@@ -128,6 +128,7 @@ class ReportSteps(unittest.TestCase):
 
     def test_red_when_the_night_was_not_fuzzed(self):
         for state, reason, text in (("skipped", "missed", "was not fuzzed"),
+                                    ("skipped", "unclean", "did not end clean"),
                                     ("not-counted", "trimmed", "ran out of time")):
             with self.subTest(reason=reason):
                 rc, out, summary = self.run_report(self.env(STATE=state, REASON=reason, TOTAL_S="0"))

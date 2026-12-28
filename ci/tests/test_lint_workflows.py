@@ -2850,7 +2850,7 @@ class MinimiseWorkflow(unittest.TestCase):
     def test_shape(self):
         on = self.doc["on"]
         self.assertEqual(sorted(on), ["schedule"])
-        self.assertEqual([lw._s(x.get("cron")) for x in on["schedule"]], ["17 4,8,12 * * 3"])
+        self.assertEqual([lw._s(x.get("cron")) for x in on["schedule"]], ["17 4,8,12 * * 3", "17 4 * * 5"])
         conc = self.doc["concurrency"]
         self.assertEqual(lw._s(conc.get("group")), "fuzz-minimise")
         self.assertEqual(lw._s(conc.get("cancel-in-progress")), "false")

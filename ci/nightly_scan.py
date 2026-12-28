@@ -345,20 +345,23 @@ def run_state(run: Mapping[str, object], jobs: Sequence[Mapping[str, object]],
     return "runner-down", "none"
 
 
-RANK = ("red", "infrastructure", "counted", "not-counted", "runner-down", "cancelled", "pending", "skipped")
+# One run a night at most fuzzes (the date guard), so a night that counted
+# is not undone by another start that failed before it fuzzed.
+RANK = ("red", "counted", "not-counted", "infrastructure", "runner-down", "missed", "unclean", "cancelled",
+        "pending", "skipped")
 
 
 def night_states(runs: Sequence[Tuple[Mapping[str, object], Tuple[str, str]]], today: date,
                  nights: int = NIGHTS, tz=None) -> List[Tuple[date, str, str]]:
     """The state of each of the last `nights` local dates (today first):
-    the state of the worst of that date's runs (RANK, red first); a skip
-    for the guard outranks one for the window."""
+    the best-ranked state of that date's runs (RANK, red first). A run's date
+    is its fuzz job's start, else its creation."""
     by_date: Dict[date, List[Tuple[str, str]]] = {}
     for run, st in runs:
-        created = _ts(run.get("created_at"))
-        if created is None:
+        when = _ts(run.get("fuzz_started_at")) or _ts(run.get("created_at"))
+        if when is None:
             continue
-        by_date.setdefault(nw.night_date(created, tz), []).append(st)
+        by_date.setdefault(nw.night_date(when, tz), []).append(st)
     out = []
     for i in range(nights):
         d = today - timedelta(days=i)
@@ -368,7 +371,8 @@ def night_states(runs: Sequence[Tuple[Mapping[str, object], Tuple[str, str]]], t
             continue
 
         def key(s: Tuple[str, str]) -> Tuple[int, int]:
-            return (RANK.index(s[0]) if s[0] in RANK else 0, 0 if s[1] == "guard" else 1)
+            word = s[1] if s[1] in ("missed", "unclean") else s[0]
+            return (RANK.index(word) if word in RANK else 0, 0 if s[1] == "guard" else 1)
         best = min(sts, key=key)
         out.append((d, best[0], best[1]))
     return out
@@ -481,6 +485,9 @@ def night_states_from_api(fetch: Fetch, repo: str, now_utc: datetime, logs: Dict
             jobs = jobs_of(fetch, f"repos/{repo}/actions/runs/{rid}/attempts/1/jobs?per_page=100")
             fuzz = find_job(jobs, "fuzz")
             log = None
+            if started(fuzz):
+                # The night the driver's own clock saw, not the creation's.
+                run = dict(run, fuzz_started_at=fuzz.get("started_at"))
             if started(fuzz) and fuzz.get("status") == "completed":
                 jid = fuzz.get("id")
                 if isinstance(jid, int):
