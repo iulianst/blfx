@@ -29,7 +29,8 @@ time. Per-target statuses and times stay in a file on the runner.
 
 Usage (the workflow's report steps, after the fuzz step):
     nightly_count.py report   (env STATE, REASON, COUNT, TOTAL_S, MODE)
-        writes the summary; exit 1 when the count is above 0
+        writes the summary; exit 1 when the count is above 0 or the night was missed,
+        unclean or trimmed
     nightly_count.py infra    (env FUZZ_OUTCOME, INFRA)
         exit 1 when the fuzz step failed or reported an infrastructure
         failure
@@ -83,7 +84,7 @@ def fuzzer_env(base: Mapping[str, str]) -> Dict[str, str]:
 MODES = ("night", "proof")
 STATES = ("counted", "skipped", "not-counted", "red", "infrastructure", "proof")
 REASONS = ("none", "outside-window", "guard", "trimmed", "findings", "no-cache", "tools", "vcpkg",
-           "configure", "build", "binary", "status", "killed", "internal")
+           "configure", "build", "binary", "status", "killed", "internal", "missed", "unclean")
 
 
 def outcome(results: Iterable[Mapping[str, object]], trimmed: bool, proof: bool) -> Dict[str, object]:
@@ -161,6 +162,15 @@ def report(env: Mapping[str, str]) -> int:
     print(line(mode, state, reason, count, total))
     if count > 0:
         print(f"::error::nightly fuzz: {count} target(s) ended with a finding (details stay on the runner)")
+        return 1
+    if reason == "missed":
+        print("::error::nightly fuzz: this night was not fuzzed (no run got to fuzz in its window)")
+        return 1
+    if reason == "unclean":
+        print("::error::nightly fuzz: this night's run did not end clean (see that run)")
+        return 1
+    if state == "not-counted":
+        print("::error::nightly fuzz: the night ran out of time before every target was fuzzed")
         return 1
     return 0
 

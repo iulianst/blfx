@@ -386,11 +386,11 @@ def nightly(env: Mapping[str, str], emit: Callable[[str], None], now: Callable[[
                 raise Infra("no-cache")
             root = Path(cache) / CACHE_DIR
             emit("nightly: checking the window")
-            if not nw.in_window(started_utc):
-                return done("skipped", "outside-window")
             night = nw.night_date(started_utc)
             if nw.guard_exists(root, night):
-                return done("skipped", "guard")
+                return done("skipped", "guard" if nw.clean_path(root, night).exists() else "unclean")
+            if not nw.in_window(started_utc):
+                return done("skipped", "missed")
             stamp = night.isoformat()
         end = end_of(started_utc, proof)
 
@@ -424,6 +424,8 @@ def nightly(env: Mapping[str, str], emit: Callable[[str], None], now: Callable[[
         (root / "results").mkdir(parents=True, exist_ok=True)
         (root / "results" / f"{stamp}.json").write_text(json.dumps(results, indent=1), encoding="utf-8")
         o = nc.outcome(results, trimmed, proof)
+        if o["state"] == "counted":
+            nw.clean_path(root, night).touch()
         return done(str(o["state"]), str(o["reason"]), int(o["count"]), bool(o["infra"]))
     except Infra as e:
         return done("infrastructure", e.reason, infra=True)

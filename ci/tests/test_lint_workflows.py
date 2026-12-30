@@ -2761,7 +2761,7 @@ class NightlyWorkflow(unittest.TestCase):
         on = self.doc["on"]
         self.assertEqual(sorted(on), ["schedule", "workflow_dispatch"])
         crons = [lw._s(x.get("cron")) for x in on["schedule"]]
-        self.assertEqual(crons, ["17 22 * * *", "17 23 * * *"])
+        self.assertEqual(crons, ["17 */2 * * *"])
         conc = self.doc["concurrency"]
         self.assertEqual(lw._s(conc.get("group")),
                          "nightly-fuzz-${{ github.event_name == 'workflow_dispatch' && github.ref || 'schedule' }}")
@@ -2850,7 +2850,7 @@ class MinimiseWorkflow(unittest.TestCase):
     def test_shape(self):
         on = self.doc["on"]
         self.assertEqual(sorted(on), ["schedule"])
-        self.assertEqual([lw._s(x.get("cron")) for x in on["schedule"]], ["17 11 * * 3", "17 12 * * 3"])
+        self.assertEqual([lw._s(x.get("cron")) for x in on["schedule"]], ["17 4,8,12 * * 3", "17 4 * * 5"])
         conc = self.doc["concurrency"]
         self.assertEqual(lw._s(conc.get("group")), "fuzz-minimise")
         self.assertEqual(lw._s(conc.get("cancel-in-progress")), "false")
@@ -2928,8 +2928,8 @@ PROBES = [
      "        run: \"$RUNNER_TEMP/b/p/bin/$T\"\n", "L14"),
     ("shopt -os xtrace", NIGHTLY, COUNT_RUN,
      "        run: |\n          shopt -os xtrace\n          python3 -I ci/nightly_count.py report\n", "L16"),
-    ("minimise: a dispatch trigger", MINIMISE, "    - cron: '17 12 * * 3'\n",
-     "    - cron: '17 12 * * 3'\n  workflow_dispatch:\n", "L15"),
+    ("minimise: a dispatch trigger", MINIMISE, "    - cron: '17 4,8,12 * * 3'\n",
+     "    - cron: '17 4,8,12 * * 3'\n  workflow_dispatch:\n", "L15"),
     ("minimise: continue-on-error", MINIMISE, "        id: fuzz\n", "        id: fuzz\n        continue-on-error: true\n",
      "L15"),
     ("minimise: scan permissions", MINIMISE, "      actions: read\n", "      actions: write\n", "L15"),

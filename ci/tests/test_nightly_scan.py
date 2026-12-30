@@ -214,7 +214,7 @@ class FakeApi:
 REPO = "owner/blfx"
 ENV = {"REPOSITORY": REPO, "GH_TOKEN": "t", "RUN_ID": "100", "RUN_ATTEMPT": "1", "BLFX_CI_CACHE": CACHE}
 NOW = datetime(2026, 1, 15, 3, 30, tzinfo=timezone.utc)
-RUNS_PATH = f"repos/{REPO}/actions/workflows/nightly-fuzz.yml/runs?event=schedule&per_page=40"
+RUNS_PATH = f"repos/{REPO}/actions/workflows/nightly-fuzz.yml/runs?event=schedule&per_page=100"
 
 
 def job(name, jid, conclusion="success", runner="r1", status="completed"):
@@ -436,7 +436,7 @@ class NightStates(unittest.TestCase):
                                       [job("gate", 1), job("fuzz", 2, None, runner=None, status="queued")], None),
                          ("pending", "none"))
 
-    def test_the_worst_run_of_a_night_counts(self):
+    def test_the_best_ranked_run_of_a_night_counts(self):
         today = date(2026, 1, 15)
         runs = [(run(1, "2026-01-14T22:17:00Z"), ("skipped", "outside-window")),
                 (run(2, "2026-01-14T23:17:00Z"), ("counted", "none")),
@@ -450,7 +450,7 @@ class NightStates(unittest.TestCase):
         rows = ns.night_states(runs, today, 6)
         self.assertEqual(rows, [(date(2026, 1, 15), "counted", "none"), (date(2026, 1, 14), "skipped", "guard"),
                                 (date(2026, 1, 13), "runner-down", "none"), (date(2026, 1, 12), "red", "findings"),
-                                (date(2026, 1, 11), "infrastructure", "gate"), (date(2026, 1, 10), "none", "none")])
+                                (date(2026, 1, 11), "counted", "none"), (date(2026, 1, 10), "none", "none")])
         for other in ns.RANK[1:]:
             with self.subTest(other=other):
                 both = [(run(1, "2026-01-14T22:17:00Z"), ("red", "findings")),
@@ -509,6 +509,37 @@ class Script(unittest.TestCase):
         self.assertEqual(p.returncode, 1)
         self.assertEqual(p.stderr, "")
         self.assertTrue(p.stdout.startswith("::error::scan: "))
+
+
+@unittest.skipUnless(HAVE_ZONE, "no IANA time zone database here")
+class ManyStartsANight(unittest.TestCase):
+    TODAY = date(2026, 1, 15)
+
+    def state(self, *runs):
+        return ns.night_states([(r, st) for r, st in runs], self.TODAY, nights=2)
+
+    def test_a_missed_night_outranks_cancelled_and_pending(self):
+        for other in ("cancelled", "pending"):
+            rows = self.state(({"created_at": "2026-01-15T06:17:00Z"}, (other, "none")),
+                              ({"created_at": "2026-01-15T04:17:00Z"}, ("skipped", "missed")))
+            self.assertEqual(rows[0], (self.TODAY, "skipped", "missed"))
+
+    def test_a_counted_night_outranks_a_run_that_never_fuzzed(self):
+        rows = self.state(({"created_at": "2026-01-15T06:17:00Z"}, ("infrastructure", "gate")),
+                          ({"created_at": "2026-01-14T23:17:00Z"}, ("counted", "none")))
+        self.assertEqual(rows[0], (self.TODAY, "counted", "none"))
+
+    def test_a_run_belongs_to_the_night_its_fuzz_job_started_in(self):
+        rows = self.state(({"created_at": "2026-01-14T21:59:00Z", "fuzz_started_at": "2026-01-14T22:05:00Z"},
+                           ("counted", "none")),
+                          ({"created_at": "2026-01-14T10:00:00Z"}, ("skipped", "missed")))
+        self.assertEqual(rows, [(self.TODAY, "counted", "none"), (date(2026, 1, 14), "skipped", "missed")])
+
+    def test_one_page_holds_every_start_of_the_listed_nights(self):
+        text = (Path(ns.__file__).resolve().parents[1] / ".github/workflows/nightly-fuzz.yml").read_text(encoding="utf-8")
+        self.assertEqual(text.count("cron: '17 */2 * * *'"), 1)
+        self.assertEqual(text.count("- cron:"), 1)
+        self.assertLessEqual(ns.NIGHTS * 12 + 1, 100)      # one more in October
 
 
 if __name__ == "__main__":

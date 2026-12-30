@@ -15,6 +15,7 @@ import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -41,10 +42,16 @@ RUNS = [("p1", "fuzz_a"), ("p2", "fuzz_a")]
 class Window(unittest.TestCase):
     def test_window(self):
         self.assertTrue(fm.in_window(START))
-        self.assertTrue(fm.in_window(datetime(2026, 7, 15, 11, 17, tzinfo=timezone.utc)))    # 14:17 EEST
-        self.assertFalse(fm.in_window(datetime(2026, 7, 15, 12, 17, tzinfo=timezone.utc)))   # 15:17 EEST
-        self.assertFalse(fm.in_window(datetime(2026, 1, 14, 11, 17, tzinfo=timezone.utc)))   # 13:17 EET
-        self.assertFalse(fm.in_window(datetime(2026, 1, 14, 1, 0, tzinfo=timezone.utc)))     # 03:00 EET
+        self.assertTrue(fm.in_window(datetime(2026, 1, 14, 4, 0, tzinfo=timezone.utc)))         # 06:00 EET
+        self.assertFalse(fm.in_window(datetime(2026, 1, 14, 3, 59, 59, tzinfo=timezone.utc)))
+        self.assertTrue(fm.in_window(datetime(2026, 1, 14, 19, 29, 59, tzinfo=timezone.utc)))
+        self.assertFalse(fm.in_window(datetime(2026, 1, 14, 19, 30, tzinfo=timezone.utc)))      # 21:30 EET
+        self.assertFalse(fm.in_window(datetime(2026, 1, 14, 1, 0, tzinfo=timezone.utc)))        # 03:00 EET
+
+    def test_the_latest_start_ends_before_the_nightly_window(self):
+        last = datetime(2026, 1, 14, 19, 29, 59, tzinfo=timezone.utc) + timedelta(minutes=120)
+        self.assertFalse(nw.in_window(last))
+        self.assertEqual(nw.night_date(last), nw.night_date(START))
 
     def test_guard_name_is_the_iso_week(self):
         self.assertEqual(fm.guard_name(START), "minimise-2026-W03")
@@ -97,6 +104,38 @@ class Minimise(Fixture):
         self.assertEqual((f["state"], f["reason"]), ("skipped", "outside-window"))
         self.assertEqual(self.merged, [])
 
+    def test_missed_only_once_the_friday_start_could_not_make_it(self):
+        # Thursday 02:17 local: Friday's start is still to come. Saturday
+        # 00:17 local: none is.
+        for day, hour, want in ((15, 0, "outside-window"), (16, 22, "missed")):
+            f = self.go(datetime(2026, 1, day, hour, 17, tzinfo=timezone.utc))
+            self.assertEqual((f["state"], f["reason"]), ("skipped", want))
+        self.assertEqual(self.go(datetime(2026, 1, 16, 4, 17, tzinfo=timezone.utc))["state"], "done")
+
+    def test_no_later_start_hides_an_unclean_week(self):
+        fm.write_guard(self.root, "minimise-2026-W03")
+        f = self.go()
+        self.assertEqual((f["state"], f["reason"]), ("skipped", "unclean"))
+        self.assertEqual(self.merged, [])
+
+    def test_main_is_red_for_a_missed_or_unclean_week(self):
+        night = lambda: datetime(2026, 1, 16, 21, 0, tzinfo=timezone.utc)      # Friday 23:00 local
+        env = {"RUNNER_TEMP": str(self.tmp / "t"), "BLFX_CI_CACHE": str(self.root.parent)}
+        with mock.patch.object(nf, "install_stop_handlers"), mock.patch.object(nf, "read_targets", return_value=RUNS):
+            lines = []
+            self.assertEqual(fm.main(env, lines.append, night), 1)
+            self.assertTrue(any("reason=missed" in x for x in lines), lines)
+            fm.write_guard(self.root, "minimise-2026-W03")
+            self.assertEqual(fm.main(env, lines.append, night), 1)
+            self.assertTrue(any("reason=unclean" in x for x in lines), lines)
+            fm.write_guard(self.root, "minimise-2026-W03" + nw.CLEAN_SUFFIX)
+            self.assertEqual(fm.main(env, lines.append, night), 0)
+
+    def test_a_late_start_after_the_weeks_run_is_a_quiet_skip(self):
+        self.assertEqual(self.go()["state"], "done")
+        f = self.go(datetime(2026, 1, 14, 21, 0, tzinfo=timezone.utc))      # 23:00 local
+        self.assertEqual((f["state"], f["reason"]), ("skipped", "guard"))
+
     def test_once_a_week(self):
         self.assertEqual(self.go()["state"], "done")
         self.merged.clear()
@@ -108,14 +147,15 @@ class Minimise(Fixture):
         nw.write_guard(self.root, nw.night_date(START))
         self.assertEqual(self.go()["state"], "done")
         names = sorted(p.name for p in (self.root / "guards").iterdir())
-        self.assertEqual(names, ["minimise-2026-W03", nw.guard_name(nw.night_date(START))])
+        self.assertEqual(names, ["minimise-2026-W03", "minimise-2026-W03.clean",
+                                 nw.guard_name(nw.night_date(START))])
 
     def test_never_reads_or_writes_the_nightly_guard(self):
-        from unittest import mock
         fail = mock.Mock(side_effect=AssertionError("the nightly guard was used"))
         with mock.patch.multiple(nw, guard_exists=fail, write_guard=fail, guard_path=fail, guard_name=fail):
             self.assertEqual(self.go()["state"], "done")
-        self.assertEqual(sorted(p.name for p in (self.root / "guards").iterdir()), ["minimise-2026-W03"])
+        self.assertEqual(sorted(p.name for p in (self.root / "guards").iterdir()),
+                         ["minimise-2026-W03", "minimise-2026-W03.clean"])
 
     def test_findings_are_red_with_a_count(self):
         def died(binary, corpus, artifacts, log, env, **k):
