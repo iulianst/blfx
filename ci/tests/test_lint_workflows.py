@@ -2764,7 +2764,8 @@ class NightlyWorkflow(unittest.TestCase):
         self.assertEqual(crons, ["17 */2 * * *"])
         conc = self.doc["concurrency"]
         self.assertEqual(lw._s(conc.get("group")),
-                         "nightly-fuzz-${{ github.event_name == 'workflow_dispatch' && github.ref || 'schedule' }}")
+                         "nightly-fuzz-${{ github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' "
+                         "&& github.ref || 'schedule' }}")
         self.assertEqual(lw._s(conc.get("cancel-in-progress")), "false")
         self.assertEqual(dict(self.doc["permissions"]), {"contents": "read"})
 

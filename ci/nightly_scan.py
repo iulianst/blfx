@@ -28,7 +28,8 @@ and fails when the log holds any of:
     control character other than tab and ESC (raw input bytes);
   - a path into the nightly's corpus, crash or log directories under the
     runner's cache (BLFX_CI_CACHE/blfx-nightly-fuzz/corpus, crashes or
-    logs; this job runs on the same pinned runner as the job it checks;
+    logs; this job may run on another fuzz runner than the job it checks,
+    whose paths the directory-name rule below still refuses;
     the cache path alone is not refused, since the runner's own paths may
     lie under it), the nightly's cache or proof directory names as a path,
     or the build directory under the runner's temp directory (_temp/b/).
