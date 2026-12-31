@@ -215,6 +215,7 @@ REPO = "owner/blfx"
 ENV = {"REPOSITORY": REPO, "GH_TOKEN": "t", "RUN_ID": "100", "RUN_ATTEMPT": "1", "BLFX_CI_CACHE": CACHE}
 NOW = datetime(2026, 1, 15, 3, 30, tzinfo=timezone.utc)
 RUNS_PATH = f"repos/{REPO}/actions/workflows/nightly-fuzz.yml/runs?event=schedule&per_page=100"
+HAND_PATH = f"repos/{REPO}/actions/workflows/nightly-fuzz.yml/runs?event=workflow_dispatch&branch=main&per_page=100"
 
 
 def job(name, jid, conclusion="success", runner="r1", status="completed"):
@@ -232,7 +233,8 @@ def routes_for(log, extra_runs=(), current_job=None):
     r = {f"repos/{REPO}/actions/runs/100/attempts/1/jobs?per_page=100": {"jobs": current},
          f"repos/{REPO}/actions/jobs/2/logs": log,
          RUNS_PATH: {"workflow_runs": [run(100, "2026-01-14T23:17:00Z", "in_progress", None)]
-                     + [x[0] for x in extra_runs]}}
+                     + [x[0] for x in extra_runs]},
+         HAND_PATH: {"workflow_runs": []}}
     for rr, jobs, logs in extra_runs:
         r[f"repos/{REPO}/actions/runs/{rr['id']}/attempts/1/jobs?per_page=100"] = {"jobs": jobs}
         for jid, text in logs.items():
@@ -262,6 +264,24 @@ class Main(unittest.TestCase):
         self.assertIn("| 2026-01-15 | counted | none |", summary)
         self.assertIn("| 2026-01-14 | none | none |", summary)
         self.assertEqual(summary.count("\n| 20"), ns.NIGHTS)
+
+    def test_a_night_started_by_hand_on_main_counts(self):
+        for state, reason in (("counted", "none"), ("red", "findings")):
+            with self.subTest(state=state):
+                r = routes_for(night_log("skipped", "guard"), [(run(90, "2026-01-14T22:05:00Z"), [
+                    job("gate", 11), job("fuzz", 12), job("scan", 13)], {12: night_log(state, reason)})])
+                listed = r[RUNS_PATH]["workflow_runs"]
+                r[HAND_PATH] = {"workflow_runs": [listed.pop()]}
+                rc, out, summary, _ = call(r)
+                self.assertEqual(rc, 0, out)
+                self.assertIn(f"| 2026-01-15 | {state} | {reason} |", summary)
+
+    def test_unreadable_hand_started_runs_fail_closed(self):
+        r = routes_for(GOOD_LOG)
+        del r[HAND_PATH]
+        rc, out, _, _ = call(r)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("failing closed", out)
 
     def test_skipped_nights_pass(self):
         for reason in ("outside-window", "guard"):

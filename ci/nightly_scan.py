@@ -44,7 +44,8 @@ steps) fails it too: it has no log to clear.
 Only the rule that matched and the log line number are printed, never the
 matched text.
 
-For the nightly it then lists this workflow's scheduled runs and records the
+For the nightly it then lists this workflow's night runs (scheduled, or
+started by hand on main) and records the
 state of each of the last NIGHTS local dates in the step summary, from the
 fixed vocabulary. Each run is read from its first attempt's jobs (a re-run
 never replaces a night's first result); the run's own status and
@@ -77,7 +78,8 @@ either; the next scan fills those nights in.
 API calls (GET only, each path checked against ALLOWED below):
   repos/{repo}/actions/runs/{id}/attempts/{n}/jobs,
   repos/{repo}/actions/jobs/{id}/logs and
-  repos/{repo}/actions/workflows/nightly-fuzz.yml/runs?event=schedule.
+  repos/{repo}/actions/workflows/nightly-fuzz.yml/runs?event=schedule and
+  ?event=workflow_dispatch&branch=main.
 Nothing else is read and nothing is written.
 
 Usage: nightly_scan.py nightly|minimise
@@ -124,12 +126,14 @@ DONE_LINE = "nightly: done"
 COMM_LEN = 15           # a Linux process name holds at most 15 characters
 NIGHTS = 8
 EXPIRED_H = 23          # a job never started for this long was expired by GitHub
+# The runs in night mode (nightly_fuzz.mode_of): scheduled, or dispatched on main.
+NIGHT_RUNS = ("event=schedule", "event=workflow_dispatch&branch=main")
 REPO_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 ALLOWED = (
     re.compile(r"repos/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/actions/runs/\d+/attempts/\d+/jobs\?per_page=100"),
     re.compile(r"repos/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/actions/jobs/\d+/logs"),
     re.compile(r"repos/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/actions/workflows/nightly-fuzz\.yml/runs"
-               r"\?event=schedule&per_page=\d{1,3}"),
+               r"\?event=(?:schedule|workflow_dispatch&branch=main)&per_page=\d{1,3}"),
 )
 
 # (exit status, body) of one GET.
@@ -467,10 +471,13 @@ def main(argv: Sequence[str], env: Mapping[str, str], fetch: Fetch = gh_fetch,
 
 def night_states_from_api(fetch: Fetch, repo: str, now_utc: datetime, logs: Dict[int, str],
                           sleep: Callable[[float], None]) -> List[Tuple[date, str, str]]:
-    data = get_json(fetch, f"repos/{repo}/actions/workflows/{WORKFLOW_FILE}/runs?event=schedule&per_page=100")
-    runs = data.get("workflow_runs") if isinstance(data, dict) else None
-    if not isinstance(runs, list) or not all(isinstance(r, dict) for r in runs):
-        raise ApiError("runs")
+    runs = []
+    for query in NIGHT_RUNS:
+        data = get_json(fetch, f"repos/{repo}/actions/workflows/{WORKFLOW_FILE}/runs?{query}&per_page=100")
+        part = data.get("workflow_runs") if isinstance(data, dict) else None
+        if not isinstance(part, list) or not all(isinstance(r, dict) for r in part):
+            raise ApiError("runs")
+        runs += part
     today = nw.night_date(now_utc)
     oldest = today - timedelta(days=NIGHTS - 1)
     states = []
