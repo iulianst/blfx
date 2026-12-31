@@ -1,7 +1,7 @@
 name: Weekly fuzz corpus minimisation
 
-# Minimises the nightly fuzz corpus once a week, on the nightly's pinned
-# runner (label blfx-fuzz), on Wednesday, outside the
+# Minimises the nightly fuzz corpus once a week, on any of the nightly's
+# runners (label blfx-fuzz, one shared corpus), on Wednesday, outside the
 # nightly window. GitHub starts scheduled runs hours late, so there are
 # three, and one more on Friday; ci/fuzz_minimise.py lets the first start in [06:00, 21:30) local
 # (Europe/Bucharest) through, once per ISO week, and is red from

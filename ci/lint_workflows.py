@@ -125,7 +125,7 @@ L15 the nightly fuzz and weekly minimise workflows (nightly-fuzz.yml,
     messages: a job `gate` whose steps are exactly a checkout and the
     environment tripwire (`python3 -I ci/env_tripwire.py`), and every
     other job reaches gate through its needs; every job's runs-on names the
-    pinned runner label blfx-fuzz (one runner, one corpus); every job has a
+    fuzz runner label blfx-fuzz (one shared corpus); every job has a
     literal timeout-minutes, and the job holding the fuzz step exactly the
     file's (240 for the nightly, 120 for the minimisation, the only time
     limit there); no job has a strategy (a matrix value names a job in the
@@ -1500,7 +1500,7 @@ def _rule_l14(c: _Ctx) -> None:
 
 
 # L15: the nightly fuzz and weekly minimise workflows. Their fuzz job runs
-# on one pinned runner (its cache holds the corpus) and must show nothing
+# on a fuzz runner (their shared cache holds the corpus) and must show nothing
 # that points at a target; every key that decides what the job runs, what
 # reaches the log and whether a red result can be hidden is pinned.
 NIGHTLY_TIMEOUTS = {"nightly-fuzz.yml": 240, "fuzz-minimise.yml": 120}
@@ -1540,8 +1540,8 @@ NIGHTLY_FILES = {
     "nightly-fuzz.yml": {
         "name": "Nightly fuzz",
         "on": {"schedule": [{"cron": "17 */2 * * *"}], "workflow_dispatch": None},
-        "concurrency": {"group": "nightly-fuzz-${{ github.event_name == 'workflow_dispatch' && github.ref "
-                                 "|| 'schedule' }}", "cancel-in-progress": "false"},
+        "concurrency": {"group": "nightly-fuzz-${{ github.event_name == 'workflow_dispatch' "
+                                 "&& github.ref != 'refs/heads/main' && github.ref || 'schedule' }}", "cancel-in-progress": "false"},
         "permissions": {"contents": "read"},
         "defaults": {"run": {"shell": "bash"}},
         "jobs": {
@@ -1640,7 +1640,7 @@ def _needs_of(job: Map) -> List[str]:
 def _rule_l15(c: _Ctx) -> None:
     key = nightly_key(c.name)
     if key is None:
-        # The pinned runner serves the nightly files only.
+        # The fuzz label serves the nightly files only.
         for job_id, job in _jobs(c.doc):
             for _, v in _folded_get(job, "runs-on"):
                 if FUZZ_RUNNER_LABEL in (_runs_on_items(v) or []):
@@ -1686,7 +1686,7 @@ def _rule_l15(c: _Ctx) -> None:
             items = _runs_on_items(v)
         if not items or FUZZ_RUNNER_LABEL not in items:
             c.add(job.key_lines.get("runs-on", line), "L15",
-                  f"job '{job_id}': runs-on must name the pinned runner label {FUZZ_RUNNER_LABEL}")
+                  f"job '{job_id}': runs-on must name the fuzz runner label {FUZZ_RUNNER_LABEL}")
         tos = _folded_get(job, "timeout-minutes")
         to = _s(tos[0][1]) if len(tos) == 1 else None
         if to is None or not re.fullmatch(r"[0-9]+", to.strip()):

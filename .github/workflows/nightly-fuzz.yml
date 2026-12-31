@@ -1,6 +1,7 @@
 name: Nightly fuzz
 
-# Fuzzes main every night on one pinned runner (label blfx-fuzz), between
+# Fuzzes main every night on any free fuzz runner (label blfx-fuzz; those
+# runners share one corpus and date guard on their machine), between
 # 00:00 and 05:00 local time on the machine the runners live on
 # (Europe/Bucharest). Rules this file keeps besides ci.yml's (checked by
 # ci/lint_workflows.py):
@@ -29,10 +30,11 @@ on:
     - cron: '17 */2 * * *'
   workflow_dispatch:
 
-# Scheduled runs never overlap (one group, nothing cancelled in progress);
-# a proof-mode dispatch has a group of its own per ref.
+# Night runs, scheduled or dispatched on main, never overlap, whichever
+# runners take them (one group, nothing cancelled in progress); a proof-mode
+# dispatch has a group of its own per ref.
 concurrency:
-  group: nightly-fuzz-${{ github.event_name == 'workflow_dispatch' && github.ref || 'schedule' }}
+  group: nightly-fuzz-${{ github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || 'schedule' }}
   cancel-in-progress: false
 
 permissions:
@@ -104,8 +106,8 @@ jobs:
   scan:
     # The fuzz job's log, read back through the API once it has ended
     # (whatever its result): red if it holds anything the fuzz job must keep
-    # on the runner. Runs on the same runner (it checks for that runner's
-    # cache path) and records the state of the recent nights.
+    # on the runner. Runs on any fuzz runner and records the state of the
+    # recent nights.
     needs: fuzz
     if: always()
     runs-on: [self-hosted, Linux, blfx-fuzz]
