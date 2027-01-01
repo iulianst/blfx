@@ -181,6 +181,31 @@ struct part_plan {
   return {};
 }
 
+// The stores of write_header(), into an `out` already zeroed. Inline, so that
+// a caller with a constant row and an `out` of constant size has each store's
+// size check decided at compile time.
+inline void store_header(std::span<std::byte> out, const type_row& row, std::uint32_t type, std::uint32_t size,
+                         const object_header& header) noexcept {
+  // Every store lies inside the row's header, which `out` holds; a store
+  // that did not fit would write nothing.
+  (void)store_le<std::uint32_t>(out, 0, 0x4A424F4Cu);  // "LOBJ"
+  (void)store_le<std::uint16_t>(out, 4, row.header_size);
+  (void)store_le<std::uint16_t>(out, 6, row.header_version);
+  (void)store_le<std::uint32_t>(out, 8, size);
+  (void)store_le<std::uint32_t>(out, 12, type);
+  (void)store_le<std::uint32_t>(out, 16, header.flags);
+  if (row.header_version == 2) {
+    (void)store_le<std::uint8_t>(out, 20, header.timestamp_status);
+  } else {
+    (void)store_le<std::uint16_t>(out, 20, header.client_index_or_static_size);
+  }
+  (void)store_le<std::uint16_t>(out, 22, header.object_version);
+  (void)store_le<std::uint64_t>(out, 24, header.timestamp);
+  if (row.header_version == 2) {
+    (void)store_le<std::uint64_t>(out, 32, header.original_timestamp.value_or(0));
+  }
+}
+
 // Writes the header of an object of `size` bytes and type `type` at the
 // front of `out` (which holds at least row.header_size bytes): the base
 // header with row's header size and version, then the flags, the client

@@ -319,24 +319,7 @@ result<void> output_span_error(const std::byte* data, std::size_t given, std::ui
 void write_header(std::span<std::byte> out, const type_row& row, std::uint32_t type, std::uint32_t size,
                   const object_header& header) noexcept {
   std::fill(out.begin(), out.end(), std::byte{0});
-  // Every store lies inside the row's header, which `out` holds; a store
-  // that did not fit would write nothing.
-  (void)store_le<std::uint32_t>(out, 0, 0x4A424F4Cu);  // "LOBJ"
-  (void)store_le<std::uint16_t>(out, 4, row.header_size);
-  (void)store_le<std::uint16_t>(out, 6, row.header_version);
-  (void)store_le<std::uint32_t>(out, 8, size);
-  (void)store_le<std::uint32_t>(out, 12, type);
-  (void)store_le<std::uint32_t>(out, 16, header.flags);
-  if (row.header_version == 2) {
-    (void)store_le<std::uint8_t>(out, 20, header.timestamp_status);
-  } else {
-    (void)store_le<std::uint16_t>(out, 20, header.client_index_or_static_size);
-  }
-  (void)store_le<std::uint16_t>(out, 22, header.object_version);
-  (void)store_le<std::uint64_t>(out, 24, header.timestamp);
-  if (row.header_version == 2) {
-    (void)store_le<std::uint64_t>(out, 32, header.original_timestamp.value_or(0));
-  }
+  store_header(out, row, type, size, header);
 }
 
 void write_parts(std::span<std::byte> out, std::uint64_t start, std::span<const variable_part_row> rows,

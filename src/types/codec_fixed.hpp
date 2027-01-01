@@ -513,6 +513,21 @@ result<void> emit_fixed(const S& s, const fixed_plan& p, std::span<std::byte> ou
   const std::span<std::byte> o = out.first(osz);
   const auto end = static_cast<std::size_t>(p.extent.end);  // <= osz, and >= the header's size
   const std::size_t tail = p.trailing.size();                // end + tail <= osz
+  if (tail == 0 && osz == S::disk_fixed_size) {
+    // The whole structure and nothing after it, as nearly every object is:
+    // what the steps below write, into a span whose size is a constant.
+    // check_output() found room for osz bytes, which are these, so each
+    // store's own check against that constant is decided at compile time.
+    const std::span<std::byte> whole{out.data(), std::size_t{S::disk_fixed_size}};
+    std::fill(whole.begin(), whole.end(), std::byte{0});
+    store_header(whole, struct_row<S>, static_cast<std::uint32_t>(S::type), osz, s.header);
+    each_member<S>(s, [whole](const auto& m, const member_row& r) {
+      if (m.has_value()) {
+        write_value(whole, r.disk_offset, *m);
+      }
+    });
+    return {};
+  }
   if (tail != 0) {
     std::memmove(o.data() + end, p.trailing.data(), tail);
   }
