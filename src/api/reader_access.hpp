@@ -12,6 +12,7 @@
 #include <blfx/object.hpp>
 #include <blfx/object_header.hpp>
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 
@@ -67,6 +68,13 @@ struct reader_access {
   // finished by the reader's next call), except that an object the peek
   // framed is passed over without framing it again.
   static result<bool> skip_for_read(reader& r);
+
+  // The same three for an object that lies whole in the payload, nearly
+  // every one; false, nothing changed, for any other. Defined in
+  // reader_whole.hpp.
+  static inline bool peek_whole(reader& r, std::byte* out, std::size_t size, std::uint32_t& object_size);
+  static inline bool read_whole(reader& r, unsigned char* out, std::size_t size);
+  static inline bool skip_whole(reader& r);
 
   // The C interface's BLEnumMetadata (docs/format-notes.md §15, §18): the
   // metadata enumeration over the reader's own source, from the tail copies

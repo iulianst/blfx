@@ -6,6 +6,7 @@
 #include "tail_file.hpp"
 
 #include "api/reader_access.hpp"
+#include "api/reader_whole.hpp"
 
 #include <blfx/error.hpp>
 #include <blfx/file_info.hpp>
@@ -17,6 +18,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -375,6 +377,113 @@ TEST(ReaderPeek, PeekAndReadAreTheReaders) {
   }
   EXPECT_TRUE(padding_seen);
   EXPECT_TRUE(mismatch_seen);
+}
+
+// The C interface's short ways for an object that lies whole in the payload
+// (src/api/reader_whole.hpp), each with the function for any object behind
+// it, give what next() gives on the same files: every object's bytes, its
+// first bytes at the peek, every error at its place, the same objects_read.
+// A buffer larger than the object gets zeros after it, a smaller one what
+// fits, and nothing is written past it. Objects are read and skipped in
+// turn. Each short way was taken (else this shows nothing), and each
+// refused one wrote nothing.
+TEST(ReaderPeek, WholeObjectsAreTheReaders) {
+  constexpr std::byte mark{0xA5};
+  std::size_t whole[3] = {};    // peeks, reads, skips that took the short way
+  std::size_t refused = 0;
+  for (const file_case& f : peek_files()) {
+    SCOPED_TRACE(f.name);
+    reader plain = open(f.file, f.options);
+    reader r = open(f.file, f.options);
+    for (std::size_t i = 0;; ++i) {
+      SCOPED_TRACE(testing::Message() << "object " << i);
+      ASSERT_LT(i, 1000u);
+      auto expected = plain.next();
+      std::array<std::byte, 32> first;
+      first.fill(mark);
+      std::uint32_t object_size = 0;
+      const bool peeked = reader_access::peek_whole(r, first.data(), first.size(), object_size);
+      if (!peeked) {
+        ++refused;
+        EXPECT_EQ(object_size, 0u);
+        EXPECT_TRUE(std::ranges::all_of(first, [](std::byte b) { return b == mark; }));
+        std::optional<blfx::object_header> h;
+        auto p = reader_access::peek_for_read(r, h);
+        if (!p) {
+          ASSERT_FALSE(expected.has_value());
+          EXPECT_EQ(p.error().code, expected.error().code);
+          continue;
+        }
+        if (!p.value()) {
+          ASSERT_TRUE(expected.has_value());
+          EXPECT_FALSE(expected.value().has_value());
+          break;
+        }
+      }
+      if (i % 3 == 2) {
+        if (reader_access::skip_whole(r)) {
+          ++whole[2];
+          EXPECT_TRUE(peeked);
+        } else {
+          EXPECT_FALSE(peeked);
+          auto s = reader_access::skip_for_read(r);
+          if (!s) {
+            ASSERT_FALSE(expected.has_value());
+            EXPECT_EQ(s.error().code, expected.error().code);
+            continue;
+          }
+          EXPECT_TRUE(s.value());
+        }
+        ASSERT_TRUE(expected.has_value() && expected.value().has_value());
+        continue;
+      }
+      // Every other read into a buffer too small for most objects.
+      std::array<unsigned char, 160> out;
+      out.fill(0xA5);
+      const std::size_t size = i % 2 == 0 ? 128 : 20;
+      const bool read = reader_access::read_whole(r, out.data(), size);
+      EXPECT_EQ(read, peeked);
+      if (!read) {
+        EXPECT_TRUE(std::ranges::all_of(out, [](unsigned char b) { return b == 0xA5; }));
+        auto v = reader_access::next_for_read(r);
+        if (!v) {
+          ASSERT_FALSE(expected.has_value());
+          EXPECT_EQ(v.error().code, expected.error().code);
+          continue;
+        }
+        ASSERT_TRUE(expected.has_value() && expected.value().has_value() && v.value().has_value());
+        EXPECT_TRUE(std::ranges::equal(v.value()->bytes(), expected.value()->bytes()));
+        continue;
+      }
+      ++whole[1];
+      ASSERT_TRUE(expected.has_value() && expected.value().has_value());
+      const std::span<const std::byte> object = expected.value()->bytes();
+      EXPECT_EQ(object_size, object.size());
+      for (std::size_t n = 0; n < out.size(); ++n) {
+        const std::byte want = n >= size ? mark : n < object.size() ? object[n] : std::byte{0};
+        ASSERT_EQ(std::byte{out[n]}, want) << "byte " << n;
+      }
+      for (std::size_t n = 0; n < first.size(); ++n) {
+        ASSERT_EQ(first[n], n < object.size() ? object[n] : mark) << "peeked byte " << n;
+      }
+      ++whole[0];
+    }
+    EXPECT_EQ(r.info().objects_read, plain.info().objects_read);
+    EXPECT_EQ(r.info().tail, plain.info().tail);
+  }
+  EXPECT_GT(whole[0], 5u);
+  EXPECT_GT(whole[1], 5u);
+  EXPECT_GT(whole[2], 2u);
+  EXPECT_GT(refused, 5u);
+
+  // A reader that was moved from holds nothing to look at.
+  reader from = open(peek_files().front().file);
+  const reader to = std::move(from);
+  std::array<unsigned char, 32> out{};
+  std::uint32_t object_size = 0;
+  EXPECT_FALSE(reader_access::peek_whole(from, reinterpret_cast<std::byte*>(out.data()), out.size(), object_size));
+  EXPECT_FALSE(reader_access::read_whole(from, out.data(), out.size()));
+  EXPECT_FALSE(reader_access::skip_whole(from));
 }
 
 namespace {
