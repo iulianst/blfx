@@ -2,7 +2,9 @@
 // pass opens it, reads every object and decodes every typed one (with the
 // round trip of fuzz_support.hpp), reads the closing tail and its comment
 // attributes, seeks to a few times and reads on; the passes are strict,
-// recovery, and recovery returning the tail's objects. Built with
+// recovery, and each returning the tail's objects. Two of them read the
+// tail before the first object, which decides its claim at once, and two
+// leave that to the read. Built with
 // BLFX_DEBUG_VIEWS (on with the sanitizers), every object handed out lives
 // in an allocation of exactly its size, so a decoded span past an object's
 // end is an overflow the address sanitizer reports.
@@ -66,7 +68,8 @@ void read_tail(blfx::reader& r) {
   }
 }
 
-void one_pass(const std::uint8_t* data, std::size_t size, blfx::recovery_mode mode, bool tail_objects) {
+void one_pass(const std::uint8_t* data, std::size_t size, blfx::recovery_mode mode, bool tail_objects,
+              bool tail_first) {
   blfx::reader_options ro;
   ro.max_object_size = blfx::fuzz::decode_max_object;  // the round trip relies on it
   ro.max_container_payload = std::size_t{1} << 22;
@@ -97,7 +100,9 @@ void one_pass(const std::uint8_t* data, std::size_t size, blfx::recovery_mode mo
   }
   blfx::reader r = std::move(opened).value();
   (void)r.info();
-  read_tail(r);
+  if (tail_first) {
+    read_tail(r);
+  }
   const blfx::encode_options options = blfx::fuzz::decode_options(size != 0 ? data[size - 1] : 0);
   std::vector<std::uint64_t> times;
   read_some(r, options, max_calls, recover, &times);
@@ -138,8 +143,9 @@ void one_pass(const std::uint8_t* data, std::size_t size, blfx::recovery_mode mo
 }  // namespace
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
-  one_pass(data, size, blfx::recovery_mode::strict, false);
-  one_pass(data, size, blfx::recovery_mode::recover, false);
-  one_pass(data, size, blfx::recovery_mode::recover, true);
+  one_pass(data, size, blfx::recovery_mode::strict, false, true);
+  one_pass(data, size, blfx::recovery_mode::recover, false, false);
+  one_pass(data, size, blfx::recovery_mode::recover, true, true);
+  one_pass(data, size, blfx::recovery_mode::strict, true, false);
   return 0;
 }

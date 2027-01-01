@@ -321,6 +321,36 @@ result<walk_stop> container_reader::walk_to(std::uint64_t target) {
   return walk_stop{walk_stop::kind::landed, target};
 }
 
+void container_reader::watch_boundary(std::uint64_t target) noexcept {
+  watched_ = target;
+  step_to(pos_);
+}
+
+void container_reader::boundary_decided(bool landed) noexcept {
+  if (watched_ == 0) {
+    return;
+  }
+  if (landed) {
+    data_end_ = watched_;  // ahead of the position: no step reached it yet
+  }
+  watched_ = 0;
+}
+
+void container_reader::step_to(std::uint64_t to) noexcept {
+  pos_ = to;
+  if (watched_ != 0 && pos_ == watched_) {
+    boundary_ = walk_stop{walk_stop::kind::landed, watched_};
+    boundary_decided(true);
+  }
+}
+
+void container_reader::miss(walk_stop::kind what, std::uint64_t offset) noexcept {
+  if (watched_ != 0) {
+    boundary_ = walk_stop{what, offset};
+    watched_ = 0;
+  }
+}
+
 bool container_reader::extend_to(std::uint64_t end) noexcept {
   // pos_ is at the data end only after a container's step landed there (in
   // recovery mode possibly one whose payload failed, which a scan of the
@@ -369,6 +399,11 @@ result<std::uint64_t> container_reader::next_position(std::uint64_t offset, std:
   const std::uint64_t padded = *padded_end;
   if (padded == data_end_ || padded == end) {
     return padded;  // ends the sequence exactly, whatever the pad holds; or no pad
+  }
+  if (watched_ != 0 && (padded == watched_ || end == watched_)) {
+    // A container header starts at the watched target, so "LOBJ" lies there
+    // and at none of the three bytes after it: what the reads below find.
+    return watched_;
   }
   auto at_padded = signature_at(padded);
   if (!at_padded) {
@@ -566,6 +601,7 @@ result<std::optional<container_info>> container_reader::next() {
   // is resynchronised from the next byte on in recovery mode.
   const std::uint32_t osz = load_le<std::uint32_t>(head, off_object_size).value_or(0);
   if (!is_container_header(head) || osz < container_header_size) {
+    miss(walk_stop::kind::damaged, offset);
     auto err = fail(errc::corrupt_container,
                     is_container_header(head) ? "container size " + std::to_string(osz) + " is below 32"
                                               : "no container header at " + hex(offset),
@@ -586,6 +622,9 @@ result<std::optional<container_info>> container_reader::next() {
       chain_ends_at(offset);
     }
     return err;
+  }
+  if (watched_ != 0 && osz > watched_ - offset) {  // the watched target is above the position
+    miss(walk_stop::kind::passed, offset);
   }
   if (osz > left) {
     // A container cut by the end of the file, or a size that is wrong. In
@@ -625,6 +664,10 @@ result<std::optional<container_info>> container_reader::next() {
     return fail(std::move(next_pos).error());
   }
 
+  if (watched_ != 0 && next_pos.value() > watched_) {
+    miss(walk_stop::kind::passed, offset);
+  }
+
   // The payload: into the cache's least recently used slot, invalidated
   // first and made valid only once the payload is whole, else into this
   // reader's own buffer.
@@ -637,13 +680,13 @@ result<std::optional<container_info>> container_reader::next() {
     // A container that frames correctly but whose payload fails is stepped
     // over by its size in recovery mode: inflated once, never searched.
     if (recover_ && (code == errc::corrupt_container || code == errc::unsupported_compression)) {
-      pos_ = next_pos.value();
+      step_to(next_pos.value());
     } else {
       done_ = true;
     }
     return fail(std::move(extracted).error());
   }
-  pos_ = next_pos.value();
+  step_to(next_pos.value());
 
   container_info info;
   info.file_offset = offset;

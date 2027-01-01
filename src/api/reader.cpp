@@ -134,16 +134,20 @@ result<reader> reader::open(std::unique_ptr<byte_source> source, reader_options 
     return detail::fail(std::move(header).error());
   }
   // The tail claim is checked before the first object, since it decides
-  // where the data region ends (docs/format-notes.md §15). A valid tail is
+  // where the data region ends (docs/format-notes.md §15); only whether
+  // 0x48 is a container boundary is left open when all else holds, since the
+  // walk that tells reads every container's header. A valid tail is
   // read, the objects after 0x48 kept for tail() (return_tail_objects
   // serves them from next() too once the data region's read has ended);
   // any other outcome reads the whole file.
-  auto checked = detail::check_tail(*source, header.value(), size, options);
+  detail::region_stats ignored;
+  auto checked = detail::check_tail_with_stats(*source, header.value(), size, options, ignored,
+                                               detail::tail_walk::when_needed);
   if (!checked) {
     return detail::fail(std::move(checked).error());
   }
   detail::tail_check& tc = checked.value();
-  const std::uint64_t data_end = tc.data_end;
+  const std::uint64_t data_end = tc.walk_pending ? size : tc.data_end;
   auto containers = detail::container_reader::open(*source, header.value().header_length, data_end, options);
   if (!containers) {
     return detail::fail(std::move(containers).error());
@@ -153,10 +157,12 @@ result<reader> reader::open(std::unique_ptr<byte_source> source, reader_options 
   fi.tail_check_offset = tc.check_offset;
   auto state = std::make_unique<impl>(std::move(source), options, fi, data_end, std::move(containers).value());
   detail::tail_access::fill(state->tail, std::move(tc.objects), std::move(tc.attributes));
-  state->claim_held = tc.status == tail_status::valid || tc.status == tail_status::final_container_missing;
+  const bool claim = tc.status == tail_status::valid || tc.status == tail_status::final_container_missing;
+  state->claim_pending = claim && tc.walk_pending;
+  state->claim_held = claim && !tc.walk_pending;
   state->claim = detail::claimed_tail{tc.data_end, size, tc.after_size, tc.after_head, tc.after_head_size};
   state->final_objects = std::move(tc.final_objects);
-  if (state->claim_held) {
+  if (claim) {
     // The index points into the tail's copies, which stay where they are
     // for the reader's life.
     state->index.decode(state->tail.objects());
@@ -164,7 +170,8 @@ result<reader> reader::open(std::unique_ptr<byte_source> source, reader_options 
     detail::tail_access::set_metadata_index_decoded(state->tail,
                                                     detail::metadata_list_has_entry(state->tail.objects()));
   }
-  state->arm();
+  state->arm(state->stream);
+  state->sync();  // a data region with no container: 0x48 is the header's end
   return reader(std::move(state));
 }
 
@@ -190,13 +197,15 @@ result<std::optional<object_header>> reader::peek() {
   }
   auto framed = s.frame();
   if (!framed) {
-    return detail::fail(std::move(framed).error());
+    return detail::fail(impl_->ended_with(std::move(framed).error()));
   }
   if (auto settled = impl_->settle(); !settled) {
     return detail::fail(std::move(settled).error());
   }
   if (!framed.value()) {
-    impl_->sync();
+    if (auto ended = impl_->at_end(); !ended) {
+      return detail::fail(std::move(ended).error());
+    }
     if (const object* o = impl_->to_serve()) {
       return std::optional<object_header>{o->view().header()};
     }
@@ -204,7 +213,7 @@ result<std::optional<object_header>> reader::peek() {
   }
   auto first = s.header_bytes();
   if (!first) {
-    return detail::fail(std::move(first).error());
+    return detail::fail(impl_->ended_with(std::move(first).error()));
   }
   if (auto settled = impl_->settle(); !settled) {
     return detail::fail(std::move(settled).error());
@@ -228,13 +237,15 @@ result<std::optional<object_view>> reader::next() {
   }
   auto framed = s.frame();
   if (!framed) {
-    return detail::fail(std::move(framed).error());
+    return detail::fail(impl_->ended_with(std::move(framed).error()));
   }
   if (auto settled = impl_->settle(); !settled) {
     return detail::fail(std::move(settled).error());
   }
   if (!framed.value()) {
-    impl_->sync();
+    if (auto ended = impl_->at_end(); !ended) {
+      return detail::fail(std::move(ended).error());
+    }
     const object* o = impl_->to_serve();
     if (o == nullptr) {
       return std::optional<object_view>{};
@@ -258,7 +269,7 @@ result<std::optional<object_view>> reader::next() {
   }
   auto taken = s.take();
   if (!taken) {
-    return detail::fail(std::move(taken).error());
+    return detail::fail(impl_->ended_with(std::move(taken).error()));
   }
   if (auto settled = impl_->settle(); !settled) {
     return detail::fail(std::move(settled).error());
@@ -322,6 +333,9 @@ result<void> detail::reader_access::for_each_metadata(reader& r, void* context, 
     return detail::fail(invalid_state());
   }
   BLFX_CALL_SCOPE(r.impl_->calls, "reader");
+  if (auto proven = r.impl_->prove(); !proven) {
+    return detail::fail(std::move(proven).error());
+  }
   // Only the reader's source and what open() kept are used: no stream, view
   // or peek of the reader is touched.
   detail::metadata_region region;
@@ -334,13 +348,24 @@ result<void> detail::reader_access::for_each_metadata(reader& r, void* context, 
   return detail::scan_metadata(region, r.impl_->options, context, visit, probe);
 }
 
+result<void> reader::check_tail() {
+  if (!impl_) {
+    return detail::fail(invalid_state());
+  }
+  BLFX_CALL_SCOPE(impl_->calls, "reader");
+  return impl_->prove();
+}
+
 const tail_info& reader::tail() {
-  // Only what open() stored: no file byte is read and no view invalidated.
+  // Only what open() stored, once the claim is decided: no view invalidated.
   static const tail_info empty{};
   if (!impl_) {
     return empty;
   }
   BLFX_CALL_SCOPE(impl_->calls, "reader");
+  if (!impl_->prove()) {
+    return empty;  // the source's error: check_tail() returns it
+  }
   return impl_->tail;
 }
 

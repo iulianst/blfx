@@ -16,8 +16,9 @@
 // and 0x54 are their lengths, pads included.
 //
 // The check walks the container headers from the header length to 0x48
-// (16 bytes read per container, no payload, nothing stored per container),
-// then reads the tail and final regions under the reader's caps, in strict
+// (16 bytes read per container, no payload, nothing stored per container);
+// reader::open() leaves that walk, the only part that grows with the file,
+// until something needs it (tail_walk). It reads the tail and final regions under the reader's caps, in strict
 // mode whatever the reader's recovery mode: each region's containers walked
 // first, by size and pad only, landing exactly on its end; then its
 // payload, its containers together yielding at most the payload cap in each
@@ -77,7 +78,29 @@ struct tail_check {
   std::uint64_t after_size = 0;
   std::array<std::byte, 16> after_head{};
   std::size_t after_head_size = 0;
+  // Both valid statuses, with tail_walk::when_needed: 0x48 is not yet known
+  // to be a container boundary (walk_to_tail() or a read of the data tells).
+  bool walk_pending = false;
 };
+
+struct walk_stop;  // container_reader.hpp
+
+// When check_tail_with_stats() walks the container headers to 0x48.
+enum class tail_walk {
+  now,          // before the regions are read
+  // Only when the claim fails another check, for the status and offset the
+  // order of the checks gives; else tail_check::walk_pending is set.
+  when_needed
+};
+
+// The walk over the container headers of a file of `file_size` bytes, from
+// the header length to `tail_offset` (a claim within the file), strictly,
+// 16 bytes read per container: landed when 0x48 is a container boundary.
+[[nodiscard]] result<walk_stop> walk_to_tail(byte_source& source, std::uint32_t header_length,
+                                             std::uint64_t tail_offset, std::uint64_t file_size,
+                                             const reader_options& options);
+// The status of a claim whose walk did not land.
+[[nodiscard]] tail_status walk_status(const walk_stop& stop) noexcept;
 
 // Checks the tail claimed by `header` in `source`, a file of `file_size`
 // bytes whose header `header` was parsed from (so its header length is at
@@ -98,10 +121,11 @@ struct region_stats {
   std::uint64_t final_object_pass = 0;
 };
 
-// check_tail(), also reporting what its region passes yielded (tests).
+// check_tail(), also reporting what its region passes yielded (tests), and
+// walking when `walk` says.
 [[nodiscard]] result<tail_check> check_tail_with_stats(byte_source& source, const raw_header& header,
                                                        std::uint64_t file_size, const reader_options& options,
-                                                       region_stats& stats);
+                                                       region_stats& stats, tail_walk walk = tail_walk::now);
 
 // One comment attribute from a type-65 object's bytes (`object` is the
 // whole object, osz bytes): source +32, reserved +36, text length +40, four
@@ -143,6 +167,13 @@ struct tail_access {
   // A claim refuted after open(): the tail reports nothing from now on, its
   // storage kept until the reader's destruction.
   static void drop(tail_info& info) noexcept { info.dropped_ = true; }
+  // A claim refused before any of the tail was handed out: nothing points
+  // into the copies, which are freed.
+  static void refuse(tail_info& info) noexcept {
+    info.dropped_ = true;
+    info.objects_.clear();
+    info.attributes_.clear();
+  }
 };
 
 }  // namespace blfx::detail

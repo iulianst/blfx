@@ -272,6 +272,11 @@ for (const blfx::comment_attribute& a : log.tail().comment_attributes()) {
 }
 ```
 
+The first `tail()` of a reader, like the first `seek_time()`, looks at the
+header of every container in the file, which opening the file leaves out: on a
+log of several gigabytes that takes seconds. `log.check_tail()` does the same
+and returns an error if the file could not be read.
+
 Metadata documents are longer texts, usually XML. They are read with a
 function of their own, which opens the file itself and does not touch your
 reader:

@@ -234,6 +234,9 @@ std::size_t object_stream::ensure(std::size_t n) {
     }
 
     auto next = containers_.next();
+    if (const auto& boundary = containers_.boundary(); boundary && boundary->what != walk_stop::kind::landed) {
+      forget_claim();  // before anything below asks about it
+    }
     if (!next) {
       barrier_.emplace(std::move(next).error());
       break;

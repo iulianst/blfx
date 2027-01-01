@@ -90,9 +90,17 @@ class Reader:
     @property
     def closed(self) -> bool: ...
     @property
-    def info(self) -> FileInfo: ...
+    def info(self) -> FileInfo:
+        """The file's statistics header and what was read so far.
+
+        Its tail is provisional when VALID or FINAL_CONTAINER_MISSING: it is
+        final once Reader.tail or seek_time() was used without an error, or
+        the file was read to its end. After an error while reading,
+        use Reader.tail to be sure.
+        """
     @property
-    def tail(self) -> TailInfo: ...
+    def tail(self) -> TailInfo:
+        """The closing tail; raises BlfError if the file cannot be read."""
 
 
 @final
