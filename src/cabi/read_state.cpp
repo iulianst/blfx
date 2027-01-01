@@ -197,7 +197,7 @@ bool skip_object(reader& r, read_state& s, const unsigned char* base) {
   // (an allocation failure part-way) is finished by its next call, so the
   // object must not stay announced.
   s.forget();
-  auto skipped = r.skip();
+  auto skipped = reader_access::skip_for_read(r);
   return skipped && skipped.value();
 }
 
@@ -209,7 +209,7 @@ bool read_object_secure(reader& r, read_state& s, unsigned char* object, std::si
   //    a reader error, an allocation failure, a success) leaves a later
   //    free reading only within `size`, and nothing at all below 16 bytes.
   //    A std::bad_alloc while recording fails the call.
-  s.read_records.insert_or_assign(reinterpret_cast<std::uintptr_t>(object), size);
+  s.record(reinterpret_cast<std::uintptr_t>(object), size);
   const memory_layout* const layout = s.pending ? find_memory_layout(s.pending->object_type_raw) : nullptr;
   // 1. The size, before any byte of the caller's buffer is read: a buffer
   //    declared smaller than a base header is never read past its size.
@@ -233,13 +233,8 @@ bool free_object(read_state& s, const unsigned char* object) noexcept {
   // so a second free of the same buffer is limited the same way (dropping
   // it would let that free read every slot, past a small buffer's end); a
   // later read into this address replaces it, the close drops it.
-  std::optional<std::size_t> limit;
-  bool read_here = false;
-  if (const auto record = s.read_records.find(reinterpret_cast<std::uintptr_t>(object));
-      record != s.read_records.end()) {
-    limit = record->second;
-    read_here = true;
-  }
+  const std::optional<std::size_t> limit = s.record_of(reinterpret_cast<std::uintptr_t>(object));
+  const bool read_here = limit.has_value();
   if (limit && *limit < base_header_size) {
     // A refused read recorded a buffer smaller than a base header: not even
     // its type number lies within it, so nothing is read and nothing freed.

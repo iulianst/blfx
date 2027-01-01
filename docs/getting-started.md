@@ -41,22 +41,25 @@ Unpack one and remember the directory it unpacks to, `blfx-X.Y.Z`.
 git clone https://github.com/iulianst/blfx.git
 cd blfx
 git submodule update --init vendors/zlib-ng
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBLFX_USE_VENDORED_ZLIB_NG=ON -DBLFX_BUILD_TESTS=OFF
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBLFX_BUILD_TESTS=OFF
 cmake --build build
 cmake --install build --prefix ../blfx-install
 ```
 
 On Windows, run this in the "x64 Native Tools Command Prompt" of Visual
-Studio. `BLFX_USE_VENDORED_ZLIB_NG` compiles the compression library in, so
-you need nothing else. Without it, blfx looks for an installed zlib (1.2.12
-or later). The README lists
+Studio. The compression library, zlib-ng, comes with the submodule and is
+compiled in, so neither you nor a project that uses this blfx needs anything
+else. To build with zlib instead, for example because your program has a
+zlib-ng of its own, see
+[Compression library](https://github.com/iulianst/blfx#compression-library) in
+the README, which also lists
 [all options](https://github.com/iulianst/blfx#building).
 
 **Let your project fetch it**, so that it is built together with your code:
 
 ```cmake
 include(FetchContent)
-set(BLFX_USE_VENDORED_ZLIB_NG ON)
+set(BLFX_USE_VENDORED_ZLIB_NG ON)  # 0.3.0 needs this line, later versions do it by default
 FetchContent_Declare(blfx
   GIT_REPOSITORY https://github.com/iulianst/blfx.git
   GIT_TAG v0.3.0
@@ -64,8 +67,9 @@ FetchContent_Declare(blfx
 FetchContent_MakeAvailable(blfx)
 ```
 
-`add_subdirectory(path/to/blfx)` on a checkout works the same way. In both
-cases blfx's tests and install rules are off.
+`add_subdirectory(path/to/blfx)` on a checkout with its `vendors/zlib-ng`
+submodule works the same way. In both cases blfx's tests and install rules are
+off.
 
 ### Write and read a file
 
@@ -262,11 +266,18 @@ CMake does not know where blfx is. Pass
 `-DCMAKE_PREFIX_PATH=` with the directory that has `lib` and `include` in it,
 as an absolute path, and use a fresh build directory.
 
-**`Could NOT find ZLIB`** (CMake, building blfx). Neither an installed zlib
-nor a vendored one was chosen. Add `-DBLFX_USE_VENDORED_ZLIB_NG=ON` as above.
+**`the submodule vendors/zlib-ng is not checked out`** (CMake or pip, building
+blfx). Run `git submodule update --init vendors/zlib-ng`. The same about
+`vendors/zlib` means that blfx's tests are on: add `-DBLFX_BUILD_TESTS=OFF`.
 
-**`vendors/zlib-ng is empty`** (CMake or pip). The submodule was not checked
-out: `git submodule update --init vendors/zlib-ng`.
+**`Could NOT find ZLIB`** (CMake, building blfx). This build is set to use an
+installed zlib. For zlib-ng instead, add `-DBLFX_USE_VENDORED_ZLIB_NG=ON`.
+
+**`this project already has a target zlib-ng`**, or duplicate symbols from
+zlib-ng at link time. Your program has a zlib-ng of its own: build blfx with
+zlib, as
+[Compression library](https://github.com/iulianst/blfx#compression-library) in
+the README says.
 
 **`LNK2038: mismatch detected for '_ITERATOR_DEBUG_LEVEL'`** (Visual Studio).
 A Debug program was linked with a Release blfx. MSVC does not allow the mix,

@@ -211,6 +211,23 @@ public:
   // docs/format-notes.md §15). False, changing nothing, otherwise.
   [[nodiscard]] bool extend_to(std::uint64_t end) noexcept;
 
+  // Watches `target` (from the current position to the data end), a
+  // container header being known to start there (a closing tail's claimed
+  // offset, docs/format-notes.md §15): next() then also tells what
+  // walk_to(target) would, from the headers it reads anyway. Its steps are
+  // the walk's over the same region as long as the walk goes on, so the two
+  // agree: a step that lands on the target makes it the data end at once,
+  // from there on as for a reader opened with that end; a header the walk
+  // would stop at, or a step past the target, ends the watch and the scan
+  // goes on over the whole region. A target at the current position is
+  // landed on at once.
+  void watch_boundary(std::uint64_t target) noexcept;
+  // What the watch found; empty while it goes on, or without one.
+  [[nodiscard]] const std::optional<walk_stop>& boundary() const noexcept { return boundary_; }
+  // Ends a watch a walk from the same start decided: landed on the target,
+  // which becomes the data end, or not. Nothing when no watch is on.
+  void boundary_decided(bool landed) noexcept;
+
   // A strict region reader's payload bytes yielded so far by the
   // containers next() returned (stored bytes read, zlib bytes inflated);
   // 0 for any other reader.
@@ -249,6 +266,10 @@ private:
   // through `compressed`), or returns the payload error.
   result<void> extract(std::uint64_t offset, std::uint32_t osz, std::uint16_t method, std::uint32_t declared_length,
                        scratch_buffer& payload, scratch_buffer& compressed);
+  // Moves to `to`, the next container's place, or lands on the watched target.
+  void step_to(std::uint64_t to) noexcept;
+  // The watch ends at the container at `offset`: the walk would stop there.
+  void miss(walk_stop::kind what, std::uint64_t offset) noexcept;
   // A position reached: recorded in the hooks' cache.
   void reached() noexcept;
   // Tells the cache, if any, that the chain ends at `offset`.
@@ -267,6 +288,8 @@ private:
   std::uint64_t total_cap_ = 0;
   std::uint64_t yielded_ = 0;  // at most total_cap_ in a strict reader
   bool done_ = false;
+  std::uint64_t watched_ = 0;  // watch_boundary()'s target, above pos_; 0: no watch
+  std::optional<walk_stop> boundary_;
   std::uint64_t positions_ = 0;
   // The count's high-water mark: no position below it is counted again. Not
   // every position below it was counted: a stepped-over container's span and

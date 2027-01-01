@@ -170,6 +170,64 @@ TEST(CabiAttr, IndexPastEnd) {
   EXPECT_TRUE(untouched(b));
 }
 
+// A data container whose header is damaged refuses the tail claim: no
+// attribute is listed, though the file opens without looking at every
+// container and the statistics are those of the header.
+TEST(CabiAttr, NoneBehindADamagedContainer) {
+  const scratch_dir dir;
+  blfx::test::blf_builder b = blfx::test::tail_file().builder;
+  b.put_u32(344 + 12, 11);  // data container B's type
+  const handle h(dir, "damaged.blf", b.bytes());
+  VBLFileStatistics before{};
+  before.mStatisticsSize = sizeof before;
+  ASSERT_EQ(BLGetFileStatistics(h.get(), &before), 1);
+  std::uint32_t count = 99;
+  ASSERT_EQ(BLGetNumCommentAttributes(h.get(), &count), 1);
+  EXPECT_EQ(count, 0u);
+  std::uint32_t size = 7;
+  wchar_t text[8] = {};
+  EXPECT_EQ(BLGetCommentAttributeName(h.get(), 0, text, &size), 0);
+  EXPECT_EQ(size, 0u);
+  size = 7;
+  EXPECT_EQ(BLGetCommentAttributeString(h.get(), L"N1", text, &size), 0);
+  EXPECT_EQ(size, 0u);
+  VBLFileStatistics after{};
+  after.mStatisticsSize = sizeof after;
+  ASSERT_EQ(BLGetFileStatistics(h.get(), &after), 1);
+  EXPECT_EQ(after.mFileSize, before.mFileSize);
+  EXPECT_EQ(after.mObjectsRead, before.mObjectsRead);
+  EXPECT_EQ(after.mObjectCount, before.mObjectCount);
+}
+
+// A file cut short by another program while it is open: whether its tail is
+// one cannot be told, and the calls fail as for an unknown name. The
+// attributes set on the handle still answer by name.
+TEST(CabiAttr, SourceErrorInTheTailCheck) {
+  const scratch_dir dir;
+  const handle h(dir, "cut.blf", blfx::test::tail_file().bytes());
+  ASSERT_EQ(BLSetCommentAttributeString(h.get(), L"own", L"v"), 1);
+  std::filesystem::resize_file(dir / "cut.blf", 300);  // data container B is at 344
+  std::uint32_t count = 99;
+  EXPECT_EQ(BLGetNumCommentAttributes(h.get(), &count), 0);
+  EXPECT_EQ(count, 99u);
+  auto b = filled(8);
+  std::uint32_t size = 7;
+  EXPECT_EQ(BLGetCommentAttributeName(h.get(), 0, b.data(), &size), 0);
+  EXPECT_EQ(size, 0u);
+  size = 7;
+  EXPECT_EQ(BLGetCommentAttributeName(h.get(), 0, nullptr, &size), 0);
+  EXPECT_EQ(size, 7u);
+  EXPECT_EQ(BLGetCommentAttributeString(h.get(), L"N1", b.data(), &size), 0);
+  EXPECT_EQ(size, 0u);
+  size = 7;
+  EXPECT_EQ(BLGetCommentAttributeString(h.get(), L"N1", nullptr, &size), 0);
+  EXPECT_EQ(size, 7u);
+  EXPECT_EQ(b, filled(8));
+  size = 8 * wchar_size;
+  ASSERT_EQ(BLGetCommentAttributeString(h.get(), L"own", b.data(), &size), 1);
+  EXPECT_EQ(units(b, 2), std::wstring(L"v\0", 2));
+}
+
 // A name no attribute has ("ZZ", "N", "N1X", the empty name, and the value
 // "X1" taken as a name): 0 with the size set to 0 and nothing written, at
 // every buffer size the reference library was observed with (0, 1, 2, 16

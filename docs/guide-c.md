@@ -277,6 +277,9 @@ BLSetCommentAttributeString(file, L"Location", L"Test bench 3");
 BLWriteMetadata(file, "<session>demo</session>", 23, 1);
 ```
 
+Use compression level 6 unless you measured another: with zlib-ng, which blfx
+is built with by default, level 1 gives files 23-44% larger than zlib's level 1.
+
 `BLSetMeasurementStartTime` sets the start without a time zone. A metadata
 document is stored as text objects among the others, so a program that reads
 the file object by object meets it as a `VBLAppText` of source 2.

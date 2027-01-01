@@ -16,8 +16,8 @@ proprietary `binlog.dll` / `libbinlog.so`:
   (with one exception, under "C interface notes");
 - a [Python package](#python) that reads and writes files, written directly on
   CPython's C API;
-- zlib-compressed containers, using a system/vcpkg zlib (1.2.12 or later),
-  a vendored fallback, or optionally a vendored zlib-ng;
+- zlib-compressed containers, using zlib-ng, which is compiled in, or zlib
+  if you prefer it ([Compression library](#compression-library));
 - Windows and Linux (MSVC, GCC, Clang), little-endian hosts; 32-bit
   Windows (MSVC, x86) as an experimental target.
 
@@ -35,6 +35,7 @@ Licence: [Apache-2.0](LICENSE).
 
 - [Documentation](#documentation)
 - [Building](#building)
+  - [Compression library](#compression-library)
 - [Python](#python)
 - [C++ interface notes](#c-interface-notes)
 - [C interface notes](#c-interface-notes-1)
@@ -71,18 +72,38 @@ site is built, and "Local checks" how to build it locally.
 
 ## Building
 
-blfx builds with CMake 3.21 or later and Ninja. The tracked
-`CMakePresets.json` takes the vcpkg toolchain from `VCPKG_ROOT` and puts
-each build in `../blfx-build/<preset>`, beside the source tree. The
-library needs zlib; the tests need GoogleTest (vcpkg packages `zlib` and
-`gtest`).
+blfx builds with a C++20 compiler (and its C compiler), CMake 3.21 or later
+and Ninja. The library needs nothing else: its compression library, zlib-ng,
+is a git submodule.
 
-The tracked `vcpkg.json` lists both and pins vcpkg's port versions
-(`builtin-baseline`), so by default vcpkg installs them per build
-directory (manifest mode), as CI does; that needs a vcpkg checkout
-holding the pinned commit. To build against packages installed with
-`vcpkg install` instead (classic mode), configure a new build directory
-with `-DVCPKG_MANIFEST_MODE=OFF`.
+```sh
+git clone https://github.com/iulianst/blfx.git
+cd blfx
+git submodule update --init vendors/zlib-ng
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBLFX_BUILD_TESTS=OFF
+cmake --build build
+cmake --install build --prefix ../blfx-install
+```
+
+GitHub's source archives hold no submodules: clone the repository, or build
+with an installed zlib ([Compression library](#compression-library)).
+
+**To work on blfx** and run its tests, use the presets. The tracked
+`CMakePresets.json` takes the vcpkg toolchain from `VCPKG_ROOT` and puts
+each build in `../blfx-build/<preset>`, beside the source tree. The tests
+need GoogleTest. Each preset also says which compression library it builds
+with: the presets with `zlib-ng` in their name zlib-ng, the other
+`*-vendored` ones the zlib in `vendors/zlib`, and the rest, those below
+among them, the zlib from vcpkg. The `*-vendored` presets need both
+submodules (`git submodule update --init`): the tests make and check zlib
+streams with a zlib of their own.
+
+The tracked `vcpkg.json` lists the two vcpkg packages, `zlib` and `gtest`,
+and pins vcpkg's port versions (`builtin-baseline`), so by default vcpkg
+installs them per build directory (manifest mode), as CI does; that needs a
+vcpkg checkout holding the pinned commit. To build against packages
+installed with `vcpkg install` instead (classic mode), configure a new build
+directory with `-DVCPKG_MANIFEST_MODE=OFF`.
 
 ```sh
 # Windows, from an x64 MSVC developer command prompt
@@ -101,27 +122,9 @@ Options that matter:
 - `BLFX_WITH_C_ABI` (ON): the binlog-style C interface and its two
   headers, `blfx/binlog_compat.h` and `blfx/blfx_ext.h`.
 - `BLFX_BUILD_SHARED` (OFF): a shared library instead of a static one.
-- `BLFX_USE_VENDORED_ZLIB` (OFF): build zlib from the `vendors/zlib`
-  submodule (`git submodule update --init vendors/zlib`) instead of
-  `find_package(ZLIB)`.
-- `BLFX_USE_VENDORED_ZLIB_NG` (OFF): build zlib-ng from the
-  `vendors/zlib-ng` submodule (`git submodule update --init
-  vendors/zlib-ng`) and use it, through its native API (`zng_` names),
-  instead of zlib (zlib-ng is a separate implementation of the zlib format). Its compressed
-  containers differ byte for byte from zlib's, but are ordinary zlib
-  streams: each build reads the other's files. It cannot be combined with
-  `BLFX_USE_VENDORED_ZLIB`. Its tests also need `vendors/zlib`: they make
-  and check zlib streams with that zlib. zlib-ng is configured by its own
-  CMake inside blfx's configure, as a static library only (no tests,
-  downloads, gz file functions or install rules of its own); the configure
-  fails if it adds anything else. Limitations: a program that links a
-  static blfx built this way and also its own static zlib-ng gets
-  duplicate symbols at link time (zlib-ng's internal functions carry no
-  prefix); a shared blfx, which keeps zlib-ng inside it, or a blfx built
-  with zlib avoids that. A project that adds blfx with `add_subdirectory`
-  cannot also build its own zlib-ng in the same CMake tree: zlib-ng defines
-  the global target names `zlib-ng`, `zlib-ng::zlib`, `zlib-ng-static` and
-  `zlib-ng::zlibstatic`.
+- `BLFX_USE_VENDORED_ZLIB_NG` (ON unless `BLFX_USE_VENDORED_ZLIB` is ON) and
+  `BLFX_USE_VENDORED_ZLIB` (OFF): the compression library, see
+  [below](#compression-library).
 - `BLFX_CXX_STANDARD` (20): 20 or 23.
 - `BLFX_EXPERIMENTAL_WIN32` (OFF): allow the 32-bit Windows build.
 - `BLFX_SANITIZE` (empty): the sanitizers to build with, `address;undefined`
@@ -146,6 +149,58 @@ An installed blfx is used with `find_package(blfx CONFIG REQUIRED)` and the
 target `blfx::blfx`. The C++ API is in `blfx/blfx.hpp`, the C interface in
 `blfx/binlog_compat.h` (binlog's functions) and `blfx/blfx_ext.h` (blfx's
 own C functions).
+
+### Compression library
+
+blfx is built with one of these. Only the last needs a zlib on the machine,
+and then so do the programs that use this blfx.
+
+| Library | Configure with | Needs |
+|---|---|---|
+| zlib-ng, the default | nothing | `git submodule update --init vendors/zlib-ng` |
+| zlib from `vendors/zlib` | `-DBLFX_USE_VENDORED_ZLIB=ON` | `git submodule update --init vendors/zlib` |
+| an installed zlib | `-DBLFX_USE_VENDORED_ZLIB_NG=OFF` | zlib 1.2.12 or later |
+
+A configure never changes the library by itself: when a submodule is
+missing it stops and says what to do. Asking for both vendored libraries is
+an error. A build folder from before zlib-ng was the default keeps the zlib
+it was configured with; `-DBLFX_USE_VENDORED_ZLIB_NG=AUTO` gives it the
+default.
+
+zlib-ng is a separate implementation of the zlib format. Its compressed
+bytes differ from zlib's, but the files are the same format: each build
+reads what the other writes.
+
+**Speed and size.** On Linux (gcc 13), compressed writes were about 40%
+and reads about 15% faster with zlib-ng in blfx's benchmarks (that much
+less time for the same objects at compression level 6). zlib-ng's level 1
+trades size for speed: its files were 23-44% larger than zlib's level 1
+on the same objects, while at level 6 they were 2-6% smaller.
+
+**Which level.** Level 6, blfx's default, is the one to use with zlib-ng.
+Code that sets level 1, as it may have done for speed with zlib, writes
+larger files with zlib-ng: give it level 6, or build with zlib.
+
+**When to build with zlib instead.** blfx uses zlib-ng through its native
+API (`zng_` names), so it never clashes with a zlib in your program, but it
+can clash with a zlib-ng of your own:
+
+- *Duplicate symbols at link time*: a program links a static blfx and also
+  its own static zlib-ng, whose internal functions carry no prefix. Build
+  blfx with zlib, or as a shared library (`-DBLFX_BUILD_SHARED=ON`), which
+  keeps zlib-ng inside it.
+- *"already has a target"*, or an error about a target that exists when you
+  add your zlib-ng after blfx: a project adds blfx with `add_subdirectory` or
+  `FetchContent` and builds its own zlib-ng in the same CMake tree. Both
+  define the global target names `zlib-ng`, `zlib-ng::zlib`,
+  `zlib-ng-static` and `zlib-ng::zlibstatic`. Build blfx with zlib
+  (`set(BLFX_USE_VENDORED_ZLIB ON)` before you add it), or install blfx and
+  use `find_package(blfx)`.
+
+zlib-ng is configured by its own CMake inside blfx's configure, as a static
+library only (no tests, downloads, gz file functions or install rules of
+its own); the configure fails if it adds anything else. The vendored zlib
+is built with `Z_PREFIX`, so it clashes with no other zlib.
 
 ---
 
@@ -865,9 +920,8 @@ libFuzzer targets (`fuzz_reader`, `fuzz_decode`, `fuzz_cabi`,
 their input as objects and read the file back) with AddressSanitizer and
 UBSan, and a seed corpus
 (files written by blfx's own writer, and input scripts for the two write
-targets) into the build tree (the preset
-`linux-clang-fuzz-zlib-ng-vendored` builds the same targets with
-`BLFX_USE_VENDORED_ZLIB_NG=ON`):
+targets) into the build tree, with the zlib from vcpkg (the preset
+`linux-clang-fuzz-zlib-ng-vendored` builds the same targets with zlib-ng):
 
 ```sh
 cmake --preset linux-clang-fuzz -DBUILD_TESTING=OFF
@@ -972,10 +1026,10 @@ A release ships:
   with zlib;
 - `blfx-X.Y.Z-windows-x64-msvc-md-zlib-ng.zip` and
   `blfx-X.Y.Z-linux-x86_64-gccN-zlib-ng.tar.gz`: the same two builds with
-  zlib-ng instead of zlib;
+  zlib-ng, as blfx is built by default;
 - `SHA256SUMS`: the SHA-256 of the four archives;
 - GitHub's source archives of the tag (without the optional differential
-  test's sources).
+  test's sources, and without the submodules: see [Building](#building)).
 
 Each archive holds the release build of blfx as a static library, built
 for C++20 with the C interface, the headers, the CMake package files and
@@ -984,22 +1038,19 @@ In the zlib archives that is the vendored zlib, built with `Z_PREFIX`, so
 its symbols cannot clash with another zlib a program links. In the zlib-ng
 archives it is the vendored zlib-ng, used through its native API (`zng_`
 names), which cannot clash with a zlib either; a program that also links
-its own static zlib-ng cannot use them (see `BLFX_USE_VENDORED_ZLIB_NG`
-above): use a zlib archive. Neither variant installs the compression
-library's headers. The archive's own `README.md` names the compiler, its
-version, (on Linux) the glibc it was built with and the compression
-library: a static C++ library needs a compatible toolchain. Shared
-libraries and 32-bit builds are not released.
+its own static zlib-ng cannot use them
+([Compression library](#compression-library)): use a zlib archive. Neither
+variant installs the compression library's headers. The archive's own
+`README.md` names the compiler, its version, (on Linux) the glibc it was
+built with and the compression library: a static C++ library needs a
+compatible toolchain. Shared libraries and 32-bit builds are not released.
 
-Choosing a variant: on Linux (gcc 13), compressed writes were about 40%
-and reads about 15% faster with zlib-ng in blfx's benchmarks (that much
-less time for the same objects at compression level 6). zlib-ng's level 1
-trades size for speed: its files were 23-44% larger than zlib's level 1
-on the same objects, while at level 6 they were 2-6% smaller, so level 6
-is the balanced choice with zlib-ng. The compressed bytes they write may
-differ from those of the zlib build, but the files are the same format:
-each build reads what the other writes. Both variants unpack to the same directory, `blfx-X.Y.Z/`: unpack
-them into separate directories, or one overwrites the other.
+Choosing a variant: take a zlib-ng archive, which is faster, unless your
+program links its own static zlib-ng or writes at level 1 and the files must
+stay small; [Compression library](#compression-library) has the numbers. Each
+build reads what the other writes. Both variants unpack to the same
+directory, `blfx-X.Y.Z/`: unpack them into separate directories, or one
+overwrites the other.
 
 To use an archive, check it against `SHA256SUMS`, unpack it and point CMake
 at the unpacked directory:
@@ -1139,21 +1190,21 @@ No open-source BLF implementation or its documentation was consulted.
 ## Third-party code
 
 - **zlib** 1.3.1 ([madler/zlib](https://github.com/madler/zlib), tag
-  v1.3.1), vendored as the git submodule `vendors/zlib` and built with
-  `BLFX_USE_VENDORED_ZLIB=ON` (and for the tests of a
-  `BLFX_USE_VENDORED_ZLIB_NG=ON` build), is distributed under the zlib
-  licence (`vendors/zlib/LICENSE`).
+  v1.3.1), vendored as the git submodule `vendors/zlib` and built into
+  blfx with `BLFX_USE_VENDORED_ZLIB=ON` only (the tests of a build with
+  zlib-ng use it too), is distributed under the zlib licence
+  (`vendors/zlib/LICENSE`).
 - **zlib-ng** 2.3.3 ([zlib-ng/zlib-ng](https://github.com/zlib-ng/zlib-ng),
   release tag 2.3.3, commit 12731092979c6d07f42da27da673a9f6c7b13586),
-  vendored as the git submodule `vendors/zlib-ng` and built only with
-  `BLFX_USE_VENDORED_ZLIB_NG=ON` and into the Python package, is
-  distributed under the zlib licence (`vendors/zlib-ng/LICENSE.md`). The submodule moves only to a zlib-ng
-  release tag.
+  vendored as the git submodule `vendors/zlib-ng` and built into blfx by
+  default and into the Python package, is distributed under the zlib licence
+  (`vendors/zlib-ng/LICENSE.md`), whose text goes with every binary that
+  holds it. The submodule moves only to a zlib-ng release tag.
 
 An install puts blfx's licence at `share/licenses/blfx/LICENSE` under the
-prefix and, when the vendored zlib is built in, zlib's licence beside it as
-`share/licenses/blfx/zlib-LICENSE`; when the vendored zlib-ng is built in,
-zlib-ng's licence as `share/licenses/blfx/zlib-ng-LICENSE`. The release
+prefix and beside it that of the vendored library built in: zlib-ng's as
+`share/licenses/blfx/zlib-ng-LICENSE`, or zlib's as
+`share/licenses/blfx/zlib-LICENSE`. The release
 archives carry the one that matches the library built into them.
 
 ---

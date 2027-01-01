@@ -419,6 +419,29 @@ class Tail(FileCase):
         self.assertEqual(zeta.name_bytes, "Zeta".encode("utf-16-le"))
         self.assertEqual((bad.malformed, bad.name, bad.value, bad.name_bytes), (True, "", "", b"abc"))
 
+    def test_damage_before_the_tail(self):
+        """Opening does not look at every container: the damage shows once the tail is asked for."""
+        with open(self.closed_file(), "rb") as file:
+            data = bytearray(file.read())
+        data[144 + 12] = 11  # the data container's type
+        with blfx.Reader(self.write(bytes(data))) as log:
+            self.assertIs(log.info.tail, blfx.TailStatus.VALID)
+            self.assertEqual(log.tail.objects, ())
+            self.assertIs(log.info.tail, blfx.TailStatus.WALK_FAILED)
+            self.assertEqual(log.info.tail_check_offset, 144)
+
+    def test_file_cut_while_open(self):
+        """Another program cuts the file short: whether it has a tail cannot be told, which is an error."""
+        path = self.closed_file()
+        with blfx.Reader(path) as log:
+            with open(path, "r+b") as file:
+                file.truncate(144)
+            for _ in range(2):
+                with self.assertRaises(blfx.BlfError) as caught:
+                    log.tail
+                self.assertIs(caught.exception.code, blfx.ErrorCode.TRUNCATED)
+            self.assertIs(log.info.tail, blfx.TailStatus.VALID)
+
     def test_return_tail_objects(self):
         path = self.closed_file()
         with blfx.Reader(path) as log:

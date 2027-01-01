@@ -246,6 +246,52 @@ TEST(CabiSkip, WithoutPeekSkipsOne) {
   EXPECT_FALSE(blfx::test::peek(h.get(), base));
 }
 
+// The objects-read count (the statistics' +28, format-notes §18) and the
+// position across skips: twelve CAN messages split over compressed
+// containers (an object's bytes in two or three of them), each passed over
+// in turn by a peek and a skip, a skip without a peek, or a peek and a
+// read. Each counts once and the next peek names the next object; at the
+// end the peek fails and the skip returns 0.
+TEST(CabiSkip, AfterPeekCountsOnceAndMovesOn) {
+  scratch_dir dir;
+  std::vector<std::byte> stream;
+  for (std::uint32_t i = 0; i < 12; ++i) {
+    blfx::test::append(stream, can_at(1000000 * (i + 1), 0x100 + i, i + 1));
+  }
+  blfx::test::blf_builder b;
+  blfx::test::container_options z;
+  z.level = 6;
+  b.split(stream, {100, 37, 200, 23}, z);
+  read_handle h(dir, "counted.blf", b.bytes());
+  const auto objects_read = [&] {
+    VBLFileStatistics st{};
+    st.mStatisticsSize = 32;
+    EXPECT_EQ(BLGetFileStatistics(h.get(), &st), 1);
+    return st.mObjectsRead;
+  };
+  for (std::uint32_t i = 0; i < 12; ++i) {
+    SCOPED_TRACE(testing::Message() << "object " << i);
+    VBLObjectHeaderBase base;
+    if (i % 3 == 2) {
+      expect_next_is(h.get(), 0x100 + i);
+    } else {
+      if (i % 3 == 0) {
+        ASSERT_TRUE(blfx::test::peek(h.get(), base));
+        ASSERT_EQ(base.mObjectSize, 56u);
+      } else {
+        base = filled_base();
+      }
+      ASSERT_EQ(BLSkipObject(h.get(), &base), 1);
+    }
+    EXPECT_EQ(objects_read(), i + 1);
+  }
+  VBLObjectHeaderBase base;
+  EXPECT_FALSE(blfx::test::peek(h.get(), base));
+  base = filled_base();
+  EXPECT_EQ(BLSkipObject(h.get(), &base), 0);
+  EXPECT_EQ(objects_read(), 12u);
+}
+
 // Without a peek the caller's header is neither compared nor written: a
 // header whose size field is 0, and one that names the next object
 // exactly, each skip that one object, the stream usable after it.

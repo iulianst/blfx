@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <cstring>
 #include <set>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -200,6 +201,113 @@ TEST(CabiHandles, CloseWhileAnotherThreadCalls) {
   caller.join();
   EXPECT_TRUE(failed_after_close.load());
   expect_every_call_fails(w);
+}
+
+// A handle another thread used, closed on this one: that thread's next calls
+// with it fail, also once a new handle was opened, which works there.
+TEST(CabiHandles, ClosedHandleOnAThreadThatUsedIt) {
+  scratch_dir dir;
+  const auto path = narrow(dir / "e.blf");
+  blfx::test::write_empty_blf(dir / "e.blf");
+  const auto statistics = [](BLHANDLE h) {
+    VBLFileStatisticsEx x{};
+    x.mStatisticsSize = 136;
+    return BLGetFileStatisticsEx(h, &x);
+  };
+  std::atomic<int> step{0};
+  const auto reach = [&](int s) {
+    while (step.load() != s) {
+      std::this_thread::yield();
+    }
+  };
+  BLHANDLE first = BLCreateFile(path.c_str(), read_mode);
+  ASSERT_NE(first, BLINVALID_HANDLE_VALUE);
+  std::atomic<BLHANDLE> second{nullptr};
+  int used = -1;
+  int after_close = -1;
+  int after_reopen = -1;
+  int on_second = -1;
+  std::thread other([&] {
+    used = statistics(first);
+    step = 1;
+    reach(2);
+    after_close = statistics(first);
+    step = 3;
+    reach(4);
+    after_reopen = statistics(first);
+    on_second = statistics(second);
+  });
+  reach(1);
+  EXPECT_EQ(BLCloseHandle(first), 1);
+  step = 2;
+  reach(3);
+  second = BLCreateFile(path.c_str(), read_mode);
+  step = 4;
+  other.join();
+  EXPECT_EQ(used, 1);
+  EXPECT_EQ(after_close, 0);
+  EXPECT_EQ(after_reopen, 0);
+  EXPECT_EQ(on_second, 1);
+  // The thread that used `second` has ended; the handle is still good.
+  EXPECT_EQ(statistics(second), 1);
+  EXPECT_EQ(BLCloseHandle(second), 1);
+}
+
+// Threads that call on whatever handle is open, and on the ones before it,
+// while it is closed and the next one opened again and again (each reading
+// its own file, told apart by its object count): a call works on its own
+// handle or fails, never on another handle.
+TEST(CabiHandles, CallsWhileHandlesAreClosedAndReopened) {
+  scratch_dir dir;
+  constexpr int files = 2;
+  for (int f = 0; f < files; ++f) {
+    BLHANDLE w = BLCreateFile(narrow(dir / (f == 0 ? "0.blf" : "1.blf")).c_str(), write_mode);
+    ASSERT_NE(w, BLINVALID_HANDLE_VALUE);
+    ASSERT_EQ(BLSetApplication(w, static_cast<std::uint8_t>(1 + f), 0, 0, 0), 1);
+    ASSERT_EQ(BLCloseHandle(w), 1);
+  }
+  const std::string paths[files] = {narrow(dir / "0.blf"), narrow(dir / "1.blf")};
+  constexpr int rounds = 300;
+  std::vector<std::atomic<BLHANDLE>> handles(rounds);
+  std::atomic<int> opened{0};
+  std::atomic<bool> stop{false};
+  std::atomic<int> wrong{0};
+  std::atomic<int> worked{0};
+  std::vector<std::thread> pool;
+  for (int t = 0; t < 3; ++t) {
+    pool.emplace_back([&] {
+      while (!stop) {
+        const int newest = opened.load();
+        for (int i = newest - 1; i >= 0 && i > newest - 4; --i) {
+          VBLFileStatisticsEx x{};
+          x.mStatisticsSize = 136;
+          if (BLGetFileStatisticsEx(handles[static_cast<std::size_t>(i)], &x) == 1) {
+            ++worked;
+            wrong += x.mApplicationID != 1 + i % files ? 1 : 0;
+          }
+        }
+      }
+    });
+  }
+  int closed = 0;
+  for (int i = 0; i < rounds; ++i) {
+    BLHANDLE h = BLCreateFile(paths[i % files].c_str(), read_mode);
+    handles[static_cast<std::size_t>(i)] = h;
+    opened = i + 1;
+    const int before = worked;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(20);
+    while (worked == before && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::yield();
+    }
+    closed += BLCloseHandle(h);
+  }
+  stop = true;
+  for (auto& t : pool) {
+    t.join();
+  }
+  EXPECT_EQ(closed, rounds);
+  EXPECT_EQ(wrong.load(), 0);
+  EXPECT_GT(worked.load(), 0);
 }
 
 // Several threads opening and closing handles at once get distinct values.

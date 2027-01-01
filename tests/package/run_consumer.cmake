@@ -9,6 +9,8 @@
 # counts in their output, which do not depend on the compression library.
 # MODE=force_cxx20 compiles the consumer as C++20 and only prints the output;
 # the test's pass regex judges it.
+# NO_ZLIB (set when blfx has a vendored library inside) makes every
+# find_package(ZLIB) of the consumer fail, as on a machine without zlib.
 # C_ABI is the blfx build's BLFX_WITH_C_ABI: the install must hold
 # blfx/binlog_compat.h and blfx/blfx_ext.h exactly when it is ON, and the
 # consumer then also compiles a C and a C++ file that include both. In
@@ -79,6 +81,9 @@ if(NOT "${SANITIZE}" STREQUAL "")
     set(_san_flags "-fsanitize=${SANITIZE} -fno-sanitize-recover=all")  # SANITIZE is comma-separated
   endif()
   list(APPEND _args "-DCMAKE_CXX_FLAGS_INIT=${_san_flags}" "-DCMAKE_EXE_LINKER_FLAGS_INIT=${_san_flags}")
+endif()
+if(NO_ZLIB)
+  list(APPEND _args -DCMAKE_DISABLE_FIND_PACKAGE_ZLIB=ON)
 endif()
 if(MODE STREQUAL "force_cxx20")
   list(APPEND _args -DBLFX_CONSUMER_FORCE_CXX20=ON)

@@ -51,26 +51,48 @@ struct outcome {
   std::optional<errc> error;                    // the error that ended next(), if any
 };
 
-outcome read(const std::vector<std::byte>& file, reader_options o = {}) {
+// `decide` first: the claim decided before the first read (check_tail()),
+// and the status and offset taken then; else both after the read.
+outcome read_once(const std::vector<std::byte>& file, const reader_options& o, bool decide) {
   outcome out;
   auto r = reader::open(blfx::make_memory_source(file), o);
   EXPECT_TRUE(r.has_value()) << (r.has_value() ? "" : r.error().message);
   if (!r.has_value()) {
     return out;
   }
-  out.status = r.value().info().tail;
-  out.offset = r.value().info().tail_check_offset;
+  const auto note_status = [&] {
+    out.status = r.value().info().tail;
+    out.offset = r.value().info().tail_check_offset;
+  };
+  if (decide) {
+    EXPECT_TRUE(r.value().check_tail().has_value());
+    note_status();
+  }
   for (;;) {
     auto v = r.value().next();
     if (!v.has_value()) {
       out.error = v.error().code;
-      return out;
+      break;
     }
     if (!v.value().has_value()) {
-      return out;
+      break;
     }
     out.objects.push_back(bytes_of(v.value()->bytes()));
   }
+  if (!decide) {
+    note_status();
+  }
+  return out;
+}
+
+// What the checks say of the file, and its objects. A read that finds out
+// about the claim on its way gives the same objects and error.
+outcome read(const std::vector<std::byte>& file, reader_options o = {}) {
+  const outcome decided = read_once(file, o, true);
+  const outcome found = read_once(file, o, false);
+  EXPECT_EQ(found.objects, decided.objects);
+  EXPECT_EQ(found.error, decided.error);
+  return decided;
 }
 
 // The objects a reader of the whole file returns: data, the tail's type-115

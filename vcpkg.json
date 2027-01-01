@@ -7,7 +7,7 @@
   ],
   "features": {
     "system-zlib": {
-      "description": "zlib from vcpkg (the library's default, and the system zlib the vendored-zlib coexistence test links beside blfx's own)",
+      "description": "zlib from vcpkg (for a build with BLFX_USE_VENDORED_ZLIB_NG=OFF, as most presets are, and the system zlib that the coexistence tests link beside blfx's own zlib or zlib-ng)",
       "dependencies": [
         "zlib"
       ]

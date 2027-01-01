@@ -3305,10 +3305,10 @@ With a version field of 4010599 or less the reader ignores 0x48 and returns
 the type-115 objects as ordinary objects.
 
 **What blfx reads.** The three fields are a claim, used only once every
-part of it has been verified, and never a reason to drop data. Before the
-first object is read, the reader checks, in this order, and reports the
-first check that fails (with the file offset concerned) in the file
-information:
+part of it has been verified, and never a reason to drop data. The reader
+checks, in this order, and reports the first check that fails (with the
+file offset concerned) in the file information ("When the walk is made"
+below says when it knows check 4's answer):
 1. 0x48 is not zero (else there is no tail: none).
 2. The version field is at least 4010600 (else version_too_old).
 3. 0x48 is at least the header length, and 0x48 and 0x48 + 0x50 lie within
@@ -3345,7 +3345,44 @@ information:
    48) (else bad_final_container).
 
 An error the source reports while these checks read the file is not a
-check that fails: opening the file fails with that error.
+check that fails: opening the file fails with that error, or, for a walk
+made later, the call that made it.
+
+**When the walk is made.** Check 4 is the only one whose cost grows with
+the file: a log of 5 GB has hundreds of thousands of containers, one read
+each. Opening a file makes the other checks, and walks only when one of
+checks 5 to 7 fails (the walk's failure, if it fails too, is then the one
+reported, as the order says). When they all pass, the claim is reported as
+valid (or valid with the final region missing) but stays open, and nothing
+of the tail is used, until its walk is known:
+- The read of the data takes the walk's very steps (the same header check,
+  the same pad rule over the whole file), so it decides the claim with no
+  read of its own. Landing on 0x48 makes 0x48 the end of the data in that
+  same step. A header the walk would stop at, or a step past 0x48, drops
+  the claim there, and the read, which ran over the whole file until then,
+  goes on so.
+- What needs the answer earlier makes the walk, once: a seek, the tail and
+  its attributes (`reader::tail()`, `reader::check_tail()`, the C
+  interface's attribute calls) and `BLEnumMetadata`. So does a read that
+  ends with an error before 0x48, before it returns that error. An error
+  the source reports in the walk is returned by that call (the read returns
+  its own; `tail()`, which returns no error, is empty for that call), and
+  the claim stays open for the next need.
+- A read can come to its end with the claim still open: when that walk
+  failed, or when recovery mode passed over an error of the source's that
+  has the code of damage. The end then makes the walk. With
+  return_tail_objects an error of the source's there is returned once, and
+  then the end, without the tail's objects; without the option it is not
+  returned, since nothing asked for is missing. The end does not walk again
+  until the reader is repositioned.
+
+For a source that reads without errors, the objects, their errors, the tail
+and the status once known are those of a walk made at the start, and the one
+difference is the status reported before then: valid, where it turns out to
+be walk_failed or not_a_boundary. An error of the source's among the
+containers' headers, which a walk at the start would return from open(),
+comes from the later call that meets it.
+`blfx::for_each_metadata`, which opens the file itself, walks at the start.
 
 **The region walk (checks 5 and 7).** Each region is read three times,
 always in strict mode. First its container headers are walked from its
@@ -3395,7 +3432,7 @@ writes when it is closed (§8).
 
 The checks cannot see every false claim: the last data container may end
 inside an object whose remaining bytes happen to form the tail container's
-type-115 objects. A claim open() accepted falls only when an object that
+type-115 objects. A claim that passed every check falls only when an object that
 starts before 0x48 and runs past it comes back whole when read on past
 0x48: its end lies within the payload bytes of the tail and final
 regions, which open() read (their containers' payloads joined in file
@@ -4354,11 +4391,16 @@ serialised: from several threads at once they run one after another,
 never interleaved. Different handles do not wait for each other. A close
 from another thread while a call is in progress either waits for that
 call to finish or makes it fail with 0; nothing it would use is freed
-under it. Nothing is done at process exit or
-library unload: a writer never closed keeps its provisional header (§2), as
-the reference library's does. A handle reads with the default reader
-settings (strict, with the default size caps) and writes with the default
-writer settings (2-byte wide characters).
+under it. A close frees everything the handle held; only its empty table
+entry (well under 1 KiB) is kept, for a handle opened later. The order
+in which waiting calls are served is not defined. An entry keeps its mutex,
+so ThreadSanitizer can report a lock-order inversion that is none: a seek
+callback on one handle that calls another handle, repeated after both were
+closed and opened again, may find the two mutexes in exchanged roles.
+Nothing is done at process exit or library unload: a writer never closed
+keeps its provisional header (§2), as the reference library's does. A handle
+reads with the default reader settings (strict, with the default size caps)
+and writes with the default writer settings (2-byte wide characters).
 
 **fork().** blfx does nothing at a fork (POSIX only; Windows has no
 fork). The child gets a copy of the handle table, of every handle's
@@ -4765,7 +4807,8 @@ earlier record at that address, whatever the read's outcome, so that a
 refused or failed read leaves a later free reading only within the size
 given (nothing at all below 16 bytes), whatever the buffer holds then. Making the record
 is the only allocation a refused read makes; when it fails, the call
-fails (returns 0) as any allocation failure does. Then it makes three
+fails (returns 0) as any allocation failure does, and a later free of the
+buffer reads no more than the size given all the same. Then it makes three
 checks, in this order; a failed check returns 0, writes no byte of the
 caller's buffer, allocates nothing else, and leaves an announced object
 announced:
@@ -5002,7 +5045,12 @@ that address reads nothing and returns 0. A buffer that only a peek wrote,
 with no sized read into it, has no record: a free of it reads the type's
 full structure, which is then the caller's to provide (a 16-byte header
 buffer is not one). The read without a size (BLReadObject) takes no size
-and records nothing. So a full structure copied into a buffer
+and records nothing. When memory runs out while a sized read makes its
+record, the read fails, and its size limits a later free all the same. Only
+when that happens to two buffers, both never read into before, and the first
+has not been read into again by then, is its size not known any more: a free
+of any address without a record then reads nothing and returns 0 until the
+handle closes (the blocks such a structure names stay until then). So a full structure copied into a buffer
 whose record came from a small read (a read whose size left some members
 out) is freed through the members within that small size only: the
 blocks its other members name are not released by that free, and stay

@@ -21,13 +21,14 @@ def start_of(info):
 
 def main(path):
     with blfx.Reader(path) as log:
+        tail = log.tail  # first: it finishes the check info.tail reports
         info = log.info
         print("closed      ", info.closed)
         print("objects     ", info.object_count, "(as the writer counted them)")
         print("size        ", info.actual_file_size, "bytes,", info.uncompressed_size, "uncompressed")
         print("start       ", start_of(info))
         print("closing tail", info.tail.name)
-        for attribute in log.tail.comment_attributes:
+        for attribute in tail.comment_attributes:
             print("attribute   ", attribute.name, "=", attribute.value)
 
 
