@@ -166,6 +166,11 @@ public:
   void restart(container_reader containers);
   // The stream is at its end: frame() gives false from now on.
   [[nodiscard]] bool ended() const noexcept { return state_ == state::ended; }
+  // An object is framed and not released yet: frame() returns true and
+  // changes nothing.
+  [[nodiscard]] bool holds_framed() const noexcept {
+    return state_ == state::framed || state_ == state::taking || state_ == state::taken;
+  }
   // Puts the stream at its end (after an error the reader returns); a
   // flagged crossing is dropped with the rest of the read.
   void finish() noexcept {

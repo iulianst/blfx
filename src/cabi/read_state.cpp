@@ -197,7 +197,7 @@ bool skip_object(reader& r, read_state& s, const unsigned char* base) {
   // (an allocation failure part-way) is finished by its next call, so the
   // object must not stay announced.
   s.forget();
-  auto skipped = r.skip();
+  auto skipped = reader_access::skip_for_read(r);
   return skipped && skipped.value();
 }
 

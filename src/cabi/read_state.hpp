@@ -47,11 +47,11 @@ struct read_state {
   // its header (reader_access::next_for_read gives an object of the stream
   // with no header decoded; the object's header is `pending`). The view is
   // valid until the reader's next read, skip or peek (its own next(), skip()
-  // and peek(), or the C interface's reader_access::peek_for_read() and
-  // next_for_read()), seek_time() or rewind(), and until the reader is
-  // destroyed: every call that calls one of those clears it first (forget()),
-  // nothing calls the reader while it is set, and the close clears it before
-  // it destroys the reader.
+  // and peek(), or the C interface's reader_access::peek_for_read(),
+  // next_for_read() and skip_for_read()), seek_time() or rewind(), and until
+  // the reader is destroyed: every call that calls one of those clears it
+  // first (forget()), nothing calls the reader while it is set, and the close
+  // clears it before it destroys the reader.
   std::optional<object_view> taken;
   // The blocks the reads handed out, keyed by their address (each block
   // holds the parts of one read); freed by a free whose structure names the
