@@ -157,7 +157,13 @@ struct part_plan {
                                                std::span<const part_plan> parts);
 
 // errc::invalid_argument when `out` is smaller than `size`.
-[[nodiscard]] result<void> check_output(std::span<const std::byte> out, std::uint64_t size);
+[[nodiscard]] result<void> output_room_error(std::size_t held, std::uint64_t size);
+[[nodiscard]] inline result<void> check_output(std::span<const std::byte> out, std::uint64_t size) {
+  if (std::uint64_t{out.size()} < size) {
+    return output_room_error(out.size(), size);
+  }
+  return {};
+}
 
 // errc::invalid_argument: a provider gave a span of `given` bytes at
 // `data` for an object of `size`.

@@ -299,12 +299,9 @@ result<void> check_length_widths(std::span<const variable_part_row> rows, std::s
   return {};
 }
 
-result<void> check_output(std::span<const std::byte> out, std::uint64_t size) {
-  if (std::uint64_t{out.size()} < size) {
-    return fail(errc::invalid_argument, "the output holds " + std::to_string(out.size()) + " bytes, the object " +
-                                            std::to_string(size));
-  }
-  return {};
+result<void> output_room_error(std::size_t held, std::uint64_t size) {
+  return fail(errc::invalid_argument, "the output holds " + std::to_string(held) + " bytes, the object " +
+                                          std::to_string(size));
 }
 
 result<void> output_span_error(const std::byte* data, std::size_t given, std::uint64_t size) {
