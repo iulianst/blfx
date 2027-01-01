@@ -519,7 +519,7 @@ typedef struct _SYSTEMTIME {
 
 /* Compression levels of BLSetWriteOptions. */
 #define BL_COMPRESSION_NONE                     0x0 /**< BLSetWriteOptions compression level 0: containers are stored uncompressed (docs/format-notes.md section 4). */
-#define BL_COMPRESSION_SPEED                    0x1 /**< BLSetWriteOptions compression level 1, the fastest deflate level (docs/format-notes.md section 4). */
+#define BL_COMPRESSION_SPEED                    0x1 /**< BLSetWriteOptions compression level 1, the fastest deflate level. With zlib-ng, which blfx is built with by default, its files are 23-44 % larger than zlib's at level 1; level 6 is recommended (docs/format-notes.md section 4). */
 #define BL_COMPRESSION_DEFAULT                  0x6 /**< BLSetWriteOptions compression level 6, the level blfx's writer uses when none is set (docs/format-notes.md section 4). */
 #define BL_COMPRESSION_MAX                      0x9 /**< BLSetWriteOptions compression level 9, the highest; a larger level acts as 9 (docs/format-notes.md sections 4 and 18). */
 

@@ -14,7 +14,16 @@ endif()
 option(BLFX_BUILD_SHARED "Build blfx as a shared library" OFF)
 option(BLFX_WITH_C_ABI "Build the binlog-style C interface (blfx/binlog_compat.h, blfx/blfx_ext.h)" ON)
 option(BLFX_USE_VENDORED_ZLIB "Build zlib from vendors/zlib instead of find_package(ZLIB)" OFF)
-option(BLFX_USE_VENDORED_ZLIB_NG "Build zlib-ng (native API) from vendors/zlib-ng instead of zlib" OFF)
+# Three values. AUTO, the default, is ON unless BLFX_USE_VENDORED_ZLIB is ON;
+# it is decided anew at every configure, so a build folder configured with the
+# default can be switched with -DBLFX_USE_VENDORED_ZLIB=ON or =OFF alone. No
+# cache entry is made when a parent project has set a normal variable (as
+# option() does).
+if(NOT DEFINED BLFX_USE_VENDORED_ZLIB_NG OR DEFINED CACHE{BLFX_USE_VENDORED_ZLIB_NG})
+  set(BLFX_USE_VENDORED_ZLIB_NG AUTO CACHE STRING
+      "Build zlib-ng (native API) from vendors/zlib-ng instead of using zlib (AUTO: ON unless BLFX_USE_VENDORED_ZLIB is ON)")
+  set_property(CACHE BLFX_USE_VENDORED_ZLIB_NG PROPERTY STRINGS AUTO ON OFF)
+endif()
 option(BLFX_BUILD_FUZZERS "Build the fuzz targets (Clang, libFuzzer)" OFF)
 option(BLFX_ORACLE_TESTS "Build the differential test against a licensed library (local only)" OFF)
 option(BLFX_REALFILE_TESTS "Build the structure check over local real logs (local only)" OFF)
@@ -38,8 +47,20 @@ endif()
 option(BLFX_DEBUG_VIEWS "Check object views for use after invalidation (ON by default with sanitizers)"
        ${_blfx_debug_views_default})
 
-# blfx links one compression library: zlib (found or vendored) or the
-# vendored zlib-ng.
+# blfx links one compression library: the vendored zlib-ng (the default) or
+# zlib, found or vendored. From here on BLFX_USE_VENDORED_ZLIB_NG is ON or OFF,
+# in blfx's own scope only.
+string(TOUPPER "${BLFX_USE_VENDORED_ZLIB_NG}" _blfx_zlib_ng)
+if(NOT _blfx_zlib_ng MATCHES "^(AUTO|ON|OFF|YES|NO|TRUE|FALSE|Y|N|1|0)$")
+  message(FATAL_ERROR "blfx: BLFX_USE_VENDORED_ZLIB_NG is '${BLFX_USE_VENDORED_ZLIB_NG}'; it takes AUTO, ON or OFF.")
+endif()
+if(_blfx_zlib_ng STREQUAL "AUTO")
+  if(BLFX_USE_VENDORED_ZLIB)
+    set(BLFX_USE_VENDORED_ZLIB_NG OFF)
+  else()
+    set(BLFX_USE_VENDORED_ZLIB_NG ON)
+  endif()
+endif()
 if(BLFX_USE_VENDORED_ZLIB AND BLFX_USE_VENDORED_ZLIB_NG)
   message(FATAL_ERROR "blfx: BLFX_USE_VENDORED_ZLIB and BLFX_USE_VENDORED_ZLIB_NG cannot both be ON; "
                       "blfx links either zlib or zlib-ng.")
@@ -167,8 +188,8 @@ if(BLFX_CXX_STANDARD STREQUAL "23")
 endif()
 
 # ---------------------------------------------------------------------------
-# zlib: exactly one derived variable decides which one is linked:
-# BLFX_ZLIB_TARGET is zlib-ng (the vendored zlib-ng), blfx_zlib (the
+# The compression library: exactly one derived variable decides which one is
+# linked: BLFX_ZLIB_TARGET is zlib-ng (the vendored zlib-ng), blfx_zlib (the
 # vendored zlib) or ZLIB::ZLIB. Every later decision compares it.
 # ---------------------------------------------------------------------------
 if(BLFX_USE_VENDORED_ZLIB_NG)
@@ -183,6 +204,8 @@ else()
   find_package(ZLIB 1.2.12 REQUIRED)
   set(BLFX_ZLIB_TARGET ZLIB::ZLIB)
 endif()
+# tests/configure_compression_library.cmake reads this line.
+message(STATUS "blfx: compression library target: ${BLFX_ZLIB_TARGET}")
 
 # ---------------------------------------------------------------------------
 # The library

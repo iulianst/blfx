@@ -360,8 +360,10 @@ the error. An object it merely refuses leaves it usable. `write()` refuses:
 ### Compression
 
 `options.compression_level` goes from 0 (store) to 9; the default is 6.
-`out.set_compression_level()` changes it for what follows. The README compares
-the [two compression libraries](https://github.com/iulianst/blfx#versioning-and-releases).
+`out.set_compression_level()` changes it for what follows. Level 6 is also the
+one we recommend: with zlib-ng, which blfx is built with by default, level 1
+writes clearly larger files. The README compares the
+[compression libraries](https://github.com/iulianst/blfx#compression-library).
 
 ### Attributes, metadata, application
 

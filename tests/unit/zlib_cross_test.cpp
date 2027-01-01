@@ -27,11 +27,13 @@
 #include <zlib.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <span>
 #include <string>
+#include <thread>
 #include <vector>
 
 #ifndef BLFX_EXPECT_ZLIB_NG
@@ -200,6 +202,45 @@ TEST(ZlibCross, TestZlibIsNotBlfxLibrary) {
   EXPECT_NE(tests_table, blfx_detail_zlib_crc_table());
 }
 #endif
+
+// The process's first use of the compression library, on several threads at
+// once, by readers and writers that share nothing. The values hold in every
+// build; the race that this is about (zlib-ng fills a global table at its
+// first use) is seen by a ThreadSanitizer build. CTest runs each test in a
+// process of its own, so this is the first use there; the stream that the
+// readers inflate comes from the tests' own zlib.
+TEST(ZlibCross, FirstUseOnSeveralThreads) {
+  const auto data = pattern(20000, 7);
+  const auto stream = deflate_in_steps(data, 6, 4096);
+  ASSERT_FALSE(stream.empty());
+  std::atomic<int> waiting{0};
+  std::atomic<int> failures{0};
+  constexpr int count = 8;
+  std::vector<std::thread> threads;
+  for (int id = 0; id < count; ++id) {
+    threads.emplace_back([&, id] {
+      std::vector<std::byte> out(data.size());
+      ++waiting;
+      while (waiting.load() < count) {
+      }
+      bool ok = false;
+      if (id % 2 == 0) {
+        ok = blfx::detail::inflate_exact(stream, out) == blfx::detail::inflate_result::ok && out == data;
+      } else {
+        blfx::detail::deflater d;
+        out.resize(static_cast<std::size_t>(blfx::detail::deflater::bound(data.size()).value_or(0)));
+        ok = d.ready() && d.compress_into(data, 6, out).has_value();
+      }
+      if (!ok) {
+        ++failures;
+      }
+    });
+  }
+  for (auto& t : threads) {
+    t.join();
+  }
+  EXPECT_EQ(failures.load(), 0);
+}
 
 // The largest stream of one full container payload (131072 bytes) fits the
 // writer's image, which stays below 2^18 bytes with the 32-byte header and up

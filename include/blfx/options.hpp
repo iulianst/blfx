@@ -142,8 +142,10 @@ private:
 
 /// Options for writing a file (blfx/writer.hpp).
 struct writer_options {
-  /// 0 stores the containers' payloads; 1 to 9 compress them with zlib at
-  /// that level; a higher level acts as 9. A negative level is refused.
+  /// 0 stores the containers' payloads; 1 to 9 compress them as zlib streams
+  /// at that level; a higher level acts as 9. A negative level is refused.
+  /// Level 1 with zlib-ng, blfx's default library, writes clearly larger
+  /// files than zlib does; 6 is the recommended level with both.
   int compression_level = 6;
   /// The header's library version number (0x08). The default is a value the
   /// observed reference library wrote, kept as a compatibility value so that
