@@ -233,7 +233,7 @@ TEST(CabiWriteInternal, TestStructureConvertedSizeAboveLimitRefused) {
     {
       blfx::detail::cabi::handle_entry* const entry = blfx::detail::cabi::registry().find(h);
       ASSERT_NE(entry, nullptr);
-      const std::lock_guard<std::mutex> lock(entry->mutex);
+      const std::lock_guard lock(entry->mutex);
       ASSERT_TRUE(entry->write.has_value());
       EXPECT_LE(blfx::detail::writer_access::fallback_capacity(*entry->write), limit);
     }
@@ -459,7 +459,7 @@ TEST(CabiWriteInternal, RefusedFillInPlaceWritesNothing) {
     if (with_refused) {
       blfx::detail::cabi::handle_entry* const entry = blfx::detail::cabi::registry().find(h);
       ASSERT_NE(entry, nullptr);
-      const std::lock_guard<std::mutex> lock(entry->mutex);
+      const std::lock_guard lock(entry->mutex);
       ASSERT_TRUE(entry->write.has_value());
       // In place: the first container is written whole and the second is
       // empty, so the object would be its first.
@@ -776,7 +776,7 @@ TEST(CabiWriteInternal, ConvertedObjectsMatchTheirRowsByteForByte) {
       } else {
         blfx::detail::cabi::handle_entry* const entry = blfx::detail::cabi::registry().find(h);
         ASSERT_NE(entry, nullptr);
-        const std::lock_guard<std::mutex> lock(entry->mutex);
+        const std::lock_guard lock(entry->mutex);
         ASSERT_TRUE(entry->write.has_value());
         const auto bytes = std::as_bytes(std::span<const unsigned char>(expected));
         EXPECT_TRUE(blfx::detail::writer_access::write_bytes(*entry->write, bytes).has_value());

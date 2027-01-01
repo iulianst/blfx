@@ -4393,10 +4393,9 @@ from another thread while a call is in progress either waits for that
 call to finish or makes it fail with 0; nothing it would use is freed
 under it. A close frees everything the handle held; only its empty table
 entry (well under 1 KiB) is kept, for a handle opened later. The order
-in which waiting calls are served is not defined. An entry keeps its mutex,
-so ThreadSanitizer can report a lock-order inversion that is none: a seek
-callback on one handle that calls another handle, repeated after both were
-closed and opened again, may find the two mutexes in exchanged roles.
+in which waiting calls are served is not defined and no time is promised; a
+call that waits beside a thread which calls without a pause normally has its
+turn after a few of that thread's calls.
 Nothing is done at process exit or library unload: a writer never closed
 keeps its provisional header (§2), as the reference library's does. A handle
 reads with the default reader settings (strict, with the default size caps)
@@ -4405,7 +4404,7 @@ and writes with the default writer settings (2-byte wide characters).
 **fork().** blfx does nothing at a fork (POSIX only; Windows has no
 fork). The child gets a copy of the handle table, of every handle's
 reader or writer state, and of every lock: the table's and each handle's
-mutex, and the spin lock of the process-wide list of the C++ interface's
+own, and the spin lock of the process-wide list of the C++ interface's
 file sinks (`create_file_sink`). A lock another thread held at the fork
 stays held in the child, where nothing will release it: the child's next
 call that needs it blocks, or spins, for ever. The open files are shared,

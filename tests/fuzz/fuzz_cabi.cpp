@@ -158,7 +158,7 @@ std::uint64_t load_le(const unsigned char* p, std::size_t width) {
 std::uint64_t align8(std::uint64_t n) { return (n + 7) & ~std::uint64_t{7}; }
 
 std::set<std::uintptr_t> block_keys(handle_entry& e) {
-  const std::lock_guard<std::mutex> lock(e.mutex);
+  const std::lock_guard lock(e.mutex);
   std::set<std::uintptr_t> keys;
   for (const auto& b : e.reading->blocks) {
     keys.insert(b.first);
@@ -374,12 +374,12 @@ public:
   void enumerate_metadata(unsigned arg) {
     bool pending = false;
     {
-      const std::lock_guard<std::mutex> lock(entry_->mutex);
+      const std::lock_guard lock(entry_->mutex);
       pending = entry_->reading->pending.has_value();
     }
     unsigned left = (arg & 7u) + 1;
     check(BLEnumMetadata(h_, &session::on_document, &left) == 1);
-    const std::lock_guard<std::mutex> lock(entry_->mutex);
+    const std::lock_guard lock(entry_->mutex);
     check(entry_->reading->pending.has_value() == pending);
   }
   static int BLFX_CALLBACK_CALL on_document(const char* data, uint32_t length, uint8_t, void* context) {
@@ -392,7 +392,7 @@ public:
   void close() {
     check(BLCloseHandle(h_) == 1);
     {
-      const std::lock_guard<std::mutex> lock(entry_->mutex);
+      const std::lock_guard lock(entry_->mutex);
       check(entry_->handle.load() == 0);
       check(!entry_->reading.has_value());  // its blocks and records with it
       check(!entry_->read.has_value());
@@ -487,7 +487,7 @@ private:
     // checked, so an older size of an address never comes back.
     records_[reinterpret_cast<std::uintptr_t>(buf->data())] = size;
     {
-      const std::lock_guard<std::mutex> lock(entry_->mutex);
+      const std::lock_guard lock(entry_->mutex);
       for (const auto& [address, recorded] : records_) {
         const auto record = entry_->reading->record_of(address);
         check(record.has_value() && *record == recorded);
@@ -532,7 +532,7 @@ private:
     std::set<std::uintptr_t> blocks_before;
     std::set<std::uintptr_t> freed;
     {
-      const std::lock_guard<std::mutex> lock(entry_->mutex);
+      const std::lock_guard lock(entry_->mutex);
       for (const auto& b : entry_->reading->blocks) {
         blocks_before.insert(b.first);
       }
@@ -661,7 +661,7 @@ private:
   // own one stands in for the tail's of the same key; the tail's without a
   // key follow.
   std::vector<expected_attribute> kept_attributes() {
-    const std::lock_guard<std::mutex> lock(entry_->mutex);
+    const std::lock_guard lock(entry_->mutex);
     std::vector<std::pair<std::u16string, expected_attribute>> keyed;
     std::vector<expected_attribute> unkeyed;
     std::optional<std::u16string> previous;

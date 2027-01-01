@@ -158,7 +158,7 @@ TEST(CabiAlloc, InterruptedCloseReleasesTheWriter) {
     auto made = blfx::writer::create(std::make_unique<blfx::test::failing_sink>(state));
     ASSERT_TRUE(made.has_value());
     {
-      const std::lock_guard<std::mutex> lock(held->mutex);
+      const std::lock_guard lock(held->mutex);
       ASSERT_TRUE(held->write.has_value());
       held->write.emplace(std::move(made).value());
     }
@@ -182,7 +182,7 @@ TEST(CabiAlloc, InterruptedCloseReleasesTheWriter) {
     }
     bool was_closed = false;
     {
-      const std::lock_guard<std::mutex> lock(held->mutex);
+      const std::lock_guard lock(held->mutex);
       was_closed = held->handle.load() == 0;
       if (was_closed) {
         EXPECT_FALSE(held->write.has_value());
