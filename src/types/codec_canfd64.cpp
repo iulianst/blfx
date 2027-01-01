@@ -99,7 +99,7 @@ template <class S>
 result<S> decode_fd64(const object_view& view) {
   static_assert(fd64_rows_ok<S>, "the layout rows of this struct do not match its members");
   S s;
-  auto begun = begin_decode(view, typed_row_of(S::type), s.header);
+  auto begun = begin_decode(view, struct_row<S>, s.header);
   if (!begun) {
     return error_result<S>(std::move(begun).error());
   }
@@ -312,7 +312,7 @@ result<void> emit_fd64(const S& s, const fd64_plan& p, std::span<std::byte> out)
   if (tail != 0) {
     std::memmove(o.data() + tail_at, p.trailing.data(), tail);
   }
-  write_header(o.first(tail_at), typed_row_of(S::type), static_cast<std::uint32_t>(S::type),
+  write_header(o.first(tail_at), struct_row<S>, static_cast<std::uint32_t>(S::type),
                static_cast<std::uint32_t>(p.osz), s.header);
   std::fill(o.begin() + static_cast<std::ptrdiff_t>(tail_at + tail), o.end(), std::byte{0});
   S w = s;  // members only; its spans are not written through
