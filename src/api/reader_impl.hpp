@@ -80,9 +80,15 @@ struct reader::impl {
   std::uint64_t data_end;  // where next() stops: the file's end, or a valid tail's start
   detail::object_stream stream;
   tail_info tail;          // filled by open(); only marked dropped after it, never freed
-  // open() found the tail valid (or valid without its final region), and
-  // no read has refuted the claim since (docs/format-notes.md §15).
+  // The tail was found valid (or valid without its final region), and no
+  // read has refuted the claim since (docs/format-notes.md §15).
   bool claim_held = false;
+  // open() found everything but one thing: whether 0x48 is a container
+  // boundary, which the read of the data tells as it gets there, or prove()
+  // before that. info.tail already reports the claim as valid; nothing else
+  // uses the tail meanwhile, and data_end is the file's end. Never together
+  // with claim_held.
+  bool claim_pending = false;
   detail::claimed_tail claim;  // what open() found at and after 0x48, for each stream
   // return_tail_objects: the final region's objects (the tail
   // region's are tail's), and how many of the two lists next() and
@@ -106,13 +112,106 @@ struct reader::impl {
   // A skip() has started and not returned: set before its first step, so a
   // throw anywhere in it (framing included) leaves it to be finished.
   bool skip_pending = false;
+  // The error that ended the read, while the walk it waits for runs
+  // (ended_with()): left here by a throw, and returned by the next call that
+  // reads.
+  std::optional<error> owed;
+  // The walk that the end of the stream's read asked for (at_end()) failed
+  // with an error of the source's: the end does not ask again until the
+  // reader is repositioned.
+  bool end_walk_failed = false;
 
   // Hands the tail claim to a new stream, which stops at 0x48 and may read
   // on to the file's end when the claim falls (object_stream).
-  void arm() noexcept {
+  void arm(detail::object_stream& fresh) const noexcept {
     if (claim_held) {
-      stream.allow_extension(claim);
+      fresh.allow_extension(claim);
+    } else if (claim_pending) {
+      fresh.await_claim(claim);
     }
+  }
+
+  // The pending claim is decided, by the reader's stream or by a walk.
+  void decide(const detail::walk_stop& stop) noexcept {
+    claim_pending = false;
+    if (stop.what == detail::walk_stop::kind::landed) {
+      claim_held = true;
+      data_end = claim.tail_offset;
+      stream.claim_decided(true);
+      return;
+    }
+    // As open() reports a claim whose walk fails: the whole file is data.
+    info.tail = detail::walk_status(stop);
+    info.tail_check_offset = stop.offset;
+    stream.claim_decided(false);
+    index.drop();
+    final_objects.clear();
+    detail::tail_access::refuse(tail);
+  }
+
+  // Decides a pending claim now, by the walk over the container headers (one
+  // small read each). An error is the source's: the claim stays pending, and
+  // the next need tries again. Touches no view and no position.
+  result<void> prove() {
+    if (!claim_pending) {
+      return {};
+    }
+    auto stop = detail::walk_to_tail(watched, info.header_length, claim.tail_offset, info.actual_file_size, options);
+    if (!stop) {
+      return detail::fail(std::move(stop).error());
+    }
+    decide(stop.value());
+    return {};
+  }
+
+  // Every error of the reader's stream in peek(), next() and skip() goes
+  // through here. When it ended the read before the read reached 0x48, the
+  // claim is decided first, so that what the reader reports, and whether the
+  // tail's objects follow, do not depend on where the read ended. An error
+  // the source reports meanwhile leaves the claim pending; the read's own is
+  // the one returned, and the end that follows makes the walk again
+  // (at_end()). A throw leaves it in `owed`.
+  error ended_with(error e) {
+    sync();
+    if (!claim_pending || !stream.ended()) {
+      return e;
+    }
+    owed.emplace(std::move(e));
+    return pay();
+  }
+  error pay() {
+    (void)prove();
+    error e = std::move(*owed);
+    owed.reset();
+    return e;
+  }
+
+  // Every end of the stream's read goes through here, before the tail's
+  // objects are looked at (to_serve()): first an error still owed. Then a
+  // claim the read left pending is decided, since a read can end without
+  // deciding it: its own error's walk failed, or recovery mode passed over
+  // damage that only the source reported. An error of the source's in that
+  // is returned once when the tail's objects were asked for, and the next
+  // call gives the end; else nothing the caller asked for is missing, and
+  // check_tail() tells it. A throw changes nothing: the call made again
+  // tries again.
+  result<void> at_end() {
+    if (owed) {
+      return detail::fail(pay());
+    }
+    sync();
+    if (!claim_pending || end_walk_failed) {
+      return {};
+    }
+    auto proved = prove();
+    if (proved) {
+      return {};
+    }
+    end_walk_failed = true;
+    if (!options.return_tail_objects) {
+      return {};
+    }
+    return proved;
   }
 
   // With return_tail_objects, once the data region's read has ended (the
@@ -131,11 +230,17 @@ struct reader::impl {
     return i < final_objects.size() ? &final_objects[i] : nullptr;
   }
 
-  // After every stream call, an error included: a refuted claim reports
+  // After every stream call, an error included: a pending claim the stream
+  // decided is settled; a refuted claim reports
   // not_a_boundary at 0x48 from now on, the data region is the whole file
   // (for rewind() too), and tail() reports nothing (its storage kept, so
   // nothing a caller took from it before is freed).
   void sync() noexcept {
+    if (claim_pending) {
+      if (const auto& stop = stream.claim_boundary()) {
+        decide(*stop);
+      }
+    }
     if (claim_held && stream.claim_refuted()) {
       claim_held = false;
       data_end = info.actual_file_size;
@@ -163,9 +268,7 @@ struct reader::impl {
       return detail::fail(std::move(containers).error());
     }
     detail::object_stream fresh(std::move(containers).value(), options);
-    if (claim_held) {
-      fresh.allow_extension(claim);
-    }
+    arm(fresh);
     return fresh;
   }
 
@@ -178,6 +281,8 @@ struct reader::impl {
     stream = std::move(fresh).value();
     served = 0;
     skip_pending = false;  // the skip's object is no longer ahead
+    owed.reset();
+    end_walk_failed = false;
     return {};
   }
 
@@ -318,6 +423,8 @@ struct reader::impl {
       stream = std::move(*work);
       served = serve;
       skip_pending = false;
+      owed.reset();
+      end_walk_failed = false;
     };
     // An error before the scan has a stream (one the source reported): the
     // reader is at its end.
@@ -325,6 +432,8 @@ struct reader::impl {
       stream.finish();
       served = 0;
       skip_pending = false;
+      owed.reset();
+      end_walk_failed = false;
       return detail::fail(std::move(e));
     };
     const auto start_linear = [&]() -> result<void> {
@@ -370,6 +479,10 @@ struct reader::impl {
       }
       return false;
     };
+    // The index, the tail's objects and the progress rest on the claim.
+    if (auto proven = prove(); !proven) {
+      return end_with(std::move(proven).error());
+    }
     if (auto started = start_scan(); !started) {
       return end_with(std::move(started).error());
     }
@@ -476,16 +589,20 @@ struct reader::impl {
   result<bool> finish_skip() {
     auto framed = stream.frame();  // a skip that threw part-way is still framed
     if (!framed) {
+      auto e = ended_with(std::move(framed).error());
       skip_pending = false;
-      return detail::fail(std::move(framed).error());
+      return detail::fail(std::move(e));
     }
     if (auto settled = settle(); !settled) {
       skip_pending = false;
       return detail::fail(std::move(settled).error());
     }
     if (!framed.value()) {
+      auto ended = at_end();
       skip_pending = false;
-      sync();
+      if (!ended) {
+        return detail::fail(std::move(ended).error());
+      }
       if (to_serve() != nullptr) {
         ++served;  // a tail object: not counted in objects_read
         return true;
@@ -494,8 +611,9 @@ struct reader::impl {
     }
     auto d = stream.discard();
     if (!d) {
+      auto e = ended_with(std::move(d).error());
       skip_pending = false;
-      return detail::fail(std::move(d).error());
+      return detail::fail(std::move(e));
     }
     if (auto settled = settle(); !settled) {
       skip_pending = false;

@@ -563,6 +563,10 @@ struct attribute_listing {
   }
 };
 
+// Whether what listing_of() lists can be told: false when a read handle's
+// source failed while its closing tail was checked (reader::check_tail()).
+bool can_list(handle_entry& e) { return !e.read || e.read->check_tail().has_value(); }
+
 // What `e` lists: a write handle's attributes set so far, or a read
 // handle's file attributes and those set on it.
 attribute_listing listing_of(handle_entry& e) {
@@ -1043,6 +1047,9 @@ int BLFX_CALL BLGetNumCommentAttributes(BLHANDLE handle, uint32_t* count) {
     return 0;
   }
   return with_entry(handle, handle_kind::any, [&](handle_entry& e) {
+    if (!can_list(e)) {
+      return false;
+    }
     const std::size_t n = listing_of(e).count();
     constexpr std::size_t most = std::numeric_limits<std::uint32_t>::max();
     *count = static_cast<std::uint32_t>(n < most ? n : most);
@@ -1055,6 +1062,12 @@ int BLFX_CALL BLGetCommentAttributeName(BLHANDLE handle, uint32_t index, wchar_t
     return 0;
   }
   return with_entry(handle, handle_kind::any, [&](handle_entry& e) {
+    if (!can_list(e)) {
+      if (name != nullptr) {
+        *sizeInBytes = 0;  // as for an index past the list (below)
+      }
+      return false;
+    }
     // The index is the attribute's place in the listed order: ascending
     // UTF-16 code units of the name, one per name, malformed ones last
     // (format-notes §15, §18), on a write handle as on a read handle.
@@ -1096,16 +1109,21 @@ int BLFX_CALL BLGetCommentAttributeString(BLHANDLE handle, const wchar_t* name, 
         break;
       }
     }
-    (void)listing_of(e).each([&](const blfx::comment_attribute& a) {
-      if (found != nullptr) {
-        return true;
+    if (found == nullptr) {
+      if (!can_list(e)) {
+        if (value != nullptr) {
+          *sizeInBytes = 0;  // as for an unknown name
+        }
+        return false;
       }
-      if (name_is(a, wanted)) {
-        found = &a;
-        return true;
-      }
-      return false;
-    });
+      (void)listing_of(e).each([&](const blfx::comment_attribute& a) {
+        if (name_is(a, wanted)) {
+          found = &a;
+          return true;
+        }
+        return false;
+      });
+    }
     if (found != nullptr) {
       return give_text(*found, found->value, value, sizeInBytes);
     }

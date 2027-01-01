@@ -36,7 +36,7 @@ result<bool> reader_access::peek_for_read(reader& r, std::optional<object_header
   }
   auto framed = s.frame();
   if (!framed) {
-    return fail(std::move(framed).error());
+    return fail(state.ended_with(std::move(framed).error()));
   }
   if (s.crossing_pending()) {  // settle()'s own first test, made here: its call is rare
     if (auto settled = state.settle(); !settled) {
@@ -44,7 +44,9 @@ result<bool> reader_access::peek_for_read(reader& r, std::optional<object_header
     }
   }
   if (!framed.value()) {
-    state.sync();
+    if (auto ended = state.at_end(); !ended) {
+      return fail(std::move(ended).error());
+    }
     if (const object* o = state.to_serve()) {
       header = o->view().header();
       return true;
@@ -53,7 +55,7 @@ result<bool> reader_access::peek_for_read(reader& r, std::optional<object_header
   }
   auto first = s.header_bytes();
   if (!first) {
-    return fail(std::move(first).error());
+    return fail(state.ended_with(std::move(first).error()));
   }
   if (s.crossing_pending()) {  // settle()'s own first test, made here: its call is rare
     if (auto settled = state.settle(); !settled) {
@@ -82,7 +84,7 @@ result<std::optional<object_view>> reader_access::next_for_read(reader& r) {
   }
   auto framed = s.frame();
   if (!framed) {
-    return fail(std::move(framed).error());
+    return fail(state.ended_with(std::move(framed).error()));
   }
   if (s.crossing_pending()) {  // settle()'s own first test, made here: its call is rare
     if (auto settled = state.settle(); !settled) {
@@ -90,7 +92,9 @@ result<std::optional<object_view>> reader_access::next_for_read(reader& r) {
     }
   }
   if (!framed.value()) {
-    state.sync();
+    if (auto ended = state.at_end(); !ended) {
+      return fail(std::move(ended).error());
+    }
     const object* o = state.to_serve();
     if (o == nullptr) {
       return std::optional<object_view>{};
@@ -113,7 +117,7 @@ result<std::optional<object_view>> reader_access::next_for_read(reader& r) {
   }
   auto taken = s.take();
   if (!taken) {
-    return fail(std::move(taken).error());
+    return fail(state.ended_with(std::move(taken).error()));
   }
   if (s.crossing_pending()) {  // settle()'s own first test, made here: its call is rare
     if (auto settled = state.settle(); !settled) {

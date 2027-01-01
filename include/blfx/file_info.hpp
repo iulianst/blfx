@@ -64,7 +64,21 @@ namespace blfx {
 ///
 /// The costs are the same in every build, so a file and its options give
 /// the same status everywhere. An error the source reports while the tail is
-/// checked is not a status: open() fails with it.
+/// checked is not a status: open() fails with it, or the later walk's call
+/// (below).
+/// The walk towards 0x48 reads every container's header, so open() runs it
+/// only when a later check fails (the walk's status then comes first, as the
+/// order above says). When all the others pass, file_info::tail is valid or
+/// final_container_missing from open() on, and turns to walk_failed or
+/// not_a_boundary (and tail_check_offset with it) if the walk's steps then
+/// fail: found by the read of the data as it takes the same steps, or
+/// before that by the first reader::check_tail(), tail() or seek_time(), or
+/// when an error ends the read, or at the read's end. An error the source
+/// reports in that walk is returned by the call that made it, with these
+/// exceptions: tail() is empty for that call; a read that an error ended
+/// returns its own; and the read's end returns it once, only with
+/// reader_options::return_tail_objects. The status then stays as it was
+/// until a later call decides it (reader::check_tail()).
 /// When every check passes: valid, or final_container_missing when 0x54 is
 /// above 0 and the file ends at 0x48 + 0x50 (then there are no comment
 /// attributes). Offset: the value of 0x48. Then the reader's next() reads
@@ -73,7 +87,7 @@ namespace blfx {
 /// well, once the data region's read has ended). In every other case nothing
 /// is dropped: the whole file is read, and the objects of a claimed tail
 /// come back from next() as ordinary objects.
-/// A claim open() accepted falls only when an object that starts before
+/// A claim that passed every check falls only when an object that starts before
 /// 0x48 and runs past it comes back whole when read on past 0x48: its end
 /// lies within the payload bytes of the tail and final regions (their
 /// containers' payloads joined, in file order), which open() read. The rule is the same with return_tail_objects either way.
@@ -101,8 +115,8 @@ namespace blfx {
 /// object.
 enum class tail_status {
   none,                     ///< 0x48 is zero: no tail is claimed
-  valid,                    ///< every check passed
-  final_container_missing,  ///< every check passed; 0x54 is above 0 and the file ends at 0x48 + 0x50
+  valid,                    ///< every check passed (the walk maybe still to come, see above)
+  final_container_missing,  ///< as valid, but 0x54 is above 0 and the file ends at 0x48 + 0x50
   version_too_old,          ///< the version field (0x08) is below 4010600
   offset_out_of_range,      ///< 0x48, or 0x48 + 0x50, lies outside the file
   not_a_boundary,           ///< the container walk stepped past 0x48, or a later read refuted the claim

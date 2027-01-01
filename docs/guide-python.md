@@ -184,7 +184,9 @@ for attribute in log.tail.comment_attributes:
 
 `log.info` is the file header. `closed` is `False` for a log whose program
 stopped before finishing it. Comment attributes are named texts for the whole
-file.
+file. The first `log.tail`, like the first `seek_time()`, looks at the header
+of every container in the file, which opening the file leaves out: on a log of
+several gigabytes that takes seconds.
 
 Metadata documents have no function of their own in Python. You meet them as
 `AppText` objects with `source` 2, in pieces of up to 2048 bytes.

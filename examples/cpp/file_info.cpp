@@ -34,6 +34,7 @@ int main(int argc, char** argv) {
       std::printf("time zone     UTC%+d minutes%s\n", info.time_zone->utc_offset_minutes,
                   info.time_zone->daylight_saving ? ", daylight saving" : "");
     }
+    log.check_tail().value();  // throws if the file cannot be read
     for (const blfx::comment_attribute& a : log.tail().comment_attributes()) {
       std::printf("attribute     %s = %s\n", a.name_utf8().c_str(), a.value_utf8().c_str());
     }

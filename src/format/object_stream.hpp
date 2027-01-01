@@ -202,6 +202,25 @@ public:
     claim_ = claim;
     extend_to_ = claim.file_end;
   }
+  // allow_extension() for a claim whose offset is not yet known to be a
+  // container boundary: the containers' data end is the file's end, and the
+  // containers' scan decides (container_reader::watch_boundary()). When it
+  // lands on 0x48 the stream is from that step on the one allow_extension()
+  // describes; when it does not, the claim is forgotten in the same step and
+  // the stream is one over the whole file.
+  void await_claim(const claimed_tail& claim) noexcept {
+    allow_extension(claim);
+    containers_.watch_boundary(claim.tail_offset);
+  }
+  // What the scan found of an awaited claim's offset; empty while undecided.
+  [[nodiscard]] const std::optional<walk_stop>& claim_boundary() const noexcept { return containers_.boundary(); }
+  // An awaited claim decided by a walk of the same containers.
+  void claim_decided(bool landed) noexcept {
+    containers_.boundary_decided(landed);
+    if (!landed) {
+      forget_claim();
+    }
+  }
   // The claim fell (see above); stays true.
   [[nodiscard]] bool claim_refuted() const noexcept { return refuted_; }
   // A stream started by start_inside() never makes the claim fall: it
@@ -266,6 +285,11 @@ private:
   [[nodiscard]] bool extendable() const noexcept;
   // Makes allow_extension()'s move when extendable(); true when made.
   bool extend() noexcept;
+  // The claim was never one: the stream reads as one made without it.
+  void forget_claim() noexcept {
+    claim_ = {};
+    extend_to_ = 0;
+  }
   // extendable(): the byte `i` positions from the front, over the bytes held
   // and then after_head; false when neither holds it.
   [[nodiscard]] bool byte_across(std::size_t i, std::byte& out) const noexcept;
