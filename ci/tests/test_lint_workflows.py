@@ -1455,6 +1455,25 @@ def configured_presets():
     return {p["name"] for p in data["configurePresets"] if not p.get("hidden")}
 
 
+def preset_library(name):
+    """The compression library a configure preset names, its parents' cache
+    variables included; None when it leaves the choice to blfx's default."""
+    data = json.loads((REPO / "CMakePresets.json").read_text(encoding="utf-8"))
+    by_name = {p["name"]: p for p in data["configurePresets"]}
+
+    def variables(preset):
+        parents = preset.get("inherits", [])
+        out = {}
+        for parent in reversed([parents] if isinstance(parents, str) else parents):
+            out.update(variables(by_name[parent]))
+        out.update(preset.get("cacheVariables", {}))
+        return out
+
+    v = variables(by_name[name])
+    return {("OFF", "ON"): "zlib-ng", ("ON", "OFF"): "vendored zlib", ("OFF", "OFF"): "system zlib"}.get(
+        (v.get("BLFX_USE_VENDORED_ZLIB", "OFF"), v.get("BLFX_USE_VENDORED_ZLIB_NG")))
+
+
 class BuildJobs(unittest.TestCase):
     """The build legs, the package job and release-build.yml: what every
     leg must do, checked on the real files (each assertion here was shown
@@ -1521,6 +1540,20 @@ class BuildJobs(unittest.TestCase):
                        for s in lw._steps(job) if is_checkout(s)]
                 self.assertEqual(got, VENDORED_CHECKOUTS)
         self.assertEqual(found, 3)
+
+    def test_every_preset_names_its_compression_library(self):
+        # blfx's default may move; what a leg tests may not move with it. A
+        # leg named *-vendored is the one that checks out vendors/, so a
+        # vendored library under any other name would fail to configure.
+        for name in sorted(configured_presets()):
+            with self.subTest(preset=name):
+                library = preset_library(name)
+                self.assertIsNotNone(library)
+                self.assertEqual(name.endswith("-vendored"), library != "system zlib")
+                self.assertEqual("-zlib-ng-" in name, library == "zlib-ng")
+        for presets in (LINUX_PRESETS, WINDOWS_PRESETS):
+            self.assertEqual({preset_library(p) for p in presets}, {"system zlib", "vendored zlib", "zlib-ng"})
+        self.assertEqual([preset_library(p) for p in FUZZ_PRESETS], ["system zlib", "zlib-ng"])
 
     def test_configure_builds_under_runner_temp(self):
         # A preset's own build directory sits outside the checkout and
@@ -1940,8 +1973,8 @@ class L14FuzzRun(unittest.TestCase):
 
 
 class FuzzJob(unittest.TestCase):
-    """The fuzz job: one leg per fuzz preset; the default leg runs every
-    target CMake defines, the zlib-ng leg a subset of them, by name, one at
+    """The fuzz job: one leg per fuzz preset; the leg with the system zlib runs
+    every target CMake defines, the zlib-ng leg a subset of them, by name, one at
     a time, in-process, for a minute each, symbolised."""
 
     def setUp(self):
@@ -2171,7 +2204,7 @@ class TsanJob(unittest.TestCase):
     """The ThreadSanitizer job: its preset, setarch -R around the build and
     the tests, the death tests left out by label."""
 
-    PRESET = "linux-gcc-tsan-vendored"
+    PRESET = "linux-gcc-tsan-zlib-ng-vendored"
 
     def setUp(self):
         _, jobs = load("ci.yml")
@@ -2187,11 +2220,11 @@ class TsanJob(unittest.TestCase):
         data = json.loads((REPO / "CMakePresets.json").read_text(encoding="utf-8"))
         p = next(x for x in data["configurePresets"] if x["name"] == self.PRESET)
         self.assertEqual(p["inherits"], "linux-base")
-        # gcc (linux-base), and the vendored zlib compiled with the sanitizer
-        # too: blfx_enable_sanitizers does not reach it, CMAKE_C_FLAGS does.
+        # gcc (linux-base), and zlib-ng, the default library, compiled with
+        # the sanitizer too: blfx_enable_sanitizers does not reach it, CMAKE_C_FLAGS does.
         self.assertEqual(p["cacheVariables"], {
             "CMAKE_BUILD_TYPE": "RelWithDebInfo", "BLFX_SANITIZE": "thread",
-            "BLFX_USE_VENDORED_ZLIB": "ON", "CMAKE_C_FLAGS": "-fsanitize=thread"})
+            "BLFX_USE_VENDORED_ZLIB_NG": "ON", "CMAKE_C_FLAGS": "-fsanitize=thread"})
         self.assertEqual(lw._s(self.job["env"].get("PRESET")), self.PRESET)
         self.assertNotIn("strategy", self.job)
 

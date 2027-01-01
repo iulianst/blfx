@@ -206,7 +206,9 @@ with blfx.Writer("new.blf", measurement_start=datetime.now().astimezone(), overw
   `datetime` is stored too.
 - Without `overwrite=True`, a file that is already there is a
   `FileExistsError`.
-- `compression_level` goes from 0 (none) to 9; the default is 6.
+- `compression_level` goes from 0 (none) to 9; the default is 6, which
+  we recommend: level 1 files are 23-44% larger with zlib-ng, which blfx is
+  built with by default, than with zlib.
 - Objects are written in the order you give them. Write in ascending order of
   time if others are to seek in the file.
 

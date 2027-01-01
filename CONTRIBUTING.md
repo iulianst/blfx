@@ -35,8 +35,6 @@ reaches `main`.
 ## Where blfx is heading
 
 - documentation pages with an API reference, built from each release;
-- an optional build with a faster compression library (zlib-ng), with
-  release archives for it;
 - more performance work, never at the cost of memory safety;
 - packages for C++ package managers.
 
@@ -65,14 +63,18 @@ everyone can find it.
 
 [Building](README.md#building) in the README gives the requirements and
 the commands. The presets in `CMakePresets.json` cover the configurations
-CI runs:
+CI runs. Those with `zlib-ng` in the name build with zlib-ng, as blfx does by
+default, `*-gcc-vendored` and `win-msvc-vendored` with the zlib in `vendors/`,
+and the others with the zlib from vcpkg:
 
 - Linux: `linux-gcc-debug`, `linux-gcc-release`, `linux-gcc-cxx23`,
-  `linux-gcc-vendored`, and the sanitizer builds `linux-gcc-asan` and
-  `linux-clang-asan` (AddressSanitizer and UBSan);
+  `linux-gcc-vendored`, `linux-gcc-zlib-ng-vendored`, and the sanitizer
+  builds `linux-gcc-asan`, `linux-clang-asan` and
+  `linux-gcc-zlib-ng-asan-vendored` (AddressSanitizer and UBSan);
 - Windows: `win-msvc-debug`, `win-msvc-release`, `win-msvc-shared`,
-  `win-msvc-vendored`, `win-msvc-asan`, `win-clang-cl-debug`, and the
-  32-bit `win-msvc-x86` and `win-msvc-x86-release`.
+  `win-msvc-vendored`, `win-msvc-zlib-ng-vendored`, `win-msvc-asan`,
+  `win-clang-cl-debug`, and the 32-bit `win-msvc-x86` and
+  `win-msvc-x86-release`.
 
 Run the test suite of at least one ordinary and one sanitizer build
 before opening a pull request. A change to the reader, the decoders, the

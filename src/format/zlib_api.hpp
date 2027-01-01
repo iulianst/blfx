@@ -64,10 +64,29 @@ inline constexpr const char* header_version = ZLIBNG_VERSION;
 inline constexpr int allocations_at_init = 1;
 inline constexpr bool window_in_inflate = false;
 
-inline int inflate_init(stream* s) noexcept { return zng_inflateInit(s); }
+// zlib-ng picks its functions for this processor at the first use in the
+// process: it stores them atomically in a global table, but every call reads
+// that table with a plain load, so a first use on two threads at once is a
+// data race. Every stream starts with one of the two init functions below:
+// the first of them fills the table, once, before any stream reads it (a
+// null stream is refused right after that, with nothing allocated).
+// The three functions have internal linkage: the table is one per module, and
+// the guard of an external inline function can be one per process (two shared
+// objects that each hold a static blfx), which would leave one table unfilled.
+static inline void pick_functions_once() noexcept {
+  [[maybe_unused]] static const int picked = zng_deflateInit(nullptr, 1);
+}
+
+static inline int inflate_init(stream* s) noexcept {
+  pick_functions_once();
+  return zng_inflateInit(s);
+}
 inline int inflate_step(stream* s, int flush) noexcept { return zng_inflate(s, flush); }
 inline int inflate_end(stream* s) noexcept { return zng_inflateEnd(s); }
-inline int deflate_init(stream* s, int level) noexcept { return zng_deflateInit(s, level); }
+static inline int deflate_init(stream* s, int level) noexcept {
+  pick_functions_once();
+  return zng_deflateInit(s, level);
+}
 inline int deflate_reset(stream* s) noexcept { return zng_deflateReset(s); }
 inline int deflate_params(stream* s, int level, int strategy) noexcept {
   return zng_deflateParams(s, level, strategy);

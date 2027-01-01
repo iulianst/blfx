@@ -18,9 +18,25 @@
 function(blfx_add_vendored_zlib_ng)
   set(_dir ${PROJECT_SOURCE_DIR}/vendors/zlib-ng)
   if(NOT EXISTS ${_dir}/zlib-ng.h.in)
-    message(FATAL_ERROR "blfx: BLFX_USE_VENDORED_ZLIB_NG=ON but vendors/zlib-ng is empty; "
-                        "run 'git submodule update --init vendors/zlib-ng'.")
+    # Never a silent fallback to another library. The indented lines keep
+    # CMake from wrapping the commands.
+    message(FATAL_ERROR
+      "blfx: zlib-ng, the compression library blfx is built with by default, is missing: the submodule "
+      "vendors/zlib-ng is not checked out. Either check it out:\n"
+      "  git -C \"${PROJECT_SOURCE_DIR}\" submodule update --init vendors/zlib-ng\n"
+      "or build blfx with an installed zlib (1.2.12 or later) instead:\n"
+      "  -DBLFX_USE_VENDORED_ZLIB_NG=OFF\n")
   endif()
+  # zlib-ng's CMake makes these global target names. A project that already
+  # has one (its own zlib-ng) would otherwise fail inside zlib-ng's CMake.
+  foreach(_name zlib-ng zlib-ng-static zlib-ng::zlib zlib-ng::zlibstatic)
+    if(TARGET ${_name})
+      message(FATAL_ERROR
+        "blfx: this project already has a target ${_name}, so blfx cannot build its own zlib-ng beside it. "
+        "Build blfx with zlib instead: set BLFX_USE_VENDORED_ZLIB_NG to OFF (an installed zlib) or "
+        "BLFX_USE_VENDORED_ZLIB to ON (the submodule vendors/zlib).")
+    endif()
+  endforeach()
 
   set(BUILD_SHARED_LIBS OFF)
   set(BUILD_TESTING OFF)
