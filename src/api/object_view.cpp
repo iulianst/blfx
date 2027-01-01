@@ -7,7 +7,7 @@
 
 #include "../format/object_stream.hpp"
 #include "../result_util.hpp"
-#include "../types/type_table.hpp"
+#include "../types/type_facts.hpp"
 
 #include <cstdint>
 #include <string>

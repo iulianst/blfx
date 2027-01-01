@@ -186,6 +186,10 @@ result<std::optional<object_header>> reader::peek() {
   }
   BLFX_CALL_SCOPE(impl_->calls, "reader");
   impl_->invalidate();
+  if (detail::whole_object o; impl_->whole_ahead(o)) {
+    return std::optional<object_header>{
+        detail::decode_common_header(o.bytes, static_cast<std::uint32_t>(o.bytes.size())).header};
+  }
   const impl::claim_sync sync{*impl_};
   detail::object_stream& s = impl_->stream;
   if (impl_->skip_pending) {
@@ -227,6 +231,9 @@ result<std::optional<object_view>> reader::next() {
   }
   BLFX_CALL_SCOPE(impl_->calls, "reader");
   impl_->invalidate();
+  if (detail::whole_object o; impl_->whole_ahead(o)) {
+    return impl_->hand_out_whole(o);
+  }
   const impl::claim_sync sync{*impl_};
   detail::object_stream& s = impl_->stream;
   if (impl_->skip_pending) {
@@ -283,6 +290,10 @@ result<bool> reader::skip() {
   }
   BLFX_CALL_SCOPE(impl_->calls, "reader");
   impl_->invalidate();
+  if (detail::whole_object o; impl_->whole_ahead(o)) {
+    impl_->pass_whole(o);
+    return true;
+  }
   const impl::claim_sync sync{*impl_};
   // Recorded before anything can throw; a skip() that threw part-way is
   // finished here (one object, not two), or by the next next() or peek().

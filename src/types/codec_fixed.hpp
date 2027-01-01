@@ -236,11 +236,10 @@ using member_value = typename std::remove_cvref_t<std::tuple_element_t<I, member
 
 // The compile-time checks of a fixed-size struct's rows (blfx's own tables,
 // never file data): row 0 is the header at 0, 32 bytes (versions 1 and 3) or
-// 40 (version 2; check_header_row() checks it against the type table at run
-// time); one row per struct member, each as wide as the member's value
-// type; the rows ascend without overlapping and end inside the structure;
-// no pointer slot (so member I is row I + 1, as read_members() takes it);
-// and, these structures holding no pointers, the 64-bit and 32-bit offsets
+// 40 (version 2; row_of_struct() checks it against the type table); one row
+// per struct member, each as wide as the member's value type; the rows ascend
+// without overlapping and end inside the structure; no pointer slot (so
+// member I is row I + 1, as read_members() takes it); and, these structures holding no pointers, the 64-bit and 32-bit offsets
 // equal the disk offset.
 template <class S, std::size_t... I>
 consteval bool rows_check(std::index_sequence<I...>) {
@@ -261,19 +260,28 @@ consteval bool rows_check(std::index_sequence<I...>) {
 template <class S>
 inline constexpr bool rows_ok = rows_check<S>(std::make_index_sequence<std::tuple_size_v<member_tuple<S>>>{});
 
-// The header row (row 0) of a fixed-size or variable-length struct is as
-// wide as the header the type table names for S's type: 32 bytes, or 40 for
-// the version-2 header of the MOST objects (docs/format-notes.md §9, §12.5).
-// The decoder reads the table's header and the members after it, and the
-// encoder writes the table's header into the bytes before the first member,
-// so a row of another width is blfx's own error: an internal error that
-// stops the process. (The type table is a run-time span, so this is not a
-// compile-time check.)
+// The type table's row of S's own type, taken at compile time: no search of
+// the table on a decode or an encode. The header row (row 0) of S must be as
+// wide as the header that row names: 32 bytes, or 40 for the version-2
+// header of the MOST objects (docs/format-notes.md §9, §12.5). The decoder
+// reads the table's header and the members after it, and the encoder writes
+// the table's header into the bytes before the first member, so a row of
+// another width does not compile.
 template <class S>
-void check_header_row() noexcept {
-  if (binding<S>::rows[0].size != typed_row_of(S::type).header_size) {
-    internal_error("a typed struct's header row is not as wide as its type's header");
-  }
+consteval type_row row_of_struct() {
+  constexpr std::size_t at = type_rows_data::index_of(static_cast<std::uint32_t>(S::type));
+  static_assert(at < type_rows_data::rows.size(), "a typed struct's type has no row in the type table");
+  static_assert(binding<S>::rows[0].size == type_rows_data::rows[at].header_size,
+                "a typed struct's header row is not as wide as its type's header");
+  return type_rows_data::rows[at];
+}
+template <class S>
+inline constexpr type_row struct_row = row_of_struct<S>();
+
+// The row of `type`, S's own or another number S is shared by.
+template <class S>
+const type_row& struct_row_of(object_type type) noexcept {
+  return type == S::type ? struct_row<S> : typed_row_of(type);
 }
 
 // Where member I's row is: the I-th row after the header that is not a
@@ -418,11 +426,10 @@ template <class S>
 result<S> decode_fixed(const object_view& view) {
   static_assert(rows_ok<S>, "the layout rows of this struct do not match its members");
   S s;
-  auto begun = begin_decode(view, typed_row_of(S::type), s.header);
+  auto begun = begin_decode(view, struct_row<S>, s.header);
   if (!begun) {
     return error_result<S>(std::move(begun).error());
   }
-  check_header_row<S>();
   const typed_object& t = begun.value();
   read_members<S>(s, t);
   if constexpr (requires { fixed_hooks<S>::members_by_version(s); }) {
@@ -457,7 +464,6 @@ struct fixed_plan {
 template <class S>
 result<void> plan_fixed(const S& s, fixed_plan& p) {
   static_assert(rows_ok<S>, "the layout rows of this struct do not match its members");
-  check_header_row<S>();
   // Worked on locals and stored field by field: a whole-struct copy right
   // after extent_of() returns would reload its two stores as one 16-byte
   // load (as in writer.cpp's take_target).
@@ -507,10 +513,25 @@ result<void> emit_fixed(const S& s, const fixed_plan& p, std::span<std::byte> ou
   const std::span<std::byte> o = out.first(osz);
   const auto end = static_cast<std::size_t>(p.extent.end);  // <= osz, and >= the header's size
   const std::size_t tail = p.trailing.size();                // end + tail <= osz
+  if (tail == 0 && osz == S::disk_fixed_size) {
+    // The whole structure and nothing after it, as nearly every object is:
+    // what the steps below write, into a span whose size is a constant.
+    // check_output() found room for osz bytes, which are these, so each
+    // store's own check against that constant is decided at compile time.
+    const std::span<std::byte> whole{out.data(), std::size_t{S::disk_fixed_size}};
+    std::fill(whole.begin(), whole.end(), std::byte{0});
+    store_header(whole, struct_row<S>, static_cast<std::uint32_t>(S::type), osz, s.header);
+    each_member<S>(s, [whole](const auto& m, const member_row& r) {
+      if (m.has_value()) {
+        write_value(whole, r.disk_offset, *m);
+      }
+    });
+    return {};
+  }
   if (tail != 0) {
     std::memmove(o.data() + end, p.trailing.data(), tail);
   }
-  write_header(o.first(end), typed_row_of(S::type), static_cast<std::uint32_t>(S::type), osz, s.header);
+  write_header(o.first(end), struct_row<S>, static_cast<std::uint32_t>(S::type), osz, s.header);
   std::fill(o.begin() + static_cast<std::ptrdiff_t>(end + tail), o.end(), std::byte{0});
   each_member<S>(s, [o](const auto& m, const member_row& r) {
     if (m.has_value()) {
@@ -632,8 +653,8 @@ inline constexpr bool wide_parts = wide_part<part_value<S, 0>>;
 
 // The compile-time checks of a variable-length struct's rows (blfx's own
 // tables, never file data): row 0 is the header at 0, 32 bytes (versions 1
-// and 3) or 40 (version 2; check_header_row() checks it against the type
-// table at run time); every row's
+// and 3) or 40 (version 2; row_of_struct() checks it against the type
+// table); every row's
 // disk offset is its 32-bit offset, the rows ascend without overlapping;
 // one member row per struct member, each as wide as the member's value type
 // and ending inside the fixed part; a member before the first pointer slot
@@ -807,11 +828,10 @@ template <class S>
 result<S> decode_variable(const object_view& view) {
   static_assert(variable_rows_ok<S>, "the layout rows of this struct do not match its members and parts");
   S s;
-  auto begun = begin_decode(view, typed_row_of(decode_type<S>(view.type())), s.header);
+  auto begun = begin_decode(view, struct_row_of<S>(decode_type<S>(view.type())), s.header);
   if (!begun) {
     return error_result<S>(std::move(begun).error());
   }
-  check_header_row<S>();
   const typed_object& t = begun.value();
   if constexpr (requires { s.kind; }) {
     s.kind = static_cast<object_type>(view.type());  // begin_decode checked it is one of S's numbers
@@ -878,7 +898,6 @@ struct variable_plan {
 template <class S>
 result<void> plan_variable(const S& s, const encode_options& options, variable_plan<S>& v) {
   static_assert(variable_rows_ok<S>, "the layout rows of this struct do not match its members and parts");
-  check_header_row<S>();
   auto type = encode_type(s);
   if (!type) {
     return error_result<void>(std::move(type).error());
@@ -1010,8 +1029,8 @@ result<void> emit_variable(const S& s, const variable_plan<S>& v, std::span<std:
   if constexpr (requires { S::static_part_size; }) {
     h.client_index_or_static_size = S::static_part_size;
   }
-  write_header(o.first(static_cast<std::size_t>(start)), typed_row_of(v.type), static_cast<std::uint32_t>(v.type), osz,
-               h);
+  write_header(o.first(static_cast<std::size_t>(start)), struct_row_of<S>(v.type),
+               static_cast<std::uint32_t>(v.type), osz, h);
   each_member<S>(s, [o](const auto& m, const member_row& r) {
     if (m.has_value()) {
       write_value(o, r.disk_offset, *m);
@@ -1058,27 +1077,33 @@ result<void> encode_variable_with(const S& s, const encode_options& options, con
 
 // Define S::decode, S::encoded_size, S::encode_to and S::encode_with (in
 // namespace blfx) through the shared codec: BLFX_VARIABLE_CODEC for a
-// variable-length struct, BLFX_FIXED_CODEC for a fixed-size one.
-#define BLFX_VARIABLE_CODEC(S)                                                                                      \
-  result<S> S::decode(object_view view) { return detail::decode_variable<S>(view); }                               \
-  result<std::uint64_t> S::encoded_size(const encode_options& options) const {                                     \
-    return detail::variable_size(*this, options);                                                                  \
-  }                                                                                                                \
-  result<void> S::encode_to(std::span<std::byte> out, const encode_options& options) const {                       \
-    return detail::encode_variable(*this, out, options);                                                           \
-  }                                                                                                                \
-  result<void> S::encode_with(const encode_options& options, const output_provider& output) const {                \
-    return detail::encode_variable_with(*this, options, output);                                                   \
+// variable-length struct, BLFX_FIXED_CODEC for a fixed-size one; _HOT for the
+// types logs are full of, whose decode and encode_with are made in one
+// function (BLFX_CODEC_FLATTEN).
+#define BLFX_VARIABLE_CODEC_AS(S, HOW)                                                                                 \
+  HOW result<S> S::decode(object_view view) { return detail::decode_variable<S>(view); }                               \
+  result<std::uint64_t> S::encoded_size(const encode_options& options) const {                                         \
+    return detail::variable_size(*this, options);                                                                      \
+  }                                                                                                                    \
+  result<void> S::encode_to(std::span<std::byte> out, const encode_options& options) const {                           \
+    return detail::encode_variable(*this, out, options);                                                               \
+  }                                                                                                                    \
+  HOW result<void> S::encode_with(const encode_options& options, const output_provider& output) const {                \
+    return detail::encode_variable_with(*this, options, output);                                                       \
   }
+#define BLFX_VARIABLE_CODEC(S) BLFX_VARIABLE_CODEC_AS(S, )
+#define BLFX_VARIABLE_CODEC_HOT(S) BLFX_VARIABLE_CODEC_AS(S, BLFX_CODEC_FLATTEN)
 
-#define BLFX_FIXED_CODEC(S)                                                                                         \
-  result<S> S::decode(object_view view) { return detail::decode_fixed<S>(view); }                                  \
-  result<std::uint64_t> S::encoded_size(const encode_options&) const { return detail::fixed_size(*this); }        \
-  result<void> S::encode_to(std::span<std::byte> out, const encode_options&) const {                              \
-    return detail::encode_fixed(*this, out);                                                                       \
-  }                                                                                                                \
-  result<void> S::encode_with(const encode_options&, const output_provider& output) const {                       \
-    return detail::encode_fixed_with(*this, output);                                                               \
+#define BLFX_FIXED_CODEC_AS(S, HOW)                                                                                    \
+  HOW result<S> S::decode(object_view view) { return detail::decode_fixed<S>(view); }                                  \
+  result<std::uint64_t> S::encoded_size(const encode_options&) const { return detail::fixed_size(*this); }             \
+  result<void> S::encode_to(std::span<std::byte> out, const encode_options&) const {                                   \
+    return detail::encode_fixed(*this, out);                                                                           \
+  }                                                                                                                    \
+  HOW result<void> S::encode_with(const encode_options&, const output_provider& output) const {                        \
+    return detail::encode_fixed_with(*this, output);                                                                   \
   }
+#define BLFX_FIXED_CODEC(S) BLFX_FIXED_CODEC_AS(S, )
+#define BLFX_FIXED_CODEC_HOT(S) BLFX_FIXED_CODEC_AS(S, BLFX_CODEC_FLATTEN)
 
 #endif

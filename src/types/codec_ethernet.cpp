@@ -142,9 +142,9 @@ BLFX_FIXED_CODEC(macsec_status)          // type 134 (§3.10, 2026 edition)
 BLFX_FIXED_CODEC(ten_base_t1s_status)    // type 136 (§3.11, 2026 edition)
 BLFX_FIXED_CODEC(ten_base_t1s_statistic)  // type 137 (§3.12, 2026 edition; 2-byte hardware channel)
 BLFX_FIXED_CODEC(ten_base_t1s_cycle_statistic)  // type 141 (§3.13, 2026 edition)
-BLFX_VARIABLE_CODEC(ethernet_frame)      // type 71 (§3.1)
+BLFX_VARIABLE_CODEC_HOT(ethernet_frame)      // type 71 (§3.1)
 BLFX_VARIABLE_CODEC(ethernet_rx_error)   // type 102 (§3.5; unlisted member at 46)
-BLFX_VARIABLE_CODEC(ethernet_frame_ex)   // types 120, 121 (§3.6, §3.7)
+BLFX_VARIABLE_CODEC_HOT(ethernet_frame_ex)   // types 120, 121 (§3.6, §3.7)
 BLFX_VARIABLE_CODEC(ethernet_error_ex)   // types 122, 123 (§3.8, §3.9)
 
 }  // namespace blfx
