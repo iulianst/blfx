@@ -16,7 +16,7 @@
 #include "../format/tail.hpp"
 #include "../result_util.hpp"
 #include "../types/seek_key.hpp"
-#include "../types/type_table.hpp"
+#include "../types/type_facts.hpp"
 #include "call_owner.hpp"
 #include "reader_access.hpp"
 #include "view_access.hpp"
@@ -634,12 +634,45 @@ struct reader::impl {
     return true;
   }
 
-  // The view next() hands out for the object just taken (`bytes`, osz of
-  // them), its header decoded straight into the result returned
-  // (view_access::make_decoded; this function's one return is that result).
-  // header_mismatch is known once the object is framed: its type number names
-  // the header its objects carry (format-notes §9).
+  // next()'s result for the object just taken (`bytes`, osz of them).
   result<std::optional<object_view>> hand_out(std::span<const std::byte> bytes) {
+    const detail::framed_object& f = stream.framed();
+    result<std::optional<object_view>> out = viewed(bytes, f.type, f.flags);
+    sync();
+    stream.release();
+    ++info.objects_read;
+    return out;
+  }
+
+  // next() for an object object_stream::whole_ahead() found: what frame(),
+  // take() and hand_out() do for it. No container was loaded since the last
+  // call, so nothing about the tail claim can have changed: no sync(). The
+  // stream moves last, after what can throw (the debug build's copy).
+  result<std::optional<object_view>> hand_out_whole(const detail::whole_object& o) {
+    result<std::optional<object_view>> out = viewed(o.bytes, o.type, o.flags);
+    pass_whole(o);
+    return out;
+  }
+  // Past that object, counted: a skip() of it, whole.
+  void pass_whole(const detail::whole_object& o) noexcept {
+    stream.whole_pass(o);
+    ++info.objects_read;
+  }
+  // No skip() left unfinished, and the next object is such a one. (A skip()
+  // a throw left pending finds the stream framed, ended, searching or short
+  // of bytes, which whole_ahead() refuses by itself; tested all the same, so
+  // that the object it owes is never handed out.)
+  [[nodiscard]] bool whole_ahead(detail::whole_object& o) const noexcept {
+    return !skip_pending && stream.whole_ahead(o);
+  }
+
+  // The view next() hands out for an object of these bytes, type and stream
+  // flags, its header decoded straight into the result returned
+  // (view_access::make_decoded). header_mismatch is known once the object is
+  // framed: its type number names the header its objects carry (format-notes
+  // §9).
+  result<std::optional<object_view>> viewed(std::span<const std::byte> bytes, std::uint32_t type,
+                                            object_flags flags) {
     const std::uint64_t* stamp_of = nullptr;
 #if BLFX_DEBUG_VIEWS
     // Every object handed out gets its own allocation, freed at the next
@@ -650,13 +683,8 @@ struct reader::impl {
     bytes = std::span<const std::byte>{handed.get(), bytes.size()};
     stamp_of = &generation;
 #endif
-    const detail::framed_object& f = stream.framed();
-    result<std::optional<object_view>> out = detail::view_access::make_decoded(
-        bytes, f.object_size, f.type, f.flags, stamp_of, stamp_of != nullptr ? generation : 0);
-    sync();
-    stream.release();
-    ++info.objects_read;
-    return out;
+    return detail::view_access::make_decoded(bytes, static_cast<std::uint32_t>(bytes.size()), type, flags, stamp_of,
+                                             stamp_of != nullptr ? generation : 0);
   }
 };
 

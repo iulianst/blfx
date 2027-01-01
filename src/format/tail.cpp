@@ -5,7 +5,7 @@
 #include "../api/view_access.hpp"
 #include "../bytes/checked.hpp"
 #include "../result_util.hpp"
-#include "../types/type_table.hpp"
+#include "../types/type_facts.hpp"
 #include "../types/wide.hpp"
 #include "container_reader.hpp"
 #include "object_stream.hpp"

@@ -58,8 +58,9 @@ struct reader_access {
   // body offset 0, no anomalies; view_access::make_bytes_only), since the
   // C interface uses only the bytes and reports the header its peek
   // decoded. A tail object's view is the one next() gives. Never handed to
-  // a C++ caller. The object the peek framed is taken without framing it
-  // again.
+  // a C++ caller. An object the peek framed is taken without framing it
+  // again (a peek that found the object whole in the payload framed
+  // nothing, and this read finds it there again).
   static result<std::optional<object_view>> next_for_read(reader& r);
   // The C interface's skip: skip(), giving the same results, the same
   // errors and the same state after a throw (the skip left pending,
@@ -75,6 +76,9 @@ struct reader_access {
   // untouched. `probe` (tests) may be null.
   static result<void> for_each_metadata(reader& r, void* context, metadata_visit_fn visit,
                                         metadata_scan_probe* probe = nullptr);
+
+private:
+  static inline result<std::optional<object_view>> bytes_only(reader::impl& state, std::span<const std::byte> bytes);
 };
 
 }  // namespace blfx::detail
