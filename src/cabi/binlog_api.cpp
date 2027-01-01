@@ -105,8 +105,8 @@ public:
       registry().release(value_);
     }
   }
-  bool commit(std::shared_ptr<handle_entry> entry) noexcept {
-    committed_ = registry().commit(value_, std::move(entry));
+  bool commit() noexcept {
+    committed_ = registry().commit(value_);
     return committed_;
   }
 
@@ -118,8 +118,8 @@ private:
 // Opens `path` for `access` and registers it. Everything that can fail
 // apart from the open itself comes before the file is touched: the handle
 // value is taken (so a used-up counter changes no file), the registry's
-// room for it reserved and the entry made (so a failed allocation there
-// changes no file either). Registering the opened reader or writer then
+// room for it reserved with an entry, and the read state made (so a failed
+// allocation there changes no file either). Registering the opened reader or writer then
 // cannot fail. The handle keeps `callback` (an Ex2 or Ex3W create's; null
 // otherwise) and never calls it (docs/format-notes.md §19).
 BLHANDLE open_handle(const std::filesystem::path& path, std::uint32_t access, IBLCallback* callback) {
@@ -128,24 +128,24 @@ BLHANDLE open_handle(const std::filesystem::path& path, std::uint32_t access, IB
   if (!value) {
     return BLINVALID_HANDLE_VALUE;
   }
-  registry().reserve(*value);
+  handle_entry& entry = registry().reserve(*value);
   reservation reserved(*value);
-  auto entry = std::make_shared<handle_entry>();
-  entry->callback = callback;
+  entry.callback = callback;
   if (reading) {
+    entry.reading.emplace();
     auto opened = blfx::reader::open(path);
     if (!opened) {
       return BLINVALID_HANDLE_VALUE;
     }
-    entry->read.emplace(std::move(opened).value());
+    entry.read.emplace(std::move(opened).value());
   } else {
     auto created = blfx::writer::create(path);
     if (!created) {
       return BLINVALID_HANDLE_VALUE;
     }
-    entry->write.emplace(std::move(created).value());
+    entry.write.emplace(std::move(created).value());
   }
-  if (!reserved.commit(std::move(entry))) {
+  if (!reserved.commit()) {
     return BLINVALID_HANDLE_VALUE;  // not reached: the value was reserved above
   }
   return reinterpret_cast<BLHANDLE>(*value);
@@ -563,6 +563,10 @@ struct attribute_listing {
   }
 };
 
+// Whether what listing_of() lists can be told: false when a read handle's
+// source failed while its closing tail was checked (reader::check_tail()).
+bool can_list(handle_entry& e) { return !e.read || e.read->check_tail().has_value(); }
+
 // What `e` lists: a write handle's attributes set so far, or a read
 // handle's file attributes and those set on it.
 attribute_listing listing_of(handle_entry& e) {
@@ -648,40 +652,37 @@ int BLFX_CALL BLCloseHandle(BLHANDLE handle) {
     // A close from the seek's callback on the handle being sought fails and
     // leaves the handle open: checked before the handle is removed, since
     // the seek holds the entry's mutex on this thread.
-    if (const std::shared_ptr<handle_entry> found = registry().find(handle); found && reentered(*found)) {
+    if (const handle_entry* const found = registry().find(handle); found != nullptr && reentered(*found)) {
       return 0;
     }
-    // Removed first: from here on no call finds the handle, and a call
-    // already holding the entry sees `closed` once it gets the mutex.
-    const std::shared_ptr<handle_entry> entry = registry().remove(handle);
-    if (!entry) {
+    // Removed first: from here on no call finds the handle, and a call that
+    // found the entry before sees that it names another handle or none.
+    handle_entry* const entry = registry().remove(handle);
+    if (entry == nullptr) {
       return 0;
     }
-    const std::lock_guard<std::mutex> lock(entry->mutex);
-    entry->closed = true;
-    // The read state goes before the reader: no held view outlives the
-    // reader it points into, and the blocks (with the entry a free kept)
-    // and read records are freed here even while another call still holds
-    // the entry. Allocates nothing.
-    entry->reading.forget();
-    entry->reading.release_blocks();
-    entry->reading.read_records.clear();
     int result = 1;
-    if (entry->write) {
-      try {
-        result = entry->write->close() ? 1 : 0;
-      } catch (...) {
-        result = 0;
+    {
+      const std::lock_guard<std::mutex> lock(entry->mutex);
+      if (entry->write) {
+        try {
+          result = entry->write->close() ? 1 : 0;
+        } catch (...) {
+          result = 0;
+        }
+        // The writer is destroyed below, under the entry's mutex, on both
+        // paths. After a throw (an allocation failure) its close() was
+        // interrupted, and the writer's destructor calls it again, which
+        // finishes the file as far as it can (format-notes §18): a 0 from
+        // such a close can leave a finished file. Either way the file is
+        // released before this call returns.
       }
-      // Destroyed here, under the entry's mutex, on both paths. After a
-      // throw (an allocation failure) its close() was interrupted, and the
-      // writer's destructor calls it again, which finishes the file as far
-      // as it can (format-notes §18): a 0 from such a close can leave a
-      // finished file. Either way the file is released before this call
-      // returns, and no later holder of the entry closes it again.
-      entry->write.reset();
+      // Everything the handle held goes here (the read state before the
+      // reader its views point into), whatever other calls still look at
+      // the entry. Allocates nothing.
+      entry->clear();
     }
-    entry->read.reset();
+    registry().recycle(*entry);
     return result;
   } catch (...) {
     return 0;
@@ -912,7 +913,7 @@ int BLFX_CALL BLPeekObject(BLHANDLE handle, VBLObjectHeaderBase* base) {
     return 0;
   }
   return with_entry(handle, handle_kind::reader, [&](handle_entry& e) {
-    return blfx::detail::cabi::peek_object(*e.read, e.reading, reinterpret_cast<unsigned char*>(base));
+    return blfx::detail::cabi::peek_object(*e.read, *e.reading, reinterpret_cast<unsigned char*>(base));
   });
 }
 
@@ -923,7 +924,7 @@ int BLFX_CALL BLPeekTimestamp(BLHANDLE handle, const VBLObjectHeaderBase* base, 
     return 0;
   }
   return with_entry(handle, handle_kind::reader, [&](handle_entry& e) {
-    const std::optional<std::uint64_t> key = blfx::detail::cabi::peek_timestamp(e.reading);
+    const std::optional<std::uint64_t> key = blfx::detail::cabi::peek_timestamp(*e.reading);
     if (!key) {
       return false;  // *timestampNs unchanged
     }
@@ -937,7 +938,7 @@ int BLFX_CALL BLSkipObject(BLHANDLE handle, VBLObjectHeaderBase* base) {
     return 0;
   }
   return with_entry(handle, handle_kind::reader, [&](handle_entry& e) {
-    return blfx::detail::cabi::skip_object(*e.read, e.reading, reinterpret_cast<const unsigned char*>(base));
+    return blfx::detail::cabi::skip_object(*e.read, *e.reading, reinterpret_cast<const unsigned char*>(base));
   });
 }
 
@@ -946,7 +947,7 @@ int BLFX_CALL BLReadObjectSecure(BLHANDLE handle, VBLObjectHeaderBase* object, s
     return 0;
   }
   return with_entry(handle, handle_kind::reader, [&](handle_entry& e) {
-    return blfx::detail::cabi::read_object_secure(*e.read, e.reading, reinterpret_cast<unsigned char*>(object),
+    return blfx::detail::cabi::read_object_secure(*e.read, *e.reading, reinterpret_cast<unsigned char*>(object),
                                                   size);
   });
 }
@@ -965,7 +966,7 @@ int BLFX_CALL BLFreeObject(BLHANDLE handle, VBLObjectHeaderBase* object) {
     return 0;
   }
   return with_entry(handle, handle_kind::reader, [&](handle_entry& e) {
-    return blfx::detail::cabi::free_object(e.reading, reinterpret_cast<const unsigned char*>(object));
+    return blfx::detail::cabi::free_object(*e.reading, reinterpret_cast<const unsigned char*>(object));
   });
 }
 
@@ -981,7 +982,7 @@ int BLFX_CALL BLSeekTime(BLHANDLE handle, uint64_t timestampNs, void* argument,
     // the seek's start has invalidated the held view, so an object a
     // refused read held is lost then too: the next peek names the object
     // after it (docs/format-notes.md §16, §18).
-    e.reading.forget();
+    e.reading->forget();
     seek_progress progress;
     progress.callback = callback;
     progress.argument = argument;
@@ -1043,6 +1044,9 @@ int BLFX_CALL BLGetNumCommentAttributes(BLHANDLE handle, uint32_t* count) {
     return 0;
   }
   return with_entry(handle, handle_kind::any, [&](handle_entry& e) {
+    if (!can_list(e)) {
+      return false;
+    }
     const std::size_t n = listing_of(e).count();
     constexpr std::size_t most = std::numeric_limits<std::uint32_t>::max();
     *count = static_cast<std::uint32_t>(n < most ? n : most);
@@ -1055,6 +1059,12 @@ int BLFX_CALL BLGetCommentAttributeName(BLHANDLE handle, uint32_t index, wchar_t
     return 0;
   }
   return with_entry(handle, handle_kind::any, [&](handle_entry& e) {
+    if (!can_list(e)) {
+      if (name != nullptr) {
+        *sizeInBytes = 0;  // as for an index past the list (below)
+      }
+      return false;
+    }
     // The index is the attribute's place in the listed order: ascending
     // UTF-16 code units of the name, one per name, malformed ones last
     // (format-notes §15, §18), on a write handle as on a read handle.
@@ -1096,16 +1106,21 @@ int BLFX_CALL BLGetCommentAttributeString(BLHANDLE handle, const wchar_t* name, 
         break;
       }
     }
-    (void)listing_of(e).each([&](const blfx::comment_attribute& a) {
-      if (found != nullptr) {
-        return true;
+    if (found == nullptr) {
+      if (!can_list(e)) {
+        if (value != nullptr) {
+          *sizeInBytes = 0;  // as for an unknown name
+        }
+        return false;
       }
-      if (name_is(a, wanted)) {
-        found = &a;
-        return true;
-      }
-      return false;
-    });
+      (void)listing_of(e).each([&](const blfx::comment_attribute& a) {
+        if (name_is(a, wanted)) {
+          found = &a;
+          return true;
+        }
+        return false;
+      });
+    }
     if (found != nullptr) {
       return give_text(*found, found->value, value, sizeInBytes);
     }

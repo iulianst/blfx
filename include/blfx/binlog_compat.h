@@ -519,7 +519,7 @@ typedef struct _SYSTEMTIME {
 
 /* Compression levels of BLSetWriteOptions. */
 #define BL_COMPRESSION_NONE                     0x0 /**< BLSetWriteOptions compression level 0: containers are stored uncompressed (docs/format-notes.md section 4). */
-#define BL_COMPRESSION_SPEED                    0x1 /**< BLSetWriteOptions compression level 1, the fastest deflate level (docs/format-notes.md section 4). */
+#define BL_COMPRESSION_SPEED                    0x1 /**< BLSetWriteOptions compression level 1, the fastest deflate level. With zlib-ng, which blfx is built with by default, its files are 23-44 % larger than zlib's at level 1; level 6 is recommended (docs/format-notes.md section 4). */
 #define BL_COMPRESSION_DEFAULT                  0x6 /**< BLSetWriteOptions compression level 6, the level blfx's writer uses when none is set (docs/format-notes.md section 4). */
 #define BL_COMPRESSION_MAX                      0x9 /**< BLSetWriteOptions compression level 9, the highest; a larger level acts as 9 (docs/format-notes.md sections 4 and 18). */
 
@@ -2769,9 +2769,11 @@ BLFX_C_API int BLFX_CALL BLReadObject(BLHANDLE handle, VBLObjectHeaderBase* obje
  * the last sized read into that same address was given, refused and failed
  * reads included (nothing at all when that size was below 16); for an
  * address no sized read was given (a buffer only a peek wrote), it reads
- * the type's whole structure, which must then be there
- * (docs/format-notes.md section 18). Returns 0 for a null object;
- * otherwise 1 for a type without pointer members, or when a member named
+ * the type's whole structure, which must then be there. After memory ran
+ * out in sized reads into two different addresses, such a free can read
+ * nothing and return 0 instead, for every type, until the handle closes
+ * (docs/format-notes.md section 18). Otherwise returns 0 for a null object,
+ * 1 for a type without pointer members, or when a member named
  * a block the handle handed out or an empty part, else 0. A read into the
  * same structure without a free in between leaves the earlier read's
  * blocks held by the handle until a copy of the earlier structure is freed
@@ -2794,7 +2796,10 @@ BLFX_C_API int BLFX_CALL BLFreeObject(BLHANDLE handle, VBLObjectHeaderBase* obje
  * into this handle at the same time, which would deadlock both
  * (docs/format-notes.md section 16). Returns 1 when an object at or after
  * timestampNs is found, the handle positioned before it; 0 when there is
- * none, on a cancel, or on an error. */
+ * none, on a cancel, or on an error. The first seek on a handle may look at
+ * the header of every container in the file before it starts
+ * (docs/format-notes.md section 15): the callback is first called after
+ * that, so a seek cannot be cancelled during it. */
 BLFX_C_API int BLFX_CALL BLSeekTime(BLHANDLE handle, uint64_t timestampNs, void* argument,
                                     int(BLFX_CALLBACK_CALL* callback)(void*, float),
                                     uint16_t periodMs);
@@ -2836,7 +2841,12 @@ BLFX_C_API int BLFX_CALL BLGetFileStatistics(BLHANDLE handle, VBLFileStatistics*
 BLFX_C_API int BLFX_CALL BLGetFileStatisticsEx(BLHANDLE handle, VBLFileStatisticsEx* statistics);
 /** The number of comment attributes the handle lists, to `count`: on a
  * read handle the file's and those set on the handle, on a write handle
- * those set so far (docs/format-notes.md section 18). */
+ * those set so far (docs/format-notes.md section 18). On a read handle
+ * this call and the two below may look at the header of every container in
+ * the file, once, to tell whether its closing tail holds
+ * (docs/format-notes.md section 15); when the file cannot be read in that,
+ * this call returns 0 and leaves `*count` as it was, and the next call
+ * tries again. */
 BLFX_C_API int BLFX_CALL BLGetNumCommentAttributes(BLHANDLE handle, uint32_t* count);
 /** The name of the attribute at `index` in the listed order (ascending
  * UTF-16 code units of the names, malformed ones last). With
@@ -2844,14 +2854,16 @@ BLFX_C_API int BLFX_CALL BLGetNumCommentAttributes(BLHANDLE handle, uint32_t* co
  * terminator, in bytes) and a buffer, writes the name and that size and
  * returns 1; otherwise writes only the size needed and returns 0. An index
  * past the list returns 0 with `*sizeInBytes` set to 0, or left as it was
- * when `name` is null (docs/format-notes.md section 18). */
+ * when `name` is null (docs/format-notes.md section 18); so does a failure to
+ * read the file (see BLGetNumCommentAttributes). */
 BLFX_C_API int BLFX_CALL BLGetCommentAttributeName(BLHANDLE handle, uint32_t index,
                                                    wchar_t* name, uint32_t* sizeInBytes);
 /** The value of the attribute named `name`, given as
  * BLGetCommentAttributeName gives a name; on a read handle an attribute
  * set on the handle answers first. An unknown name returns 0 with
  * `*sizeInBytes` set to 0, or left as it was when `value` is null
- * (docs/format-notes.md section 18). */
+ * (docs/format-notes.md section 18); so does a failure to read the file
+ * (see BLGetNumCommentAttributes), for a name not set on the handle. */
 BLFX_C_API int BLFX_CALL BLGetCommentAttributeString(BLHANDLE handle, const wchar_t* name,
                                                      wchar_t* value, uint32_t* sizeInBytes);
 

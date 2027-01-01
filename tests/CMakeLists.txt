@@ -128,7 +128,7 @@ if(NOT BLFX_BUILD_SHARED)
     unit/general_layout_rows_test.cpp unit/ethernet_layout_rows_test.cpp unit/flexray_layout_rows_test.cpp
     unit/lin_layout_rows_test.cpp unit/most_layout_rows_test.cpp unit/tpdiag_layout_rows_test.cpp
     unit/wide_internal_test.cpp unit/seek_internal_test.cpp unit/writer_tail_internal_test.cpp unit/short_decode_test.cpp
-    unit/reader_peek_test.cpp
+    unit/reader_peek_test.cpp unit/tail_deferred_test.cpp
     unit/zlib_cross_test.cpp unit/metadata_write_test.cpp unit/attribute_order_test.cpp)
   # Which compression library the build asked for, checked against the one
   # the codec reports it was compiled and linked against.
@@ -647,6 +647,7 @@ else()
     COMMAND ${CMAKE_COMMAND} ${_blfx_consumer_args}
             "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/package_consumer"
             -DMODE=build
+            "-DNO_ZLIB=$<NOT:$<STREQUAL:${BLFX_ZLIB_TARGET},ZLIB::ZLIB>>"
             -P ${CMAKE_CURRENT_SOURCE_DIR}/package/run_consumer.cmake)
   set_tests_properties(blfx_package_consumer PROPERTIES LABELS heavy)
 
@@ -752,6 +753,7 @@ if(BLFX_ZLIB_TARGET STREQUAL "zlib-ng")
             "-DCXX_COMPILER=${CMAKE_CXX_COMPILER}"
             "-DSYSTEM_PROCESSOR=${CMAKE_SYSTEM_PROCESSOR}"
             "-DSIZEOF_VOID_P=${CMAKE_SIZEOF_VOID_P}"
+            "-DEXPERIMENTAL_WIN32=${BLFX_EXPERIMENTAL_WIN32}"
             -P ${CMAKE_CURRENT_SOURCE_DIR}/zlib_ng_pinned_options.cmake)
   set_tests_properties(blfx_zlib_ng_options_fixed PROPERTIES LABELS heavy)
 endif()
@@ -767,6 +769,28 @@ add_test(NAME blfx_configure_refuses_both_vendored_zlibs
           "-DCXX_COMPILER=${CMAKE_CXX_COMPILER}"
           -P ${CMAKE_CURRENT_SOURCE_DIR}/configure_refuses_both_zlibs.cmake)
 set_tests_properties(blfx_configure_refuses_both_vendored_zlibs PROPERTIES LABELS heavy)
+
+# Which compression library a configure picks: the default, each option, a
+# build folder configured again, a submodule that is not checked out, and
+# blfx added to another project.
+foreach(_case options reconfigure missing_submodule missing_zlib_submodule subproject default_real_tree)
+  set(_name blfx_configure_compression_library_${_case})
+  if(_case STREQUAL "default_real_tree" AND NOT EXISTS ${PROJECT_SOURCE_DIR}/vendors/zlib-ng/zlib-ng.h.in)
+    blfx_add_skipped_test(${_name} "vendors/zlib-ng is not checked out")
+    continue()
+  endif()
+  add_test(NAME ${_name}
+    COMMAND ${CMAKE_COMMAND}
+            -DCASE=${_case}
+            "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}"
+            "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/compression_library_${_case}"
+            "-DGENERATOR=${CMAKE_GENERATOR}"
+            "-DC_COMPILER=${CMAKE_C_COMPILER}"
+            "-DCXX_COMPILER=${CMAKE_CXX_COMPILER}"
+            "-DEXPERIMENTAL_WIN32=${BLFX_EXPERIMENTAL_WIN32}"
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/configure_compression_library.cmake)
+  set_tests_properties(${_name} PROPERTIES LABELS heavy)
+endforeach()
 
 # Build-time guard: src/format/zlib_api.hpp refuses a zlib-ng.h older than
 # the pinned release. Compiled against a stub zlib-ng.h in every build, since

@@ -279,46 +279,22 @@ result<tail_check> check_tail(byte_source& source, const raw_header& header, std
   return check_tail_with_stats(source, header, file_size, options, ignored);
 }
 
-result<tail_check> check_tail_with_stats(byte_source& source, const raw_header& header, std::uint64_t file_size,
-                                         const reader_options& options, region_stats& stats) {
+namespace {
+
+tail_check refused_check(tail_status status, std::uint64_t at, std::uint64_t file_size) {
   tail_check r;
+  r.status = status;
+  r.check_offset = at;
   r.data_end = file_size;
-  const auto refuse = [&r](tail_status status, std::uint64_t at) {
-    r.status = status;
-    r.check_offset = at;
-    return std::move(r);
-  };
+  return r;
+}
 
+// The checks after the walk: the tail region, the sizes, the final region.
+// `header`'s 0x48 and 0x50 lie within the file.
+result<tail_check> check_regions(byte_source& source, const raw_header& header, std::uint64_t file_size,
+                                 const reader_options& options, region_stats& stats) {
+  const auto refuse = [&](tail_status status, std::uint64_t at) { return refused_check(status, at, file_size); };
   const std::uint64_t off = header.tail_offset;
-  if (off == 0) {
-    return refuse(tail_status::none, 0);
-  }
-  if (header.version_field < min_tail_version) {
-    return refuse(tail_status::version_too_old, 8);
-  }
-  const auto tail_end = checked_add(off, header.tail_length);
-  if (off < header.header_length || off > file_size || !tail_end || *tail_end > file_size) {
-    return refuse(tail_status::offset_out_of_range, off);
-  }
-
-  // The walk: every container header from the header length up to 0x48,
-  // strictly, with the step rules of the scan that reads the data.
-  const reader_options o = strict(options);
-  auto walker = container_reader::open_region(source, header.header_length, file_size, o);
-  if (!walker) {
-    return fail(std::move(walker).error());
-  }
-  auto stop = walker.value().walk_to(off);
-  if (!stop) {
-    return fail(std::move(stop).error());
-  }
-  if (stop.value().what == walk_stop::kind::damaged) {
-    return refuse(tail_status::walk_failed, stop.value().offset);
-  }
-  if (stop.value().what == walk_stop::kind::passed) {
-    return refuse(tail_status::not_a_boundary, stop.value().offset);
-  }
-
   payload_start tail_start;
   auto objects = read_region(source, off, header.tail_length, tail_object_type, options, tail_start,
                              stats.tail_first_pass, stats.tail_object_pass);
@@ -330,7 +306,7 @@ result<tail_check> check_tail_with_stats(byte_source& source, const raw_header& 
   }
 
   // Both sums are within the file's size or compared as checked sums.
-  const std::uint64_t final_at = *tail_end;
+  const std::uint64_t final_at = off + header.tail_length;  // within the file: no wrap
   const auto whole = checked_add(final_at, header.final_length);
   const bool complete = whole && *whole == file_size;
   const bool final_missing = header.final_length > 0 && final_at == file_size;
@@ -338,6 +314,7 @@ result<tail_check> check_tail_with_stats(byte_source& source, const raw_header& 
     return refuse(tail_status::size_mismatch, final_at);
   }
   std::vector<comment_attribute> attributes;
+  std::vector<object> final_objects;
   payload_start final_start;
   const bool has_final = complete && header.final_length > 0;
   if (has_final) {
@@ -355,14 +332,16 @@ result<tail_check> check_tail_with_stats(byte_source& source, const raw_header& 
     }
     order_attributes(attributes, nullptr);  // final_objects keep every object, in file order
     if (options.return_tail_objects) {
-      r.final_objects = std::move(*finals.value());  // counted in the copies' bound with the attributes
+      final_objects = std::move(*finals.value());  // counted in the copies' bound with the attributes
     }
   }
+  tail_check r;
   r.status = complete ? tail_status::valid : tail_status::final_container_missing;
   r.check_offset = off;
   r.data_end = off;
   r.objects = std::move(*objects.value());
   r.attributes = std::move(attributes);
+  r.final_objects = std::move(final_objects);
   // Each region's payload is at most the payload cap (a size_t) in 64 bits:
   // the sum does not wrap.
   r.after_size = tail_start.size + final_start.size;
@@ -372,6 +351,66 @@ result<tail_check> check_tail_with_stats(byte_source& source, const raw_header& 
     r.after_head[r.after_head_size++] = final_start.head[i];
   }
   return r;
+}
+
+}  // namespace
+
+result<walk_stop> walk_to_tail(byte_source& source, std::uint32_t header_length, std::uint64_t tail_offset,
+                               std::uint64_t file_size, const reader_options& options) {
+  // Every container header from the header length up to 0x48, strictly, with
+  // the step rules of the scan that reads the data.
+  auto walker = container_reader::open_region(source, header_length, file_size, strict(options));
+  if (!walker) {
+    return fail(std::move(walker).error());
+  }
+  return walker.value().walk_to(tail_offset);
+}
+
+tail_status walk_status(const walk_stop& stop) noexcept {
+  return stop.what == walk_stop::kind::passed ? tail_status::not_a_boundary : tail_status::walk_failed;
+}
+
+result<tail_check> check_tail_with_stats(byte_source& source, const raw_header& header, std::uint64_t file_size,
+                                         const reader_options& options, region_stats& stats, tail_walk walk) {
+  const auto refuse = [&](tail_status status, std::uint64_t at) { return refused_check(status, at, file_size); };
+
+  const std::uint64_t off = header.tail_offset;
+  if (off == 0) {
+    return refuse(tail_status::none, 0);
+  }
+  if (header.version_field < min_tail_version) {
+    return refuse(tail_status::version_too_old, 8);
+  }
+  const auto tail_end = checked_add(off, header.tail_length);
+  if (off < header.header_length || off > file_size || !tail_end || *tail_end > file_size) {
+    return refuse(tail_status::offset_out_of_range, off);
+  }
+
+  if (walk == tail_walk::now) {
+    auto stop = walk_to_tail(source, header.header_length, off, file_size, options);
+    if (!stop) {
+      return fail(std::move(stop).error());
+    }
+    if (stop.value().what != walk_stop::kind::landed) {
+      return refuse(walk_status(stop.value()), stop.value().offset);
+    }
+    return check_regions(source, header, file_size, options, stats);
+  }
+  auto regions = check_regions(source, header, file_size, options, stats);
+  if (regions && (regions.value().status == tail_status::valid ||
+                  regions.value().status == tail_status::final_container_missing)) {
+    regions.value().walk_pending = true;
+    return regions;
+  }
+  // Refused, or unreadable: a walk that does not land comes before either.
+  auto stop = walk_to_tail(source, header.header_length, off, file_size, options);
+  if (!stop) {
+    return fail(std::move(stop).error());
+  }
+  if (stop.value().what != walk_stop::kind::landed) {
+    return refuse(walk_status(stop.value()), stop.value().offset);
+  }
+  return regions;
 }
 
 }  // namespace blfx::detail

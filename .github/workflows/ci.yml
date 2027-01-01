@@ -131,7 +131,9 @@ jobs:
     # Every supported Linux preset, configured in vcpkg manifest mode at the
     # pinned commit, built and tested by directory under RUNNER_TEMP (the
     # presets' own build directories sit outside the checkout and would
-    # survive from run to run). Parallelism comes from each runner
+    # survive from run to run). Each preset names its compression library:
+    # zlib-ng (blfx's default) or the vendored zlib where its name says so,
+    # else the system zlib from vcpkg. Parallelism comes from each runner
     # registration's .env, not from this file.
     needs: gate
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
@@ -391,11 +393,11 @@ jobs:
     # file the job never shows), each from a fresh copy of the seed corpus
     # the build writes with blfx's own writer: no corpus is kept between
     # runs, so a PR cannot poison a later one and every result can be
-    # reproduced from the tree. Two legs: the default build runs every
-    # target, the zlib-ng build the targets that inflate compressed
+    # reproduced from the tree. Two legs: the build with the system zlib runs
+    # every target, the zlib-ng build the targets that inflate compressed
     # containers (through the C++ reader and the C interface) and those
     # that deflate them (the C++ writer and the C write calls). The targets
-    # are listed by name; a test keeps the default leg's list equal to
+    # are listed by name; a test keeps the system zlib leg's list equal to
     # tests/fuzz/CMakeLists.txt and the other a subset.
     # ci/run_fuzz.sh keeps each target's output (it holds the crash input and
     # the stack) in $RUNNER_TEMP/fuzz-logs and the crash inputs in
@@ -468,9 +470,9 @@ jobs:
         run: exec bash ci/run_fuzz.sh
 
   tsan:
-    # The tests under ThreadSanitizer (gcc, the vendored zlib built with it
-    # too), required through ci-ok. Build and tests run under setarch -R:
-    # ThreadSanitizer refuses this kernel's address-space randomisation, and
+    # The tests under ThreadSanitizer (gcc; zlib-ng, blfx's default library,
+    # which has global state, built with it too), required through ci-ok.
+    # Build and tests run under setarch -R: ThreadSanitizer refuses this kernel's address-space randomisation, and
     # gtest's test discovery runs the test executables at build time. The
     # death-test executables (CTest label death) are left out of this job by
     # design; they run in the other Linux legs (the AddressSanitizer legs
@@ -482,7 +484,7 @@ jobs:
     permissions:
       contents: read
     env:
-      PRESET: linux-gcc-tsan-vendored
+      PRESET: linux-gcc-tsan-zlib-ng-vendored
     steps:
       - name: Checkout with the vendored submodules
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -521,10 +523,10 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ctest-logs-linux-gcc-tsan-vendored
+          name: ctest-logs-linux-gcc-tsan-zlib-ng-vendored
           path: |
-            ${{ runner.temp }}/b/linux-gcc-tsan-vendored/Testing/
-            ${{ runner.temp }}/b/linux-gcc-tsan-vendored/vcpkg-manifest-install.log
+            ${{ runner.temp }}/b/linux-gcc-tsan-zlib-ng-vendored/Testing/
+            ${{ runner.temp }}/b/linux-gcc-tsan-zlib-ng-vendored/vcpkg-manifest-install.log
           retention-days: 7
           overwrite: true
           if-no-files-found: ignore

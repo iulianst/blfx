@@ -184,7 +184,9 @@ for attribute in log.tail.comment_attributes:
 
 `log.info` is the file header. `closed` is `False` for a log whose program
 stopped before finishing it. Comment attributes are named texts for the whole
-file.
+file. The first `log.tail`, like the first `seek_time()`, looks at the header
+of every container in the file, which opening the file leaves out: on a log of
+several gigabytes that takes seconds.
 
 Metadata documents have no function of their own in Python. You meet them as
 `AppText` objects with `source` 2, in pieces of up to 2048 bytes.
@@ -204,7 +206,9 @@ with blfx.Writer("new.blf", measurement_start=datetime.now().astimezone(), overw
   `datetime` is stored too.
 - Without `overwrite=True`, a file that is already there is a
   `FileExistsError`.
-- `compression_level` goes from 0 (none) to 9; the default is 6.
+- `compression_level` goes from 0 (none) to 9; the default is 6, which
+  we recommend: level 1 files are 23-44% larger with zlib-ng, which blfx is
+  built with by default, than with zlib.
 - Objects are written in the order you give them. Write in ascending order of
   time if others are to seek in the file.
 

@@ -777,6 +777,10 @@ PyObject* reader_tail(PyObject* self, void*) noexcept {
     if (!open) {
       return nullptr;
     }
+    if (auto checked = open->log.check_tail(); !checked) {
+      return raise_error(*state, checked.error(), checked.error().code != blfx::errc::io_error,
+                         as_reader(self)->label.get());
+    }
     // Its spans stay valid until the reader is destroyed; `open` keeps it.
     const blfx::tail_info& tail = open->log.tail();
     const auto objects = tail.objects();
@@ -837,8 +841,16 @@ PyMethodDef reader_methods[] = {
     {nullptr, nullptr, 0, nullptr}};
 PyGetSetDef reader_getset[] = {
     {"closed", reader_closed, nullptr, "Whether close() was called.", nullptr},
-    {"info", reader_info, nullptr, "The file's statistics header and what was read so far (a new FileInfo).", nullptr},
-    {"tail", reader_tail, nullptr, "The closing tail: its objects and the file's comment attributes (TailInfo).",
+    {"info", reader_info, nullptr,
+     "The file's statistics header and what was read so far (a new FileInfo).\n\n"
+     "Its tail is provisional when VALID or FINAL_CONTAINER_MISSING: it is final once Reader.tail or\n"
+     "seek_time() was used without an error, or the file was read to its end. Until then damage\n"
+     "between the containers can still refuse it. After an error while reading, use Reader.tail to\n"
+     "be sure.",
+     nullptr},
+    {"tail", reader_tail, nullptr,
+     "The closing tail: its objects and the file's comment attributes (TailInfo).\n\n"
+     "The first use may look at the header of every container in the file.",
      nullptr},
     {nullptr, nullptr, nullptr, nullptr, nullptr}};
 

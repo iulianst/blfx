@@ -1,6 +1,6 @@
 // View lifetime of the C interface's read (reader_access::next_for_read;
 // docs/format-notes.md §18): the view it gives, of an object of the stream
-// or of a tail object, is valid until the next peek or read. With
+// or of a tail object, is valid until the next peek, read or skip. With
 // BLFX_DEBUG_VIEWS each object handed out lives in its own allocation,
 // freed at the next such call, so AddressSanitizer reports a span read
 // after it, and the view's own accessors check its stamp and abort. Built
@@ -80,26 +80,34 @@ blfx::object_view c_read(blfx::reader& r, bool tail) {
   return *v.value();
 }
 
-// A span of the C read's object, read after the next C peek.
-void stale_span(bool tail) {
+// The C call after the read: a peek, or a skip (with no peek before it).
+void next_c_call(blfx::reader& r, bool skip) {
+  if (skip) {
+    (void)reader_access::skip_for_read(r);
+    return;
+  }
+  std::optional<blfx::object_header> h;
+  (void)reader_access::peek_for_read(r, h);
+}
+
+// A span of the C read's object, read after the next C peek or skip.
+void stale_span(bool tail, bool skip = false) {
   const auto file = tailed_file();
   blfx::reader r = open(file);
   const blfx::object_view view = c_read(r, tail);
   const std::span<const std::byte> bytes = view.bytes();
   touch(bytes);  // valid here
-  std::optional<blfx::object_header> h;
-  (void)reader_access::peek_for_read(r, h);
+  next_c_call(r, skip);
   touch(bytes);  // the object's storage is gone
 }
 
-// The C read's view itself, used after the next C peek.
-void stale_view(bool tail) {
+// The C read's view itself, used after the next C peek or skip.
+void stale_view(bool tail, bool skip = false) {
   const auto file = tailed_file();
   blfx::reader r = open(file);
   const blfx::object_view view = c_read(r, tail);
   sink = static_cast<unsigned>(view.bytes().size());  // valid here
-  std::optional<blfx::object_header> h;
-  (void)reader_access::peek_for_read(r, h);
+  next_c_call(r, skip);
   sink = static_cast<unsigned>(view.bytes().size());
 }
 
@@ -119,4 +127,12 @@ TEST(CReadLifetimeDeathTest, StreamObjectCheckAfterPeek) {
 
 TEST(CReadLifetimeDeathTest, TailObjectCheckAfterPeek) {
   EXPECT_DEATH(stale_view(true), "stale object_view");
+}
+
+TEST(CReadLifetimeDeathTest, StreamObjectStaleSpanAfterSkip) {
+  EXPECT_DEATH(stale_span(false, true), "heap-use-after-free");
+}
+
+TEST(CReadLifetimeDeathTest, StreamObjectCheckAfterSkip) {
+  EXPECT_DEATH(stale_view(false, true), "stale object_view");
 }

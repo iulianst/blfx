@@ -37,6 +37,7 @@
 ///   and passes over nothing more. Either way one object is passed over, not
 ///   two. A seek_time() that returns, or a rewind() that succeeds, drops it
 ///   with the rest of the position;
+/// - tail() and check_tail() leave the reader as it was;
 /// - rewind() leaves the reader as it was: the new position is built before
 ///   the old one is replaced;
 /// - open() destroys the source it was given, as when it returns an error.
@@ -48,12 +49,22 @@
 /// The closing tail: a file closed by the reference library ends with a
 /// tail region of type-115 objects and a final region of comment
 /// attributes (each one or more containers), located by the header's 0x48, 0x50 and 0x54. That location
-/// is a claim: open() checks it (file_info::tail, blfx/file_info.hpp) and
-/// uses it only when every check passes. Then next() stops before the tail
+/// is a claim: it is checked (file_info::tail, blfx/file_info.hpp) and
+/// used only when every check passes. open() checks all but one thing, which
+/// would take a read per container: whether the tail's offset is where a
+/// container ends. The read of the data tells that when it gets there; a
+/// read that ends sooner with an error (before it returns it), seek_time(),
+/// tail() and check_tail() find it out first. The objects, their errors and
+/// the tail are those of a check made by open(). Only an error of the source
+/// while that is found out comes later: from the call that needed the
+/// answer. With reader_options::return_tail_objects, a read that reaches its
+/// end without the answer looks for it there: such an error is returned once,
+/// and then the end, without the tail's objects. Without the option it is not
+/// returned; check_tail() tells it. With a valid claim next() stops before the tail
 /// (with return_tail_objects, it returns the tail's objects once the data
 /// region's read has ended) and tail() holds its objects and attributes;
 /// otherwise the whole file is read and nothing is dropped. A claim that
-/// open() accepted falls only when an object that starts before 0x48 and
+/// passed every check falls only when an object that starts before 0x48 and
 /// runs past it comes back whole when read on past 0x48 (blfx/file_info.hpp,
 /// tail_status; docs/format-notes.md §15).
 #ifndef BLFX_READER_HPP
@@ -118,8 +129,8 @@ struct comment_attribute {
   BLFX_API std::u32string value_utf32() const;
 };
 
-/// What open() kept from a valid closing tail (empty otherwise): the tail
-/// region's type-115 objects in file order, owned copies carrying the
+/// What a valid closing tail holds (empty otherwise), as open() read it: the
+/// tail region's type-115 objects in file order, owned copies carrying the
 /// anomalies next() would give them, and the comment attributes sorted by
 /// name, one per name, malformed ones after them, in file order
 /// (comment_attributes() below). Reading it reads no file bytes and
@@ -202,7 +213,9 @@ public:
 
   /// The statistics header's fields, the file's actual size, whether it was
   /// closed (its file length field is not zero), what the reader made of the
-  /// tail claim (set by open(); a read that refutes the claim turns it to
+  /// tail claim (set by open(), whose valid and final_container_missing can
+  /// still turn to walk_failed or not_a_boundary until the claim is decided:
+  /// check_tail(); a read that refutes the claim turns it to
   /// not_a_boundary), and how many objects next() and skip() have passed so
   /// far, a valid tail's objects excluded (blfx/file_info.hpp). Reads no file
   /// bytes and invalidates no view.
@@ -254,6 +267,7 @@ public:
   /// fails its checks is never used: a seek that picks it scans from the
   /// first object; the other entries stay in use.
   ///
+  /// A tail claim still undecided is decided first, as check_tail() does.
   /// A valid tail's objects are compared only when next() would return them
   /// (reader_options::return_tail_objects); a tail claim that falls during a
   /// scan from the first object falls as it would during next(), and a seek
@@ -279,12 +293,26 @@ public:
   result<bool> seek_time(std::uint64_t ns, seek_options options = {});
   /// Back to the first object. objects_read keeps counting.
   result<void> rewind();
-  /// The closing tail open() found valid: its objects and comment
-  /// attributes (empty when file_info::tail is neither valid nor
-  /// final_container_missing, which includes a claim refuted after open(),
-  /// and for a moved-from reader). Only what open() kept: reads no file
-  /// bytes, and invalidates no view nor anything it returned before.
+  /// The valid closing tail: its objects and comment attributes (empty when
+  /// file_info::tail is neither valid nor final_container_missing, which
+  /// includes a claim refuted after open(), and for a moved-from reader).
+  /// Gives what open() kept, once check_tail() has decided the claim: the
+  /// first call may read one header per container, later ones read no file
+  /// bytes. An error the source reports during that leaves the tail it
+  /// returns empty for this call; check_tail() returns it. Invalidates no
+  /// view nor anything it returned before. An exception the source throws
+  /// passes through.
   const tail_info& tail();
+  /// Decides the tail claim now, when open() left that to the read
+  /// (file_info::tail): reads the first bytes of each container from the
+  /// file header to the tail's offset, in a file of many containers the
+  /// slowest step of opening it. Afterwards info().tail is what the checks
+  /// say of the file; only an object that runs past the tail's offset can
+  /// still refute it. Does nothing when the claim is decided already or there
+  /// is none. Invalidates no view and keeps the reader's position. Returns
+  /// only an error the source reported, the claim then left undecided, or
+  /// errc::invalid_state for a moved-from reader.
+  result<void> check_tail();
 
 private:
   friend struct detail::reader_access;

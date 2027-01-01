@@ -231,7 +231,7 @@ TEST(CabiWriteInternal, TestStructureConvertedSizeAboveLimitRefused) {
     ASSERT_NE(h, BLINVALID_HANDLE_VALUE);
     EXPECT_EQ(BLWriteObject(h, reinterpret_cast<VBLObjectHeaderBase*>(&s)), 0);
     {
-      const std::shared_ptr<blfx::detail::cabi::handle_entry> entry = blfx::detail::cabi::registry().find(h);
+      blfx::detail::cabi::handle_entry* const entry = blfx::detail::cabi::registry().find(h);
       ASSERT_NE(entry, nullptr);
       const std::lock_guard<std::mutex> lock(entry->mutex);
       ASSERT_TRUE(entry->write.has_value());
@@ -457,7 +457,7 @@ TEST(CabiWriteInternal, RefusedFillInPlaceWritesNothing) {
     ASSERT_NE(h, BLINVALID_HANDLE_VALUE);
     fill_with_ff(h);
     if (with_refused) {
-      const std::shared_ptr<blfx::detail::cabi::handle_entry> entry = blfx::detail::cabi::registry().find(h);
+      blfx::detail::cabi::handle_entry* const entry = blfx::detail::cabi::registry().find(h);
       ASSERT_NE(entry, nullptr);
       const std::lock_guard<std::mutex> lock(entry->mutex);
       ASSERT_TRUE(entry->write.has_value());
@@ -774,7 +774,7 @@ TEST(CabiWriteInternal, ConvertedObjectsMatchTheirRowsByteForByte) {
       if (through_fill) {
         EXPECT_EQ(BLWriteObject(h, reinterpret_cast<VBLObjectHeaderBase*>(s)), 1);
       } else {
-        const std::shared_ptr<blfx::detail::cabi::handle_entry> entry = blfx::detail::cabi::registry().find(h);
+        blfx::detail::cabi::handle_entry* const entry = blfx::detail::cabi::registry().find(h);
         ASSERT_NE(entry, nullptr);
         const std::lock_guard<std::mutex> lock(entry->mutex);
         ASSERT_TRUE(entry->write.has_value());

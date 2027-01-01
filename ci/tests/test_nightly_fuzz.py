@@ -669,8 +669,7 @@ class JobLog(unittest.TestCase):
         time.sleep(0.5)
         for pid in children:
             with self.subTest(pid=pid):
-                alive = Path(f"/proc/{pid}").exists() and "Z" not in self.state(pid)
-                self.assertFalse(alive, f"a child survived the stop ({pid})")
+                self.assertFalse(self.alive(pid), f"a child survived the stop ({pid})")
         self.assertEqual(len(list((self.tmp / "pids").glob("pid.*"))), 1)
         self.assertEqual(self.read(self.files["GITHUB_OUTPUT"]), "")
 
@@ -696,10 +695,15 @@ class JobLog(unittest.TestCase):
             if p.poll() is None:
                 p.kill()
         deadline = time.monotonic() + 5
-        while Path(f"/proc/{target}").exists() and "Z" not in self.state(target) and time.monotonic() < deadline:
+        while self.alive(target) and time.monotonic() < deadline:
             time.sleep(0.1)
-        self.assertFalse(Path(f"/proc/{target}").exists() and "Z" not in self.state(target),
-                         "the target outlived the killed driver")
+        self.assertFalse(self.alive(target), "the target outlived the killed driver")
+
+    def test_a_process_reaped_during_the_look_is_dead(self):
+        # Its directory still there at one look and gone at the next.
+        for state, alive in (("gone", False), ("Z", False), ("S", True)):
+            with self.subTest(state=state), mock.patch.object(type(self), "state", staticmethod(lambda _, s=state: s)):
+                self.assertEqual(self.alive(os.getpid()), alive)
 
     @staticmethod
     def kill_quietly(pid):
@@ -707,6 +711,10 @@ class JobLog(unittest.TestCase):
             os.kill(pid, signal.SIGKILL)
         except OSError:
             pass
+
+    def alive(self, pid):
+        # One read decides: between two, a dead process can be reaped.
+        return self.state(pid) not in ("gone", "Z")
 
     @staticmethod
     def state(pid):

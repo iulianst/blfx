@@ -132,7 +132,7 @@ class Profiles(unittest.TestCase):
     def test_preset_mapping(self):
         cases = {"linux-gcc-debug": "linux-build", "linux-gcc-vendored": "linux-build",
                  "linux-clang-asan": "linux-clang", "linux-clang-fuzz": "linux-clang",
-                 "linux-gcc-tsan-vendored": "linux-tsan",
+                 "linux-gcc-tsan-zlib-ng-vendored": "linux-tsan",
                  "win-msvc-debug": "windows-build", "win-msvc-asan": "windows-build",
                  "win-clang-cl-debug": "windows-clang-cl", "win-msvc-x86": "windows-build"}
         for preset, profile in cases.items():

@@ -484,7 +484,8 @@ TEST(Seek, DecreasingKeysLandFirstInFileOrder) {
 // is checked), so it reads less than the first. An entry that fails its
 // check is not checked again: on a file whose entry for 90% is one byte off
 // its container, the second 90% seek reads exactly what an exact seek
-// reads (no walk), less than the first (walk, then the scan).
+// reads (no walk), less than the first (walk, then the scan). The tail
+// claim is decided before the reads are counted (check_tail()).
 TEST(SeekIndex, CheckedEntriesReused) {
   std::vector<std::uint64_t> keys;
   for (std::size_t i = 0; i < 10000; ++i) {
@@ -495,6 +496,7 @@ TEST(SeekIndex, CheckedEntriesReused) {
   auto opened = reader::open(std::make_unique<counting_source>(f.bytes(), &reads));
   ASSERT_TRUE(opened.has_value());
   reader r = std::move(opened).value();
+  ASSERT_TRUE(r.check_tail().has_value());
   std::uint64_t cost[3] = {};
   const std::uint64_t targets[3] = {9000500000, 5000500000, 9000500000};
   for (int k = 0; k < 3; ++k) {
@@ -527,6 +529,7 @@ TEST(SeekIndex, CheckedEntriesReused) {
   {
     auto x = reader::open(std::make_unique<counting_source>(g.bytes(), &exact_reads));
     ASSERT_TRUE(x.has_value());
+    ASSERT_TRUE(x.value().check_tail().has_value());
     const std::uint64_t before = exact_reads;
     ASSERT_TRUE(x.value().seek_time(9000500000, blfx::seek_options{true}).value());
     exact_reads -= before;
@@ -534,6 +537,7 @@ TEST(SeekIndex, CheckedEntriesReused) {
   std::uint64_t greads = 0;
   auto go = reader::open(std::make_unique<counting_source>(g.bytes(), &greads));
   ASSERT_TRUE(go.has_value());
+  ASSERT_TRUE(go.value().check_tail().has_value());
   std::uint64_t gcost[2] = {};
   for (int k = 0; k < 2; ++k) {
     const std::uint64_t before = greads;

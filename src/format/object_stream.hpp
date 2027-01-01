@@ -129,7 +129,7 @@ public:
   // stream's move or destruction. Before take() or discard(), when the
   // current payload holds them all and the carry is empty, they are a view
   // into that payload, which the next container's load replaces, or into a
-  // replay, which drop_replay() frees (from ensure() or take_barrier());
+  // replay, which drop_replay() frees (from refill() or take_barrier());
   // else a copy in the stream.
   [[nodiscard]] result<std::span<const std::byte>> header_bytes();
   // The framed object's osz bytes; valid until the next call of any member
@@ -166,6 +166,11 @@ public:
   void restart(container_reader containers);
   // The stream is at its end: frame() gives false from now on.
   [[nodiscard]] bool ended() const noexcept { return state_ == state::ended; }
+  // An object is framed and not released yet: frame() returns true and
+  // changes nothing.
+  [[nodiscard]] bool holds_framed() const noexcept {
+    return state_ == state::framed || state_ == state::taking || state_ == state::taken;
+  }
   // Puts the stream at its end (after an error the reader returns); a
   // flagged crossing is dropped with the rest of the read.
   void finish() noexcept {
@@ -201,6 +206,25 @@ public:
   void allow_extension(const claimed_tail& claim) noexcept {
     claim_ = claim;
     extend_to_ = claim.file_end;
+  }
+  // allow_extension() for a claim whose offset is not yet known to be a
+  // container boundary: the containers' data end is the file's end, and the
+  // containers' scan decides (container_reader::watch_boundary()). When it
+  // lands on 0x48 the stream is from that step on the one allow_extension()
+  // describes; when it does not, the claim is forgotten in the same step and
+  // the stream is one over the whole file.
+  void await_claim(const claimed_tail& claim) noexcept {
+    allow_extension(claim);
+    containers_.watch_boundary(claim.tail_offset);
+  }
+  // What the scan found of an awaited claim's offset; empty while undecided.
+  [[nodiscard]] const std::optional<walk_stop>& claim_boundary() const noexcept { return containers_.boundary(); }
+  // An awaited claim decided by a walk of the same containers.
+  void claim_decided(bool landed) noexcept {
+    containers_.boundary_decided(landed);
+    if (!landed) {
+      forget_claim();
+    }
   }
   // The claim fell (see above); stays true.
   [[nodiscard]] bool claim_refuted() const noexcept { return refuted_; }
@@ -266,6 +290,11 @@ private:
   [[nodiscard]] bool extendable() const noexcept;
   // Makes allow_extension()'s move when extendable(); true when made.
   bool extend() noexcept;
+  // The claim was never one: the stream reads as one made without it.
+  void forget_claim() noexcept {
+    claim_ = {};
+    extend_to_ = 0;
+  }
   // extendable(): the byte `i` positions from the front, over the bytes held
   // and then after_head; false when neither holds it.
   [[nodiscard]] bool byte_across(std::size_t i, std::byte& out) const noexcept;
@@ -315,6 +344,8 @@ private:
   // loading containers as needed; returns min(n, held). Fewer means the
   // stream ended or a container failed (barrier_ holds its error).
   std::size_t ensure(std::size_t n);
+  // ensure()'s loading, called only when fewer than n bytes are held.
+  std::size_t refill(std::size_t n);
   // Reports the container error held in barrier_ and applies it: in
   // recovery mode a damaged container drops the bytes held (an object that
   // ran into it was searched first) and the replay, and the search restarts

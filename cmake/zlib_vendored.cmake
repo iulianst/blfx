@@ -1,14 +1,22 @@
 # Builds the vendored zlib (vendors/zlib, upstream madler/zlib pinned at
 # v1.3.1) as blfx's own static, position-independent target blfx_zlib: the
 # library's zlib with BLFX_USE_VENDORED_ZLIB=ON, or the tests' own zlib in a
-# BLFX_USE_VENDORED_ZLIB_NG=ON build.
+# build with zlib-ng (the default).
 # zlib's own CMakeLists.txt is deliberately not used: configuring it renames
 # zconf.h inside the source tree, which would modify the submodule.
 set(_blfx_zlib_dir ${PROJECT_SOURCE_DIR}/vendors/zlib)
 if(NOT EXISTS ${_blfx_zlib_dir}/zlib.h)
-  message(FATAL_ERROR "blfx: the vendored zlib is needed (BLFX_USE_VENDORED_ZLIB=ON, or the tests of a "
-                      "BLFX_USE_VENDORED_ZLIB_NG=ON build) but vendors/zlib is empty; "
-                      "run 'git submodule update --init vendors/zlib'.")
+  if(BLFX_USE_VENDORED_ZLIB)
+    set(_blfx_zlib_needed "BLFX_USE_VENDORED_ZLIB is ON")
+    set(_blfx_zlib_way_out "")
+  else()
+    set(_blfx_zlib_needed "blfx's tests need it in a build with zlib-ng")
+    set(_blfx_zlib_way_out "or build blfx without its tests:\n  -DBLFX_BUILD_TESTS=OFF\n")
+  endif()
+  message(FATAL_ERROR
+    "blfx: the submodule vendors/zlib is not checked out (${_blfx_zlib_needed}). Check it out:\n"
+    "  git -C \"${PROJECT_SOURCE_DIR}\" submodule update --init vendors/zlib\n"
+    "${_blfx_zlib_way_out}")
 endif()
 
 add_library(blfx_zlib STATIC
