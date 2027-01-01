@@ -142,8 +142,10 @@ struct handle_entry {
 
 private:
   // Takes `mutex` unless another thread holds it. In a process that has only
-  // one thread nobody else can hold it, and lock() takes it at once; glibc
-  // spares such a process the atomic operation there, not in try_lock().
+  // one thread nobody else can hold it, and lock() takes it at once (save in
+  // a child forked during another thread's call, which must not use blfx,
+  // docs/format-notes.md §18); glibc spares such a process the atomic
+  // operation there, not in try_lock().
   [[nodiscard]] bool lock_if_free() {
 #if defined(BLFX_KNOWS_SINGLE_THREADED)
     if (__libc_single_threaded != 0) {

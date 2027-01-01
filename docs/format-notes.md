@@ -4393,7 +4393,10 @@ from another thread while a call is in progress either waits for that
 call to finish or makes it fail with 0; nothing it would use is freed
 under it. A close frees everything the handle held; only its empty table
 entry (well under 1 KiB) is kept, for a handle opened later. The order
-in which waiting calls are served is not defined.
+in which waiting calls are served is not defined. An entry keeps its mutex,
+so ThreadSanitizer can report a lock-order inversion that is none: a seek
+callback on one handle that calls another handle, repeated after both were
+closed and opened again, may find the two mutexes in exchanged roles.
 Nothing is done at process exit or library unload: a writer never closed
 keeps its provisional header (§2), as the reference library's does. A handle
 reads with the default reader settings (strict, with the default size caps)
