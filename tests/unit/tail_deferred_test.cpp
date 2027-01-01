@@ -157,17 +157,30 @@ std::string tail_of(reader& r) {
 
 using script = std::function<std::string(reader&)>;
 
-// What a caller may do first with a reader just opened.
+// What a caller may do first with a reader just opened. Each call on the
+// reader stands in a statement of its own: the operands of one `+` may be
+// evaluated in any order, and compilers differ.
 const std::vector<std::pair<const char*, script>>& scripts() {
   static const std::vector<std::pair<const char*, script>> all = {
-      {"read", [](reader& r) { return read_on(r) + tail_of(r); }},
+      {"read",
+       [](reader& r) {
+         std::string out = read_on(r);
+         out += tail_of(r);
+         return out;
+       }},
       {"read twice",
        [](reader& r) {
          std::string out = read_on(r);
          EXPECT_TRUE(r.rewind().has_value());
-         return out + read_on(r);
+         out += read_on(r);
+         return out;
        }},
-      {"tail", [](reader& r) { return tail_of(r) + read_on(r); }},
+      {"tail",
+       [](reader& r) {
+         std::string out = tail_of(r);
+         out += read_on(r);
+         return out;
+       }},
       {"some, then tail",
        [](reader& r) {
          std::string out;
@@ -175,8 +188,10 @@ const std::vector<std::pair<const char*, script>>& scripts() {
            auto v = r.next();
            out += v ? "ok " : text(v.error());
          }
-         const std::string t = tail_of(r);
-         return out + t + read_on(r) + tail_of(r);
+         out += tail_of(r);
+         out += read_on(r);
+         out += tail_of(r);
+         return out;
        }},
       {"peek and skip",
        [](reader& r) {
@@ -187,7 +202,12 @@ const std::vector<std::pair<const char*, script>>& scripts() {
            auto s = r.skip();
            out += !s ? text(s.error()) : s.value() ? "skipped " : "end ";
          }
-         return out + state_of(r) + read_on(r);
+         // Part-way through the file the claim may still be open: the status
+         // is then the one open() gave, which the decided one may replace
+         // (StatusTurnsWhenTheReadMeetsTheDamage). Only the count is compared.
+         out += "after " + std::to_string(r.info().objects_read) + "\n";
+         out += read_on(r);
+         return out;
        }},
       {"seek",
        [](reader& r) {
@@ -196,7 +216,8 @@ const std::vector<std::pair<const char*, script>>& scripts() {
            for (const std::uint64_t t : {std::uint64_t{0}, std::uint64_t{2500000}, UINT64_MAX}) {
              auto s = r.seek_time(t, blfx::seek_options{exact});
              out += !s ? text(s.error()) : s.value() ? "found " : "none ";
-             out += state_of(r) + read_on(r);
+             out += state_of(r);
+             out += read_on(r);
            }
          }
          return out;
@@ -206,7 +227,10 @@ const std::vector<std::pair<const char*, script>>& scripts() {
          int n = 0;
          auto e = blfx::detail::reader_access::for_each_metadata(
              r, &n, [](void* count, const blfx::metadata_document&) { return ++*static_cast<int*>(count) < 100; });
-         return std::to_string(n) + (e ? "\n" : text(e.error())) + state_of(r) + read_on(r);
+         std::string out = std::to_string(n) + (e ? "\n" : text(e.error()));
+         out += state_of(r);
+         out += read_on(r);
+         return out;
        }},
   };
   return all;
