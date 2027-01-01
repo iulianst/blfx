@@ -30,6 +30,20 @@
 #include <optional>
 #include <span>
 
+// On the decode and the encode of the types logs are full of: everything
+// they call is inlined into them. A typed struct's codec is a dozen small
+// steps (plan, request, header, members), and called one by one on an object
+// of 48 bytes they cost more than what they do; in one function the compiler
+// also decides most of their size checks, the rows being constants. Only
+// where the code it adds is worth it: the other types keep the calls.
+#if defined(__GNUC__) || defined(__clang__)
+#define BLFX_CODEC_FLATTEN [[gnu::flatten]]
+#elif defined(_MSC_VER) && _MSC_VER >= 1935
+#define BLFX_CODEC_FLATTEN [[msvc::flatten]]
+#else
+#define BLFX_CODEC_FLATTEN
+#endif
+
 namespace blfx::detail {
 
 inline constexpr std::uint64_t max_encoded_object = 0xFFFFFFFFu;  // osz is 32 bits

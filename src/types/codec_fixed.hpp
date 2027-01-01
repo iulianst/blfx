@@ -1062,27 +1062,33 @@ result<void> encode_variable_with(const S& s, const encode_options& options, con
 
 // Define S::decode, S::encoded_size, S::encode_to and S::encode_with (in
 // namespace blfx) through the shared codec: BLFX_VARIABLE_CODEC for a
-// variable-length struct, BLFX_FIXED_CODEC for a fixed-size one.
-#define BLFX_VARIABLE_CODEC(S)                                                                                      \
-  result<S> S::decode(object_view view) { return detail::decode_variable<S>(view); }                               \
-  result<std::uint64_t> S::encoded_size(const encode_options& options) const {                                     \
-    return detail::variable_size(*this, options);                                                                  \
-  }                                                                                                                \
-  result<void> S::encode_to(std::span<std::byte> out, const encode_options& options) const {                       \
-    return detail::encode_variable(*this, out, options);                                                           \
-  }                                                                                                                \
-  result<void> S::encode_with(const encode_options& options, const output_provider& output) const {                \
-    return detail::encode_variable_with(*this, options, output);                                                   \
+// variable-length struct, BLFX_FIXED_CODEC for a fixed-size one; _HOT for the
+// types logs are full of, whose decode and encode_with are made in one
+// function (BLFX_CODEC_FLATTEN).
+#define BLFX_VARIABLE_CODEC_AS(S, HOW)                                                                                 \
+  HOW result<S> S::decode(object_view view) { return detail::decode_variable<S>(view); }                               \
+  result<std::uint64_t> S::encoded_size(const encode_options& options) const {                                         \
+    return detail::variable_size(*this, options);                                                                      \
+  }                                                                                                                    \
+  result<void> S::encode_to(std::span<std::byte> out, const encode_options& options) const {                           \
+    return detail::encode_variable(*this, out, options);                                                               \
+  }                                                                                                                    \
+  HOW result<void> S::encode_with(const encode_options& options, const output_provider& output) const {                \
+    return detail::encode_variable_with(*this, options, output);                                                       \
   }
+#define BLFX_VARIABLE_CODEC(S) BLFX_VARIABLE_CODEC_AS(S, )
+#define BLFX_VARIABLE_CODEC_HOT(S) BLFX_VARIABLE_CODEC_AS(S, BLFX_CODEC_FLATTEN)
 
-#define BLFX_FIXED_CODEC(S)                                                                                         \
-  result<S> S::decode(object_view view) { return detail::decode_fixed<S>(view); }                                  \
-  result<std::uint64_t> S::encoded_size(const encode_options&) const { return detail::fixed_size(*this); }        \
-  result<void> S::encode_to(std::span<std::byte> out, const encode_options&) const {                              \
-    return detail::encode_fixed(*this, out);                                                                       \
-  }                                                                                                                \
-  result<void> S::encode_with(const encode_options&, const output_provider& output) const {                       \
-    return detail::encode_fixed_with(*this, output);                                                               \
+#define BLFX_FIXED_CODEC_AS(S, HOW)                                                                                    \
+  HOW result<S> S::decode(object_view view) { return detail::decode_fixed<S>(view); }                                  \
+  result<std::uint64_t> S::encoded_size(const encode_options&) const { return detail::fixed_size(*this); }             \
+  result<void> S::encode_to(std::span<std::byte> out, const encode_options&) const {                                   \
+    return detail::encode_fixed(*this, out);                                                                           \
+  }                                                                                                                    \
+  HOW result<void> S::encode_with(const encode_options&, const output_provider& output) const {                        \
+    return detail::encode_fixed_with(*this, output);                                                                   \
   }
+#define BLFX_FIXED_CODEC(S) BLFX_FIXED_CODEC_AS(S, )
+#define BLFX_FIXED_CODEC_HOT(S) BLFX_FIXED_CODEC_AS(S, BLFX_CODEC_FLATTEN)
 
 #endif

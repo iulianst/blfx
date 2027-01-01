@@ -197,7 +197,7 @@ struct fixed_hooks<lin_scheduler_mode_change> {
 
 }  // namespace detail
 
-BLFX_FIXED_CODEC(lin_message)                  // type 11 (LIN §3.2.1)
+BLFX_FIXED_CODEC_HOT(lin_message)                  // type 11 (LIN §3.2.1)
 BLFX_FIXED_CODEC(lin_crc_error)                // type 12 (§3.2.2)
 BLFX_FIXED_CODEC(lin_receive_error)            // type 14 (§3.2.3)
 BLFX_FIXED_CODEC(lin_send_error)               // type 15 (§3.2.4)
@@ -220,7 +220,7 @@ BLFX_FIXED_CODEC(lin_sync_error2)              // type 59 (§3.7, with §3.1.5 n
 BLFX_FIXED_CODEC(lin_short_or_slow_response)   // type 88 (§3.18, with §3.1.7 nested)
 BLFX_FIXED_CODEC(lin_short_or_slow_response2)  // type 105 (§3.20, with §3.1.7 nested)
 BLFX_FIXED_CODEC(lin_scheduler_mode_change)    // type 17 (§3.14; members by object version)
-BLFX_FIXED_CODEC(lin_message2)                 // type 57 (§3.3, with §3.1.7 nested; versions 1 to 3)
+BLFX_FIXED_CODEC_HOT(lin_message2)                 // type 57 (§3.3, with §3.1.7 nested; versions 1 to 3)
 BLFX_FIXED_CODEC(lin_send_error2)              // type 58 (§3.6, with §3.1.6 nested; versions 1, 2)
 BLFX_FIXED_CODEC(lin_crc_error2)               // type 60 (§3.4, with §3.1.7 nested; versions 1 to 3)
 BLFX_FIXED_CODEC(lin_receive_error2)           // type 61 (§3.5, with §3.1.7 nested; versions 1 to 3)

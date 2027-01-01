@@ -371,19 +371,21 @@ result<void> encode_fd64_with(const S& s, const encode_options& options, const o
 
 }  // namespace detail
 
-#define BLFX_FD64_CODEC(S)                                                                                         \
-  result<S> S::decode(object_view view) { return detail::decode_fd64<S>(view); }                                  \
-  result<std::uint64_t> S::encoded_size(const encode_options& options) const {                                    \
-    return detail::fd64_size(*this, options);                                                                     \
-  }                                                                                                               \
-  result<void> S::encode_to(std::span<std::byte> out, const encode_options& options) const {                      \
-    return detail::encode_fd64(*this, out, options);                                                              \
-  }                                                                                                               \
-  result<void> S::encode_with(const encode_options& options, const output_provider& output) const {               \
-    return detail::encode_fd64_with(*this, options, output);                                                      \
+#define BLFX_FD64_CODEC_AS(S, HOW)                                                                                     \
+  HOW result<S> S::decode(object_view view) { return detail::decode_fd64<S>(view); }                                   \
+  result<std::uint64_t> S::encoded_size(const encode_options& options) const {                                         \
+    return detail::fd64_size(*this, options);                                                                          \
+  }                                                                                                                    \
+  result<void> S::encode_to(std::span<std::byte> out, const encode_options& options) const {                           \
+    return detail::encode_fd64(*this, out, options);                                                                   \
+  }                                                                                                                    \
+  HOW result<void> S::encode_with(const encode_options& options, const output_provider& output) const {                \
+    return detail::encode_fd64_with(*this, options, output);                                                           \
   }
+#define BLFX_FD64_CODEC(S) BLFX_FD64_CODEC_AS(S, )
+#define BLFX_FD64_CODEC_HOT(S) BLFX_FD64_CODEC_AS(S, BLFX_CODEC_FLATTEN)
 
-BLFX_FD64_CODEC(can_fd_message64)      // type 101 (CAN_and_General §3.4)
+BLFX_FD64_CODEC_HOT(can_fd_message64)      // type 101 (CAN_and_General §3.4)
 BLFX_FD64_CODEC(can_fd_error_frame64)  // type 104 (§3.7)
 
 #undef BLFX_FD64_CODEC
