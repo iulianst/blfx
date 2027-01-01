@@ -87,6 +87,10 @@ struct encode_options {
   fd64_form can_fd_form = fd64_form::full;  ///< the CAN FD 64 form written
 };
 
+namespace detail {
+struct output_provider_access;  // blfx's own codecs and writer
+}  // namespace detail
+
 /// Where a typed struct's encode_with() (`blfx/objects/*.hpp`) encodes to: a
 /// function and its context, asked once for exactly the encoded size's
 /// bytes. writer::write(const T&) passes one of its own; a caller may build
@@ -136,6 +140,7 @@ public:
   }
 
 private:
+  friend struct detail::output_provider_access;
   void* context_;
   result<std::span<std::byte>> (*function_)(void*, std::uint64_t);
 };

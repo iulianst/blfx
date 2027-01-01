@@ -285,13 +285,13 @@ public:
   /// writer from encode_with are refused as from encode_to.
   template <detail::encodable_object T>
   result<void> write(const T& typed) {
-    auto options = typed_write_options();
-    if (!options) {
-      return detail::error_result<void>(std::move(options).error());
-    }
     if constexpr (detail::encodable_with<T>) {
-      return write_typed_with(options.value(), encoder_with_ref{std::addressof(typed), &encode_with_thunk<T>});
+      return write_with(encoder_with_ref{std::addressof(typed), &encode_with_thunk<T>});
     } else {
+      auto options = typed_write_options();
+      if (!options) {
+        return detail::error_result<void>(std::move(options).error());
+      }
       auto size = typed.encoded_size(options.value());
       if (!size) {
         return detail::error_result<void>(std::move(size).error());
@@ -482,7 +482,12 @@ private:
   // then encode_with through the writer's provider (its one request checked
   // for size and given the current container's room when the object fits
   // there, else the writer's buffer), then the write.
+  // Reached only by code compiled against blfx 0.3's or older headers, after
+  // its own typed_write_options() call; write_with() does both in one call.
   result<void> write_typed_with(const encode_options& options, encoder_with_ref encoder);
+  // write(const T&) for a type with encode_with: typed_write_options(), then
+  // write_typed_with().
+  result<void> write_with(encoder_with_ref encoder);
   // The typed write's later steps in blfx 0.1 (a buffer of exactly `size`
   // bytes, the size checks first; writing the encoded object), kept for
   // code compiled against those headers; write_encoded is also

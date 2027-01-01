@@ -4,6 +4,7 @@
 #ifndef BLFX_SRC_FORMAT_LAST_OBJECT_TIME_HPP
 #define BLFX_SRC_FORMAT_LAST_OBJECT_TIME_HPP
 
+#include <blfx/endian.hpp>
 #include <blfx/system_time.hpp>
 
 #include <cstddef>
@@ -24,13 +25,28 @@ struct last_object {
 // Empty when no object was written.
 using last_object_input = std::optional<last_object>;
 
+// The smallest object that holds a timestamp: base header (16), flags (+16),
+// client index (+20), object version (+22), timestamp (+24, 8 bytes).
+inline constexpr std::uint64_t timed_object_min_size = 32;
+
 // The last_object for an object's bytes. Precondition: the span size equals
 // the object's size field (the caller passes exactly the object, checked
 // against that field); the size is taken from the span, never from the field.
 // The flags at +16 and the timestamp at +24 are read only when the object
 // holds at least 32 bytes; a shorter object carries no timestamp. The header
 // version is not looked at.
-[[nodiscard]] last_object last_object_from_bytes(std::span<const std::byte> object) noexcept;
+// Inline: every object written calls it.
+[[nodiscard]] inline last_object last_object_from_bytes(std::span<const std::byte> object) noexcept {
+  last_object out;
+  out.object_size = object.size();
+  if (out.object_size < timed_object_min_size) {
+    return out;  // nothing past the object's own bytes is read
+  }
+  // Both lie inside the 32 bytes.
+  out.flags = load_le<std::uint32_t>(object, 16).value_or(0);
+  out.timestamp = load_le<std::uint64_t>(object, 24).value_or(0);
+  return out;
+}
 
 // The header's two last-object fields: 0x38 and 0x5C.
 struct last_object_stamp {

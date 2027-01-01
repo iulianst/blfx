@@ -17,6 +17,7 @@
 #include "attribute_store.hpp"
 #include "call_owner.hpp"
 #include "writer_access.hpp"
+#include "writer_output.hpp"
 
 #include <algorithm>
 #include <array>
@@ -374,8 +375,14 @@ struct writer::impl {
   // was built in its own allocation), else written from where it was built.
   result<void> commit_built(detail::payload_slot slot, std::span<std::byte> target);
 
-  // The provider write_typed_with() hands to a type's encode_with, and what
-  // its requests did. The first request of 16 bytes to 64 MiB is granted: a
+  // write_typed_with()'s and write_with()'s shared body: encode_with run
+  // through a provider_frame, then the object written.
+  BLFX_WRITE_STEP_INLINE result<void> write_through(const encode_options& encode_as, encoder_with_ref encoder);
+
+  // The provider write_through() hands to a type's encode_with, and what
+  // its requests did. A blfx struct's codec takes the room offered in the
+  // frame's writer_output itself when the object fits there, not zeroed
+  // (writer_output.hpp). Any other request comes to grant(): the first request of 16 bytes to 64 MiB is granted: a
   // target taken as built_write() takes one, zeroed. A request for a size
   // the writer refuses, or any second request, is refused, and the first
   // refusal is kept (its kind and size; the error is made from them); a
@@ -383,9 +390,21 @@ struct writer::impl {
   // refused, but asked: a later request is refused as a second one
   // (errc::invalid_state), and a return without one is "without an output
   // granted to it".
-  class provider_frame {
+  class provider_frame : private detail::writer_output {
   public:
-    provider_frame(impl& s, bool own_block) noexcept : s_(s), own_block_(own_block), provider(this, &request) {}
+    // No room is offered past the fallback buffer's size: a larger object
+    // goes through grant(), which grows that buffer, so that the buffer
+    // still holds the largest object built so far.
+    provider_frame(impl& s, bool own_block) noexcept
+        : s_(s),
+          own_block_(own_block),
+          provider(static_cast<detail::writer_output*>(this), &detail::request_writer_output) {
+      request = &grant;
+      if (!own_block) {
+        at = s.objects.room_at();
+        room = std::min(s.objects.room(), s.fallback.size());
+      }
+    }
     provider_frame(const provider_frame&) = delete;
     provider_frame& operator=(const provider_frame&) = delete;
 
@@ -393,17 +412,20 @@ struct writer::impl {
     // error, else errc::invalid_object without a granted request, else the
     // object granted, checked and written (commit_built()).
     result<void> finish();
+    // finish() for the object nearly every write makes: granted, writable
+    // and placed with room left after it (object_writer::commit_in_room).
+    // Returns false, changing nothing, for anything else.
+    [[nodiscard]] bool finish_in_room() noexcept;
 
   private:
-    static result<std::span<std::byte>> request(void* context, std::uint64_t size);
+    static result<std::span<std::byte>> grant(detail::writer_output& self, std::uint64_t size);
 
     impl& s_;
     bool own_block_;
     enum class refusal : unsigned char { none, size, again };
     error refusal_error() const;
 
-    bool asked_ = false;
-    bool granted_ = false;
+    bool granted_ = false;  // by grant()
     refusal refused_ = refusal::none;
     std::uint64_t refused_size_ = 0;
     detail::payload_slot slot_;
@@ -765,6 +787,10 @@ BLFX_WRITE_STEP_INLINE result<void> writer::impl::commit_built(detail::payload_s
       v.kind != detail::object_class::ok) {
     return detail::object_error(target.size(), v);
   }
+  // Nearly every object: built in the slot, room left after it.
+  if (!slot.empty() && target.data() == slot.data && objects.commit_in_room(slot)) {
+    return {};
+  }
   // One result, made and returned (named return value): no other is made,
   // moved or destroyed on a write that succeeds.
   return guarded([&]() BLFX_WRITE_LAMBDA_INLINE -> result<void> {
@@ -817,15 +843,16 @@ error writer::impl::provider_frame::refusal_error() const {
   return error{errc::invalid_state, 0, 0, 0, false, "encode_with asked for its output more than once"};
 }
 
-result<std::span<std::byte>> writer::impl::provider_frame::request(void* context, std::uint64_t size) {
-  provider_frame& f = *static_cast<provider_frame*>(context);
-  if (f.asked_) {
+result<std::span<std::byte>> writer::impl::provider_frame::grant(detail::writer_output& self,
+                                                                          std::uint64_t size) {
+  provider_frame& f = static_cast<provider_frame&>(self);
+  if (f.asked) {
     if (f.refused_ == refusal::none) {
       f.refused_ = refusal::again;
     }
     return detail::fail(f.refusal_error());
   }
-  f.asked_ = true;
+  f.asked = true;
   if (size_refused(size)) {
     f.refused_ = refusal::size;
     f.refused_size_ = size;
@@ -846,10 +873,56 @@ BLFX_WRITE_STEP_INLINE result<void> writer::impl::provider_frame::finish() {
   if (refused_ != refusal::none) {
     return detail::fail(refusal_error());
   }
+  if (taken != 0) {  // by a blfx codec, at the container's slot
+    const detail::payload_slot slot = s_.objects.slot(taken);
+    return s_.commit_built(slot, slot.bytes());
+  }
   if (!granted_) {
     return detail::fail(errc::invalid_object, "encode_with returned without an output granted to it");
   }
   return s_.commit_built(slot_, target_);
+}
+
+BLFX_WRITE_STEP_INLINE bool writer::impl::provider_frame::finish_in_room() noexcept {
+  if (refused_ != refusal::none || taken == 0) {
+    return false;
+  }
+  const detail::payload_slot slot = s_.objects.slot(taken);
+  return !slot.empty() && detail::object_is_writable(slot.bytes(), s_.options.allow_container_objects) &&
+         s_.objects.commit_in_room(slot);
+}
+
+BLFX_WRITE_STEP_INLINE result<void> writer::impl::write_through(const encode_options& encode_as,
+                                                                encoder_with_ref encoder) {
+  if (!ready()) {
+    return detail::fail(state_error());
+  }
+  const busy_scope scope(*this);
+  // With BLFX_DEBUG_VIEWS the provider lives in an allocation of its own,
+  // freed on return, so a provider kept past encode_with is a use after
+  // free a sanitizer reports (as the target is: an allocation of its own).
+#if BLFX_DEBUG_VIEWS
+  const auto held = std::make_unique<provider_frame>(*this, true);
+  provider_frame& frame = *held;
+#else
+  provider_frame frame(*this, false);
+#endif
+  // The type's code runs outside guarded(): its error or exception, or a
+  // bad_alloc taking the target, leaves the writer as it was.
+  auto encoded = encoder.encode(encoder.object, encode_as, frame.provider);
+  if (!encoded) {
+    return encoded;
+  }
+  // Nearly every write ends here, with the one result encode_with made.
+  if (!frame.finish_in_room()) {
+    encoded = frame.finish();
+  }
+  return encoded;
+}
+
+result<std::span<std::byte>> detail::request_writer_output(void* context, std::uint64_t size) {
+  detail::writer_output& w = *static_cast<detail::writer_output*>(context);
+  return w.request(w, size);
 }
 
 namespace {
@@ -1042,27 +1115,18 @@ result<void> writer::write_typed_with(const encode_options& options, encoder_wit
     return detail::fail(invalid_state(moved_from));
   }
   BLFX_CALL_SCOPE(impl_->calls, "writer");
-  impl& s = *impl_;
-  if (!s.ready()) {
-    return detail::fail(s.state_error());
+  return impl_->write_through(options, encoder);
+}
+
+result<void> writer::write_with(encoder_with_ref encoder) {
+  if (!impl_) {
+    return detail::fail(invalid_state(moved_from));
   }
-  const impl::busy_scope scope(s);
-  // With BLFX_DEBUG_VIEWS the provider lives in an allocation of its own,
-  // freed on return, so a provider kept past encode_with is a use after
-  // free a sanitizer reports (as the target is: an allocation of its own).
-#if BLFX_DEBUG_VIEWS
-  const auto held = std::make_unique<impl::provider_frame>(s, true);
-  impl::provider_frame& frame = *held;
-#else
-  impl::provider_frame frame(s, false);
-#endif
-  // The type's code runs outside guarded(): its error or exception, or a
-  // bad_alloc taking the target, leaves the writer as it was.
-  auto encoded = encoder.encode(encoder.object, options, frame.provider);
-  if (!encoded) {
-    return encoded;
-  }
-  return frame.finish();
+  BLFX_CALL_SCOPE(impl_->calls, "writer");
+  encode_options o;
+  o.wide_char_width = impl_->options.wide_char_width;
+  o.can_fd_form = impl_->options.can_fd_form;
+  return impl_->write_through(o, encoder);
 }
 
 result<std::span<std::byte>> writer::typed_write_buffer(std::uint64_t size) {
@@ -1109,6 +1173,11 @@ result<void> writer::write_encoded(std::span<const std::byte> bytes) {
   if (const auto v = detail::classify_object(bytes, s.options.allow_container_objects);
       v.kind != detail::object_class::ok) {
     return detail::object_error(bytes.size(), v);
+  }
+  // Nearly every object: it leaves room in the container, so no sink is
+  // called.
+  if (s.objects.write_in_room(bytes)) {
+    return {};
   }
   // Busy while the sink may be called (a container the object fills, the
   // truncate after a failure): a sink callback's writer call is refused, so

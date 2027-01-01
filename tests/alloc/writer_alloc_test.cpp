@@ -16,6 +16,8 @@
 #include "object_read.hpp"
 #include "writer_helpers.hpp"
 
+#include <blfx/config.hpp>
+#include <blfx/objects/ethernet.hpp>
 #include <blfx/reader.hpp>
 #include <blfx/writer.hpp>
 
@@ -427,6 +429,67 @@ TEST(WriterAlloc, TargetAllocationFailureFromTheRequestWritesNothing) {
   ASSERT_TRUE(blfx::test::write_bytes(w, o).has_value());
   ASSERT_TRUE(w.close().has_value());
   EXPECT_EQ(w.statistics().object_count, 1u);
+}
+
+// A caller's type holding a blfx Ethernet frame that hides what its encode
+// did: an error's own bad_alloc included (counted in `thrown`).
+struct hiding_frame {
+  const blfx::ethernet_frame* frame = nullptr;
+  int* thrown = nullptr;
+  blfx::result<std::uint64_t> encoded_size(const blfx::encode_options&) const { return std::uint64_t{0}; }
+  blfx::result<void> encode_to(std::span<std::byte>, const blfx::encode_options&) const { return {}; }
+  blfx::result<void> encode_with(const blfx::encode_options& o, const blfx::output_provider& output) const {
+    try {
+      (void)frame->encode_with(o, output);
+    } catch (const std::bad_alloc&) {
+      ++*thrown;
+    }
+    return {};
+  }
+};
+
+// Where the writer's next object goes: noted by a write that then fails.
+struct noting_struct {
+  std::uintptr_t* at = nullptr;
+  blfx::result<std::uint64_t> encoded_size(const blfx::encode_options&) const { return std::uint64_t{64}; }
+  blfx::result<void> encode_to(std::span<std::byte> out, const blfx::encode_options&) const {
+    *at = reinterpret_cast<std::uintptr_t>(out.data());
+    return blfx::test::failed(blfx::error{errc::invalid_argument, 0, 0, 0, false, {}});
+  }
+};
+
+// A blfx struct takes room in the container that still holds an earlier
+// container's object of its size, is refused (its payload lies there), and
+// making the error fails: a type that hides the exception writes nothing,
+// not the old object.
+TEST(WriterAlloc, HiddenAllocationFailureAfterTheRoomWasTakenWritesNothing) {
+#if BLFX_DEBUG_VIEWS
+  GTEST_SKIP() << "the room is an allocation of its own, gone after each write";
+#else
+  writer_options o;
+  o.compression_level = 0;
+  auto s = blfx::test::make_sink_writer(o);
+  std::uintptr_t at = 0;
+  ASSERT_FALSE(s->write(noting_struct{&at}).has_value());
+  blfx::ethernet_frame frame;
+  const std::vector<std::byte> payload(10, std::byte{0x44});
+  frame.payload = std::span<const std::byte>(payload);
+  ASSERT_TRUE(s->write(frame).has_value());  // 74 bytes at offset 0
+  ASSERT_TRUE(s->flush(flush_mode::container).has_value());
+  frame.payload = std::span<const std::byte>(reinterpret_cast<const std::byte*>(at) + 40, 10);
+  int thrown = 0;
+  cn::never_fail_size(debug_proxy_size());
+  cn::fail_after(0);
+  const auto r = s->write(hiding_frame{&frame, &thrown});
+  cn::fail_after(-1);
+  cn::never_fail_size(0);
+  EXPECT_EQ(thrown, 1);
+  ASSERT_FALSE(r.has_value());
+  EXPECT_EQ(r.error().code, errc::invalid_object);
+  EXPECT_EQ(s->statistics().object_count, 1u);
+  ASSERT_TRUE(s->close().has_value());
+  EXPECT_EQ(blfx::test::read_all(s.bytes()).objects(), 1u);
+#endif
 }
 
 // Every allocation in turn is made to fail, from create() to close(). After

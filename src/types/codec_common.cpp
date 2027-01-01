@@ -268,21 +268,16 @@ result<variable_parts> take_wide_parts(const typed_object& object, std::uint64_t
                                         " bytes exactly at neither 2 nor 4 bytes per character");
 }
 
+result<void> object_size_error() {
+  return fail(errc::invalid_object, "the object would be larger than 4294967295 bytes, the most its size field holds");
+}
+
 result<std::uint64_t> encoded_object_size(std::uint64_t start, std::span<const std::uint64_t> sizes) {
-  std::uint64_t total = start;
-  for (const std::uint64_t s : sizes) {
-    const auto next = checked_add(total, s);
-    if (!next || *next > max_encoded_object) {
-      return fail(errc::invalid_object, "the object would be larger than 4294967295 bytes, the most its size "
-                                        "field holds");
-    }
-    total = *next;
+  const std::optional<std::uint64_t> total = sum_object_size(start, sizes);
+  if (!total) {
+    return error_result<std::uint64_t>(object_size_error().error());
   }
-  if (total > max_encoded_object) {
-    return fail(errc::invalid_object, "the object would be larger than 4294967295 bytes, the most its size "
-                                      "field holds");
-  }
-  return total;
+  return *total;
 }
 
 result<void> check_length_widths(std::span<const variable_part_row> rows, std::span<const part_plan> parts) {

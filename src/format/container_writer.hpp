@@ -16,6 +16,7 @@
 #define BLFX_SRC_FORMAT_CONTAINER_WRITER_HPP
 
 #include "zlib_codec.hpp"
+#include "../internal_error.hpp"
 
 #include <blfx/error.hpp>
 #include <blfx/io.hpp>
@@ -23,6 +24,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <optional>
 #include <span>
@@ -82,12 +84,37 @@ public:
   // reallocated, but bytes past held() may be an earlier container's or a
   // refused build's, so whoever builds into the slot writes every byte of
   // it.
-  [[nodiscard]] payload_slot slot(std::size_t n) const noexcept;
+  [[nodiscard]] payload_slot slot(std::size_t n) const noexcept {
+    const std::size_t left = room();
+    // held_ and n are at most container_payload_size here (payload_slot).
+    const auto held = static_cast<std::uint32_t>(held_);
+    if (n == 0 || n > left) {
+      return payload_slot{nullptr, 0, held};
+    }
+    return payload_slot{room_at(), static_cast<std::uint32_t>(n), held};
+  }
   // Takes the object built in `slot` (from slot(), nothing placed since) as
   // placed: held() moves past it. A slot that is not this container's
   // current one (held() moved, or past the room) is a bug in blfx: the
   // process aborts, nothing taken.
-  void commit(const payload_slot& slot) noexcept;
+  void commit(const payload_slot& slot) noexcept {
+    const std::size_t n = slot.size;
+    // Checked first: a slot taken before held_ moved could otherwise take
+    // held_ past the payload buffer.
+    if (slot.held_at != held_ || n == 0 || n > room() || slot.data != room_at()) {
+      internal_error("an object built in place was committed to a slot the container no longer has");
+    }
+    held_ += n;
+  }
+  // Places `n` zero bytes, at most room() (a blfx bug otherwise: the process
+  // aborts). Writes no container.
+  void put_zeros(std::size_t n) noexcept {
+    if (n > room()) {
+      internal_error("zeros were placed past the container's room");
+    }
+    std::memset(room_at(), 0, n);
+    held_ += n;
+  }
 
   // Writes the current container, with its pad, at `level` when it holds
   // any byte; when it is empty, nothing, or with `even_if_empty` an empty
@@ -106,6 +133,8 @@ public:
   // The payload bytes the current container can still take: put() copies
   // that many bytes before it writes the container.
   [[nodiscard]] std::size_t room() const noexcept { return container_payload_size - held_; }
+  // The first of those bytes (slot()'s data), also when room() is 0.
+  [[nodiscard]] std::byte* room_at() const noexcept { return payload_.get() + container_header_size + held_; }
   // The file offset just after the last container (and its pad) written
   // whole.
   [[nodiscard]] std::uint64_t good_end() const noexcept { return good_end_; }

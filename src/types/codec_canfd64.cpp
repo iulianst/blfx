@@ -21,6 +21,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <type_traits>
 
@@ -197,41 +198,44 @@ struct fd64_plan {
 };
 
 template <class S>
-result<void> plan_fd64(const S& s, const encode_options& options, fd64_plan& p) {
+[[nodiscard]] bool plan_fd64(const S& s, const encode_options& options, fd64_plan& p, result<void>& refusal) {
   constexpr std::uint64_t fixed = S::disk_fixed_size;
   p.trailing = s.trailing;
-  const std::array<std::uint64_t, 1> tail{p.trailing.size()};
+  const std::uint64_t tail = p.trailing.size();
   // The form is checked first, as variable_size() checks its options: an
   // unknown one is refused whatever the struct holds.
   if (options.can_fd_form != fd64_form::full && options.can_fd_form != fd64_form::compact) {
-    return fail(errc::invalid_argument, "unknown CAN FD 64 form " +
-                                            std::to_string(static_cast<int>(options.can_fd_form)));
+    return refuse(refusal,
+                  fail(errc::invalid_argument, "unknown CAN FD 64 form " +
+                                               std::to_string(static_cast<int>(options.can_fd_form))));
   }
   if (has(s.anomalies, object_flags::fixed_part_short)) {
     if (s.data || s.data_gap || s.ext_frame_data) {
-      return fail(errc::invalid_object, "a CAN FD 64 struct flagged fixed_part_short holds data, a data gap or an "
-                                        "extension block (clear the flag to write them)");
+      return refuse(refusal,
+                    fail(errc::invalid_object, "a CAN FD 64 struct flagged fixed_part_short holds data, a data gap "
+                                               "or an extension block (clear the flag to write them)"));
     }
     const std::uint64_t end = extent_of(s).end;
     if (short_reaches_fixed_part(end, p.trailing.size(), S::disk_fixed_size)) {
-      return fail(errc::invalid_object, short_reaches_fixed_part_message);
+      return refuse(refusal, fail(errc::invalid_object, short_reaches_fixed_part_message));
     }
-    auto size = encoded_object_size(end, tail);
+    const std::optional<std::uint64_t> size = sum_object_size(end, tail);
     if (!size) {
-      return error_result<void>(std::move(size).error());
+      return refuse(refusal, object_size_error());
     }
     p.short_form = true;
     p.tail_at = end;
-    p.osz = size.value();
-    return {};
+    p.osz = *size;
+    return true;
   }
   if (s.data) {
     p.data_at = s.data->data();
     p.data_size = s.data->size();
   }
   if (p.data_size > max_data) {
-    return fail(errc::invalid_object, "CAN FD 64 data of " + std::to_string(p.data_size) +
-                                          " bytes: the valid data bytes member allows at most 64");
+    return refuse(refusal,
+                  fail(errc::invalid_object, "CAN FD 64 data of " + std::to_string(p.data_size) +
+                                             " bytes: the valid data bytes member allows at most 64"));
   }
   std::uint64_t at_least = 0;
   switch (options.can_fd_form) {
@@ -260,94 +264,130 @@ result<void> plan_fd64(const S& s, const encode_options& options, fd64_plan& p) 
       p.tail_at = fixed + p.data_size + ext_size;
       break;
     default:
-      return fail(errc::invalid_argument, "unknown CAN FD 64 form " +
-                                              std::to_string(static_cast<int>(options.can_fd_form)));
+      return refuse(refusal,
+                    fail(errc::invalid_argument, "unknown CAN FD 64 form " +
+                                                 std::to_string(static_cast<int>(options.can_fd_form))));
   }
-  auto size = encoded_object_size(p.tail_at, tail);
+  const std::optional<std::uint64_t> size = sum_object_size(p.tail_at, tail);
   if (!size) {
-    return error_result<void>(std::move(size).error());
+    return refuse(refusal, object_size_error());
   }
-  p.osz = std::max(size.value(), at_least);
-  return {};
+  p.osz = std::max(*size, at_least);
+  return true;
 }
 
 template <class S>
 result<std::uint64_t> fd64_size(const S& s, const encode_options& options) {
   static_assert(fd64_rows_ok<S>, "the layout rows of this struct do not match its members");
   fd64_plan p;
-  auto planned = plan_fd64(s, options, p);
-  if (!planned) {
-    return error_result<std::uint64_t>(std::move(planned).error());
+  result<void> refusal;
+  if (!plan_fd64(s, options, p, refusal)) {
+    return error_result<std::uint64_t>(std::move(refusal).error());
   }
   return p.osz;
 }
 
+// The disk offset of the member row named `name` (S's own rows; a name that
+// is not there does not compile).
+template <class S>
+consteval std::uint32_t member_offset(std::string_view name) {
+  for (const member_row& r : binding<S>::rows) {
+    if (r.name == name) {
+      return r.disk_offset;
+    }
+  }
+  throw "no member row of that name";
+}
+
 // The trailing bytes are moved into place first, with memmove (`out` may be
-// the very buffer they point into); then everything before them is zeroed
-// with the header, everything after them up to osz is zeroed, and the
-// members, the data, the data gap (full form, when it fits) and the block
-// are written, none of which reaches the trailing bytes. Every refusal
+// the very buffer they point into); then the fixed part is zeroed with the
+// header and its members are written, then the data, the data gap (full
+// form, when it fits) or zeros up to the block, and the block, none of which
+// reaches the trailing bytes; then everything after those up to osz is
+// zeroed. So every byte of the object is written, whatever `out` held: the
+// writer hands over room it has not zeroed (encode_into_output()). Every refusal
 // comes before the first write: the data may not lie in `out`, in either
 // form, nor the data gap when it is written (p.gap: the full form, the
 // block present, the gap filling the rest of the 64 bytes). A gap that is
 // not written (compact, another size, no block) may lie in `out`: it is
 // never read, so "copy the data out, then encode in place" works.
 template <class S>
-result<void> emit_fd64(const S& s, const fd64_plan& p, std::span<std::byte> out) {
-  auto room = check_output(out, p.osz);
-  if (!room) {
-    return room;
+[[nodiscard]] bool emit_fd64(const S& s, const fd64_plan& p, std::span<std::byte> out, result<void>& refusal) {
+  if (std::uint64_t{out.size()} < p.osz) {
+    return refuse(refusal, output_room_error(out.size(), p.osz));
   }
   const std::span<std::byte> o = out.first(static_cast<std::size_t>(p.osz));
   if (overlaps(p.data(), o)) {
-    return fail(errc::invalid_argument, "the CAN FD 64 data lies in the output buffer (only the trailing bytes may)");
+    return refuse(refusal,
+                  fail(errc::invalid_argument, "the CAN FD 64 data lies in the output buffer (only the trailing "
+                                               "bytes may)"));
   }
   if (overlaps(p.data_gap, o)) {  // empty unless p.gap
-    return fail(errc::invalid_argument,
-                "the CAN FD 64 data gap lies in the output buffer and the full form writes it back (only the "
-                "trailing bytes may lie there)");
+    return refuse(refusal,
+                  fail(errc::invalid_argument, "the CAN FD 64 data gap lies in the output buffer and the full form "
+                                               "writes it back (only the trailing bytes may lie there)"));
   }
   const auto tail_at = static_cast<std::size_t>(p.tail_at);  // >= 32, and tail_at + trailing <= osz
   const std::size_t tail = p.trailing.size();
   if (tail != 0) {
     std::memmove(o.data() + tail_at, p.trailing.data(), tail);
   }
-  write_header(o.first(tail_at), struct_row<S>, static_cast<std::uint32_t>(S::type),
-               static_cast<std::uint32_t>(p.osz), s.header);
-  std::fill(o.begin() + static_cast<std::ptrdiff_t>(tail_at + tail), o.end(), std::byte{0});
-  S w = s;  // members only; its spans are not written through
-  if (!p.short_form) {
-    w.valid_data_bytes = static_cast<std::uint8_t>(p.data_size);  // <= 64
-    w.ext_data_offset = p.offset;
+  const auto osz = static_cast<std::uint32_t>(p.osz);
+  if (p.short_form) {
+    write_header(o.first(tail_at), struct_row<S>, static_cast<std::uint32_t>(S::type), osz, s.header);
+    each_member<S>(s, [o](const auto& m, auto r) {
+      if (m.has_value()) {
+        write_value(o, r.disk_offset, *m);
+      }
+    });
+    return true;  // osz is tail_at + tail (plan_fd64())
   }
-  each_member<S>(w, [o](const auto& m, const member_row& r) {
+  // The fixed part, a span of constant size inside `o` (osz >= fixed), so
+  // that each store's check is decided at compile time.
+  constexpr std::size_t fixed = S::disk_fixed_size;
+  const std::span<std::byte> head{o.data(), fixed};
+  std::fill(head.begin(), head.end(), std::byte{0});
+  store_header(head, struct_row<S>, static_cast<std::uint32_t>(S::type), osz, s.header);
+  each_member<S>(s, [head](const auto& m, auto r) {
     if (m.has_value()) {
-      write_value(o, r.disk_offset, *m);
+      write_value(head, r.disk_offset, *m);
     }
   });
-  if (!p.short_form) {
-    if (p.data_size != 0) {
-      put_bytes(o, S::disk_fixed_size, p.data());
-    }
-    if (p.gap) {
-      put_bytes(o, S::disk_fixed_size + p.data_size, p.data_gap);
-    }
-    if (p.ext) {
-      write_value(o, p.ext_at, s.ext_frame_data.value_or(can_fd_ext_frame_data{}));
-    }
+  // Both written from the plan, over whatever the struct holds.
+  write_value(head, member_offset<S>("mValidDataBytes"), static_cast<std::uint8_t>(p.data_size));  // <= 64
+  write_value(head, member_offset<S>("mExtDataOffset"), p.offset);
+  std::size_t at = fixed;  // where the next byte goes
+  if (p.data_size != 0) {
+    put_bytes(o, at, p.data());
+    at += static_cast<std::size_t>(p.data_size);
   }
-  return {};
+  if (p.gap) {
+    put_bytes(o, at, p.data_gap);
+    at += p.data_gap.size();
+  }
+  if (p.ext) {
+    const auto ext_at = static_cast<std::size_t>(p.ext_at);  // >= at (plan_fd64())
+    std::fill(o.begin() + static_cast<std::ptrdiff_t>(at), o.begin() + static_cast<std::ptrdiff_t>(ext_at),
+              std::byte{0});
+    write_value(o, ext_at, s.ext_frame_data.value_or(can_fd_ext_frame_data{}));
+    at = ext_at + static_cast<std::size_t>(ext_size);
+  }
+  if (at != tail_at) {
+    internal_error("a CAN FD 64 object's parts do not end where its trailing bytes start");
+  }
+  std::fill(o.begin() + static_cast<std::ptrdiff_t>(tail_at + tail), o.end(), std::byte{0});
+  return true;
 }
 
 template <class S>
 result<void> encode_fd64(const S& s, std::span<std::byte> out, const encode_options& options) {
   static_assert(fd64_rows_ok<S>, "the layout rows of this struct do not match its members");
   fd64_plan p;
-  auto planned = plan_fd64(s, options, p);
-  if (!planned) {
-    return planned;
+  result<void> refusal;
+  if (plan_fd64(s, options, p, refusal)) {
+    (void)emit_fd64(s, p, out, refusal);
   }
-  return emit_fd64(s, p, out);
+  return refusal;
 }
 
 // encode_with(): the plan, one request for exactly its size, the encode.
@@ -355,16 +395,12 @@ template <class S>
 result<void> encode_fd64_with(const S& s, const encode_options& options, const output_provider& output) {
   static_assert(fd64_rows_ok<S>, "the layout rows of this struct do not match its members");
   fd64_plan p;
-  auto planned = plan_fd64(s, options, p);
-  if (!planned) {
-    return planned;
+  result<void> refusal;
+  if (plan_fd64(s, options, p, refusal)) {
+    encode_into_output(output, p.osz, refusal,
+                       [&](std::span<std::byte> out, result<void>& why) { return emit_fd64(s, p, out, why); });
   }
-  std::span<std::byte> out;
-  auto granted = request_output(output, p.osz, out);
-  if (!granted) {
-    return granted;
-  }
-  return emit_fd64(s, p, out);
+  return refusal;
 }
 
 }  // namespace
