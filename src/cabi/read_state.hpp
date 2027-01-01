@@ -8,8 +8,8 @@
 // structure holds pointers takes the object's bytes from the reader before
 // it checks them (`taken`); when the check refuses it, or an allocation
 // fails after it, the object stays announced with its bytes held, and a
-// repeated read or a skip uses those bytes without calling the reader. Every call that takes the
-// caller's header compares only what a peek wrote there (the signature and
+// repeated read or a skip uses those bytes without calling the reader.
+// Every call that takes the caller's header compares only what a peek wrote there (the signature and
 // the type number), and only after it knows the caller's buffer holds the
 // 16 bytes of a base header. A call that fails one of its checks writes
 // nothing and leaves the announced object as it was; it allocates nothing,
@@ -70,10 +70,83 @@ struct read_state {
   // whether it succeeded, was refused or failed. A free of that address
   // keeps it (so a second free is limited by the same size); only a later
   // sized read into the same address replaces it, and the close drops it.
-  // One entry per distinct buffer address. A buffer only a peek wrote (no
+  // One record per distinct buffer address. A buffer only a peek wrote (no
   // sized read) has none: a free of it reads the type's full structure,
   // the caller's.
-  std::unordered_map<std::uintptr_t, std::size_t> read_records;
+  //
+  // Kept in two places, used only through record(), record_of() and
+  // record_count(): the latest sized read's record (`recent_*`), and every
+  // other address's (`other_records`). The latest one shadows any older
+  // record of its address in the map, and moves into the map only when a
+  // sized read into another address replaces it, so a loop that reads into
+  // one buffer never hashes, neither in the read nor in the free.
+  //
+  // A read that found no memory for a record fails, and its own record is
+  // kept apart (`unplaced_*`) until a sized read into its address makes it
+  // anew. There is room for one: when a second address needs it, the first
+  // one's size is not known any more, and from then on an address without a
+  // record counts as one recorded with size 0, so that a free of it reads
+  // nothing (`record_lost`, until the close).
+  std::unordered_map<std::uintptr_t, std::size_t> other_records;
+  std::uintptr_t recent_key = 0;
+  std::size_t recent_size = 0;
+  bool has_recent = false;
+  // Never the latest record's address, nor one in the map.
+  std::uintptr_t unplaced_key = 0;
+  std::size_t unplaced_size = 0;
+  bool has_unplaced = false;
+  bool record_lost = false;
+
+  // Records `size` for the buffer at `key` (a sized read), replacing any
+  // record of that address. Moving the latest record of another address into
+  // the map may throw std::bad_alloc; no free reads past `size` then either:
+  // an older record of `key` holds `size` by then, and without one it is kept
+  // apart. Every other record stays as it was, except one already kept apart.
+  void record(std::uintptr_t key, std::size_t size) {
+    if (has_recent && recent_key != key) {
+      const auto older = other_records.find(key);
+      const bool replaced = older != other_records.end();
+      if (replaced) {
+        older->second = size;
+      }
+      try {
+        other_records.insert_or_assign(recent_key, recent_size);
+      } catch (...) {
+        if (!replaced) {
+          record_lost = record_lost || (has_unplaced && unplaced_key != key);
+          unplaced_key = key;
+          unplaced_size = size;
+          has_unplaced = true;
+        }
+        throw;
+      }
+      if (has_unplaced && unplaced_key == key) {
+        has_unplaced = false;
+      }
+    }
+    recent_key = key;
+    recent_size = size;
+    has_recent = true;
+  }
+  // The size the latest sized read into `key` was given; empty when none
+  // was made. 0 when one may have been made whose record was lost.
+  [[nodiscard]] std::optional<std::size_t> record_of(std::uintptr_t key) const noexcept {
+    if (has_recent && recent_key == key) {
+      return recent_size;
+    }
+    if (const auto found = other_records.find(key); found != other_records.end()) {
+      return found->second;
+    }
+    if (has_unplaced && unplaced_key == key) {
+      return unplaced_size;
+    }
+    return record_lost ? std::optional<std::size_t>{0} : std::nullopt;
+  }
+  // How many distinct addresses hold a record.
+  [[nodiscard]] std::size_t record_count() const noexcept {
+    const bool shadowed = has_recent && other_records.find(recent_key) != other_records.end();
+    return other_records.size() + (has_recent && !shadowed ? 1 : 0) + (has_unplaced ? 1 : 0);
+  }
 
   // Nothing announced any more.
   void forget() noexcept {
@@ -121,7 +194,7 @@ bool skip_object(reader& r, read_state& s, const unsigned char* base);
 
 // BLReadObjectSecure. First the read record: whatever the type and the
 // size, `object`'s address is recorded with `size`
-// (read_state::read_records), replacing any earlier record there, whatever
+// (read_state::record()), replacing any earlier record there, whatever
 // the call's outcome; a std::bad_alloc while recording is thrown
 // to the caller (the call fails). Then its checks in this order, each
 // failure writing no byte of `object`, allocating nothing more and leaving
@@ -147,21 +220,21 @@ bool read_object_secure(reader& r, read_state& s, unsigned char* object, std::si
 // `object`'s address was given fewer than 16 bytes, reads nothing and
 // returns false. Otherwise reads the type number at +12 of `object` (whose
 // 16 header bytes the caller owns: a recorded read was given at least 16)
-// and, for a type whose structure holds pointers, the pointer slots of
-// that type at the target's offsets: when a read was recorded at
-// `object`'s address, only the slots that lay wholly within that read's
-// size; otherwise (a buffer only a peek wrote, or the caller's own) every
-// slot (the caller's structure is the type's). Each
-// slot value is only looked up, never dereferenced: a registered block is
-// freed and unregistered (its entry, emptied, kept as
-// read_state::spare_block, replacing any kept before), the empty-part
-// sentinel counts as released, any other value is ignored. The read record of `object`'s address is kept, so
-// a repeated free reads within the same size (a later read into that
-// address replaces it; the close drops it). True for a type without pointers, or when at least one slot named a
+// and, for a type whose structure holds pointers, the pointer slots of that
+// type at the target's offsets: when a read was recorded at `object`'s
+// address, only the slots that lay wholly within that read's size; otherwise
+// (a buffer only a peek wrote, or the caller's own) every slot (the caller's
+// structure is the type's). Each slot value is only looked up, never
+// dereferenced: a registered block is freed and unregistered (its entry,
+// emptied, kept as read_state::spare_block, replacing any kept before), the
+// empty-part sentinel counts as released, any other value is ignored. The
+// read record of `object`'s address is kept, so a repeated free reads within
+// the same size (a later read into that address replaces it; the close drops
+// it). True for a type without pointers, or when at least one slot named a
 // registered block or the sentinel, or was a null empty part of a type with
 // empty_part_null (139, 140) in a buffer recorded as read here: true means
-// nothing is outstanding for this buffer. Never writes `object`, never calls the
-// reader, allocates nothing.
+// nothing is outstanding for this buffer. Never writes `object`, never calls
+// the reader, allocates nothing.
 bool free_object(read_state& s, const unsigned char* object) noexcept;
 
 }  // namespace blfx::detail::cabi

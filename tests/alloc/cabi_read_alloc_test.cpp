@@ -81,8 +81,9 @@ struct split_read_file {
 
 }  // namespace
 
-// Each allocation of the read of X made to fail in turn, the first being
-// its buffer's read record (every sized read makes one, format-notes §18):
+// Each allocation of the read of X made to fail in turn, a node for the
+// read records among them when the read makes one (every sized read
+// records its buffer, format-notes §18):
 // the read returns 0 with nothing written, X stays announced (the
 // timestamp peek still answers for it, a second peek fails), and the retry
 // returns X's bytes, S next.
@@ -130,6 +131,70 @@ TEST(CabiReadAlloc, FailedReadKeepsTheObjectForARetry) {
   }
   EXPECT_TRUE(completed) << "the read never ran without a failure";
   EXPECT_GE(failures, 1) << "no failure hit the read";
+}
+
+// A sized read that fails because its record could not be made still limits
+// the free of its buffer (docs/format-notes.md §18). Shown with structures
+// that name live blocks: a free that read past the size given would find one
+// and return 1. `a`, read into before with a larger size, is given to a
+// 16-byte read; `fresh`, never read into, likewise, until it is read into again; so is
+// `second` after it, and a structure at any other address is freed in full as
+// before. With `third` while `second` still waits, the size of `second` is no
+// longer known, and a free of any address without a record reads nothing. The
+// reads that were recorded stay freeable.
+TEST(CabiReadAlloc, FailedRecordStillLimitsTheFree) {
+  exempt_guard exempt;
+  scratch_dir dir;
+  const std::vector<std::byte> frame = blfx::test::ethernet_frame_ex_reference();
+  read_handle h(dir, "record.blf", blfx::test::one_container_file({frame, frame, frame, frame, frame}));
+  constexpr std::size_t size = 88 + 64;
+  guarded_buffer a(size);
+  guarded_buffer b(size);
+  guarded_buffer c(size);
+  guarded_buffer fresh(size);
+  guarded_buffer second(size);
+  guarded_buffer third(size);
+  guarded_buffer other(size);
+  guarded_buffer copied(size);
+  VBLObjectHeaderBase base;
+  for (guarded_buffer* into : {&a, &b, &c}) {
+    ASSERT_TRUE(blfx::test::peek(h.get(), base));
+    into->put_base(base);
+    ASSERT_EQ(BLReadObjectSecure(h.get(), into->object(), size), 1);
+  }
+  std::memcpy(fresh.data(), b.data(), size);
+  std::memcpy(second.data(), b.data(), size);
+  std::memcpy(third.data(), b.data(), size);
+  std::memcpy(copied.data(), c.data(), size);
+  std::memcpy(other.data(), b.data(), size);
+  ASSERT_TRUE(blfx::test::peek(h.get(), base));
+  const auto failed_read = [&](guarded_buffer& into) {
+    const int before = cn::injected_failures();
+    cn::fail_after(0);
+    const int returned = BLReadObjectSecure(h.get(), into.object(), 16);
+    cn::fail_after(-1);
+    EXPECT_EQ(cn::injected_failures(), before + 1);
+    EXPECT_EQ(returned, 0);
+  };
+  failed_read(a);
+  EXPECT_EQ(BLFreeObject(h.get(), a.object()), 0);
+  failed_read(fresh);
+  EXPECT_EQ(BLFreeObject(h.get(), fresh.object()), 0);
+  failed_read(fresh);  // the same buffer again: still known
+  EXPECT_EQ(BLFreeObject(h.get(), fresh.object()), 0);
+  // The object is still announced, and a read into the same buffer records it.
+  fresh.put_base(base);
+  ASSERT_EQ(BLReadObjectSecure(h.get(), fresh.object(), size), 1);
+  EXPECT_EQ(BLFreeObject(h.get(), fresh.object()), 1);
+  ASSERT_TRUE(blfx::test::peek(h.get(), base));
+  failed_read(second);
+  EXPECT_EQ(BLFreeObject(h.get(), second.object()), 0);
+  EXPECT_EQ(BLFreeObject(h.get(), copied.object()), 1);
+  failed_read(third);
+  EXPECT_EQ(BLFreeObject(h.get(), third.object()), 0);
+  EXPECT_EQ(BLFreeObject(h.get(), second.object()), 0);
+  EXPECT_EQ(BLFreeObject(h.get(), other.object()), 0);
+  EXPECT_EQ(BLFreeObject(h.get(), b.object()), 1);
 }
 
 // Each allocation of the skip of X made to fail in turn: the skip returns

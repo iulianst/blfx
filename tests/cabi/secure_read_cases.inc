@@ -7,8 +7,8 @@
 // an exact size make every read or write past them a report; and the
 // allocation tests (BLFX_TEST_COUNTING_NEW=1, CTest names prefixed
 // "alloc."), whose counting operator new asserts that a refused read
-// allocates no block (only its read record, which every sized read makes
-// for a buffer address not yet recorded) and that a read allocates
+// allocates no block (at most a node for the read records, which every
+// sized read updates) and that a read allocates
 // exactly the block its parts need. Public API only, apart from the counting allocator.
 //
 // The files hold three objects: A (a 56-byte CAN message at 1 ms, id
@@ -185,8 +185,8 @@ TEST(CabiRead, NonPointerVerbatim) {
 // exactly 8 bytes, declared as 8, is never read (AddressSanitizer would
 // report a read of its +12). Every sized read records its buffer, so the
 // refused read records it with its 8 bytes (format-notes §18): the first
-// call allocates that record only, no block; a repeated call replaces it
-// in place and allocates nothing.
+// call allocates no block (at most a record node); a repeated call
+// replaces the record in place and allocates nothing.
 TEST(CabiRead, SizeCheckedBeforeBase) {
   scratch_dir dir;
   read_handle h(dir, around(blfx::test::ethernet_frame_ex_reference()), "size8.blf");
@@ -214,8 +214,8 @@ TEST(CabiRead, SizeCheckedBeforeBase) {
 // pointer-type object whose part runs past its end (a frame length of 11
 // where 10 bytes follow). None allocates a block. Every sized read records
 // its buffer (format-notes §18): the first read into a buffer address
-// allocates that record, and later reads into the same address replace it
-// in place and allocate nothing.
+// allocates no block (at most a record node), and later reads into the same
+// address replace the record in place and allocate nothing.
 TEST(CabiRead, FailedChecksWriteAndAllocateNothing) {
   scratch_dir dir;
   const auto a = blfx::test::can_at(1000000, id_a);

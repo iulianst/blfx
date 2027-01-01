@@ -482,13 +482,17 @@ private:
     check(buf->guard_intact());
     const auto blocks_after = block_keys(*entry_);
     // Every sized read, of any type, refused or not, records its address
-    // with the size it was given; one record per distinct address (§18).
-    read_addresses_.insert(reinterpret_cast<std::uintptr_t>(buf->data()));
+    // with the size it was given; one record per distinct address, each the
+    // latest size given there (§18): every record the model holds is
+    // checked, so an older size of an address never comes back.
+    records_[reinterpret_cast<std::uintptr_t>(buf->data())] = size;
     {
       const std::lock_guard<std::mutex> lock(entry_->mutex);
-      const auto record = entry_->reading->read_records.find(reinterpret_cast<std::uintptr_t>(buf->data()));
-      check(record != entry_->reading->read_records.end() && record->second == size);
-      check(entry_->reading->read_records.size() == read_addresses_.size());
+      for (const auto& [address, recorded] : records_) {
+        const auto record = entry_->reading->record_of(address);
+        check(record.has_value() && *record == recorded);
+      }
+      check(entry_->reading->record_count() == records_.size());
     }
     if (wrong_header) {
       check(r == 0);
@@ -536,10 +540,10 @@ private:
       // may be an earlier, dropped buffer's record, a refused read's
       // included: the address decides); below 16 bytes nothing is read.
       std::optional<std::size_t> limit;
-      const auto record = entry_->reading->read_records.find(reinterpret_cast<std::uintptr_t>(object));
-      if (record != entry_->reading->read_records.end()) {
-        limit = record->second;
+      if (const auto found = records_.find(reinterpret_cast<std::uintptr_t>(object)); found != records_.end()) {
+        limit = found->second;
       }
+      check(entry_->reading->record_of(reinterpret_cast<std::uintptr_t>(object)) == limit);
       std::uint32_t type = 0;
       if (limit && *limit < 16) {
         expected = 0;
@@ -882,8 +886,9 @@ private:
   std::uint32_t type_ = 0;
   std::uint64_t last_time_ = 0;
   std::vector<read_done> reads_;
-  // Every buffer address a sized read was given on this handle.
-  std::set<std::uintptr_t> read_addresses_;
+  // Every buffer address a sized read was given on this handle, with the
+  // size the latest such read was given (the model of the read records).
+  std::map<std::uintptr_t, std::size_t> records_;
   bool attributes_checked_ = false;
   std::vector<expected_attribute> last_checked_;
   // The attributes set on the read handle, by key, and every set made.

@@ -68,15 +68,15 @@ TEST(CabiReadInternal, CloseReleasesTheReadState) {
     // One record for each distinct buffer address read into: the refused
     // read's is kept too, beside the successful one's (and the record of
     // the buffer A was read into, unless a later buffer took its address).
-    const auto& records = entry->reading->read_records;
-    const auto good_record = records.find(reinterpret_cast<std::uintptr_t>(good.data()));
-    const auto refused_record = records.find(reinterpret_cast<std::uintptr_t>(refused.data()));
-    ASSERT_NE(good_record, records.end());
-    ASSERT_NE(refused_record, records.end());
-    EXPECT_EQ(good_record->second, good.size());
-    EXPECT_EQ(refused_record->second, refused.size());
-    EXPECT_GE(records.size(), 2u);
-    EXPECT_LE(records.size(), 3u);
+    const auto& reading = *entry->reading;
+    const auto good_record = reading.record_of(reinterpret_cast<std::uintptr_t>(good.data()));
+    const auto refused_record = reading.record_of(reinterpret_cast<std::uintptr_t>(refused.data()));
+    ASSERT_TRUE(good_record.has_value());
+    ASSERT_TRUE(refused_record.has_value());
+    EXPECT_EQ(*good_record, good.size());
+    EXPECT_EQ(*refused_record, refused.size());
+    EXPECT_GE(reading.record_count(), 2u);
+    EXPECT_LE(reading.record_count(), 3u);
   }
   EXPECT_EQ(BLCloseHandle(h), 1);
   {
@@ -110,8 +110,7 @@ TEST(CabiReadInternal, RefusedReadRecordsTheBuffer) {
   ASSERT_NE(entry, nullptr);
   const auto record_of = [&](const void* at) -> std::size_t {
     const std::lock_guard<std::mutex> lock(entry->mutex);
-    const auto found = entry->reading->read_records.find(reinterpret_cast<std::uintptr_t>(at));
-    return found == entry->reading->read_records.end() ? 0 : found->second;
+    return entry->reading->record_of(reinterpret_cast<std::uintptr_t>(at)).value_or(0);
   };
   EXPECT_EQ(record_of(b.data()), b.size());
   ASSERT_TRUE(blfx::test::peek(h.get(), base));
@@ -145,12 +144,11 @@ TEST(CabiReadInternal, EverySizedReadRecordsOncePerAddress) {
   ASSERT_NE(entry, nullptr);
   const auto record_of = [&](const void* at) -> std::size_t {
     const std::lock_guard<std::mutex> lock(entry->mutex);
-    const auto found = entry->reading->read_records.find(reinterpret_cast<std::uintptr_t>(at));
-    return found == entry->reading->read_records.end() ? 0 : found->second;
+    return entry->reading->record_of(reinterpret_cast<std::uintptr_t>(at)).value_or(0);
   };
   const auto records = [&] {
     const std::lock_guard<std::mutex> lock(entry->mutex);
-    return entry->reading->read_records.size();
+    return entry->reading->record_count();
   };
   blfx::test::guarded_buffer b(56);
   ASSERT_EQ(BLReadObjectSecure(h.get(), b.object(), 56), 0);  // nothing announced
@@ -178,6 +176,54 @@ TEST(CabiReadInternal, EverySizedReadRecordsOncePerAddress) {
   EXPECT_EQ(record_of(b.data()), 3u);
   EXPECT_EQ(record_of(c.data()), 20u);
   EXPECT_EQ(records(), 2u);
+}
+
+// The latest sized read's record and the older ones (read_state::record):
+// reads into two buffers taking turns, each time with another size, every
+// record the latest size of its address, also once an address's latest
+// record has moved behind another one's and back (an older record of that
+// address must not come back), one record per address throughout; and the
+// close drops them all. Plain CAN messages read as stored.
+TEST(CabiReadInternal, LatestRecordShadowsOlderOne) {
+  blfx::test::scratch_dir dir;
+  std::vector<std::vector<std::byte>> objects;
+  for (std::uint32_t i = 0; i < 6; ++i) {
+    objects.push_back(blfx::test::can_at(1000000 * (i + 1), 0x100 + i, i + 1));
+  }
+  const auto path = dir / "turns.blf";
+  blfx::test::write_file(path, blfx::test::one_container_file(objects));
+  BLHANDLE h = BLCreateFile(blfx::test::narrow(path).c_str(), blfx::test::cabi_read_mode);
+  ASSERT_NE(h, BLINVALID_HANDLE_VALUE);
+  handle_entry* const entry = blfx::detail::cabi::registry().find(h);
+  ASSERT_NE(entry, nullptr);
+  const auto record_of = [&](const void* at) -> std::size_t {
+    const std::lock_guard<std::mutex> lock(entry->mutex);
+    return entry->reading->record_of(reinterpret_cast<std::uintptr_t>(at)).value_or(0);
+  };
+  const auto records = [&] {
+    const std::lock_guard<std::mutex> lock(entry->mutex);
+    return entry->reading->record_count();
+  };
+  blfx::test::guarded_buffer a(56);
+  blfx::test::guarded_buffer b(56);
+  const std::size_t sizes[] = {56, 40, 48, 24, 56, 32};
+  std::size_t last_a = 0;
+  std::size_t last_b = 0;
+  for (std::size_t i = 0; i < 6; ++i) {
+    SCOPED_TRACE(testing::Message() << "read " << i);
+    VBLObjectHeaderBase base;
+    ASSERT_TRUE(blfx::test::peek(h, base));
+    blfx::test::guarded_buffer& into = i % 2 == 0 ? a : b;
+    into.put_base(base);
+    ASSERT_EQ(BLReadObjectSecure(h, into.object(), sizes[i]), 1);
+    (i % 2 == 0 ? last_a : last_b) = sizes[i];
+    EXPECT_EQ(record_of(a.data()), last_a);
+    EXPECT_EQ(record_of(b.data()), last_b);
+    EXPECT_EQ(records(), i == 0 ? 1u : 2u);
+  }
+  EXPECT_EQ(BLCloseHandle(h), 1);
+  const std::lock_guard<std::mutex> lock(entry->mutex);
+  EXPECT_FALSE(entry->reading.has_value());  // every record with it
 }
 
 // The statistics calls and the comment-attribute count, made while a
