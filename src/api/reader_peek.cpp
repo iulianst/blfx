@@ -7,10 +7,9 @@
 // calling frame() again (which, for a framed object, returns true and
 // changes nothing), and that all three make settle()'s first test (is a
 // seek index crossing pending) themselves and call settle() only then,
-// where the reader's calls make that call on every object (except where
-// they run finish_skip(): a skip with nothing framed, or a skip a throw
-// left pending, which calls settle() as skip() does). In a file of its own,
-// so that reader.cpp compiles as before.
+// where reader::peek() and reader::next() make that call on every object
+// (finish_skip() tests first too). In a file of its own, so that reader.cpp
+// compiles as before.
 #include "reader_impl.hpp"
 
 namespace blfx {

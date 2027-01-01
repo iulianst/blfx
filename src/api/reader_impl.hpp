@@ -596,9 +596,13 @@ struct reader::impl {
       skip_pending = false;
       return detail::fail(std::move(e));
     }
-    if (auto settled = settle(); !settled) {
-      skip_pending = false;
-      return detail::fail(std::move(settled).error());
+    // settle()'s own first test, made here (as reader_peek.cpp does): its
+    // call is rare, and a call made on every object costs its frame.
+    if (stream.crossing_pending()) {
+      if (auto settled = settle(); !settled) {
+        skip_pending = false;
+        return detail::fail(std::move(settled).error());
+      }
     }
     if (!framed.value()) {
       auto ended = at_end();
@@ -618,9 +622,11 @@ struct reader::impl {
       skip_pending = false;
       return detail::fail(std::move(e));
     }
-    if (auto settled = settle(); !settled) {
-      skip_pending = false;
-      return detail::fail(std::move(settled).error());
+    if (stream.crossing_pending()) {  // settle()'s own first test, as above
+      if (auto settled = settle(); !settled) {
+        skip_pending = false;
+        return detail::fail(std::move(settled).error());
+      }
     }
     stream.release();
     ++info.objects_read;

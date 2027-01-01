@@ -129,7 +129,7 @@ public:
   // stream's move or destruction. Before take() or discard(), when the
   // current payload holds them all and the carry is empty, they are a view
   // into that payload, which the next container's load replaces, or into a
-  // replay, which drop_replay() frees (from ensure() or take_barrier());
+  // replay, which drop_replay() frees (from refill() or take_barrier());
   // else a copy in the stream.
   [[nodiscard]] result<std::span<const std::byte>> header_bytes();
   // The framed object's osz bytes; valid until the next call of any member
@@ -344,6 +344,8 @@ private:
   // loading containers as needed; returns min(n, held). Fewer means the
   // stream ended or a container failed (barrier_ holds its error).
   std::size_t ensure(std::size_t n);
+  // ensure()'s loading, called only when fewer than n bytes are held.
+  std::size_t refill(std::size_t n);
   // Reports the container error held in barrier_ and applies it: in
   // recovery mode a damaged container drops the bytes held (an object that
   // ran into it was searched first) and the replay, and the search restarts
