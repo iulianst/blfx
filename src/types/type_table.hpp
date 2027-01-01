@@ -45,20 +45,6 @@ struct type_row {
 // The row of `number`, or null when blfx has none.
 [[nodiscard]] const type_row* find_type(std::uint32_t number) noexcept;
 
-// header_mismatch when type `number` has a row naming its objects' header
-// (version 1, 2 or 3) and `header_version`, an object's own field, differs
-// from it; none otherwise (no row, or a type whose header is not known)
-// (docs/format-notes.md §9).
-[[nodiscard]] object_flags header_version_flags(std::uint32_t number, std::uint16_t header_version) noexcept;
-
-// The anomalies of an object view the reader makes: the flags the object
-// stream set when it framed the object (its container's length mismatch, a
-// padding anomaly after it) and its header version's for its type.
-[[nodiscard]] inline object_flags framed_anomalies(object_flags stream_flags, std::uint32_t type,
-                                                   std::uint16_t header_version) noexcept {
-  return stream_flags | header_version_flags(type, header_version);
-}
-
 }  // namespace blfx::detail
 
 #endif

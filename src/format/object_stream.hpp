@@ -26,13 +26,16 @@
 //
 // The reader drives it one object at a time: frame(), then take() (the
 // object's bytes) or discard(), then release(). header_bytes() serves a
-// peek. Every call can be retried after a throw (an allocation failure, or a
-// throwing byte_source): what a call commits before it can throw is kept, so
-// a retry resumes where it stopped and reports the same result.
+// peek. whole_ahead() and whole_pass() do all of it at once for an object
+// that lies whole in the current payload with the next one after it. Every
+// call can be retried after a throw (an allocation failure, or a throwing
+// byte_source): what a call commits before it can throw is kept, so a retry
+// resumes where it stopped and reports the same result.
 #ifndef BLFX_SRC_FORMAT_OBJECT_STREAM_HPP
 #define BLFX_SRC_FORMAT_OBJECT_STREAM_HPP
 
 #include "container_reader.hpp"
+#include "inner_padding.hpp"
 
 #include <blfx/error.hpp>
 #include <blfx/object.hpp>
@@ -42,6 +45,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <optional>
 #include <span>
@@ -51,6 +55,7 @@
 namespace blfx::detail {
 
 inline constexpr std::uint32_t object_base_header_size = 16;
+inline constexpr std::uint32_t object_signature_le = 0x4A424F4Cu;  // "LOBJ" read little-endian
 inline constexpr std::size_t max_common_header = 40;  // the version-2 header
 
 // The header of an object whose first bytes are `first` (at least
@@ -102,6 +107,16 @@ struct framed_object {
   object_flags flags = object_flags::none;
 };
 
+// An object that lies whole in the current payload with the next one right
+// after it (object_stream::whole_ahead()).
+struct whole_object {
+  std::span<const std::byte> bytes;  // the object, in the payload
+  std::uint32_t type = 0;
+  std::uint32_t before = 0;  // the pad bytes before it (its predecessor's)
+  std::uint32_t after = 0;   // the pad bytes after it
+  object_flags flags = object_flags::none;
+};
+
 class object_stream {
 public:
   object_stream(container_reader containers, const reader_options& options);
@@ -142,6 +157,21 @@ public:
   [[nodiscard]] result<void> discard();
   // After take() or discard() returned: moves past the object.
   void release() noexcept;
+
+  // The step nearly every object of a log of small objects takes: true, with
+  // `o` filled in, when no object is framed, nothing but the current payload
+  // is held, and that payload holds the next object whole, its size within
+  // the cap, and after it its type's pad and the next object's signature.
+  // frame(), take() (or discard()) and release() then would all succeed
+  // without loading anything, give these bytes, type and flags, and set no
+  // flag; whole_pass() leaves the stream as they do. Every byte looked at is
+  // checked to lie in the payload first. It changes nothing, so a peek needs
+  // no more, and a call that stops after it (an allocation failure) has not
+  // moved the stream. False means nothing about the object: the steps above
+  // decide it, and report what is wrong with it.
+  [[nodiscard]] bool whole_ahead(whole_object& o) const noexcept;
+  // Moves past the object whole_ahead() just found.
+  void whole_pass(const whole_object& o) noexcept;
 
   // Starts the stream `offset` bytes into the payload of its first
   // container, which must be the one at `container_offset` (a validated seek
@@ -455,6 +485,64 @@ private:
   bool refuted_ = false;
   bool crossed_ = false;  // a relative stream met an object that would make the claim fall
 };
+
+inline bool object_stream::whole_ahead(whole_object& o) const noexcept {
+  // Left to the steps of their own: an object already framed or the stream
+  // at its end; a recovery search; bytes in the carry (an object or its
+  // header crossing containers); a replay (its bytes have origins of their
+  // own); and a tail claim whose 0x48 the stream has loaded or moved past
+  // (fence_, claim_stream_offset_), the only time an object can make the
+  // claim fall (note_crossing()) or start past the data region's end
+  // (past_fence()). A payload at or past 0x48 sets the second when it is
+  // loaded, so the first decides nothing alone. Nor is a stream known that
+  // needs either: an object in one payload never crosses 0x48, and framing
+  // the object the move was made for drops the claim. Kept, to fail closed.
+  if (state_ != state::gap || search_ || carry_begin_ != carry_end_ || replay_ != nullptr || fence_.has_value() ||
+      claim_stream_offset_.has_value()) {
+    return false;
+  }
+  const std::size_t before = gap_skip_;  // at most 3 (decide_gap())
+  const std::size_t rest = cur_.size() - cur_pos_;  // cur_pos_ <= cur_.size() always
+  if (rest < before + object_base_header_size) {
+    return false;
+  }
+  const std::size_t held = rest - before;  // at least the 16 bytes of a base header
+  const std::byte* const at = cur_.data() + cur_pos_ + before;
+  std::uint32_t signature = 0;
+  std::uint32_t osz = 0;
+  std::uint32_t type = 0;
+  std::memcpy(&signature, at, sizeof signature);
+  std::memcpy(&osz, at + 8, sizeof osz);
+  std::memcpy(&type, at + 12, sizeof type);
+  // As frame(): the signature, and a size of at least 16 within the cap.
+  // Then the object and the `lookahead` bytes after it, so that take()
+  // would hand it out where it lies and decide_gap() load nothing; they
+  // hold the pad (at most 3 bytes) and the next signature (4).
+  static_assert(lookahead >= 3 + sizeof signature);
+  if (signature != object_signature_le || osz < object_base_header_size || osz > max_object_size_ || held < osz ||
+      held - osz < lookahead) {
+    return false;
+  }
+  const std::uint32_t after = inner_pad(type, osz);
+  std::memcpy(&signature, at + osz + after, sizeof signature);
+  if (signature != object_signature_le) {
+    return false;  // the padding tolerance, or damage: decide_gap() and the next frame
+  }
+  o.bytes = std::span<const std::byte>{at, osz};
+  o.type = type;
+  o.before = static_cast<std::uint32_t>(before);
+  o.after = after;
+  o.flags = cur_origin_.length_mismatch ? object_flags::container_length_mismatch : object_flags::none;
+  return true;
+}
+
+inline void object_stream::whole_pass(const whole_object& o) noexcept {
+  const std::size_t n = o.before + o.bytes.size();  // in the payload (whole_ahead())
+  cur_pos_ += n;
+  stream_pos_ += n;
+  gap_skip_ = o.after;
+  ++next_index_;
+}
 
 }  // namespace blfx::detail
 

@@ -93,8 +93,8 @@ struct fixed_hooks<flexray_vfr_start_cycle> {
 
 BLFX_FIXED_CODEC(flexray_v6_start_cycle_event)  // type 40 (FlexRay §3.5)
 BLFX_FIXED_CODEC(flexray_v6_message)            // type 41 (§3.6)
-BLFX_FIXED_CODEC(flexray_vfr_receive_msg)       // type 50 (§3.7)
-BLFX_FIXED_CODEC(flexray_vfr_receive_msg_ex)    // type 66 (§3.8)
+BLFX_FIXED_CODEC_HOT(flexray_vfr_receive_msg)       // type 50 (§3.7)
+BLFX_FIXED_CODEC_HOT(flexray_vfr_receive_msg_ex)    // type 66 (§3.8)
 BLFX_FIXED_CODEC(flexray_vfr_start_cycle)       // type 49 (§3.9)
 BLFX_FIXED_CODEC(flexray_vfr_status)            // type 48 (§3.10; one 32-byte reserved array, format-notes §12.3)
 BLFX_FIXED_CODEC(flexray_vfr_error)             // type 47 (§3.11)

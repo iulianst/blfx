@@ -8,7 +8,9 @@
 // changes nothing), and that all three make settle()'s first test (is a
 // seek index crossing pending) themselves and call settle() only then,
 // where reader::peek() and reader::next() make that call on every object
-// (finish_skip() tests first too). In a file of its own, so that reader.cpp
+// they frame (finish_skip() tests first too). As there, an object that lies
+// whole in the current payload (object_stream::whole_ahead()) is given first,
+// without those steps. In a file of its own, so that reader.cpp
 // compiles as before.
 #include "reader_impl.hpp"
 
@@ -29,6 +31,10 @@ result<bool> reader_access::peek_for_read(reader& r, std::optional<object_header
   BLFX_CALL_SCOPE(r.impl_->calls, "reader");
   reader::impl& state = *r.impl_;
   state.invalidate();
+  if (whole_object o; state.whole_ahead(o)) {
+    (void)decode_common_header_into(header.emplace(), o.bytes, static_cast<std::uint32_t>(o.bytes.size()));
+    return true;
+  }
   const reader::impl::claim_sync sync{state};
   object_stream& s = state.stream;
   if (state.skip_pending) {
@@ -71,6 +77,24 @@ result<bool> reader_access::peek_for_read(reader& r, std::optional<object_header
   return true;
 }
 
+// The view the C interface's read takes: the object's bytes only, no header
+// decode. Inline in both ways next_for_read() returns an object.
+inline result<std::optional<object_view>> reader_access::bytes_only(reader::impl& state,
+                                                                    std::span<const std::byte> bytes) {
+  const std::uint64_t* stamp_of = nullptr;
+#if BLFX_DEBUG_VIEWS
+  // As reader::impl::viewed(): its own allocation, freed at the next
+  // invalidating call.
+  auto copy = std::make_unique_for_overwrite<std::byte[]>(bytes.size());
+  std::copy(bytes.begin(), bytes.end(), copy.get());
+  state.handed = std::move(copy);
+  bytes = std::span<const std::byte>{state.handed.get(), bytes.size()};
+  stamp_of = &state.generation;
+#endif
+  return result<std::optional<object_view>>{std::optional<object_view>{
+      view_access::make_bytes_only(bytes, stamp_of, stamp_of != nullptr ? state.generation : 0)}};
+}
+
 result<std::optional<object_view>> reader_access::next_for_read(reader& r) {
   if (!r.impl_) {
     return fail(moved_from());
@@ -78,6 +102,11 @@ result<std::optional<object_view>> reader_access::next_for_read(reader& r) {
   BLFX_CALL_SCOPE(r.impl_->calls, "reader");
   reader::impl& state = *r.impl_;
   state.invalidate();
+  if (whole_object o; state.whole_ahead(o)) {
+    result<std::optional<object_view>> out = bytes_only(state, o.bytes);
+    state.pass_whole(o);
+    return out;
+  }
   const reader::impl::claim_sync sync{state};
   object_stream& s = state.stream;
   if (state.skip_pending) {
@@ -134,20 +163,8 @@ result<std::optional<object_view>> reader_access::next_for_read(reader& r) {
       return fail(std::move(settled).error());
     }
   }
-  // As reader::impl::hand_out(), but the view holds the bytes only: no
-  // header decode (the C interface uses the bytes alone).
-  std::span<const std::byte> bytes = taken.value();
-  const std::uint64_t* stamp_of = nullptr;
-#if BLFX_DEBUG_VIEWS
-  // As hand_out(): its own allocation, freed at the next invalidating call.
-  auto copy = std::make_unique_for_overwrite<std::byte[]>(bytes.size());
-  std::copy(bytes.begin(), bytes.end(), copy.get());
-  state.handed = std::move(copy);
-  bytes = std::span<const std::byte>{state.handed.get(), bytes.size()};
-  stamp_of = &state.generation;
-#endif
-  result<std::optional<object_view>> out{std::optional<object_view>{
-      view_access::make_bytes_only(bytes, stamp_of, stamp_of != nullptr ? state.generation : 0)}};
+  // As reader::impl::hand_out(), but the view holds the bytes only.
+  result<std::optional<object_view>> out = bytes_only(state, taken.value());
   state.sync();
   s.release();
   ++state.info.objects_read;
@@ -161,6 +178,10 @@ result<bool> reader_access::skip_for_read(reader& r) {
   BLFX_CALL_SCOPE(r.impl_->calls, "reader");
   reader::impl& state = *r.impl_;
   state.invalidate();
+  if (whole_object o; state.whole_ahead(o)) {
+    state.pass_whole(o);
+    return true;
+  }
   const reader::impl::claim_sync sync{state};
   // As skip(): recorded before anything can throw, so that a skip that
   // throws part-way is finished by the reader's next call.

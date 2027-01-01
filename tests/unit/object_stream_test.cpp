@@ -944,3 +944,237 @@ TEST(ObjectStream, MakingAndRestartingMayThrow) {
   EXPECT_FALSE((std::is_nothrow_constructible_v<object_stream, container_reader, const blfx::reader_options&>));
   EXPECT_FALSE(noexcept(std::declval<object_stream&>().restart(std::declval<container_reader>())));
 }
+
+namespace {
+
+// Runs one stream with whole_ahead() and whole_pass(), and another over the
+// same file with the steps they stand for, which must agree at every object:
+// where whole_ahead() says true, on the bytes, the type and the flags, and
+// on where both streams stand afterwards; where it says false, both take the
+// steps. Returns, object by object, what whole_ahead() said.
+std::vector<bool> whole_against_steps(const std::vector<std::byte>& file, const blfx::reader_options& o = {}) {
+  std::vector<bool> said;
+  auto source_a = blfx::make_memory_source(file);
+  auto source_b = blfx::make_memory_source(file);
+  auto ra = blfx::detail::container_reader::open(*source_a, 144, source_a->size(), o);
+  auto rb = blfx::detail::container_reader::open(*source_b, 144, source_b->size(), o);
+  if (!ra || !rb) {
+    ADD_FAILURE() << "the file did not open";
+    return said;
+  }
+  object_stream fast(std::move(ra).value(), o);
+  object_stream steps(std::move(rb).value(), o);
+  for (;;) {
+    SCOPED_TRACE(::testing::Message() << "object " << said.size());
+    const auto before = object_stream_probe::of(fast);
+    blfx::detail::whole_object w;
+    const bool whole = fast.whole_ahead(w);
+    EXPECT_TRUE(object_stream_probe::of(fast) == before);  // it only looks
+    auto f = steps.frame();
+    if (!whole) {
+      auto g = fast.frame();
+      EXPECT_EQ(bool(f), bool(g));
+      if (!f || !g || !f.value() || !g.value()) {
+        EXPECT_TRUE(!f || !g || f.value() == g.value());
+        return said;
+      }
+      auto tg = fast.take();
+      auto tf = steps.take();
+      EXPECT_EQ(bool(tf), bool(tg));
+      if (!tf || !tg) {
+        return said;
+      }
+      fast.release();
+      steps.release();
+      said.push_back(false);
+      continue;
+    }
+    if (!f || !f.value()) {
+      ADD_FAILURE() << "whole_ahead() found an object frame() does not";
+      return said;
+    }
+    EXPECT_EQ(w.type, steps.framed().type);
+    EXPECT_EQ(w.bytes.size(), steps.framed().object_size);
+    auto t = steps.take();
+    if (!t) {
+      ADD_FAILURE() << "whole_ahead() found an object take() does not";
+      return said;
+    }
+    EXPECT_TRUE(std::equal(w.bytes.begin(), w.bytes.end(), t.value().begin(), t.value().end()));
+    EXPECT_EQ(w.flags, steps.framed().flags);
+    steps.release();
+    fast.whole_pass(w);
+    auto a = object_stream_probe::of(fast);
+    const auto b = object_stream_probe::of(steps);
+    // What the steps remember of the object they framed is theirs alone.
+    a.framed_offset = b.framed_offset;
+    a.framed_size = b.framed_size;
+    a.framed_index = b.framed_index;
+    a.flags = b.flags;
+    EXPECT_TRUE(a == b);
+    said.push_back(true);
+  }
+}
+
+}  // namespace
+
+// whole_ahead() gives what frame(), take() and release() give, or says false:
+// every pad residue of padded and unpadded types, one container or the
+// stream cut at every byte, stored and compressed.
+TEST(ObjectStream, WholeAheadIsTheSteps) {
+  std::vector<std::byte> stream;
+  std::size_t objects = 0;
+  for (std::uint32_t size = 48; size < 52; ++size) {
+    for (const std::uint32_t type : {72u, 86u, 300u}) {
+      append(stream, make_object(type, size, size + type), listed_padded(type) ? size % 4 : 0);
+      ++objects;
+    }
+  }
+  append(stream, can(3));
+  ++objects;
+  for (const int level : {0, 6}) {
+    const auto said = whole_against_steps(one_container(stream, level));
+    ASSERT_EQ(said.size(), objects);
+    for (std::size_t i = 0; i < objects; ++i) {
+      EXPECT_EQ(said[i], i > 0 && i + 1 < objects) << i;  // no payload yet; no object after it
+    }
+    for (std::size_t cut = 1; cut < stream.size(); ++cut) {
+      SCOPED_TRACE(cut);
+      blf_builder b;
+      container_options o;
+      o.level = level;
+      b.container(std::span<const std::byte>{stream}.first(cut), o);
+      b.container(std::span<const std::byte>{stream}.subspan(cut), o);
+      EXPECT_EQ(whole_against_steps(b.bytes()).size(), objects);
+    }
+  }
+}
+
+// Each thing whole_ahead() leaves to the steps, one at a time: a signature or
+// size that is none, an object over the cap, one whose successor does not
+// follow its pad, and fewer than 7 bytes after the object.
+TEST(ObjectStream, WholeAheadLeavesTheRestToTheSteps) {
+  const auto first_said = [](const std::vector<std::byte>& stream, const blfx::reader_options& o = {}) {
+    const auto file = one_container(stream);
+    (void)whole_against_steps(file, o);
+    auto source = blfx::make_memory_source(file);
+    auto r = blfx::detail::container_reader::open(*source, 144, source->size(), o);
+    EXPECT_TRUE(r);
+    object_stream s(std::move(r).value(), o);
+    EXPECT_TRUE(s.frame());  // loads the first payload
+    EXPECT_TRUE(s.take());
+    s.release();
+    blfx::detail::whole_object w;
+    return s.whole_ahead(w);
+  };
+  const auto three = [](const std::vector<std::byte>& middle, std::size_t pad = 0) {
+    std::vector<std::byte> stream;
+    append(stream, can(1));
+    append(stream, middle, pad);
+    append(stream, can(2));
+    return stream;
+  };
+  const auto good = can(5);
+  EXPECT_TRUE(first_said(three(good)));
+  auto signature = good;
+  signature[3] = std::byte{'X'};
+  EXPECT_FALSE(first_said(three(signature)));
+  for (const unsigned size : {0u, 15u, 57u, 0xFFFFFFFFu, 0xFFFFFFF0u}) {
+    SCOPED_TRACE(size);
+    auto damaged = good;
+    for (int i = 0; i < 4; ++i) {
+      damaged[8 + static_cast<std::size_t>(i)] = static_cast<std::byte>(size >> (8 * i));
+    }
+    EXPECT_FALSE(first_said(three(damaged)));
+  }
+  blfx::reader_options cap;
+  cap.max_object_size = 56;
+  EXPECT_TRUE(first_said(three(good), cap));
+  EXPECT_FALSE(first_said(three(make_object(86, 57, 5)), cap));
+  EXPECT_FALSE(first_said(three(make_object(72, 57, 5))));  // its pad byte is missing
+  EXPECT_TRUE(first_said(three(make_object(72, 57, 5), 1)));
+  EXPECT_FALSE(first_said(three(good, 4)));  // zeros between: the tolerance
+  for (std::size_t after = 0; after < 9; ++after) {
+    SCOPED_TRACE(after);
+    auto stream = three(good);
+    stream.resize(112 + after);
+    EXPECT_EQ(first_said(stream), after >= 7);
+  }
+}
+
+// A container whose declared length was wrong flags the objects in it.
+TEST(ObjectStream, WholeAheadFlagsALengthMismatch) {
+  std::vector<std::byte> stream;
+  for (std::uint32_t i = 0; i < 4; ++i) {
+    append(stream, can(i));
+  }
+  container_options bad;
+  bad.declared_length = 12345;
+  blf_builder b;
+  b.container(stream, bad);
+  const auto said = whole_against_steps(b.bytes());
+  EXPECT_EQ(said, (std::vector<bool>{false, true, true, false}));
+}
+
+// Bytes held from the container before are the stream's front: a payload
+// that starts with a whole object does not hide the junk before it.
+TEST(ObjectStream, WholeAheadNeverPassesHeldBytes) {
+  for (std::size_t junk = 1; junk < 7; ++junk) {
+    SCOPED_TRACE(junk);
+    std::vector<std::byte> first;
+    append(first, can(1));
+    first.resize(first.size() + junk, std::byte{0x5A});
+    std::vector<std::byte> second;
+    append(second, can(2));
+    append(second, can(3));
+    blf_builder b;
+    b.container(first);
+    b.container(second);
+    auto source = blfx::make_memory_source(b.bytes());
+    const blfx::reader_options o;
+    auto r = blfx::detail::container_reader::open(*source, 144, source->size(), o);
+    ASSERT_TRUE(r);
+    object_stream s(std::move(r).value(), o);
+    ASSERT_TRUE(s.frame());
+    ASSERT_TRUE(s.take());
+    s.release();
+    blfx::detail::whole_object w;
+    EXPECT_FALSE(s.whole_ahead(w));
+    auto f = s.frame();
+    ASSERT_FALSE(f);
+    EXPECT_EQ(f.error().code, errc::corrupt_object);
+  }
+}
+
+// After damage, recovery mode resumes at a plausible header only (a known
+// header size and version): an object right after the damage whose header
+// version is none is passed by, though its size and successor fit.
+TEST(ObjectStream, WholeAheadLeavesARecoverySearchAlone) {
+  std::vector<std::byte> stream;
+  append(stream, can(1));
+  stream.push_back(std::byte{0x5A});
+  blfx::test::object_options odd;
+  odd.header_version = 9;
+  append(stream, make_object(86, 56, 2, odd));
+  const auto wanted = can(3);
+  append(stream, wanted);
+  append(stream, can(4));
+  const auto file = one_container(stream);
+  auto source = blfx::make_memory_source(file);
+  blfx::reader_options o;
+  o.recovery = blfx::recovery_mode::recover;
+  auto r = blfx::detail::container_reader::open(*source, 144, source->size(), o);
+  ASSERT_TRUE(r);
+  object_stream s(std::move(r).value(), o);
+  ASSERT_TRUE(s.frame());
+  ASSERT_TRUE(s.take());
+  s.release();
+  ASSERT_FALSE(s.frame());  // the damage, reported; the search starts at the odd object
+  blfx::detail::whole_object w;
+  EXPECT_FALSE(s.whole_ahead(w));
+  auto f = s.frame();
+  ASSERT_TRUE(f && f.value());
+  auto t = s.take();
+  ASSERT_TRUE(t);
+  EXPECT_TRUE(std::equal(t.value().begin(), t.value().end(), wanted.begin(), wanted.end()));
+}

@@ -30,6 +30,20 @@
 #include <optional>
 #include <span>
 
+// On the decode and the encode of the types logs are full of: everything
+// they call is inlined into them. A typed struct's codec is a dozen small
+// steps (plan, request, header, members), and called one by one on an object
+// of 48 bytes they cost more than what they do; in one function the compiler
+// also decides most of their size checks, the rows being constants. Only
+// where the code it adds is worth it: the other types keep the calls.
+#if defined(__GNUC__) || defined(__clang__)
+#define BLFX_CODEC_FLATTEN [[gnu::flatten]]
+#elif defined(_MSC_VER) && _MSC_VER >= 1935
+#define BLFX_CODEC_FLATTEN [[msvc::flatten]]
+#else
+#define BLFX_CODEC_FLATTEN
+#endif
+
 namespace blfx::detail {
 
 inline constexpr std::uint64_t max_encoded_object = 0xFFFFFFFFu;  // osz is 32 bits
@@ -143,7 +157,13 @@ struct part_plan {
                                                std::span<const part_plan> parts);
 
 // errc::invalid_argument when `out` is smaller than `size`.
-[[nodiscard]] result<void> check_output(std::span<const std::byte> out, std::uint64_t size);
+[[nodiscard]] result<void> output_room_error(std::size_t held, std::uint64_t size);
+[[nodiscard]] inline result<void> check_output(std::span<const std::byte> out, std::uint64_t size) {
+  if (std::uint64_t{out.size()} < size) {
+    return output_room_error(out.size(), size);
+  }
+  return {};
+}
 
 // errc::invalid_argument: a provider gave a span of `given` bytes at
 // `data` for an object of `size`.
@@ -165,6 +185,31 @@ struct part_plan {
   }
   out = given;
   return {};
+}
+
+// The stores of write_header(), into an `out` already zeroed. Inline, so that
+// a caller with a constant row and an `out` of constant size has each store's
+// size check decided at compile time.
+inline void store_header(std::span<std::byte> out, const type_row& row, std::uint32_t type, std::uint32_t size,
+                         const object_header& header) noexcept {
+  // Every store lies inside the row's header, which `out` holds; a store
+  // that did not fit would write nothing.
+  (void)store_le<std::uint32_t>(out, 0, 0x4A424F4Cu);  // "LOBJ"
+  (void)store_le<std::uint16_t>(out, 4, row.header_size);
+  (void)store_le<std::uint16_t>(out, 6, row.header_version);
+  (void)store_le<std::uint32_t>(out, 8, size);
+  (void)store_le<std::uint32_t>(out, 12, type);
+  (void)store_le<std::uint32_t>(out, 16, header.flags);
+  if (row.header_version == 2) {
+    (void)store_le<std::uint8_t>(out, 20, header.timestamp_status);
+  } else {
+    (void)store_le<std::uint16_t>(out, 20, header.client_index_or_static_size);
+  }
+  (void)store_le<std::uint16_t>(out, 22, header.object_version);
+  (void)store_le<std::uint64_t>(out, 24, header.timestamp);
+  if (row.header_version == 2) {
+    (void)store_le<std::uint64_t>(out, 32, header.original_timestamp.value_or(0));
+  }
 }
 
 // Writes the header of an object of `size` bytes and type `type` at the

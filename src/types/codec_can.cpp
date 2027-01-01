@@ -74,7 +74,7 @@ struct fixed_hooks<can_message2> {
 
 }  // namespace detail
 
-BLFX_FIXED_CODEC(can_message)           // type 1 (CAN_and_General §3.2.1)
+BLFX_FIXED_CODEC_HOT(can_message)           // type 1 (CAN_and_General §3.2.1)
 BLFX_FIXED_CODEC(can_error_frame)       // type 2 (§3.5)
 BLFX_FIXED_CODEC(can_overload_frame)    // type 3 (§3.8)
 BLFX_FIXED_CODEC(can_driver_statistic)  // type 4 (§3.9)
@@ -83,7 +83,7 @@ BLFX_FIXED_CODEC(can_driver_error)      // type 31 (§3.10)
 BLFX_FIXED_CODEC(can_driver_hw_sync)    // type 44 (§3.12)
 BLFX_FIXED_CODEC(can_error_frame_ext)   // type 73 (§3.6)
 BLFX_FIXED_CODEC(can_driver_error_ext)  // type 74 (§3.11)
-BLFX_FIXED_CODEC(can_message2)          // type 86 (§3.3)
+BLFX_FIXED_CODEC_HOT(can_message2)          // type 86 (§3.3)
 BLFX_FIXED_CODEC(can_settings_changed)  // type 129 (§3.13)
 
 }  // namespace blfx

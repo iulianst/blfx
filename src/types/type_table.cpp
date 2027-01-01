@@ -70,14 +70,6 @@ const type_row* find_type(std::uint32_t number) noexcept {
   return position == 0 ? nullptr : &rows[position - 1];
 }
 
-object_flags header_version_flags(std::uint32_t number, std::uint16_t header_version) noexcept {
-  const type_row* row = find_type(number);
-  if (row == nullptr || row->header_version == 0 || row->header_version == header_version) {
-    return object_flags::none;
-  }
-  return object_flags::header_mismatch;
-}
-
 }  // namespace blfx::detail
 
 namespace blfx {

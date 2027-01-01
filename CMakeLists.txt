@@ -230,7 +230,6 @@ target_sources(blfx PRIVATE
   src/format/container_reader.cpp
   src/format/container_writer.cpp
   src/format/file_header.cpp
-  src/format/inner_padding.cpp
   src/format/last_object_time.cpp
   src/format/metadata_scan.cpp
   src/format/object_stream.cpp
