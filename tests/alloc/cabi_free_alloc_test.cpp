@@ -149,6 +149,48 @@ TEST(CabiFree, CloseFreesOutstanding) {
   EXPECT_EQ(live[0], live[1] - 2);
 }
 
+// A close gives back everything its handle allocated: the reader, the blocks
+// and records of its reads (into many buffers, none freed) and the
+// attributes set on it. Only the entry itself is kept, for the next handle,
+// so after a first open and close nothing is left over however many follow,
+// and the next handle starts without the last one's attributes.
+TEST(CabiFree, CloseFreesEverythingTheHandleHeld) {
+  scratch_dir dir;
+  std::vector<std::vector<std::byte>> objects;
+  for (int i = 0; i < 40; ++i) {
+    objects.push_back(blfx::test::test_structure_reference(2));
+  }
+  blfx::test::write_file(dir / "all.blf", blfx::test::one_container_file(objects));
+  const std::string name = blfx::test::narrow(dir / "all.blf");
+  std::vector<std::unique_ptr<guarded_buffer>> buffers;
+  for (int i = 0; i < 40; ++i) {
+    buffers.push_back(std::make_unique<guarded_buffer>(ts_size));
+  }
+  const auto use = [&] {
+    BLHANDLE h = BLCreateFile(name.c_str(), blfx::test::cabi_read_mode);
+    EXPECT_NE(h, BLINVALID_HANDLE_VALUE);
+    std::uint32_t attributes = 1;
+    EXPECT_EQ(BLGetNumCommentAttributes(h, &attributes), 1);
+    EXPECT_EQ(attributes, 0u);
+    for (const auto& b : buffers) {
+      VBLObjectHeaderBase base;
+      EXPECT_TRUE(blfx::test::peek(h, base));
+      b->put_base(base);
+      EXPECT_EQ(BLReadObjectSecure(h, b->object(), b->size()), 1);
+    }
+    EXPECT_EQ(BLSetCommentAttributeString(h, L"name", L"a value too long to be kept inside a string"), 1);
+    EXPECT_EQ(BLCloseHandle(h), 1);
+  };
+  use();
+  const cn::stats s = counted([&] {
+    for (int i = 0; i < 5; ++i) {
+      use();
+    }
+  });
+  EXPECT_GT(s.count, 0u);
+  EXPECT_EQ(s.live, 0);
+}
+
 // A free keeps the handle's record of the block it released (its block
 // released with it) for the next read's block: a read after a free
 // allocates its block and nothing else. The type-118 reference twice after

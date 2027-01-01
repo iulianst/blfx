@@ -56,8 +56,7 @@ struct read_state {
   // The blocks the reads handed out, keyed by their address (each block
   // holds the parts of one read); freed by a free whose structure names the
   // block's address in a slot it may read (free_object), or by the close
-  // (before the reader goes, even while another call still holds the
-  // entry).
+  // (before the reader goes).
   using block_map = std::unordered_map<std::uintptr_t, std::unique_ptr<std::byte[]>>;
   block_map blocks;
   // The entry of `blocks` the latest free took out, its block already freed
@@ -80,12 +79,6 @@ struct read_state {
   void forget() noexcept {
     pending.reset();
     taken.reset();
-  }
-
-  // Every block freed, the kept entry with them (the close).
-  void release_blocks() noexcept {
-    blocks.clear();
-    spare_block = block_map::node_type();
   }
 };
 

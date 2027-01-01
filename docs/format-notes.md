@@ -4391,11 +4391,13 @@ serialised: from several threads at once they run one after another,
 never interleaved. Different handles do not wait for each other. A close
 from another thread while a call is in progress either waits for that
 call to finish or makes it fail with 0; nothing it would use is freed
-under it. Nothing is done at process exit or
-library unload: a writer never closed keeps its provisional header (§2), as
-the reference library's does. A handle reads with the default reader
-settings (strict, with the default size caps) and writes with the default
-writer settings (2-byte wide characters).
+under it. A close frees everything the handle held; only its empty table
+entry (well under 1 KiB) is kept, for a handle opened later. The order
+in which waiting calls are served is not defined.
+Nothing is done at process exit or library unload: a writer never closed
+keeps its provisional header (§2), as the reference library's does. A handle
+reads with the default reader settings (strict, with the default size caps)
+and writes with the default writer settings (2-byte wide characters).
 
 **fork().** blfx does nothing at a fork (POSIX only; Windows has no
 fork). The child gets a copy of the handle table, of every handle's

@@ -136,9 +136,8 @@ TEST(CabiAlloc, EveryFailedAllocationFailsTheCall) {
 
 // A close of a write handle whose writer's close() an allocation failure
 // interrupts returns 0 and still destroys the writer under the entry's
-// mutex before it returns, even while another holder keeps the entry (here
-// the test): the writer's destructor calls close() again, so no later
-// holder finishes or releases the file (format-notes §18). The handle's
+// lock before it returns: the writer's destructor calls close() again, so
+// nothing later finishes or releases the file (format-notes §18). The handle's
 // writer is replaced by one over a sink whose flush fails, so that its
 // close() allocates the error it returns and can be interrupted. A failure
 // that hit before the handle was closed leaves it open; it is closed again.
@@ -152,7 +151,7 @@ TEST(CabiAlloc, InterruptedCloseReleasesTheWriter) {
     SCOPED_TRACE(k);
     BLHANDLE w = BLCreateFile(name.c_str(), 0x40000000u);
     ASSERT_NE(w, BLINVALID_HANDLE_VALUE);
-    const std::shared_ptr<blfx::detail::cabi::handle_entry> held = blfx::detail::cabi::registry().find(w);
+    blfx::detail::cabi::handle_entry* const held = blfx::detail::cabi::registry().find(w);
     ASSERT_NE(held, nullptr);
     auto state = std::make_shared<blfx::test::sink_state>();
     state->fail_flush = true;
@@ -184,7 +183,7 @@ TEST(CabiAlloc, InterruptedCloseReleasesTheWriter) {
     bool was_closed = false;
     {
       const std::lock_guard<std::mutex> lock(held->mutex);
-      was_closed = held->closed;
+      was_closed = held->handle.load() == 0;
       if (was_closed) {
         EXPECT_FALSE(held->write.has_value());
         ++interrupted;
@@ -381,21 +380,20 @@ TEST(CabiAlloc, CommitAndReleaseDoNotAllocate) {
   const auto b = r.take_value();
   ASSERT_TRUE(a.has_value());
   ASSERT_TRUE(b.has_value());
-  r.reserve(*a);
-  r.reserve(*b);
-  auto entry = std::make_shared<blfx::detail::cabi::handle_entry>();
+  blfx::detail::cabi::handle_entry& entry = r.reserve(*a);
+  (void)r.reserve(*b);
   cn::reset();
   // commit and release are noexcept: one that allocated would meet the
   // injected failure and terminate the process rather than throw here, so
   // there is nothing to catch. The count below is the guard.
   cn::fail_after(0);
-  const bool committed = r.commit(*a, entry);
+  const bool committed = r.commit(*a);
   r.release(*b);
   cn::fail_after(-1);
   const auto s = cn::snapshot();
   EXPECT_TRUE(committed);
   EXPECT_EQ(s.count, 0u);
-  EXPECT_EQ(r.find(reinterpret_cast<const void*>(*a)), entry);
+  EXPECT_EQ(r.find(reinterpret_cast<const void*>(*a)), &entry);
   EXPECT_EQ(r.find(reinterpret_cast<const void*>(*b)), nullptr);
 }
 

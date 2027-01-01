@@ -486,15 +486,15 @@ private:
     auto& registry = blfx::detail::cabi::registry();
     const auto value = registry.take_value();
     check(value.has_value());
-    registry.reserve(*value);
+    handle_entry& entry = registry.reserve(*value);
     auto opened = blfx::reader::open(blfx::make_memory_source(std::move(bytes)));
     if (!opened) {
       registry.release(*value);
       return nullptr;
     }
-    auto entry = std::make_shared<handle_entry>();
-    entry->read.emplace(std::move(opened).value());
-    check(registry.commit(*value, std::move(entry)));
+    entry.reading.emplace();
+    entry.read.emplace(std::move(opened).value());
+    check(registry.commit(*value));
     return reinterpret_cast<BLHANDLE>(*value);
   }
 
@@ -516,12 +516,11 @@ BLHANDLE create_memory(blfx::memory_sink& bytes) {
   auto& registry = blfx::detail::cabi::registry();
   const auto value = registry.take_value();
   check(value.has_value());
-  registry.reserve(*value);
+  handle_entry& entry = registry.reserve(*value);
   auto made = blfx::writer::create(std::make_unique<forwarding_sink>(bytes), blfx::writer_options{});
   check(made.has_value());
-  auto entry = std::make_shared<handle_entry>();
-  entry->write.emplace(std::move(made).value());
-  check(registry.commit(*value, std::move(entry)));
+  entry.write.emplace(std::move(made).value());
+  check(registry.commit(*value));
   return reinterpret_cast<BLHANDLE>(*value);
 }
 
