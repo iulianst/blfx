@@ -38,8 +38,9 @@ inline void view_access::decode_header(object_view& view, std::uint32_t object_s
 }
 
 // The result is made first and the view it holds decoded in place; its one
-// return is that result. Inline, and used only by hand_out() below, so that
-// it is built in next()'s own return slot.
+// return is that result. Inline, and used only by viewed(), which the
+// two hand_out functions below return, so that it is built in next()'s own
+// return slot.
 inline result<std::optional<object_view>> view_access::make_decoded(std::span<const std::byte> bytes,
                                                              std::uint32_t object_size, std::uint32_t type,
                                                              object_flags stream_flags,

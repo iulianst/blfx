@@ -236,10 +236,10 @@ using member_value = typename std::remove_cvref_t<std::tuple_element_t<I, member
 
 // The compile-time checks of a fixed-size struct's rows (blfx's own tables,
 // never file data): row 0 is the header at 0, 32 bytes (versions 1 and 3) or
-// 40 (version 2; row_of_struct() checks it against the type table); one row per struct member, each as wide as the member's value
-// type; the rows ascend without overlapping and end inside the structure;
-// no pointer slot (so member I is row I + 1, as read_members() takes it);
-// and, these structures holding no pointers, the 64-bit and 32-bit offsets
+// 40 (version 2; row_of_struct() checks it against the type table); one row
+// per struct member, each as wide as the member's value type; the rows ascend
+// without overlapping and end inside the structure; no pointer slot (so
+// member I is row I + 1, as read_members() takes it); and, these structures holding no pointers, the 64-bit and 32-bit offsets
 // equal the disk offset.
 template <class S, std::size_t... I>
 consteval bool rows_check(std::index_sequence<I...>) {
@@ -1029,8 +1029,8 @@ result<void> emit_variable(const S& s, const variable_plan<S>& v, std::span<std:
   if constexpr (requires { S::static_part_size; }) {
     h.client_index_or_static_size = S::static_part_size;
   }
-  write_header(o.first(static_cast<std::size_t>(start)), struct_row_of<S>(v.type), static_cast<std::uint32_t>(v.type), osz,
-               h);
+  write_header(o.first(static_cast<std::size_t>(start)), struct_row_of<S>(v.type),
+               static_cast<std::uint32_t>(v.type), osz, h);
   each_member<S>(s, [o](const auto& m, const member_row& r) {
     if (m.has_value()) {
       write_value(o, r.disk_offset, *m);

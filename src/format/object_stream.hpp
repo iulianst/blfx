@@ -27,9 +27,10 @@
 // The reader drives it one object at a time: frame(), then take() (the
 // object's bytes) or discard(), then release(). header_bytes() serves a
 // peek. whole_ahead() and whole_pass() do all of it at once for an object
-// that lies whole in the current payload with the next one after it. Every call can be retried after a throw (an allocation failure, or a
-// throwing byte_source): what a call commits before it can throw is kept, so
-// a retry resumes where it stopped and reports the same result.
+// that lies whole in the current payload with the next one after it. Every
+// call can be retried after a throw (an allocation failure, or a throwing
+// byte_source): what a call commits before it can throw is kept, so a retry
+// resumes where it stopped and reports the same result.
 #ifndef BLFX_SRC_FORMAT_OBJECT_STREAM_HPP
 #define BLFX_SRC_FORMAT_OBJECT_STREAM_HPP
 

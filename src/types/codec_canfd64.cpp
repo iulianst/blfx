@@ -385,9 +385,11 @@ result<void> encode_fd64_with(const S& s, const encode_options& options, const o
 #define BLFX_FD64_CODEC(S) BLFX_FD64_CODEC_AS(S, )
 #define BLFX_FD64_CODEC_HOT(S) BLFX_FD64_CODEC_AS(S, BLFX_CODEC_FLATTEN)
 
-BLFX_FD64_CODEC_HOT(can_fd_message64)      // type 101 (CAN_and_General §3.4)
+BLFX_FD64_CODEC_HOT(can_fd_message64)  // type 101 (CAN_and_General §3.4)
 BLFX_FD64_CODEC(can_fd_error_frame64)  // type 104 (§3.7)
 
+#undef BLFX_FD64_CODEC_HOT
 #undef BLFX_FD64_CODEC
+#undef BLFX_FD64_CODEC_AS
 
 }  // namespace blfx
