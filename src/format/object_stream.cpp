@@ -198,6 +198,17 @@ void object_stream::consume(std::size_t n) noexcept {
 }
 
 std::size_t object_stream::ensure(std::size_t n) {
+  // The common case (most frames, most looks past an object): the n bytes
+  // are held, so refill()'s loop would not run and min(n, held) is n. The
+  // loading stays out of line, so this test costs no call frame of its own.
+  const std::size_t held = buffered();
+  if (held >= n) {
+    return n;
+  }
+  return refill(n);
+}
+
+std::size_t object_stream::refill(std::size_t n) {
   while (buffered() < n && !stream_end_ && !barrier_) {
     // The rest of the current payload moves into the carry before the next
     // container replaces it: held + rest < n <= 64 bytes. It is committed

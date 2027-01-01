@@ -4391,11 +4391,16 @@ serialised: from several threads at once they run one after another,
 never interleaved. Different handles do not wait for each other. A close
 from another thread while a call is in progress either waits for that
 call to finish or makes it fail with 0; nothing it would use is freed
-under it. Nothing is done at process exit or
-library unload: a writer never closed keeps its provisional header (§2), as
-the reference library's does. A handle reads with the default reader
-settings (strict, with the default size caps) and writes with the default
-writer settings (2-byte wide characters).
+under it. A close frees everything the handle held; only its empty table
+entry (well under 1 KiB) is kept, for a handle opened later. The order
+in which waiting calls are served is not defined. An entry keeps its mutex,
+so ThreadSanitizer can report a lock-order inversion that is none: a seek
+callback on one handle that calls another handle, repeated after both were
+closed and opened again, may find the two mutexes in exchanged roles.
+Nothing is done at process exit or library unload: a writer never closed
+keeps its provisional header (§2), as the reference library's does. A handle
+reads with the default reader settings (strict, with the default size caps)
+and writes with the default writer settings (2-byte wide characters).
 
 **fork().** blfx does nothing at a fork (POSIX only; Windows has no
 fork). The child gets a copy of the handle table, of every handle's
@@ -4802,7 +4807,8 @@ earlier record at that address, whatever the read's outcome, so that a
 refused or failed read leaves a later free reading only within the size
 given (nothing at all below 16 bytes), whatever the buffer holds then. Making the record
 is the only allocation a refused read makes; when it fails, the call
-fails (returns 0) as any allocation failure does. Then it makes three
+fails (returns 0) as any allocation failure does, and a later free of the
+buffer reads no more than the size given all the same. Then it makes three
 checks, in this order; a failed check returns 0, writes no byte of the
 caller's buffer, allocates nothing else, and leaves an announced object
 announced:
@@ -5039,7 +5045,12 @@ that address reads nothing and returns 0. A buffer that only a peek wrote,
 with no sized read into it, has no record: a free of it reads the type's
 full structure, which is then the caller's to provide (a 16-byte header
 buffer is not one). The read without a size (BLReadObject) takes no size
-and records nothing. So a full structure copied into a buffer
+and records nothing. When memory runs out while a sized read makes its
+record, the read fails, and its size limits a later free all the same. Only
+when that happens to two buffers, both never read into before, and the first
+has not been read into again by then, is its size not known any more: a free
+of any address without a record then reads nothing and returns 0 until the
+handle closes (the blocks such a structure names stay until then). So a full structure copied into a buffer
 whose record came from a small read (a read whose size left some members
 out) is freed through the members within that small size only: the
 blocks its other members name are not released by that free, and stay

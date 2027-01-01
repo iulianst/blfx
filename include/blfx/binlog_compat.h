@@ -2769,9 +2769,11 @@ BLFX_C_API int BLFX_CALL BLReadObject(BLHANDLE handle, VBLObjectHeaderBase* obje
  * the last sized read into that same address was given, refused and failed
  * reads included (nothing at all when that size was below 16); for an
  * address no sized read was given (a buffer only a peek wrote), it reads
- * the type's whole structure, which must then be there
- * (docs/format-notes.md section 18). Returns 0 for a null object;
- * otherwise 1 for a type without pointer members, or when a member named
+ * the type's whole structure, which must then be there. After memory ran
+ * out in sized reads into two different addresses, such a free can read
+ * nothing and return 0 instead, for every type, until the handle closes
+ * (docs/format-notes.md section 18). Otherwise returns 0 for a null object,
+ * 1 for a type without pointer members, or when a member named
  * a block the handle handed out or an empty part, else 0. A read into the
  * same structure without a free in between leaves the earlier read's
  * blocks held by the handle until a copy of the earlier structure is freed

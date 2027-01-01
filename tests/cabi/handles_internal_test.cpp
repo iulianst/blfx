@@ -48,8 +48,8 @@ TEST(CabiHandles, UsedUpCounterFailsInsteadOfWrapping) {
     const auto v = r.take_value();
     ASSERT_TRUE(v.has_value());
     EXPECT_TRUE(seen.insert(*v).second);
-    r.reserve(*v);
-    EXPECT_TRUE(r.commit(*v, std::make_shared<handle_entry>()));
+    (void)r.reserve(*v);
+    EXPECT_TRUE(r.commit(*v));
   }
   EXPECT_FALSE(r.take_value().has_value());
   // Removing every entry gives no value back.
@@ -88,25 +88,26 @@ TEST(CabiHandles, ReservedValueNamesNothing) {
   const auto v = r.take_value();
   ASSERT_TRUE(v.has_value());
   const void* const h = reinterpret_cast<const void*>(*v);
-  r.reserve(*v);
+  handle_entry* const entry = &r.reserve(*v);
   EXPECT_EQ(r.find(h), nullptr);
   EXPECT_EQ(r.remove(h), nullptr);
-  const auto entry = std::make_shared<handle_entry>();
-  EXPECT_TRUE(r.commit(*v, entry));  // the reservation survived the remove
+  EXPECT_TRUE(r.commit(*v));  // the reservation survived the remove
+  EXPECT_FALSE(r.commit(*v));  // committed already
+  r.release(*v);               // no reservation any more: nothing happens
   EXPECT_EQ(r.find(h), entry);
   EXPECT_EQ(r.remove(h), entry);
   EXPECT_EQ(r.find(h), nullptr);
 
   const auto w = r.take_value();
   ASSERT_TRUE(w.has_value());
-  r.reserve(*w);
+  (void)r.reserve(*w);
   r.release(*w);
-  EXPECT_FALSE(r.commit(*w, std::make_shared<handle_entry>()));  // released: nothing to commit
+  EXPECT_FALSE(r.commit(*w));  // released: nothing to commit
   EXPECT_EQ(r.find(reinterpret_cast<const void*>(*w)), nullptr);
   // A value never reserved cannot be committed either.
   const auto u = r.take_value();
   ASSERT_TRUE(u.has_value());
-  EXPECT_FALSE(r.commit(*u, std::make_shared<handle_entry>()));
+  EXPECT_FALSE(r.commit(*u));
   EXPECT_EQ(r.find(reinterpret_cast<const void*>(*u)), nullptr);
 }
 
@@ -114,14 +115,13 @@ TEST(CabiHandles, ReservedValueNamesNothing) {
 // (it found the entry, and waits for its mutex): the call sees the entry
 // closed and fails. Deterministic: this test holds the entry's mutex, lets
 // the call find the entry, then closes the handle as BLCloseHandle does
-// (removed, marked closed, writer closed and dropped) before letting go.
+// (removed, writer closed and dropped) before letting go.
 TEST(CabiHandles, CloseWhileACallHoldsTheEntry) {
   blfx::test::scratch_dir dir;
   BLHANDLE h = BLCreateFile(blfx::test::narrow(dir / "w.blf").c_str(), 0x40000000u);
   ASSERT_NE(h, BLINVALID_HANDLE_VALUE);
-  std::shared_ptr<handle_entry> entry = blfx::detail::cabi::registry().find(h);
+  handle_entry* const entry = blfx::detail::cabi::registry().find(h);
   ASSERT_NE(entry, nullptr);
-  const long held = entry.use_count();  // the registry's and this test's
   std::unique_lock<std::mutex> lock(entry->mutex);
   std::atomic<int> result{-1};
   std::thread caller([&] {
@@ -130,18 +130,17 @@ TEST(CabiHandles, CloseWhileACallHoldsTheEntry) {
     result = BLGetFileStatisticsEx(h, &x);
   });
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
-  while (entry.use_count() == held && std::chrono::steady_clock::now() < deadline) {
+  while (entry->waiting.load() == 0 && std::chrono::steady_clock::now() < deadline) {
     std::this_thread::yield();
   }
-  const bool call_holds_entry = entry.use_count() > held;
-  const std::shared_ptr<handle_entry> removed = blfx::detail::cabi::registry().remove(h);
+  const bool call_waits = entry->waiting.load() != 0;
+  handle_entry* const removed = blfx::detail::cabi::registry().remove(h);
   EXPECT_EQ(removed, entry);
-  entry->closed = true;
   const bool writer_closed = entry->write->close().has_value();
   entry->write.reset();
   lock.unlock();
   caller.join();
-  ASSERT_TRUE(call_holds_entry) << "the call never reached the entry";
+  ASSERT_TRUE(call_waits) << "the call never reached the entry";
   EXPECT_TRUE(writer_closed);
   EXPECT_EQ(result.load(), 0);
   EXPECT_EQ(BLCloseHandle(h), 0);
@@ -165,23 +164,19 @@ void join_by(std::thread& t, const std::atomic<bool>& done, std::chrono::steady_
 
 // The real BLCloseHandle against a call already waiting on the entry: the
 // statistics call has found the entry and waits for its mutex, the close
-// has removed the handle and waits for the mutex too. std::mutex promises
-// no order among its waiters, so either gets it first: the call then either
-// runs on the open writer before the close drops it (1), or sees the entry
-// closed (0); never a call on a dropped writer. Afterwards the entry is
-// marked closed and holds neither a reader nor a writer. Each round holds
-// the entry's mutex itself, so both threads are waiting before either runs.
+// has removed the handle and waits for the lock too. Whichever gets it
+// first, the call sees that its handle is gone (0): never a call on a
+// dropped writer. Afterwards the entry is without a handle and holds
+// neither a reader nor a writer. Each round holds the entry's mutex itself,
+// so both threads are waiting before either runs.
 TEST(CabiHandles, RealCloseWhileACallWaitsOnTheEntry) {
-  int finished_first = 0;  // rounds in which the call got the mutex first
-  int refused = 0;         // rounds in which the close got it first
   for (int round = 0; round < 8; ++round) {
     SCOPED_TRACE(round);
     blfx::test::scratch_dir dir;
     BLHANDLE h = BLCreateFile(blfx::test::narrow(dir / "w.blf").c_str(), 0x40000000u);
     ASSERT_NE(h, BLINVALID_HANDLE_VALUE);
-    const std::shared_ptr<handle_entry> entry = blfx::detail::cabi::registry().find(h);
+    handle_entry* const entry = blfx::detail::cabi::registry().find(h);
     ASSERT_NE(entry, nullptr);
-    const long held = entry.use_count();  // the registry's and this test's
     std::atomic<int> statistics{-1};
     std::atomic<int> closing{-1};
     std::atomic<bool> statistics_done{false};
@@ -194,10 +189,10 @@ TEST(CabiHandles, RealCloseWhileACallWaitsOnTheEntry) {
       statistics_done = true;
     });
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
-    while (entry.use_count() == held && std::chrono::steady_clock::now() < deadline) {
+    while (entry->waiting.load() == 0 && std::chrono::steady_clock::now() < deadline) {
       std::this_thread::yield();
     }
-    const bool call_holds_entry = entry.use_count() > held;
+    const bool call_waits = entry->waiting.load() != 0;
     std::thread closer([&] {
       closing = BLCloseHandle(h);
       close_done = true;
@@ -209,15 +204,13 @@ TEST(CabiHandles, RealCloseWhileACallWaitsOnTheEntry) {
     lock.unlock();
     join_by(caller, statistics_done, deadline, "statistics");
     join_by(closer, close_done, deadline, "close");
-    ASSERT_TRUE(call_holds_entry) << "the call never reached the entry";
+    ASSERT_TRUE(call_waits) << "the call never reached the entry";
     ASSERT_TRUE(close_removed) << "the close never removed the handle";
     EXPECT_EQ(closing.load(), 1);
-    const int s = statistics.load();
-    EXPECT_TRUE(s == 0 || s == 1) << s;
-    (s == 1 ? finished_first : refused) += 1;
+    EXPECT_EQ(statistics.load(), 0);
     {
       const std::lock_guard<std::mutex> g(entry->mutex);
-      EXPECT_TRUE(entry->closed);
+      EXPECT_EQ(entry->handle.load(), 0u);
       EXPECT_FALSE(entry->read.has_value());
       EXPECT_FALSE(entry->write.has_value());
     }
@@ -227,17 +220,180 @@ TEST(CabiHandles, RealCloseWhileACallWaitsOnTheEntry) {
     EXPECT_EQ(BLCloseHandle(h), 0);
     EXPECT_GE(std::filesystem::file_size(dir / "w.blf"), 144u);  // the close finished the file
   }
-  std::printf("statistics call first: %d rounds, close first: %d rounds\n", finished_first, refused);
+}
+
+int statistics_of(BLHANDLE h) {
+  VBLFileStatisticsEx x{};
+  x.mStatisticsSize = 136;
+  return BLGetFileStatisticsEx(h, &x);
+}
+
+std::uintptr_t value_of(BLHANDLE h) { return reinterpret_cast<std::uintptr_t>(h); }
+
+// A closed handle's entry stands for the next handle opened. The closed
+// value names nothing all the same, and a call with it that found the entry
+// before the close is refused without waiting, even while a call on the new
+// handle runs.
+TEST(CabiHandles, ReusedEntryRefusesTheClosedValue) {
+  blfx::test::scratch_dir dir;
+  const auto name = blfx::test::narrow(dir / "w.blf");
+  BLHANDLE old = BLCreateFile(name.c_str(), 0x40000000u);
+  ASSERT_NE(old, BLINVALID_HANDLE_VALUE);
+  handle_entry* const entry = blfx::detail::cabi::registry().find(old);
+  ASSERT_NE(entry, nullptr);
+  ASSERT_EQ(BLCloseHandle(old), 1);
+  BLHANDLE h = BLCreateFile(name.c_str(), 0x40000000u);
+  ASSERT_NE(h, BLINVALID_HANDLE_VALUE);
+  ASSERT_NE(h, old);
+  ASSERT_EQ(blfx::detail::cabi::registry().find(h), entry);
+  EXPECT_EQ(blfx::detail::cabi::registry().find(old), nullptr);
+  EXPECT_EQ(statistics_of(old), 0);
+  EXPECT_EQ(BLCloseHandle(old), 0);
+  EXPECT_FALSE(entry->lock_for(value_of(old)));  // the lock free
+  {
+    const std::lock_guard<std::mutex> running(entry->mutex);  // a call on `h`
+    bool taken = true;
+    std::atomic<bool> done{false};
+    std::thread late([&] {
+      taken = entry->lock_for(value_of(old));
+      done = true;
+    });
+    join_by(late, done, std::chrono::steady_clock::now() + std::chrono::seconds(20), "late");
+    EXPECT_FALSE(taken);
+  }
+  EXPECT_EQ(statistics_of(h), 1);
+  EXPECT_EQ(BLCloseHandle(h), 1);
+}
+
+// An entry a call still waits on is not given to another handle, which that
+// call would then wait for; once the call has gone, it is.
+TEST(CabiHandles, EntryWaitedOnIsNotReused) {
+  blfx::test::scratch_dir dir;
+  const auto name = blfx::test::narrow(dir / "w.blf");
+  BLHANDLE old = BLCreateFile(name.c_str(), 0x40000000u);
+  ASSERT_NE(old, BLINVALID_HANDLE_VALUE);
+  auto& registry = blfx::detail::cabi::registry();
+  handle_entry* const entry = registry.find(old);
+  ASSERT_NE(entry, nullptr);
+  std::unique_lock<std::mutex> lock(entry->mutex);
+  std::atomic<int> result{-1};
+  std::atomic<bool> done{false};
+  std::thread caller([&] {
+    result = statistics_of(old);
+    done = true;
+  });
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+  while (entry->waiting.load() == 0 && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::yield();
+  }
+  const bool call_waits = entry->waiting.load() != 0;
+  // BLCloseHandle's steps, with the lock still held.
+  ASSERT_EQ(registry.remove(old), entry);
+  entry->clear();
+  registry.recycle(*entry);
+  BLHANDLE h = BLCreateFile(name.c_str(), 0x40000000u);
+  ASSERT_NE(h, BLINVALID_HANDLE_VALUE);
+  EXPECT_NE(registry.find(h), entry);
+  EXPECT_EQ(statistics_of(h), 1);  // not held up by the caller's wait
+  lock.unlock();
+  join_by(caller, done, deadline, "caller");
+  ASSERT_TRUE(call_waits) << "the call never reached the entry";
+  EXPECT_EQ(result.load(), 0);
+  BLHANDLE next = BLCreateFile(blfx::test::narrow(dir / "n.blf").c_str(), 0x40000000u);
+  EXPECT_EQ(registry.find(next), entry);
+  EXPECT_EQ(BLCloseHandle(next), 1);
+  EXPECT_EQ(BLCloseHandle(h), 1);
+}
+
+// More open handles than the registry's table has places: those that share a
+// place are all found, before and after the other is closed, and a closed
+// one is not.
+TEST(CabiHandles, MoreHandlesThanTablePlaces) {
+  handle_registry r;
+  std::vector<std::pair<const void*, handle_entry*>> open;
+  for (int i = 0; i < 600; ++i) {
+    const auto v = r.take_value();
+    ASSERT_TRUE(v.has_value());
+    handle_entry& e = r.reserve(*v);
+    ASSERT_TRUE(r.commit(*v));
+    open.emplace_back(reinterpret_cast<const void*>(*v), &e);
+  }
+  std::set<handle_entry*> distinct;
+  for (const auto& [h, e] : open) {
+    EXPECT_EQ(r.find(h), e);
+    distinct.insert(e);
+  }
+  EXPECT_EQ(distinct.size(), open.size());
+  for (std::size_t i = 0; i < open.size(); i += 2) {
+    ASSERT_EQ(r.remove(open[i].first), open[i].second);
+    r.recycle(*open[i].second);
+  }
+  for (std::size_t i = 0; i < open.size(); ++i) {
+    EXPECT_EQ(r.find(open[i].first), i % 2 == 0 ? nullptr : open[i].second) << i;
+  }
+  // The entries of closed handles serve new ones; no others are made.
+  for (std::size_t i = 0; i < open.size(); i += 2) {
+    const auto v = r.take_value();
+    ASSERT_TRUE(v.has_value());
+    EXPECT_TRUE(distinct.contains(&r.reserve(*v))) << i;
+    ASSERT_TRUE(r.commit(*v));
+    EXPECT_EQ(r.find(open[i].first), nullptr) << i;
+  }
+}
+
+// A handle whose place another one held gets the place with the first lookup
+// after that one is closed, so later calls on it need no registry mutex.
+TEST(CabiHandles, FreedPlaceIsTakenByTheNextLookup) {
+  handle_registry r;
+  std::vector<std::uintptr_t> open;
+  for (int i = 0; i < 257; ++i) {  // the last shares the first one's place
+    const auto v = r.take_value();
+    ASSERT_TRUE(v.has_value());
+    (void)r.reserve(*v);
+    ASSERT_TRUE(r.commit(*v));
+    open.push_back(*v);
+  }
+  const auto name = [](std::uintptr_t v) { return reinterpret_cast<const void*>(v); };
+  handle_entry* const last = r.find(name(open.back()));
+  ASSERT_NE(last, nullptr);
+  EXPECT_EQ(r.find_in_table(open.back()), nullptr);
+  EXPECT_NE(r.find_in_table(open.front()), nullptr);  // never pushed out
+  handle_entry* const first = r.remove(name(open.front()));
+  ASSERT_NE(first, nullptr);
+  r.recycle(*first);
+  EXPECT_EQ(r.find_in_table(open.back()), nullptr);
+  EXPECT_EQ(r.find(name(open.front())), nullptr);  // a closed value takes no place
+  EXPECT_EQ(r.find_in_table(open.back()), nullptr);
+  EXPECT_EQ(r.find(name(open.back())), last);
+  EXPECT_EQ(r.find_in_table(open.back()), last);
+  ASSERT_EQ(r.remove(name(open.back())), last);
+  EXPECT_EQ(r.find_in_table(open.back()), nullptr);
+}
+
+// The value 0 names nothing, even where a lookup meets an entry that stands
+// for no handle (0), as one does that read the table just before a close.
+TEST(CabiHandles, ZeroNamesNoEntry) {
+  handle_registry r;
+  for (int i = 0; i < 300; ++i) {
+    const auto v = r.take_value();
+    ASSERT_TRUE(v.has_value());
+    handle_entry& e = r.reserve(*v);
+    ASSERT_TRUE(r.commit(*v));
+    e.handle.store(0);
+  }
+  EXPECT_EQ(r.find(nullptr), nullptr);
+  EXPECT_EQ(r.remove(nullptr), nullptr);
+  EXPECT_EQ(r.find(BLINVALID_HANDLE_VALUE), nullptr);
 }
 
 // Defence in depth: an entry left holding neither a reader nor a writer is
-// refused by every call even without the closed mark (a call for any kind
+// refused by every call even while it still has its handle (a call for any kind
 // of handle, statistics, would otherwise read a writer that is not there).
 TEST(CabiHandles, EntryWithNeitherReaderNorWriterIsRefused) {
   blfx::test::scratch_dir dir;
   BLHANDLE h = BLCreateFile(blfx::test::narrow(dir / "w.blf").c_str(), 0x40000000u);
   ASSERT_NE(h, BLINVALID_HANDLE_VALUE);
-  const std::shared_ptr<handle_entry> entry = blfx::detail::cabi::registry().find(h);
+  handle_entry* const entry = blfx::detail::cabi::registry().find(h);
   ASSERT_NE(entry, nullptr);
   {
     const std::lock_guard<std::mutex> lock(entry->mutex);
@@ -245,7 +401,7 @@ TEST(CabiHandles, EntryWithNeitherReaderNorWriterIsRefused) {
     ASSERT_TRUE(entry->write->close().has_value());
     entry->write.reset();
     entry->read.reset();
-    ASSERT_FALSE(entry->closed);
+    ASSERT_NE(entry->handle.load(), 0u);
   }
   VBLFileStatisticsEx x{};
   x.mStatisticsSize = 136;

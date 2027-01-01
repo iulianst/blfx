@@ -109,8 +109,9 @@ struct reader::impl {
   // so that a move keeps it with the state it guards.
   detail::call_owner calls;
 #endif
-  // A skip() has started and not returned: set before its first step, so a
-  // throw anywhere in it (framing included) leaves it to be finished.
+  // A skip() (or the C interface's skip_for_read(), reader_peek.cpp) has
+  // started and not returned: set before its first step, so a throw
+  // anywhere in it (framing included) leaves it to be finished.
   bool skip_pending = false;
   // The error that ended the read, while the walk it waits for runs
   // (ended_with()): left here by a throw, and returned by the next call that
@@ -338,7 +339,9 @@ struct reader::impl {
     }
   }
 
-  // After every call of the reader's stream in peek(), next() and skip():
+  // After every call of the reader's stream in peek(), next() and skip()
+  // (the C interface's entries in reader_peek.cpp call it only when
+  // crossing_pending(), its first test):
   // a stream that a seek started at an index entry never makes the claim
   // fall itself (object_stream::crossing_pending()). Where it would, a read
   // from the first object decides (docs/format-notes.md §16): when that read
@@ -593,9 +596,13 @@ struct reader::impl {
       skip_pending = false;
       return detail::fail(std::move(e));
     }
-    if (auto settled = settle(); !settled) {
-      skip_pending = false;
-      return detail::fail(std::move(settled).error());
+    // settle()'s own first test, made here (as reader_peek.cpp does): its
+    // call is rare, and a call made on every object costs its frame.
+    if (stream.crossing_pending()) {
+      if (auto settled = settle(); !settled) {
+        skip_pending = false;
+        return detail::fail(std::move(settled).error());
+      }
     }
     if (!framed.value()) {
       auto ended = at_end();
@@ -615,9 +622,11 @@ struct reader::impl {
       skip_pending = false;
       return detail::fail(std::move(e));
     }
-    if (auto settled = settle(); !settled) {
-      skip_pending = false;
-      return detail::fail(std::move(settled).error());
+    if (stream.crossing_pending()) {  // settle()'s own first test, as above
+      if (auto settled = settle(); !settled) {
+        skip_pending = false;
+        return detail::fail(std::move(settled).error());
+      }
     }
     stream.release();
     ++info.objects_read;

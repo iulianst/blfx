@@ -368,8 +368,12 @@ struct split_file {
   }
 };
 
-// c_peek and c_next: the C interface's peek and read (reader_access).
-enum class then { skip, next, peek, c_peek, c_next };
+// c_peek, c_next and c_skip: the C interface's peek, read and skip
+// (reader_access); c_peek_skip: its skip of an object its peek framed (the
+// peek made before any failure is injected).
+enum class then { skip, next, peek, c_peek, c_next, c_skip, c_peek_skip };
+
+bool is_skip(then t) { return t == then::skip || t == then::c_skip || t == then::c_peek_skip; }
 
 }  // namespace
 
@@ -377,10 +381,11 @@ enum class then { skip, next, peek, c_peek, c_next };
 // strict mode (a skip keeps no bytes) and in recovery mode (it keeps them):
 // retried with skip(), next() or peek(), the reader passes over the split
 // object, or hands it out, exactly as without the failure, and counts it
-// once. The same with the C interface's peek and read (reader_access::
-// peek_for_read, next_for_read) as the call that throws and as the retry:
-// they finish an interrupted skip as peek() and next() do. Every pair of
-// calls meets at least one injected failure.
+// once. The same with the C interface's peek, read and skip
+// (reader_access::peek_for_read, next_for_read, skip_for_read; the skip
+// also of the object a peek framed) as the call that throws and as the
+// retry: they finish an interrupted skip as peek(), next() and skip() do.
+// Every pair of calls meets at least one injected failure.
 TEST(ObjectAlloc, InterruptedSkipOrPeekResumes) {
   struct exempt_guard {
     exempt_guard() { cn::never_fail_size(debug_proxy_size()); }
@@ -391,8 +396,9 @@ TEST(ObjectAlloc, InterruptedSkipOrPeekResumes) {
   options.recovery = mode;
   for (const std::size_t layout : {std::size_t{66}, std::size_t{76}}) {
   const split_file f(layout);
-  for (const then first : {then::skip, then::peek, then::next, then::c_peek, then::c_next}) {
-    for (const then retry : {then::skip, then::next, then::peek, then::c_peek, then::c_next}) {
+  for (const then first :
+       {then::skip, then::peek, then::next, then::c_peek, then::c_next, then::c_skip, then::c_peek_skip}) {
+    for (const then retry : {then::skip, then::next, then::peek, then::c_peek, then::c_next, then::c_skip}) {
       int failures = 0;
       for (int k = 0; k < 10000; ++k) {
         SCOPED_TRACE(testing::Message() << "mode " << static_cast<int>(mode) << " layout " << layout << " first " << static_cast<int>(first) << " retry "
@@ -401,6 +407,10 @@ TEST(ObjectAlloc, InterruptedSkipOrPeekResumes) {
         ASSERT_TRUE(opened.has_value());
         auto& r = opened.value();
         ASSERT_TRUE(r.next().value().has_value());  // a
+        if (first == then::c_peek_skip) {
+          std::optional<blfx::object_header> h;
+          ASSERT_TRUE(blfx::detail::reader_access::peek_for_read(r, h).value());  // the split object, framed
+        }
         const int before = cn::injected_failures();
         bool threw = false;
         try {
@@ -423,6 +433,10 @@ TEST(ObjectAlloc, InterruptedSkipOrPeekResumes) {
             case then::c_next:
               (void)blfx::detail::reader_access::next_for_read(r);
               break;
+            case then::c_skip:
+            case then::c_peek_skip:
+              (void)blfx::detail::reader_access::skip_for_read(r);
+              break;
           }
           cn::fail_after(-1);
         } catch (const std::bad_alloc&) {
@@ -438,10 +452,12 @@ TEST(ObjectAlloc, InterruptedSkipOrPeekResumes) {
         // What the interrupted call leaves: a skip has passed over the split
         // object; a peek or a next that threw (the C interface's included)
         // has handed nothing out, so the split object is still next.
-        const bool big_next = first != then::skip;
+        const bool big_next = !is_skip(first);
         switch (retry) {
-          case then::skip: {
-            auto s = r.skip();
+          case then::skip:
+          case then::c_skip:
+          case then::c_peek_skip: {
+            auto s = retry == then::skip ? r.skip() : blfx::detail::reader_access::skip_for_read(r);
             ASSERT_TRUE(s.has_value());
             EXPECT_TRUE(s.value());
             EXPECT_EQ(r.info().objects_read, 2u);
@@ -487,7 +503,7 @@ TEST(ObjectAlloc, InterruptedSkipOrPeekResumes) {
         // The rest of the read: c, unless it was read above.
         const auto rest = blfx::test::read_reader(r);
         ASSERT_TRUE(rest.ended);
-        EXPECT_EQ(rest.objects(), big_next && retry != then::skip ? 1u : 0u);
+        EXPECT_EQ(rest.objects(), big_next && !is_skip(retry) ? 1u : 0u);
         EXPECT_EQ(r.info().objects_read, 3u);
       }
       EXPECT_GE(failures, 1) << "first " << static_cast<int>(first) << " retry " << static_cast<int>(retry);

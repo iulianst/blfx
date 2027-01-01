@@ -58,8 +58,14 @@ struct reader_access {
   // body offset 0, no anomalies; view_access::make_bytes_only), since the
   // C interface uses only the bytes and reports the header its peek
   // decoded. A tail object's view is the one next() gives. Never handed to
-  // a C++ caller.
+  // a C++ caller. The object the peek framed is taken without framing it
+  // again.
   static result<std::optional<object_view>> next_for_read(reader& r);
+  // The C interface's skip: skip(), giving the same results, the same
+  // errors and the same state after a throw (the skip left pending,
+  // finished by the reader's next call), except that an object the peek
+  // framed is passed over without framing it again.
+  static result<bool> skip_for_read(reader& r);
 
   // The C interface's BLEnumMetadata (docs/format-notes.md §15, §18): the
   // metadata enumeration over the reader's own source, from the tail copies

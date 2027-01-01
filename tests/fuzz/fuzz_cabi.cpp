@@ -160,7 +160,7 @@ std::uint64_t align8(std::uint64_t n) { return (n + 7) & ~std::uint64_t{7}; }
 std::set<std::uintptr_t> block_keys(handle_entry& e) {
   const std::lock_guard<std::mutex> lock(e.mutex);
   std::set<std::uintptr_t> keys;
-  for (const auto& b : e.reading.blocks) {
+  for (const auto& b : e.reading->blocks) {
     keys.insert(b.first);
   }
   return keys;
@@ -338,7 +338,7 @@ expected_attribute stored_attribute(const std::u16string& name, const std::u16st
 
 class session {
 public:
-  session(BLHANDLE h, std::shared_ptr<handle_entry> entry) : h_(h), entry_(std::move(entry)) {}
+  session(BLHANDLE h, handle_entry* entry) : h_(h), entry_(entry) {}
 
   void run(const std::uint8_t* script, std::size_t n) {
     for (std::size_t i = 0; i < n; ++i) {
@@ -375,12 +375,12 @@ public:
     bool pending = false;
     {
       const std::lock_guard<std::mutex> lock(entry_->mutex);
-      pending = entry_->reading.pending.has_value();
+      pending = entry_->reading->pending.has_value();
     }
     unsigned left = (arg & 7u) + 1;
     check(BLEnumMetadata(h_, &session::on_document, &left) == 1);
     const std::lock_guard<std::mutex> lock(entry_->mutex);
-    check(entry_->reading.pending.has_value() == pending);
+    check(entry_->reading->pending.has_value() == pending);
   }
   static int BLFX_CALLBACK_CALL on_document(const char* data, uint32_t length, uint8_t, void* context) {
     check(data != nullptr && data[length] == '\0');
@@ -393,9 +393,10 @@ public:
     check(BLCloseHandle(h_) == 1);
     {
       const std::lock_guard<std::mutex> lock(entry_->mutex);
-      check(entry_->reading.blocks.empty());
-      check(entry_->reading.read_records.empty());
-      check(!entry_->reading.pending.has_value());
+      check(entry_->handle.load() == 0);
+      check(!entry_->reading.has_value());  // its blocks and records with it
+      check(!entry_->read.has_value());
+      check(entry_->own_attributes.empty());
     }
     if (!sets_made_.empty()) {
       write_handle_sets();
@@ -481,13 +482,17 @@ private:
     check(buf->guard_intact());
     const auto blocks_after = block_keys(*entry_);
     // Every sized read, of any type, refused or not, records its address
-    // with the size it was given; one record per distinct address (§18).
-    read_addresses_.insert(reinterpret_cast<std::uintptr_t>(buf->data()));
+    // with the size it was given; one record per distinct address, each the
+    // latest size given there (§18): every record the model holds is
+    // checked, so an older size of an address never comes back.
+    records_[reinterpret_cast<std::uintptr_t>(buf->data())] = size;
     {
       const std::lock_guard<std::mutex> lock(entry_->mutex);
-      const auto record = entry_->reading.read_records.find(reinterpret_cast<std::uintptr_t>(buf->data()));
-      check(record != entry_->reading.read_records.end() && record->second == size);
-      check(entry_->reading.read_records.size() == read_addresses_.size());
+      for (const auto& [address, recorded] : records_) {
+        const auto record = entry_->reading->record_of(address);
+        check(record.has_value() && *record == recorded);
+      }
+      check(entry_->reading->record_count() == records_.size());
     }
     if (wrong_header) {
       check(r == 0);
@@ -528,17 +533,17 @@ private:
     std::set<std::uintptr_t> freed;
     {
       const std::lock_guard<std::mutex> lock(entry_->mutex);
-      for (const auto& b : entry_->reading.blocks) {
+      for (const auto& b : entry_->reading->blocks) {
         blocks_before.insert(b.first);
       }
       // A read recorded at this address limits the slots to its size (it
       // may be an earlier, dropped buffer's record, a refused read's
       // included: the address decides); below 16 bytes nothing is read.
       std::optional<std::size_t> limit;
-      const auto record = entry_->reading.read_records.find(reinterpret_cast<std::uintptr_t>(object));
-      if (record != entry_->reading.read_records.end()) {
-        limit = record->second;
+      if (const auto found = records_.find(reinterpret_cast<std::uintptr_t>(object)); found != records_.end()) {
+        limit = found->second;
       }
+      check(entry_->reading->record_of(reinterpret_cast<std::uintptr_t>(object)) == limit);
       std::uint32_t type = 0;
       if (limit && *limit < 16) {
         expected = 0;
@@ -718,13 +723,12 @@ private:
     auto& registry = blfx::detail::cabi::registry();
     const auto value = registry.take_value();
     check(value.has_value());
-    registry.reserve(*value);
+    handle_entry& entry = registry.reserve(*value);
     blfx::memory_sink bytes;
     auto made = blfx::writer::create(std::make_unique<forwarding_sink>(bytes), blfx::writer_options{});
     check(made.has_value());
-    auto entry = std::make_shared<handle_entry>();
-    entry->write.emplace(std::move(made).value());
-    check(registry.commit(*value, std::move(entry)));
+    entry.write.emplace(std::move(made).value());
+    check(registry.commit(*value));
     const auto w = reinterpret_cast<BLHANDLE>(*value);
     for (const auto& [name, text] : sets_made_) {
       const bool valid = utf16_of(name).has_value() && utf16_of(text).has_value();
@@ -876,14 +880,15 @@ private:
   }
 
   BLHANDLE h_;
-  std::shared_ptr<handle_entry> entry_;
+  handle_entry* entry_;
   std::array<unsigned char, 16> header_{};
   std::uint32_t osz_ = 0;
   std::uint32_t type_ = 0;
   std::uint64_t last_time_ = 0;
   std::vector<read_done> reads_;
-  // Every buffer address a sized read was given on this handle.
-  std::set<std::uintptr_t> read_addresses_;
+  // Every buffer address a sized read was given on this handle, with the
+  // size the latest such read was given (the model of the read records).
+  std::map<std::uintptr_t, std::size_t> records_;
   bool attributes_checked_ = false;
   std::vector<expected_attribute> last_checked_;
   // The attributes set on the read handle, by key, and every set made.
@@ -899,15 +904,15 @@ BLHANDLE open_memory(std::vector<std::byte> bytes) {
   if (!value) {
     return nullptr;
   }
-  registry.reserve(*value);
+  handle_entry& entry = registry.reserve(*value);
   auto opened = blfx::reader::open(blfx::make_memory_source(std::move(bytes)));
   if (!opened) {
     registry.release(*value);
     return nullptr;
   }
-  auto entry = std::make_shared<handle_entry>();
-  entry->read.emplace(std::move(opened).value());
-  check(registry.commit(*value, std::move(entry)));
+  entry.reading.emplace();
+  entry.read.emplace(std::move(opened).value());
+  check(registry.commit(*value));
   return reinterpret_cast<BLHANDLE>(*value);
 }
 
@@ -927,9 +932,9 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
   if (h == nullptr) {
     return 0;
   }
-  std::shared_ptr<handle_entry> entry = blfx::detail::cabi::registry().find(h);
+  handle_entry* const entry = blfx::detail::cabi::registry().find(h);
   check(entry != nullptr);
-  session s(h, std::move(entry));
+  session s(h, entry);
   s.run(script, n);
   s.close();
   return 0;

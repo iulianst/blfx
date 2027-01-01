@@ -209,6 +209,20 @@ const std::vector<std::pair<const char*, script>>& scripts() {
          out += read_on(r);
          return out;
        }},
+      {"the C interface's peek and skip",
+       [](reader& r) {
+         std::string out;
+         for (int i = 0; i < 40; ++i) {
+           std::optional<blfx::object_header> h;
+           auto p = blfx::detail::reader_access::peek_for_read(r, h);
+           out += !p ? text(p.error()) : p.value() ? std::to_string(h->object_size) + " " : "none ";
+           auto s = blfx::detail::reader_access::skip_for_read(r);
+           out += !s ? text(s.error()) : s.value() ? "skipped " : "end ";
+         }
+         out += "after " + std::to_string(r.info().objects_read) + "\n";
+         out += read_on(r);
+         return out;
+       }},
       {"seek",
        [](reader& r) {
          std::string out;
@@ -473,6 +487,42 @@ TEST(TailDeferred, StatusTurnsWhenTheReadMeetsTheDamage) {
   EXPECT_EQ(r.info().tail, tail_status::walk_failed);
   EXPECT_EQ(r.info().tail_check_offset, data_b);
   EXPECT_TRUE(r.tail().objects().empty());
+}
+
+// A strict read that ends with an error in the middle of an object already
+// framed: the call that passes over or takes the object decides the claim, as
+// any other end of the read does. The object runs from a sound container into
+// one whose payload cannot be read, which the walk would pass; a later
+// container's damaged header refuses the tail.
+TEST(TailDeferred, AnErrorPastTheFramedObjectsHeaderDecidesTheStatus) {
+  blf_builder b;
+  const bytes whole = make_object(86, 56, 1);
+  b.container(bytes(whole.begin(), whole.begin() + 40));
+  const std::uint64_t unreadable = b.container(bytes(whole.begin() + 40, whole.end()));
+  const std::uint64_t later = b.container(make_object(86, 56, 2));
+  b.add_tail_container(make_object(115, 56, 7));
+  b.set_tail_pointers();
+  b.put_u16(unreadable + 16, 7);
+  b.put_u32(later + 12, 11);
+  using call = std::pair<const char*, std::function<errc(reader&)>>;
+  const std::vector<call> calls = {
+      {"next", [](reader& r) { auto v = r.next(); return v ? errc{} : v.error().code; }},
+      {"skip", [](reader& r) { auto v = r.skip(); return v ? errc{} : v.error().code; }},
+      {"next_for_read",
+       [](reader& r) { auto v = blfx::detail::reader_access::next_for_read(r); return v ? errc{} : v.error().code; }},
+      {"skip_for_read",
+       [](reader& r) { auto v = blfx::detail::reader_access::skip_for_read(r); return v ? errc{} : v.error().code; }},
+  };
+  for (const auto& [name, run] : calls) {
+    SCOPED_TRACE(name);
+    reader r = reader::open(blfx::make_memory_source(b.bytes()), modes(2)).value();
+    std::optional<blfx::object_header> h;
+    auto seen = blfx::detail::reader_access::peek_for_read(r, h);
+    ASSERT_TRUE(seen.has_value() && seen.value());
+    ASSERT_EQ(r.info().tail, tail_status::valid);  // not decided yet
+    EXPECT_EQ(run(r), errc::unsupported_compression);
+    EXPECT_EQ(r.info().tail, tail_status::walk_failed);
+  }
 }
 
 // The source fails while the walk runs: each call returns the error its own
