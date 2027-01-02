@@ -5030,8 +5030,9 @@ Blocks are known by address, not by the buffer read into: a byte copy of a
 read structure frees the same block, and a later free of the original
 then finds nothing and returns 0. A free of a structure whose block was
 already released finds nothing, unless a later read on the handle was
-given a block at the same address: the free then releases that newer
-block, leaving the structure that received it pointing at released
+given a block at the same address, which a handle that keeps a freed
+block (below) gives its next read as a rule: the free then releases that
+newer block, leaving the structure that received it pointing at released
 memory. That is a caller's double free; blfx's own memory stays sound,
 since it never follows a member's value, but a caller should free each
 read once, through one structure.
@@ -5068,10 +5069,18 @@ What the caller must keep to, since blfx cannot check it:
 - **Pointer members after a free or a close.** After the free that
   released a block, or the close of the handle, the members that named it
   point at released memory: reading through them is a use after free on
-  the caller's side, which blfx cannot prevent. Each block is an
-  allocation of its own, returned to the allocator at the free or the
-  close and never kept for a later read (no pool), so a memory checker
-  such as AddressSanitizer reports such a use.
+  the caller's side, which blfx cannot prevent, and what it reads may be a
+  later object's bytes. A handle keeps one freed block, of at most 4096
+  bytes, for a later read instead of returning it to the allocator, until
+  it closes; every other block goes back at its free, or at the close.
+  While a handle has 16 blocks or more outstanding, a kept block is given
+  only to a read that needs at least half of it. No block is kept in a
+  BLFX_DEBUG_VIEWS build (the default with a sanitizer), nor in a program
+  that runs under AddressSanitizer with a blfx built without it (on Linux,
+  and on Windows, where this holds for Application Verifier too): each
+  block is then an allocation of its own, never given out again by blfx,
+  so the checker reports such a use. Other checkers, Valgrind among them,
+  report it only with a BLFX_DEBUG_VIEWS build.
 - **Buffers smaller than their stated size.** Every size the caller
   states is taken as the size of the memory behind its pointer:
   BLReadObjectSecure's buffer size (the read writes exactly that many

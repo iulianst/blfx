@@ -160,9 +160,7 @@ std::uint64_t align8(std::uint64_t n) { return (n + 7) & ~std::uint64_t{7}; }
 std::set<std::uintptr_t> block_keys(handle_entry& e) {
   const std::lock_guard lock(e.mutex);
   std::set<std::uintptr_t> keys;
-  for (const auto& b : e.reading->blocks) {
-    keys.insert(b.first);
-  }
+  e.reading->blocks.for_each([&](std::uintptr_t key) { keys.insert(key); });
   return keys;
 }
 
@@ -533,9 +531,7 @@ private:
     std::set<std::uintptr_t> freed;
     {
       const std::lock_guard lock(entry_->mutex);
-      for (const auto& b : entry_->reading->blocks) {
-        blocks_before.insert(b.first);
-      }
+      entry_->reading->blocks.for_each([&](std::uintptr_t key) { blocks_before.insert(key); });
       // A read recorded at this address limits the slots to its size (it
       // may be an earlier, dropped buffer's record, a refused read's
       // included: the address decides); below 16 bytes nothing is read.

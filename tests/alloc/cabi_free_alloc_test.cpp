@@ -1,10 +1,12 @@
 // Freeing through the C interface with the counting allocator
 // (docs/format-notes.md §18): a free releases exactly the block it finds
-// and allocates nothing; a second free, or a free whose slots name memory
+// (frees it, or keeps it for the next read) and allocates nothing; a second free, or a free whose slots name memory
 // blfx never handed out (the caller's own, an address inside a block,
 // anything else), releases nothing; the close releases every block still
 // outstanding. Blocks are blfx's operator new[] allocations, so their
 // releases show in the array-form counts.
+#include "cabi/read_blocks.hpp"
+
 #include "../cabi/cabi_files.hpp"
 #include "../cabi/read_files.hpp"
 #include "counting_new.hpp"
@@ -59,10 +61,14 @@ cn::stats counted(F&& call) {
   return cn::snapshot();
 }
 
+// What a free of a small block gives back to the allocator: nothing where
+// the handle keeps one freed block for the next read.
+std::int64_t freed_at_once() { return blfx::detail::cabi::keeps_freed_blocks() ? 0 : 1; }
+
 }  // namespace
 
-// The first free releases the block (one array-form deallocation, no
-// allocation) and returns 1; the second finds nothing: 0, nothing released.
+// The first free releases the block (at most one array-form deallocation,
+// no allocation) and returns 1; the second finds nothing: 0, nothing released.
 TEST(CabiFree, DoubleFree) {
   scratch_dir dir;
   read_handle h(dir, "double.blf", test_structure_file());
@@ -72,7 +78,7 @@ TEST(CabiFree, DoubleFree) {
   const cn::stats first = counted([&] { returned = BLFreeObject(h.get(), b.object()); });
   EXPECT_EQ(returned, 1);
   EXPECT_EQ(first.count, 0u);
-  EXPECT_EQ(first.array_live, -1);
+  EXPECT_EQ(first.array_live, -freed_at_once());
   const cn::stats second = counted([&] { returned = BLFreeObject(h.get(), b.object()); });
   EXPECT_EQ(returned, 0);
   EXPECT_EQ(second.count, 0u);
@@ -112,12 +118,13 @@ TEST(CabiFree, ForeignPointer) {
   int returned = -1;
   const cn::stats s = counted([&] { returned = BLFreeObject(h.get(), x.object()); });
   EXPECT_EQ(returned, 1);
-  EXPECT_EQ(s.array_live, -1);
+  EXPECT_EQ(s.array_live, -freed_at_once());
 }
 
-// Two blocks outstanding at the close: the close releases two more arrays
-// than the close of the same handle state whose blocks were freed first
-// (the reader's own buffers are the same in both).
+// Two blocks outstanding at the close: the close releases both, so two more
+// arrays than the close of the same handle state whose blocks were freed
+// first, less the one freed block that handle kept (the reader's own
+// buffers are the same in both).
 TEST(CabiFree, CloseFreesOutstanding) {
   scratch_dir dir;
   const auto file = blfx::test::one_container_file(
@@ -146,7 +153,7 @@ TEST(CabiFree, CloseFreesOutstanding) {
     EXPECT_EQ(closed, 1);
     live[free_first ? 1 : 0] = s.array_live;
   }
-  EXPECT_EQ(live[0], live[1] - 2);
+  EXPECT_EQ(live[0], live[1] - 1 - freed_at_once());
 }
 
 // A close gives back everything its handle allocated: the reader, the blocks
@@ -191,14 +198,12 @@ TEST(CabiFree, CloseFreesEverythingTheHandleHeld) {
   EXPECT_EQ(s.live, 0);
 }
 
-// A free keeps the handle's record of the block it released (its block
-// released with it) for the next read's block: a read after a free
-// allocates its block and nothing else. The type-118 reference twice after
+// A read after a free allocates nothing where the handle keeps the freed
+// block, and its block alone elsewhere. The type-118 reference twice after
 // A, both read into one buffer (its read record made by the first read):
-// with the first object freed before the second is read, the second read's
-// only allocation is its block; with the first still held, it allocates a
-// record for its block besides.
-TEST(CabiFree, ReadAfterFreeReusesTheRecord) {
+// with the first object still held, the second read allocates its block and
+// an entry for the first one's.
+TEST(CabiFree, ReadAfterFreeAllocatesNoMore) {
   scratch_dir dir;
   const auto file = blfx::test::one_container_file({blfx::test::can_at(1000000, id_a),
                                                     blfx::test::test_structure_reference(2),
@@ -217,11 +222,12 @@ TEST(CabiFree, ReadAfterFreeReusesTheRecord) {
     int returned = -1;
     const cn::stats s = counted([&] { returned = BLReadObjectSecure(h.get(), b.object(), b.size()); });
     ASSERT_EQ(returned, 1);
-    EXPECT_EQ(s.array_count, 1u);  // the block
     if (free_first) {
+      EXPECT_EQ(static_cast<std::int64_t>(s.array_count), freed_at_once());
       EXPECT_EQ(s.count, s.array_count) << "a read after a free allocated more than its block";
     } else {
-      EXPECT_GT(s.count, s.array_count) << "the contrast: a read with no freed record allocates one";
+      EXPECT_EQ(s.array_count, 1u);  // the block
+      EXPECT_GT(s.count, s.array_count) << "the contrast: a read with a block held allocates an entry";
     }
     EXPECT_EQ(BLFreeObject(h.get(), b.object()), 1);
   }

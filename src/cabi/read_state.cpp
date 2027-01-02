@@ -20,10 +20,6 @@
 
 namespace blfx::detail::cabi {
 
-// Blocks come from operator new[], whose alignment puts each part, at a
-// multiple of 8 from the block's start, at an address aligned for wchar_t.
-static_assert(__STDCPP_DEFAULT_NEW_ALIGNMENT__ >= 8);
-
 namespace {
 
 // The base header (CAN_and_General §3.1.3): signature +0, header size +4,
@@ -72,9 +68,40 @@ bool read_as_stored(reader& r, read_state& s, unsigned char* object, std::size_t
   return true;
 }
 
-// The pointer types (docs/format-notes.md §18): the object check, then the
-// in-memory form with its parts copied into a block the handle owns. The
-// read record of `object` is made by the caller before this runs.
+// Writes `bytes`, the announced object, to the caller's buffer in its
+// in-memory form (docs/format-notes.md §18): the object check, then the form
+// with its parts copied into a block the handle owns. False, nothing written
+// and no block registered, when the check refuses it. The read record of
+// `object` is made by the caller before this runs.
+bool deliver(read_state& s, const memory_layout& layout, std::span<const std::byte> bytes, unsigned char* object,
+             std::size_t size) {
+  if (bytes.size() != s.pending->object_size) {
+    internal_error("the reader gave another object than it announced");
+  }
+  const std::optional<checked_object> checked = check_object(layout, bytes);
+  if (!checked) {
+    return false;
+  }
+  const memory_plan plan = plan_memory_form(layout, *checked, bytes, size);
+
+  // Everything that allocates, before the caller's buffer is touched: a
+  // throw (std::bad_alloc) leaves this read without a block, every earlier
+  // read's block held, and the object announced. The block's bytes are not
+  // initialised: fill_block writes every one this read uses (checked there).
+  std::byte* block_address = nullptr;
+  if (plan.block_size != 0) {
+    const auto block_size = static_cast<std::size_t>(plan.block_size);
+    read_block block = s.blocks.take(block_size);
+    block_address = block.bytes.get();
+    fill_block(layout, *checked, plan, bytes, std::span<std::byte>(block_address, block_size));
+    s.blocks.hold(block);
+  }
+
+  write_memory_form(layout, plan, bytes, block_address, object, size);
+  return true;
+}
+
+// The pointer types.
 bool read_pointer_type(reader& r, read_state& s, const memory_layout& layout, unsigned char* object,
                        std::size_t size) {
   if (!s.taken) {
@@ -82,6 +109,14 @@ bool read_pointer_type(reader& r, read_state& s, const memory_layout& layout, un
     // that does not hold its fixed part is refused before the reader moves.
     if (!holds_fixed_part(layout, s.pending->object_size)) {
       return false;
+    }
+    // An object whole in the payload is read where it lies, and passed over
+    // once it is read: a throw leaves it the next one, still announced. One
+    // the check refuses goes on below, which holds it.
+    if (reader_access::use_whole(
+            r, [&](std::span<const std::byte> bytes) { return deliver(s, layout, bytes, object, size); })) {
+      s.forget();
+      return true;
     }
     auto next = reader_access::next_for_read(r);
     if (!next || !next.value()) {
@@ -92,62 +127,9 @@ bool read_pointer_type(reader& r, read_state& s, const memory_layout& layout, un
     // allocation failure, leaves it announced with these bytes.
     s.taken = *next.value();
   }
-  const std::span<const std::byte> bytes = s.taken->bytes();
-  if (bytes.size() != s.pending->object_size) {
-    internal_error("the reader gave another object than it announced");
-  }
-  const std::optional<checked_object> checked = check_object(layout, bytes);
-  if (!checked) {
+  if (!deliver(s, layout, s.taken->bytes(), object, size)) {
     return false;  // refused; the object stays announced, its bytes held
   }
-  const memory_plan plan = plan_memory_form(layout, *checked, bytes, size);
-
-  // Everything that allocates, before the caller's buffer is touched; a
-  // throw (std::bad_alloc) undoes what was done, the read record apart,
-  // and leaves the object announced. The block is freed by its owner,
-  // whichever holds it.
-  //
-  // With an entry a free kept (read_state::spare_block), the block goes into
-  // it and it is inserted again, so no entry is allocated. The table held
-  // that entry before, so it has room for it, but whether the insert may
-  // still rehash (and throw) is the library's rehash policy: if it throws,
-  // the entry stays kept (an insert that throws has no effect) and the
-  // block in it is freed before the exception goes on, so no block is left
-  // behind. The table is not reserved first: a reserve may shrink a larger
-  // table, which reallocates it. Without a kept entry, the insert allocates
-  // the entry, as before (a throw there frees it with the block).
-  const bool reuse_entry = plan.block_size != 0 && !s.spare_block.empty();
-  // Not zeroed: fill_block writes every byte of it (checked there).
-  std::unique_ptr<std::byte[]> block;
-  if (plan.block_size != 0) {
-    block = std::make_unique_for_overwrite<std::byte[]>(static_cast<std::size_t>(plan.block_size));
-  }
-  std::byte* const block_address = block.get();
-  fill_block(layout, *checked, plan, bytes,
-             std::span<std::byte>(block_address, static_cast<std::size_t>(plan.block_size)));
-  if (block) {
-    const auto block_key = reinterpret_cast<std::uintptr_t>(block_address);
-    bool inserted = false;
-    if (reuse_entry) {
-      s.spare_block.key() = block_key;
-      s.spare_block.mapped() = std::move(block);
-      try {
-        inserted = s.blocks.insert(std::move(s.spare_block)).inserted;  // empties spare_block
-      } catch (...) {
-        if (!s.spare_block.empty()) {
-          s.spare_block.mapped().reset();
-        }
-        throw;
-      }
-    } else {
-      inserted = s.blocks.try_emplace(block_key, std::move(block)).second;
-    }
-    if (!inserted) {
-      internal_error("a live block's address was handed out again");
-    }
-  }
-
-  write_memory_form(layout, plan, bytes, block_address, object, size);
   s.forget();
   return true;
 }
@@ -291,12 +273,7 @@ bool free_object(read_state& s, const unsigned char* object) noexcept {
       released = true;
       continue;
     }
-    if (const auto block = s.blocks.find(reinterpret_cast<std::uintptr_t>(part)); block != s.blocks.end()) {
-      // The block is freed here; its entry is kept, holding nothing, for
-      // the next read (an entry kept before is freed in its place).
-      read_state::block_map::node_type entry = s.blocks.extract(block);
-      entry.mapped().reset();
-      s.spare_block = std::move(entry);
+    if (s.blocks.release(part)) {
       released = true;
     }
   }

@@ -75,6 +75,12 @@ struct reader_access {
   static inline bool peek_whole(reader& r, std::byte* out, std::size_t size, std::uint32_t& object_size);
   static inline bool read_whole(reader& r, unsigned char* out, std::size_t size);
   static inline bool skip_whole(reader& r);
+  // Gives the object's bytes to `use` and passes over it when that returns
+  // true; the object stays the next one when it returns false or throws.
+  // The bytes are valid during that call only, which must not call the
+  // reader. False when nothing was passed over.
+  template <class F>
+  static inline bool use_whole(reader& r, F&& use);
 
   // The C interface's BLEnumMetadata (docs/format-notes.md §15, §18): the
   // metadata enumeration over the reader's own source, from the tail copies

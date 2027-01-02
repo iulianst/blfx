@@ -316,7 +316,7 @@ if(BLFX_WITH_C_ABI)
   # or read state include headers from src/: a static blfx only.
   if(NOT BLFX_BUILD_SHARED)
     target_sources(blfx_cabi_tests PRIVATE cabi/handle_lock_test.cpp cabi/handles_internal_test.cpp cabi/write_internal_test.cpp
-      cabi/read_internal_test.cpp cabi/x86_arith_test.cpp)
+      cabi/read_internal_test.cpp cabi/read_blocks_test.cpp cabi/x86_arith_test.cpp)
     target_include_directories(blfx_cabi_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
     # ext_test.cpp's sync counts read blfx's internal count of syncs.
     set_property(SOURCE cabi/ext_test.cpp APPEND PROPERTY COMPILE_DEFINITIONS BLFX_TEST_INTERNAL=1)

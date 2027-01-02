@@ -1,8 +1,8 @@
 // A read handle's read state from inside (internal API: a static blfx
 // only; docs/format-notes.md §18): a close releases the held object and the
 // blocks, the calls that do not
-// move the stream leave a held object's bytes where they were, a free keeps
-// its block's entry (emptied) for the next read, and a read's block is
+// move the stream leave a held object's bytes where they were, a freed block
+// serves the next read, and a read's block is
 // written whole.
 #include "cabi/handles.hpp"
 #include "cabi/memory_form.hpp"
@@ -64,7 +64,7 @@ TEST(CabiReadInternal, CloseReleasesTheReadState) {
     const std::lock_guard lock(entry->mutex);
     ASSERT_TRUE(entry->reading->pending.has_value());
     ASSERT_TRUE(entry->reading->taken.has_value());
-    ASSERT_EQ(entry->reading->blocks.size(), 1u);
+    ASSERT_EQ(entry->reading->blocks.held(), 1u);
     // One record for each distinct buffer address read into: the refused
     // read's is kept too, beside the successful one's (and the record of
     // the buffer A was read into, unless a later buffer took its address).
@@ -276,13 +276,13 @@ TEST(CabiReadInternal, HeldBytesSurviveStatisticsAndAttributeCount) {
   blfx::test::expect_next_is(h.get(), blfx::test::id_s);
 }
 
-// A free keeps the entry of the block it freed, holding no block, and the
-// next read of a pointer type takes it back with its own block; the close
-// drops it (docs/format-notes.md §18). The type-120 reference twice after
-// A, each read and freed.
-TEST(CabiReadInternal, FreedEntryKeptEmptyAndReused) {
+// A freed block is kept by the handle and given to the next read of a
+// pointer type (docs/format-notes.md §18), except where a memory checker
+// looks for uses of freed memory; the close drops it. The type-120
+// reference twice after A, each read and freed.
+TEST(CabiReadInternal, FreedBlockServesTheNextRead) {
   blfx::test::scratch_dir dir;
-  const auto path = dir / "spare.blf";
+  const auto path = dir / "kept.blf";
   blfx::test::write_file(path, blfx::test::one_container_file({blfx::test::can_at(1000000, blfx::test::id_a),
                                                                blfx::test::ethernet_frame_ex_reference(),
                                                                blfx::test::ethernet_frame_ex_reference()}));
@@ -291,6 +291,8 @@ TEST(CabiReadInternal, FreedEntryKeptEmptyAndReused) {
   handle_entry* const entry = blfx::detail::cabi::registry().find(h);
   ASSERT_NE(entry, nullptr);
   blfx::test::expect_next_is(h, blfx::test::id_a);
+  const bool keeps = blfx::detail::cabi::keeps_freed_blocks();
+  const unsigned char* kept = nullptr;
   for (int i = 0; i < 2; ++i) {
     SCOPED_TRACE(i);
     VBLObjectHeaderBase base;
@@ -301,23 +303,25 @@ TEST(CabiReadInternal, FreedEntryKeptEmptyAndReused) {
     const unsigned char* const frame = blfx::test::slot_at(b, 64);
     {
       const std::lock_guard lock(entry->mutex);
-      // The second read took the entry the first free kept.
-      EXPECT_TRUE(entry->reading->spare_block.empty());
-      ASSERT_EQ(entry->reading->blocks.size(), 1u);
-      EXPECT_EQ(entry->reading->blocks.begin()->first, reinterpret_cast<std::uintptr_t>(frame));
-      EXPECT_EQ(reinterpret_cast<const unsigned char*>(entry->reading->blocks.begin()->second.get()), frame);
+      EXPECT_EQ(entry->reading->blocks.kept(), 0u);
+      ASSERT_EQ(entry->reading->blocks.held(), 1u);
+      entry->reading->blocks.for_each(
+          [&](std::uintptr_t key) { EXPECT_EQ(key, reinterpret_cast<std::uintptr_t>(frame)); });
     }
+    if (keeps && i == 1) {
+      EXPECT_EQ(frame, kept);
+    }
+    kept = frame;
     ASSERT_EQ(BLFreeObject(h, b.object()), 1);
     {
       const std::lock_guard lock(entry->mutex);
-      EXPECT_TRUE(entry->reading->blocks.empty());
-      ASSERT_FALSE(entry->reading->spare_block.empty());
-      EXPECT_EQ(entry->reading->spare_block.mapped(), nullptr);  // its block freed by the free
+      EXPECT_EQ(entry->reading->blocks.held(), 0u);
+      EXPECT_EQ(entry->reading->blocks.kept(), keeps ? 10u : 0u);  // the frame's bytes
     }
   }
   EXPECT_EQ(BLCloseHandle(h), 1);
   const std::lock_guard lock(entry->mutex);
-  EXPECT_FALSE(entry->reading.has_value());  // the kept record with it
+  EXPECT_FALSE(entry->reading.has_value());  // the kept block with it
 }
 
 // A type-72 object (system variable, CAN_and_General §3.15; its parts
