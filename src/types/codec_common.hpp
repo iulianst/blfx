@@ -47,8 +47,11 @@
 #else
 #define BLFX_CODEC_FLATTEN
 #endif
-// Kept out of such a function: the steps of an object hardly any write
-// makes, whose registers and stack the others would pay for.
+// Kept out of such a function: the steps of an object fewer writes make,
+// whose registers and stack the others would pay for. Flattening stops at it,
+// so it needs BLFX_CODEC_FLATTEN of its own (before this one: an attribute
+// comes first, and MSVC ignores it here otherwise) for its steps not to be
+// called one by one.
 #if defined(__GNUC__) || defined(__clang__)
 #define BLFX_CODEC_RARE [[gnu::noinline]]
 #elif defined(_MSC_VER)

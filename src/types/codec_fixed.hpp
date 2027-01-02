@@ -1192,7 +1192,7 @@ template <class S>
 }
 
 template <class S>
-BLFX_CODEC_RARE result<void> encode_fixed_any_with(const S& s, const output_provider& output) {
+BLFX_CODEC_FLATTEN BLFX_CODEC_RARE result<void> encode_fixed_any_with(const S& s, const output_provider& output) {
   return encode_fixed_with(s, output);
 }
 

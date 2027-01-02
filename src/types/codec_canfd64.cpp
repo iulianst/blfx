@@ -410,8 +410,8 @@ result<void> encode_fd64_with(const S& s, const encode_options& options, const o
 }
 
 template <class S>
-BLFX_CODEC_RARE result<void> encode_fd64_any_with(const S& s, const encode_options& options,
-                                                  const output_provider& output) {
+BLFX_CODEC_FLATTEN BLFX_CODEC_RARE result<void> encode_fd64_any_with(const S& s, const encode_options& options,
+                                                                     const output_provider& output) {
   return encode_fd64_with(s, options, output);
 }
 
