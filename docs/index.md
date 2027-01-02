@@ -17,6 +17,8 @@ writes files.
   type, with the observations behind each fact.
 - [API reference](api/index.html): the C++ and C headers, generated from
   their documentation comments.
+- [Release notes](release-notes.md): what each release brings and what you
+  have to change.
 - The source code, releases and issues are in the repository at
   <https://github.com/iulianst/blfx>.
 
