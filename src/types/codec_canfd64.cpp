@@ -415,41 +415,69 @@ BLFX_CODEC_FLATTEN BLFX_CODEC_RARE result<void> encode_fd64_any_with(const S& s,
   return encode_fd64_with(s, options, output);
 }
 
+// The bytes of a whole structure in the full form, of a message with `n` <= 64
+// data bytes at `data` (outside `out`) and with an extension block or none
+// (Block; the block's values are zeros when the struct holds none, as the
+// compact form writes them).
+template <class S, bool Block>
+void store_fd64_whole(const S& s, std::span<std::byte> out, const std::byte* data, std::size_t n) noexcept {
+  constexpr std::uint32_t size = fd64_structure<S>::size;
+  constexpr std::size_t fixed = S::disk_fixed_size;
+  constexpr auto data_room = static_cast<std::size_t>(max_data);
+  constexpr std::size_t block_at = fixed + data_room;
+  store_fixed_part<S, false, size, fixed>(s, out, std::make_index_sequence<std::tuple_size_v<member_tuple<S>>>{});
+  // Both from what is written here, over whatever the struct holds.
+  write_value(out, member_offset<S>("mValidDataBytes"), static_cast<std::uint8_t>(n));  // <= 64
+  write_value(out, member_offset<S>("mExtDataOffset"),
+              static_cast<std::uint8_t>(Block ? block_at : 0));  // <= 255 (rows check)
+  if (n == data_room) {  // a full frame, as most are: a copy of constant size
+    std::memcpy(out.data() + fixed, data, data_room);
+  } else {
+    std::memset(out.data() + fixed, 0, data_room);
+    if (n != 0) {
+      std::memcpy(out.data() + fixed, data, n);
+    }
+  }
+  constexpr std::size_t end = Block ? block_at + static_cast<std::size_t>(ext_size) : block_at;
+  static_assert(end <= size);
+  if constexpr (Block) {
+    write_value(out, block_at, s.ext_frame_data.value_or(can_fd_ext_frame_data{}));
+  }
+  if constexpr (end != size) {
+    std::memset(out.data() + end, 0, size - end);
+  }
+}
+
 // encode_fd64_with() for the type logs are full of. The full form of a
-// message with data and neither a block nor trailing bytes is the whole
-// structure (plan_fd64()), whatever its data count, and emit_fd64() refuses
-// it only for data lying in the room, which is left to it here, like
-// everything else.
+// message with data and no trailing bytes is the whole structure
+// (plan_fd64()), whatever its data count and with or without an extension
+// block, and so is the compact form of a full frame, whose block follows the
+// 64 data bytes too. emit_fd64() refuses these only for data, or a data gap
+// it writes, lying in the room. Such data is left to it here, like
+// everything else: a gap that may be written, and the other compact objects,
+// whose size is not a constant.
 template <class S>
 result<void> encode_fd64_hot_with(const S& s, const encode_options& options, const output_provider& output) {
   static_assert(fd64_rows_ok<S>, "the layout rows of this struct do not match its members");
   constexpr std::uint32_t size = fd64_structure<S>::size;
-  constexpr std::size_t fixed = S::disk_fixed_size;
   constexpr auto data_room = static_cast<std::size_t>(max_data);
-  static_assert(fixed + data_room <= size);
-  if (options.can_fd_form == fd64_form::full && s.data.has_value() && !s.ext_frame_data.has_value() &&
-      s.trailing.empty() && !has(s.anomalies, object_flags::fixed_part_short)) {
+  constexpr bool compact_is_whole = S::disk_fixed_size + data_room + static_cast<std::size_t>(ext_size) == size;
+  if (s.data.has_value() && s.trailing.empty() && !has(s.anomalies, object_flags::fixed_part_short)) {
     // Each read once, as two values (fd64_plan::data_at).
     const std::byte* const data = s.data->data();
     const std::size_t n = s.data->size();
+    const bool full = options.can_fd_form == fd64_form::full;
+    const bool no_block = full && !s.ext_frame_data.has_value();
+    const bool whole =
+        no_block || (n == data_room ? full || (compact_is_whole && options.can_fd_form == fd64_form::compact)
+                                    : full && !s.data_gap.has_value());
     writer_output* const writer = writer_room_for(output, size);
-    if (n <= data_room && writer != nullptr && !overlaps({data, n}, {writer->at, size})) {
+    if (n <= data_room && whole && writer != nullptr && !overlaps({data, n}, {writer->at, size})) {
       const std::span<std::byte> out = take_writer_room<size>(*writer);
-      store_fixed_part<S, false, size, fixed>(s, out, std::make_index_sequence<std::tuple_size_v<member_tuple<S>>>{});
-      // Both from what is written here, over whatever the struct holds: no
-      // block, so no offset.
-      write_value(out, member_offset<S>("mValidDataBytes"), static_cast<std::uint8_t>(n));  // <= 64
-      write_value(out, member_offset<S>("mExtDataOffset"), std::uint8_t{0});
-      if (n == data_room) {  // a full frame, as most are: a copy of constant size
-        std::memcpy(out.data() + fixed, data, data_room);
+      if (no_block) {
+        store_fd64_whole<S, false>(s, out, data, n);
       } else {
-        std::memset(out.data() + fixed, 0, data_room);
-        if (n != 0) {
-          std::memcpy(out.data() + fixed, data, n);
-        }
-      }
-      if constexpr (fixed + data_room != size) {
-        std::memset(out.data() + fixed + data_room, 0, size - fixed - data_room);
+        store_fd64_whole<S, true>(s, out, data, n);
       }
       result<void> made;  // not `return {}`, which zeroes the whole result first
       return made;
