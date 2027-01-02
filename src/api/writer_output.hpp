@@ -50,6 +50,17 @@ struct output_provider_access {
   }
 };
 
+// The writer's output when it offers `size` bytes of room and no request was
+// made yet; null for anything else. Changes nothing: a codec that finds it can
+// build its object here calls take_writer_room(), and one that cannot leaves
+// the request to be made as if this had not been called. ask_writer_room()
+// makes the same test on its own: with the two sharing it, GCC needed a dozen
+// instructions more for every Ethernet frame.
+[[nodiscard]] inline writer_output* writer_room_for(const output_provider& output, std::uint64_t size) noexcept {
+  writer_output* const w = output_provider_access::writer_output_of(output);
+  return w == nullptr || w->asked || size < min_object_size || size > w->room ? nullptr : w;
+}
+
 // The writer's output when it offers `size` bytes of room, now asked for:
 // the codec builds the object in its first `size` bytes and then sets
 // `taken`, which an exception on the way leaves 0, so that the old bytes

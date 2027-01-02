@@ -409,11 +409,60 @@ result<void> encode_fd64_with(const S& s, const encode_options& options, const o
   return refusal;
 }
 
+template <class S>
+BLFX_CODEC_RARE result<void> encode_fd64_any_with(const S& s, const encode_options& options,
+                                                  const output_provider& output) {
+  return encode_fd64_with(s, options, output);
+}
+
+// encode_fd64_with() for the type logs are full of. The full form of a
+// message with data and neither a block nor trailing bytes is the whole
+// structure (plan_fd64()), whatever its data count, and emit_fd64() refuses
+// it only for data lying in the room, which is left to it here, like
+// everything else.
+template <class S>
+result<void> encode_fd64_hot_with(const S& s, const encode_options& options, const output_provider& output) {
+  static_assert(fd64_rows_ok<S>, "the layout rows of this struct do not match its members");
+  constexpr std::uint32_t size = fd64_structure<S>::size;
+  constexpr std::size_t fixed = S::disk_fixed_size;
+  constexpr auto data_room = static_cast<std::size_t>(max_data);
+  static_assert(fixed + data_room <= size);
+  if (options.can_fd_form == fd64_form::full && s.data.has_value() && !s.ext_frame_data.has_value() &&
+      s.trailing.empty() && !has(s.anomalies, object_flags::fixed_part_short)) {
+    // Each read once, as two values (fd64_plan::data_at).
+    const std::byte* const data = s.data->data();
+    const std::size_t n = s.data->size();
+    writer_output* const writer = writer_room_for(output, size);
+    if (n <= data_room && writer != nullptr && !overlaps({data, n}, {writer->at, size})) {
+      const std::span<std::byte> out = take_writer_room<size>(*writer);
+      store_fixed_part<S, false, size, fixed>(s, out, std::make_index_sequence<std::tuple_size_v<member_tuple<S>>>{});
+      // Both from what is written here, over whatever the struct holds: no
+      // block, so no offset.
+      write_value(out, member_offset<S>("mValidDataBytes"), static_cast<std::uint8_t>(n));  // <= 64
+      write_value(out, member_offset<S>("mExtDataOffset"), std::uint8_t{0});
+      if (n == data_room) {  // a full frame, as most are: a copy of constant size
+        std::memcpy(out.data() + fixed, data, data_room);
+      } else {
+        std::memset(out.data() + fixed, 0, data_room);
+        if (n != 0) {
+          std::memcpy(out.data() + fixed, data, n);
+        }
+      }
+      if constexpr (fixed + data_room != size) {
+        std::memset(out.data() + fixed + data_room, 0, size - fixed - data_room);
+      }
+      result<void> made;  // not `return {}`, which zeroes the whole result first
+      return made;
+    }
+  }
+  return encode_fd64_any_with(s, options, output);
+}
+
 }  // namespace
 
 }  // namespace detail
 
-#define BLFX_FD64_CODEC_AS(S, HOW)                                                                                     \
+#define BLFX_FD64_CODEC_AS(S, HOW, WITH)                                                                               \
   HOW result<S> S::decode(object_view view) { return detail::decode_fd64<S>(view); }                                   \
   result<std::uint64_t> S::encoded_size(const encode_options& options) const {                                         \
     return detail::fd64_size(*this, options);                                                                          \
@@ -422,10 +471,10 @@ result<void> encode_fd64_with(const S& s, const encode_options& options, const o
     return detail::encode_fd64(*this, out, options);                                                                   \
   }                                                                                                                    \
   HOW result<void> S::encode_with(const encode_options& options, const output_provider& output) const {                \
-    return detail::encode_fd64_with(*this, options, output);                                                           \
+    return detail::WITH(*this, options, output);                                                                       \
   }
-#define BLFX_FD64_CODEC(S) BLFX_FD64_CODEC_AS(S, )
-#define BLFX_FD64_CODEC_HOT(S) BLFX_FD64_CODEC_AS(S, BLFX_CODEC_FLATTEN)
+#define BLFX_FD64_CODEC(S) BLFX_FD64_CODEC_AS(S, , encode_fd64_with)
+#define BLFX_FD64_CODEC_HOT(S) BLFX_FD64_CODEC_AS(S, BLFX_CODEC_FLATTEN, encode_fd64_hot_with)
 
 BLFX_FD64_CODEC_HOT(can_fd_message64)  // type 101 (CAN_and_General §3.4)
 BLFX_FD64_CODEC(can_fd_error_frame64)  // type 104 (§3.7)
