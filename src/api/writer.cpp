@@ -37,22 +37,27 @@
 
 // The steps every built write shares (writer::impl::grow_fallback,
 // take_target, commit_built with guarded() and its write,
-// provider_frame::finish) are forced inline: out of line they cost calls on
-// every typed and C write. guarded() holds a try block, which MSVC never
-// inlines (warning C4714 on a __forceinline), so BLFX_WRITE_GUARD_INLINE
-// forces it only with GCC and Clang (clang-cl included).
+// provider_frame::finish_in_room) are forced inline: out of line they cost
+// calls on every typed and C write. BLFX_WRITE_RARE_STEP keeps a step few
+// writes need out of them, so that it takes no registers there. guarded()
+// holds a try block, which MSVC never inlines (warning C4714 on a
+// __forceinline), so BLFX_WRITE_GUARD_INLINE forces it only with GCC and
+// Clang (clang-cl included).
 #if defined(__GNUC__) || defined(__clang__)
 #define BLFX_WRITE_STEP_INLINE [[gnu::always_inline]] inline
 #define BLFX_WRITE_GUARD_INLINE [[gnu::always_inline]] inline
 #define BLFX_WRITE_LAMBDA_INLINE __attribute__((always_inline))
+#define BLFX_WRITE_RARE_STEP [[gnu::noinline]]
 #elif defined(_MSC_VER)
 #define BLFX_WRITE_STEP_INLINE __forceinline
 #define BLFX_WRITE_GUARD_INLINE inline
 #define BLFX_WRITE_LAMBDA_INLINE
+#define BLFX_WRITE_RARE_STEP __declspec(noinline)
 #else
 #define BLFX_WRITE_STEP_INLINE inline
 #define BLFX_WRITE_GUARD_INLINE inline
 #define BLFX_WRITE_LAMBDA_INLINE
+#define BLFX_WRITE_RARE_STEP
 #endif
 
 namespace blfx {
@@ -379,6 +384,11 @@ struct writer::impl {
   // through a provider_frame, then the object written.
   BLFX_WRITE_STEP_INLINE result<void> write_through(const encode_options& encode_as, encoder_with_ref encoder);
 
+  // write_through() once the writer is known to be ready. It makes one result,
+  // encode_with's own, in the caller's place: a write that succeeds makes,
+  // moves and destroys no other.
+  BLFX_WRITE_STEP_INLINE result<void> write_ready(const encode_options& encode_as, encoder_with_ref encoder);
+
   // The provider write_through() hands to a type's encode_with, and what
   // its requests did. A blfx struct's codec takes the room offered in the
   // frame's writer_output itself when the object fits there, not zeroed
@@ -390,6 +400,11 @@ struct writer::impl {
   // refused, but asked: a later request is refused as a second one
   // (errc::invalid_state), and a return without one is "without an output
   // granted to it".
+  //
+  // One is made for every typed write, so it holds no more than that: the
+  // target granted is not kept but found again from its size (target()),
+  // which gives the same one, since nothing can place a byte or grow the
+  // fallback buffer while the writer is busy.
   class provider_frame : private detail::writer_output {
   public:
     // No room is offered past the fallback buffer's size: a larger object
@@ -410,27 +425,37 @@ struct writer::impl {
 
     // After encode_with returned success: the first refused request's
     // error, else errc::invalid_object without a granted request, else the
-    // object granted, checked and written (commit_built()).
+    // object granted, checked and written (commit_built()). Out of line:
+    // nearly every write ends in finish_in_room().
     result<void> finish();
-    // finish() for the object nearly every write makes: granted, writable
-    // and placed with room left after it (object_writer::commit_in_room).
-    // Returns false, changing nothing, for anything else.
+    // finish() for the object nearly every write makes: built in the
+    // container's slot, writable and placed with room left after it
+    // (object_writer::commit_in_room). Returns false, changing nothing, for
+    // anything else.
     [[nodiscard]] bool finish_in_room() noexcept;
 
   private:
     static result<std::span<std::byte>> grant(detail::writer_output& self, std::uint64_t size);
 
+    // What became of the requests that came to grant(): none, or the first
+    // one granted (size_ its size), or the first refusal: a size the writer
+    // refuses (size_), or a second request.
+    enum class outcome : unsigned char { none, granted, size_refused, asked_again };
+    error refusal_error() const;
+    // Where the object granted, of size_ bytes, was built.
+    [[nodiscard]] std::span<std::byte> target(detail::payload_slot slot) const noexcept {
+      const auto n = static_cast<std::size_t>(size_);  // granted: at most 64 MiB
+      if (own_) {
+        return {own_.get(), n};
+      }
+      return slot.empty() ? std::span<std::byte>{s_.fallback.data(), n} : slot.bytes();
+    }
+
     impl& s_;
     bool own_block_;
-    enum class refusal : unsigned char { none, size, again };
-    error refusal_error() const;
-
-    bool granted_ = false;  // by grant()
-    refusal refused_ = refusal::none;
-    std::uint64_t refused_size_ = 0;
-    detail::payload_slot slot_;
-    std::span<std::byte> target_;
-    std::unique_ptr<std::byte[]> own_;
+    outcome outcome_ = outcome::none;
+    std::uint64_t size_ = 0;
+    std::unique_ptr<std::byte[]> own_;  // the target with own_block
 
   public:
     const output_provider provider;
@@ -837,8 +862,8 @@ BLFX_WRITE_STEP_INLINE result<void> writer::impl::built_write(std::uint64_t size
 }
 
 error writer::impl::provider_frame::refusal_error() const {
-  if (refused_ == refusal::size) {
-    return size_error(refused_size_);
+  if (outcome_ == outcome::size_refused) {
+    return size_error(size_);
   }
   return error{errc::invalid_state, 0, 0, 0, false, "encode_with asked for its output more than once"};
 }
@@ -847,47 +872,46 @@ result<std::span<std::byte>> writer::impl::provider_frame::grant(detail::writer_
                                                                           std::uint64_t size) {
   provider_frame& f = static_cast<provider_frame&>(self);
   if (f.asked) {
-    if (f.refused_ == refusal::none) {
-      f.refused_ = refusal::again;
+    if (f.outcome_ != outcome::size_refused) {
+      f.outcome_ = outcome::asked_again;
     }
     return detail::fail(f.refusal_error());
   }
   f.asked = true;
   if (size_refused(size)) {
-    f.refused_ = refusal::size;
-    f.refused_size_ = size;
+    f.outcome_ = outcome::size_refused;
+    f.size_ = size;
     return detail::fail(size_error(size));
   }
   const auto n = static_cast<std::size_t>(size);  // at most 64 MiB here
   f.s_.grow_fallback(n);
-  const detail::payload_slot slot = f.s_.objects.slot(n);
-  const std::span<std::byte> target = f.s_.take_target(slot, n, f.own_block_, f.own_);
+  const std::span<std::byte> target = f.s_.take_target(f.s_.objects.slot(n), n, f.own_block_, f.own_);
   std::memset(target.data(), 0, n);
-  f.slot_ = slot;
-  f.target_ = target;
-  f.granted_ = true;
+  f.size_ = n;
+  f.outcome_ = outcome::granted;
   return target;
 }
 
-BLFX_WRITE_STEP_INLINE result<void> writer::impl::provider_frame::finish() {
-  if (refused_ != refusal::none) {
+BLFX_WRITE_RARE_STEP result<void> writer::impl::provider_frame::finish() {
+  if (outcome_ == outcome::size_refused || outcome_ == outcome::asked_again) {
     return detail::fail(refusal_error());
   }
   if (taken != 0) {  // by a blfx codec, at the container's slot
     const detail::payload_slot slot = s_.objects.slot(taken);
     return s_.commit_built(slot, slot.bytes());
   }
-  if (!granted_) {
+  if (outcome_ != outcome::granted) {
     return detail::fail(errc::invalid_object, "encode_with returned without an output granted to it");
   }
-  return s_.commit_built(slot_, target_);
+  const detail::payload_slot slot = s_.objects.slot(static_cast<std::size_t>(size_));  // at most 64 MiB
+  return s_.commit_built(slot, target(slot));
 }
 
 BLFX_WRITE_STEP_INLINE bool writer::impl::provider_frame::finish_in_room() noexcept {
-  if (refused_ != refusal::none || taken == 0) {
-    return false;
-  }
-  return s_.objects.commit_in_room(s_.objects.slot(taken), s_.options.allow_container_objects);
+  // Nothing came to grant(): the object a blfx codec built in the room.
+  // A granted object's target is the slot unless it has its own block.
+  const std::uint64_t n = outcome_ == outcome::none ? taken : outcome_ == outcome::granted && !own_block_ ? size_ : 0;
+  return s_.objects.commit_in_room(s_.objects.slot(static_cast<std::size_t>(n)), s_.options.allow_container_objects);
 }
 
 BLFX_WRITE_STEP_INLINE result<void> writer::impl::write_through(const encode_options& encode_as,
@@ -895,6 +919,11 @@ BLFX_WRITE_STEP_INLINE result<void> writer::impl::write_through(const encode_opt
   if (!ready()) {
     return detail::fail(state_error());
   }
+  return write_ready(encode_as, encoder);
+}
+
+BLFX_WRITE_STEP_INLINE result<void> writer::impl::write_ready(const encode_options& encode_as,
+                                                              encoder_with_ref encoder) {
   const busy_scope scope(*this);
   // With BLFX_DEBUG_VIEWS the provider lives in an allocation of its own,
   // freed on return, so a provider kept past encode_with is a use after
@@ -908,14 +937,10 @@ BLFX_WRITE_STEP_INLINE result<void> writer::impl::write_through(const encode_opt
   // The type's code runs outside guarded(): its error or exception, or a
   // bad_alloc taking the target, leaves the writer as it was.
   auto encoded = encoder.encode(encoder.object, encode_as, frame.provider);
-  if (!encoded) {
-    return encoded;
-  }
-  // Nearly every write ends here, with the one result encode_with made.
-  if (!frame.finish_in_room()) {
+  if (encoded && !frame.finish_in_room()) {
     encoded = frame.finish();
   }
-  return encoded;
+  return encoded;  // the one result there is (named return value)
 }
 
 namespace {
@@ -1826,3 +1851,4 @@ const attribute_store* writer_access::pending_attributes(const writer& w) noexce
 #undef BLFX_WRITE_STEP_INLINE
 #undef BLFX_WRITE_GUARD_INLINE
 #undef BLFX_WRITE_LAMBDA_INLINE
+#undef BLFX_WRITE_RARE_STEP
