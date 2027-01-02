@@ -33,6 +33,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -1237,19 +1238,24 @@ TEST(EncodeWith, MembersAbsentOneByOne) {
   message.ext_frame_data.reset();
   static const std::vector<std::byte> data(64, std::byte{0xA7});
   message.data = std::span<const std::byte>(data);
+  fd with_block = message;
+  with_block.ext_frame_data = blfx::can_fd_ext_frame_data{0x11223344u, 0x55667788u};
   for (const encode_options& form : option_sets()) {
-    check_written_over_ff(
-        with_members_absent(message, &fd::channel, &fd::dlc, &fd::valid_data_bytes, &fd::tx_count, &fd::id,
-                            &fd::frame_length, &fd::flags, &fd::btr_cfg_arb, &fd::btr_cfg_data,
-                            &fd::time_offset_brs_ns, &fd::time_offset_crc_del_ns, &fd::bit_count, &fd::dir,
-                            &fd::ext_data_offset, &fd::crc, &fd::data),
-        form);
+    for (const fd& m : {message, with_block}) {
+      check_written_over_ff(
+          with_members_absent(m, &fd::channel, &fd::dlc, &fd::valid_data_bytes, &fd::tx_count, &fd::id,
+                              &fd::frame_length, &fd::flags, &fd::btr_cfg_arb, &fd::btr_cfg_data,
+                              &fd::time_offset_brs_ns, &fd::time_offset_crc_del_ns, &fd::bit_count, &fd::dir,
+                              &fd::ext_data_offset, &fd::crc, &fd::data),
+          form);
+    }
   }
 }
 
 // 21. A CAN FD 64 message with every data count, 65 refused, whatever its
 // own count, DLC and offset members say, with and without a data gap, an
-// extension block and trailing bytes, in both forms.
+// extension block and trailing bytes, in both forms; the gap also beside the
+// block, where the full form writes one that fills the rest of the 64 bytes.
 TEST(EncodeWith, CanFdDataCounts) {
   std::vector<std::byte> data(65);
   for (std::size_t i = 0; i < data.size(); ++i) {
@@ -1258,7 +1264,7 @@ TEST(EncodeWith, CanFdDataCounts) {
   const std::vector<std::byte> gap(64, std::byte{0x77});
   const std::vector<std::byte> tail(8, std::byte{0x99});
   for (const encode_options& o : option_sets()) {
-    for (int extra = 0; extra < 4; ++extra) {
+    for (int extra = 0; extra < 7; ++extra) {
       SCOPED_TRACE(extra);
       std::vector<blfx::can_fd_message64> all;
       for (std::size_t n = 0; n <= 65; ++n) {
@@ -1274,6 +1280,13 @@ TEST(EncodeWith, CanFdDataCounts) {
           m.ext_frame_data = blfx::can_fd_ext_frame_data{0x11223344u, 0x55667788u};
         } else if (extra == 3) {
           m.trailing = tail;
+        } else if (extra > 3) {
+          m.ext_frame_data = blfx::can_fd_ext_frame_data{0x11223344u, 0x55667788u};
+          if (extra == 6) {
+            m.trailing = tail;
+          } else if (n <= 64) {
+            m.data_gap = std::span<const std::byte>(gap).first(extra == 4 ? 64 - n : n / 2);
+          }
         }
         all.push_back(m);
       }
@@ -1289,31 +1302,82 @@ TEST(EncodeWith, CanFdDataInTheRoomIsRefused) {
 #if BLFX_DEBUG_VIEWS
   GTEST_SKIP() << "the room is an allocation of its own, gone after each write";
 #else
-  auto s = writer_over_ff(encode_options{});
-  std::uintptr_t at = 0;
-  ASSERT_FALSE(s->write(noting{&at}).has_value());
-  const auto* const room = reinterpret_cast<const std::byte*>(at);
-  std::uint64_t count = s->statistics().object_count;
-  for (const std::ptrdiff_t from : {-15, -1, 0, 72, 128, 143}) {
-    SCOPED_TRACE(from);
-    blfx::can_fd_message64 m;
-    m.data = std::span<const std::byte>(room + from, 16);
-    const auto r = s->write(m);
-    ASSERT_FALSE(r.has_value());
-    EXPECT_EQ(r.error().code, errc::invalid_argument);
-    EXPECT_EQ(r.error().message, "the CAN FD 64 data lies in the output buffer (only the trailing bytes may)");
-    EXPECT_EQ(s->statistics().object_count, count);
+  const std::optional<blfx::can_fd_ext_frame_data> blocks[] = {std::nullopt, blfx::can_fd_ext_frame_data{1, 2}};
+  for (const encode_options& o : option_sets()) {
+    for (const auto& block : blocks) {
+      for (const std::size_t n : {std::size_t{16}, std::size_t{64}}) {
+        SCOPED_TRACE(::testing::Message() << "form " << static_cast<int>(o.can_fd_form) << " block "
+                                          << block.has_value() << " data " << n);
+        auto s = writer_over_ff(o);
+        std::uintptr_t at = 0;
+        ASSERT_FALSE(s->write(noting{&at}).has_value());
+        const auto* const room = reinterpret_cast<const std::byte*>(at);
+        std::uint64_t count = s->statistics().object_count;
+        blfx::can_fd_message64 m;
+        m.ext_frame_data = block;
+        const auto size = m.disk_fixed_size + (o.can_fd_form == blfx::fd64_form::full ? 72 : n + 8);
+        for (const std::ptrdiff_t from : {-15, -1, 0, 72, static_cast<int>(size) - 16, static_cast<int>(size) - 1}) {
+          SCOPED_TRACE(from);
+          m.data = std::span<const std::byte>(room + from, n);
+          const auto r = s->write(m);
+          ASSERT_FALSE(r.has_value());
+          EXPECT_EQ(r.error().code, errc::invalid_argument);
+          EXPECT_EQ(r.error().message, "the CAN FD 64 data lies in the output buffer (only the trailing bytes may)");
+          EXPECT_EQ(s->statistics().object_count, count);
+        }
+        // Free room after it, and the container's header before it.
+        for (const std::ptrdiff_t from : {static_cast<int>(size), -16}) {
+          if (from < 0 && n > 16) {
+            continue;  // the header holds no 64 bytes
+          }
+          SCOPED_TRACE(from);
+          m.data = std::span<const std::byte>(room + from, n);
+          ASSERT_TRUE(s->write(m).has_value());
+          EXPECT_EQ(s->statistics().object_count, ++count);
+          ASSERT_TRUE(s->flush(blfx::flush_mode::container).has_value());  // the next one starts at `room` again
+        }
+        ASSERT_TRUE(s->close().has_value());
+      }
+    }
   }
-  for (const std::ptrdiff_t from : {-16, 144}) {  // the container's header before it, free room after it
-    SCOPED_TRACE(from);
-    blfx::can_fd_message64 m;
-    m.data = std::span<const std::byte>(room + from, 16);
-    ASSERT_TRUE(s->write(m).has_value());
-    EXPECT_EQ(s->statistics().object_count, ++count);
-    ASSERT_TRUE(s->flush(blfx::flush_mode::container).has_value());  // the next one starts at `room` again
-  }
-  ASSERT_TRUE(s->close().has_value());
 #endif
+}
+
+// Writes a message with a form of its own instead of the writer's.
+struct with_form {
+  const blfx::can_fd_message64* object = nullptr;
+  fd64_form form = fd64_form::full;
+  blfx::result<std::uint64_t> encoded_size(const encode_options&) const { return std::uint64_t{144}; }
+  blfx::result<void> encode_to(std::span<std::byte> out, const encode_options& o) const {
+    return object->encode_to(out, o);
+  }
+  blfx::result<void> encode_with(encode_options o, const output_provider& output) const {
+    o.can_fd_form = form;
+    return object->encode_with(o, output);
+  }
+};
+
+// A form that is neither is refused, for a full frame too, whose size would
+// be the same in both.
+TEST(EncodeWith, CanFdUnknownFormIsRefused) {
+  const std::vector<std::byte> data(64, std::byte{0xA7});
+  auto s = writer_over_ff(encode_options{});
+  const std::uint64_t count = s->statistics().object_count;
+  for (const std::size_t n : {std::size_t{0}, std::size_t{16}, std::size_t{64}}) {
+    for (const bool block : {false, true}) {
+      SCOPED_TRACE(::testing::Message() << "data " << n << " block " << block);
+      blfx::can_fd_message64 m;
+      m.data = std::span<const std::byte>(data).first(n);
+      if (block) {
+        m.ext_frame_data.emplace();
+      }
+      const auto r = s->write(with_form{&m, static_cast<fd64_form>(7)});
+      ASSERT_FALSE(r.has_value());
+      EXPECT_EQ(r.error().code, errc::invalid_argument);
+      EXPECT_EQ(r.error().message, "unknown CAN FD 64 form 7");
+      EXPECT_EQ(s->statistics().object_count, count);
+    }
+  }
 }
 
 // 23. Those types around a container's end: the object built in the room
@@ -1349,6 +1413,8 @@ TEST(EncodeWith, WholeStructuresAroundTheContainersEnd) {
   m.ext_frame_data.reset();
   const std::vector<std::byte> data(64, std::byte{0xA7});
   m.data = std::span<const std::byte>(data);
+  check_around_the_end(m);
+  m.ext_frame_data = blfx::can_fd_ext_frame_data{0x11223344u, 0x55667788u};
   check_around_the_end(m);
 }
 
