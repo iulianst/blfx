@@ -166,8 +166,9 @@ TEST(Writer, OwnFileClosedOnceAndItsErrorReported) {
 
 // classify_object() (the writes' one reading of the object rules) gives
 // each object the first rule it breaks, in the order writer.hpp states, and
-// check_object() the errc and message of that rule; object_is_writable() is
-// true for exactly the objects classified ok. Expected values are worked
+// check_object() the errc and message of that rule; for an object of 32 bytes
+// or more, head_is_writable() (the one reading of an object placed with room
+// after it) is true for exactly the objects classified ok. Expected values are worked
 // from the rules here, not taken from the classifier: spans below, at and
 // above 16 bytes and above the cap, each signature byte wrong, size fields
 // of 15, 16, the span's size, one either side of it and the span's size
@@ -179,7 +180,11 @@ TEST(Writer, ObjectClassifiedByTheDefinedRules) {
   const auto expect_class = [&](std::span<const std::byte> s, bool allow, object_class want, std::uint32_t field) {
     const auto v = blfx::detail::classify_object(s, allow);
     EXPECT_EQ(static_cast<int>(v.kind), static_cast<int>(want));
-    EXPECT_EQ(blfx::detail::object_is_writable(s, allow), want == object_class::ok);
+    if (s.size() >= 32 && want != object_class::too_large) {
+      const auto head = blfx::detail::read_object_head(s.data());
+      EXPECT_EQ(blfx::detail::head_is_writable(head, static_cast<std::uint32_t>(s.size()), allow),
+                want == object_class::ok);
+    }
     const auto checked = blfx::detail::check_object(s, allow);
     ++counts[static_cast<int>(want)];
     if (want == object_class::ok) {
@@ -303,6 +308,151 @@ TEST(Writer, ObjectClassifiedByTheDefinedRules) {
 
   for (const std::size_t c : counts) {
     EXPECT_GT(c, 0u);  // every class was met
+  }
+}
+
+// A caller's type that is the bytes it holds, built in the writer's own
+// room through encode_with().
+struct held_bytes {
+  const std::vector<std::byte>* bytes;
+  blfx::result<std::uint64_t> encoded_size(const blfx::encode_options&) const { return std::uint64_t{bytes->size()}; }
+  blfx::result<void> encode_to(std::span<std::byte> out, const blfx::encode_options&) const {
+    std::copy(bytes->begin(), bytes->end(), out.begin());
+    return {};
+  }
+  blfx::result<void> encode_with(const blfx::encode_options& o, const blfx::output_provider& output) const {
+    auto out = output.request(bytes->size());
+    return out ? encode_to(out.value(), o) : blfx::test::failed(out.error());
+  }
+};
+
+// One object written into a container that has room after it, each way an
+// object can get there: refused with check_object()'s error and nothing
+// placed, or placed with its type's pad, counted, and the last object of the
+// header's 0x38 and of the closing tail's headers (format-notes §3, §7,
+// §15). An object under 32 bytes takes the general path, the others the
+// one that reads the header once, so sizes lie on both sides of 32; the
+// flags and timestamps are on both sides of each limit; type 321 (65 + 256)
+// has no row, so no pad.
+TEST(Writer, ObjectWithRoomAfterItCheckedPaddedAndRecorded) {
+  struct one {
+    std::vector<std::byte> bytes;
+    bool refused;
+    std::uint32_t pad;
+    blfx::detail::last_object last;
+  };
+  std::vector<one> cases;
+  const auto add = [&](std::uint32_t type, std::uint32_t size, bool refused, const blfx::test::object_options& o) {
+    const bool timed = size >= 32;
+    cases.push_back({make_object(type, size, 3, o), refused, type == 65 || type == 96 ? size % 4 : 0,
+                     {size, timed ? o.flags : 0, timed ? o.timestamp : 0}});
+  };
+  blfx::test::object_options good;
+  good.timestamp = 5'000'000'000;
+  for (const std::uint32_t size : {16u, 17u, 31u, 32u, 33u, 34u, 56u, 57u, 58u, 59u, 1027u}) {
+    for (const std::uint32_t type : {86u, 65u, 96u, 321u}) {
+      add(type, size, false, good);
+    }
+    add(10, size, true, good);
+    for (const std::uint32_t field : {0u, 15u, size - 1, size + 1, size + 0x10000u}) {
+      blfx::test::object_options o = good;
+      o.object_size = field;
+      add(86, size, true, o);
+    }
+    for (const char* signature : {"XOBJ", "LXBJ", "LOXJ", "LOBX"}) {
+      blfx::test::object_options o = good;
+      o.signature = signature;
+      add(86, size, true, o);
+    }
+  }
+  for (const std::uint32_t size : {32u, 57u}) {
+    for (const auto& c : blfx::test::time_offset_cases()) {
+      blfx::test::object_options o;
+      o.flags = c.flags;
+      o.timestamp = c.raw;
+      add(65, size, c.refused, o);
+    }
+  }
+
+  blfx::writer_options options;
+  options.compression_level = 0;
+  options.measurement_start = blfx::system_time{2026, 12, 1, 7, 10, 0, 0, 0};
+  const auto earlier = make_object(86, 2000, 1);  // and the writer's own buffer takes its size
+  const std::vector<std::byte> refused_bytes(1500, std::byte{0x44});
+  using write_fn = blfx::result<void> (*)(blfx::writer&, const std::vector<std::byte>&);
+  const write_fn ways[] = {
+      [](blfx::writer& w, const std::vector<std::byte>& o) { return w.write(raw_view(o)); },
+      [](blfx::writer& w, const std::vector<std::byte>& o) { return w.write(held_bytes{&o}); },
+  };
+  for (std::size_t way = 0; way < std::size(ways); ++way) {
+    for (std::size_t i = 0; i < cases.size(); ++i) {
+      const one& c = cases[i];
+      SCOPED_TRACE(::testing::Message() << "way " << way << " case " << i << " size " << c.bytes.size());
+      auto s = make_sink_writer(options);
+      ASSERT_TRUE(s->write(held_bytes{&earlier}).has_value());
+      // Refused, its bytes left where the next object goes: nothing may be
+      // read past the end of an object shorter than 32 bytes (as flags,
+      // these bytes carry no unit, so no rule would refuse them).
+      ASSERT_FALSE(s->write(held_bytes{&refused_bytes}).has_value());
+      const auto r = ways[way](*s, c.bytes);
+      ASSERT_EQ(r.has_value(), !c.refused);
+      if (c.refused) {
+        const auto want = blfx::detail::check_object(c.bytes, false);
+        ASSERT_FALSE(want.has_value());
+        EXPECT_EQ(r.error().code, want.error().code);
+        EXPECT_EQ(r.error().message, want.error().message);
+      }
+      ASSERT_TRUE(s->close().has_value());
+      std::vector<std::byte> stream = earlier;
+      if (!c.refused) {
+        blfx::test::append(stream, c.bytes, c.pad);
+      }
+      const auto parts = blfx::test::closed_parts(s.bytes());
+      ASSERT_TRUE(parts.has_tail);
+      ASSERT_GE(parts.data.size(), 176 + stream.size());
+      EXPECT_EQ(read_le(parts.data, 144 + 24, 4), stream.size());
+      EXPECT_TRUE(std::equal(stream.begin(), stream.end(), parts.data.begin() + 176));
+      EXPECT_EQ(read_le(parts.data, 0x20, 4), c.refused ? 1u : 2u);
+      const blfx::detail::last_object before{2000, 2, 0};
+      const blfx::detail::last_object& last = c.refused ? before : c.last;
+      EXPECT_TRUE(blfx::test::same_time(blfx::test::read_time(parts.data, 0x38),
+                                        blfx::detail::last_object_time(options.measurement_start, last)));
+      // The tail region is stored: its container's header, then the first
+      // tail object, with the last object of 32 bytes or more's fields.
+      const blfx::detail::last_object& timed = last.object_size >= 32 ? last : before;
+      ASSERT_GE(parts.tail.size(), 64u);
+      EXPECT_EQ(read_le(parts.tail, 32 + 16, 4), timed.flags);
+      EXPECT_EQ(read_le(parts.tail, 32 + 24, 8), timed.timestamp);
+    }
+  }
+}
+
+// The place of a due object (the 1001st) in the closing tail's seek index,
+// when the object before it, or the one before that, fills a container
+// exactly: the first is placed after the full container, the second in the
+// next one, behind the object between (format-notes §15).
+TEST(Writer, DueObjectAfterAFullContainerIndexed) {
+  for (const bool one_between : {false, true}) {
+    SCOPED_TRACE(one_between);
+    blfx::writer_options options;
+    options.compression_level = 0;
+    auto s = make_sink_writer(options);
+    const auto small = make_object(86, 32, 1);
+    const std::uint32_t before = one_between ? 998 : 999;
+    for (std::uint32_t i = 0; i < before; ++i) {
+      ASSERT_TRUE(s->write(held_bytes{&small}).has_value());
+    }
+    const auto filling = make_object(86, 131072 - 32 * before, 2);
+    ASSERT_TRUE(s->write(held_bytes{&filling}).has_value());
+    if (one_between) {
+      ASSERT_TRUE(s->write(held_bytes{&small}).has_value());
+    }
+    ASSERT_TRUE(s->write(held_bytes{&small}).has_value());
+    ASSERT_TRUE(s->close().has_value());
+    const auto parts = blfx::test::closed_parts(s.bytes());
+    ASSERT_GE(parts.tail.size(), 32u + 56u + 24u);
+    EXPECT_EQ(read_le(parts.tail, 32 + 56 + 8, 8), one_between ? 144u + 32u + 131072u : 144u);
+    EXPECT_EQ(read_le(parts.tail, 32 + 56 + 16, 4), one_between ? 32u : 131072u);
   }
 }
 

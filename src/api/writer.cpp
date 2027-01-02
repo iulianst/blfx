@@ -783,13 +783,13 @@ error writer::impl::size_error(std::uint64_t size) {
 }
 
 BLFX_WRITE_STEP_INLINE result<void> writer::impl::commit_built(detail::payload_slot slot, std::span<std::byte> target) {
+  // Nearly every object: built in the slot, writable, room left after it.
+  if (!slot.empty() && target.data() == slot.data && objects.commit_in_room(slot, options.allow_container_objects)) {
+    return {};
+  }
   if (const auto v = detail::classify_object(target, options.allow_container_objects);
       v.kind != detail::object_class::ok) {
     return detail::object_error(target.size(), v);
-  }
-  // Nearly every object: built in the slot, room left after it.
-  if (!slot.empty() && target.data() == slot.data && objects.commit_in_room(slot)) {
-    return {};
   }
   // One result, made and returned (named return value): no other is made,
   // moved or destroyed on a write that succeeds.
@@ -887,9 +887,7 @@ BLFX_WRITE_STEP_INLINE bool writer::impl::provider_frame::finish_in_room() noexc
   if (refused_ != refusal::none || taken == 0) {
     return false;
   }
-  const detail::payload_slot slot = s_.objects.slot(taken);
-  return !slot.empty() && detail::object_is_writable(slot.bytes(), s_.options.allow_container_objects) &&
-         s_.objects.commit_in_room(slot);
+  return s_.objects.commit_in_room(s_.objects.slot(taken), s_.options.allow_container_objects);
 }
 
 BLFX_WRITE_STEP_INLINE result<void> writer::impl::write_through(const encode_options& encode_as,
@@ -1185,14 +1183,14 @@ result<void> writer::write_encoded(std::span<const std::byte> bytes) {
   if (!s.ready()) {
     return detail::fail(s.state_error());
   }
+  // Nearly every object: writable, and it leaves room in the container, so
+  // no sink is called.
+  if (s.objects.write_in_room(bytes, s.options.allow_container_objects)) {
+    return {};
+  }
   if (const auto v = detail::classify_object(bytes, s.options.allow_container_objects);
       v.kind != detail::object_class::ok) {
     return detail::object_error(bytes.size(), v);
-  }
-  // Nearly every object: it leaves room in the container, so no sink is
-  // called.
-  if (s.objects.write_in_room(bytes)) {
-    return {};
   }
   // Busy while the sink may be called (a container the object fills, the
   // truncate after a failure): a sink callback's writer call is refused, so

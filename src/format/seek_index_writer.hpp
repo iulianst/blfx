@@ -76,6 +76,16 @@ struct written_index_entry {
   std::uint32_t payload_offset = 0;
 };
 
+// Inlined into the write nearly every object takes (MSVC otherwise keeps it
+// out of line there, a call on every write).
+#if defined(__GNUC__) || defined(__clang__)
+#define BLFX_INDEX_RECORD_INLINE [[gnu::always_inline]] inline
+#elif defined(_MSC_VER)
+#define BLFX_INDEX_RECORD_INLINE __forceinline
+#else
+#define BLFX_INDEX_RECORD_INLINE inline
+#endif
+
 class index_builder {
 public:
   // Allocates the 1000-entry array: std::bad_alloc propagates.
@@ -97,15 +107,22 @@ public:
   // placed).
   void record(const last_object& last, const object_place& place) noexcept {
     if (last.object_size >= seek_key_min_size) {
-      const std::uint64_t key = seek_key(last.flags, last.timestamp);
-      if (key > max_key_) {
-        max_key_ = key;
-      }
-      stamp_flags_ = last.flags;
-      stamp_timestamp_ = last.timestamp;
+      record_time(last.flags, last.timestamp);
     }
-    if (ordinal_ == next_due_) {
+    if (due()) {
       add_due(place);
+    }
+    ++ordinal_;
+  }
+  // record() for an object of 32 bytes or more, with its flags and raw
+  // timestamp, before any of its bytes is placed: its place is asked from
+  // `place()`, and only when it is due.
+  template <class Place>
+  BLFX_INDEX_RECORD_INLINE void record_timed(std::uint32_t flags, std::uint64_t timestamp, Place&& place) noexcept {
+    static_assert(seek_key_min_size == timed_object_min_size, "an object with a timestamp has a seek key");
+    record_time(flags, timestamp);
+    if (due()) [[unlikely]] {
+      add_due(place());
     }
     ++ordinal_;
   }
@@ -131,6 +148,15 @@ public:
 private:
   explicit index_builder(std::unique_ptr<written_index_entry[]> entries) noexcept : entries_(std::move(entries)) {}
   void add_due(const object_place& place) noexcept;
+  // The seek key and the tail objects' flags and timestamp an object gives.
+  void record_time(std::uint32_t flags, std::uint64_t timestamp) noexcept {
+    const std::uint64_t key = seek_key(flags, timestamp);
+    if (key > max_key_) {
+      max_key_ = key;
+    }
+    stamp_flags_ = flags;
+    stamp_timestamp_ = timestamp;
+  }
 
   std::unique_ptr<written_index_entry[]> entries_;
   std::size_t size_ = 0;
@@ -141,6 +167,8 @@ private:
   std::uint32_t stamp_flags_ = 0;
   std::uint64_t stamp_timestamp_ = 0;
 };
+
+#undef BLFX_INDEX_RECORD_INLINE
 
 // The 32-byte header of a tail object (header version 1) of `size` bytes:
 // LOBJ, header size 32, version 1, the size, type 115, the flags, client

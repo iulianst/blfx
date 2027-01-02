@@ -198,8 +198,7 @@ result<void> object_writer::write_metadata_chunk(byte_sink& sink, std::span<cons
   // document's first (the caller keeps the first's), sampled as
   // take_place() samples a due object's, then the mark cleared: the chunk
   // is the next byte placed.
-  place = full_ended_ ? object_place{full_ended_at_, static_cast<std::uint32_t>(container_payload_size)}
-                      : object_place{containers_.good_end(), static_cast<std::uint32_t>(containers_.held())};
+  place = next_place();
   full_ended_ = false;
   auto r = put_settled(sink, chunk, level);
   if (!r) {
