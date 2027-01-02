@@ -74,15 +74,19 @@ constexpr std::uint64_t reserve_step = std::uint64_t{16} << 20;
 // when the last handle to the file is closed, by the end of a program too.
 // That was observed on NTFS, and not for a server's files, another file
 // system, or a compressed, sparse or encrypted file. Any doubt is a no.
+//
+// In a 64-bit program Windows refuses a file information query whose buffer
+// is not on an 8-byte boundary (ERROR_NOACCESS), also where the structure
+// itself asks for less: hence each alignas(8) in this file.
 bool can_reserve(HANDLE file) noexcept {
-  FILE_BASIC_INFO basic{};
+  alignas(8) FILE_BASIC_INFO basic{};
   constexpr DWORD unlike = FILE_ATTRIBUTE_COMPRESSED | FILE_ATTRIBUTE_SPARSE_FILE | FILE_ATTRIBUTE_ENCRYPTED |
                            FILE_ATTRIBUTE_REPARSE_POINT;
   if (!GetFileInformationByHandleEx(file, FileBasicInfo, &basic, sizeof basic) ||
       (basic.FileAttributes & unlike) != 0) {
     return false;
   }
-  FILE_REMOTE_PROTOCOL_INFO remote{};
+  alignas(8) FILE_REMOTE_PROTOCOL_INFO remote{};
   if (GetFileInformationByHandleEx(file, FileRemoteProtocolInfo, &remote, sizeof remote) ||
       GetLastError() != ERROR_INVALID_PARAMETER) {  // what a local file's query fails with
     return false;
@@ -258,7 +262,7 @@ private:
     }
     reserve_ = reserving::yes;
     const std::uint64_t ahead = size_ < reserve_step / 4 ? 4 * size_ : reserve_step;
-    FILE_ALLOCATION_INFO space{};
+    alignas(8) FILE_ALLOCATION_INFO space{};
     space.AllocationSize.QuadPart = static_cast<LONGLONG>(end + ahead);
     if (!SetFileInformationByHandle(h_.get(), FileAllocationInfo, &space, sizeof space)) {
       reserve_ = reserving::never;
@@ -323,7 +327,7 @@ result<void> require_disk_file(void* const file) {
   // A reparse point is not refused: the handle was opened without
   // FILE_FLAG_OPEN_REPARSE_POINT, so a link is already followed, and a file
   // a filter manages (deduplicated, a cloud placeholder) keeps that bit.
-  FILE_BASIC_INFO info{};
+  alignas(8) FILE_BASIC_INFO info{};
   if (!GetFileInformationByHandleEx(file, FileBasicInfo, &info, sizeof info)) {
     return detail::fail(errc::io_error, system_message("not a regular file (no file attributes)"));
   }
