@@ -26,16 +26,19 @@
 #define BLFX_SRC_FORMAT_OBJECT_WRITER_HPP
 
 #include "container_writer.hpp"
+#include "inner_padding.hpp"
 #include "last_object_time.hpp"
 #include "seek_index_writer.hpp"
 #include "../internal_error.hpp"
 
+#include <blfx/endian.hpp>
 #include <blfx/error.hpp>
 #include <blfx/io.hpp>
 #include <blfx/options.hpp>
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <span>
 #include <vector>
 
@@ -71,7 +74,9 @@ inline constexpr std::size_t max_written_object = reader_options{}.max_object_si
 // raw value in ns; with neither bit there is no offset and nothing is
 // refused. An object shorter than 32 bytes carries no timestamp and is not
 // looked at. The header version is not looked at.
-enum class object_class : unsigned char {
+// As wide as the size field beside it in object_verdict, so that copying a
+// verdict copies no padding (MSVC does that in pieces that stall).
+enum class object_class : std::uint32_t {
   ok,
   too_large,
   too_small,
@@ -89,21 +94,21 @@ struct object_verdict {
   std::uint32_t size_field;
 };
 
-// Inlined into every write that checks an object (GCC and Clang otherwise
-// keep it out of line there, a call on every write).
+// Inlined into every write that checks or places an object (the compilers
+// otherwise keep these out of line there, a call each on every write).
 #if defined(__GNUC__) || defined(__clang__)
-#define BLFX_OBJECT_CHECK_INLINE [[gnu::always_inline]] inline
+#define BLFX_OBJECT_WRITE_INLINE [[gnu::always_inline]] inline
 #elif defined(_MSC_VER)
-#define BLFX_OBJECT_CHECK_INLINE __forceinline
+#define BLFX_OBJECT_WRITE_INLINE __forceinline
 #else
-#define BLFX_OBJECT_CHECK_INLINE inline
+#define BLFX_OBJECT_WRITE_INLINE inline
 #endif
 
 // The one reading of the object's rules: each header field it needs is read
 // once, so the error built from the verdict (object_error) describes the
 // bytes that were classified, never a second read of them. Inline, so a
 // write that succeeds makes no result for the check.
-[[nodiscard]] BLFX_OBJECT_CHECK_INLINE object_verdict classify_object(std::span<const std::byte> object,
+[[nodiscard]] BLFX_OBJECT_WRITE_INLINE object_verdict classify_object(std::span<const std::byte> object,
                                                                       bool allow_container_objects) noexcept {
   if (object.size() > max_written_object) {
     return {object_class::too_large, 0};
@@ -111,11 +116,9 @@ struct object_verdict {
   if (object.size() < 16) {
     return {object_class::too_small, 0};
   }
-  const auto le32 = [&](std::size_t at) {
-    return std::to_integer<std::uint32_t>(object[at]) | (std::to_integer<std::uint32_t>(object[at + 1]) << 8) |
-           (std::to_integer<std::uint32_t>(object[at + 2]) << 16) |
-           (std::to_integer<std::uint32_t>(object[at + 3]) << 24);
-  };
+  // Every offset read lies inside the 16 bytes (32 for the last two reads)
+  // the object is known to hold by then.
+  const auto le32 = [&](std::size_t at) { return load_le<std::uint32_t>(object, at).value_or(0); };
   const std::uint32_t signature = le32(0);
   const std::uint32_t size = le32(8);
   const std::uint32_t type = le32(12);
@@ -133,7 +136,7 @@ struct object_verdict {
   }
   if (size >= 32) {  // the flags at +16, the timestamp at +24 (CAN_and_General §3.1.4)
     const std::uint32_t flags = le32(16);
-    const std::uint64_t raw = std::uint64_t{le32(24)} | (std::uint64_t{le32(28)} << 32);
+    const std::uint64_t raw = load_le<std::uint64_t>(object, 24).value_or(0);
     // 2^63 ns in either unit, with no product past 64 bits: raw x 10000
     // reaches 2^63 exactly when raw > (2^63 - 1) / 10000 = 922337203685477.
     constexpr std::uint64_t two_63 = std::uint64_t{1} << 63;
@@ -145,9 +148,7 @@ struct object_verdict {
   return {object_class::ok, size};
 }
 
-#undef BLFX_OBJECT_CHECK_INLINE
-
-[[nodiscard]] inline bool object_is_writable(std::span<const std::byte> object,
+[[nodiscard]] BLFX_OBJECT_WRITE_INLINE bool object_is_writable(std::span<const std::byte> object,
                                              bool allow_container_objects) noexcept {
   return classify_object(object, allow_container_objects).kind == object_class::ok;
 }
@@ -232,6 +233,8 @@ public:
 
   // The payload bytes the current container can still take.
   [[nodiscard]] std::size_t room() const noexcept { return containers_.room(); }
+  // Where those bytes start: the next object's first byte goes there.
+  [[nodiscard]] std::byte* room_at() const noexcept { return containers_.room_at(); }
   // Writes the current container at `level` when it holds any byte.
   // When it holds none: nothing without `even_if_empty`; with it, an empty
   // container at `level` (container_writer::end_container), except right
@@ -289,6 +292,41 @@ public:
   // container the object or
   // its pad fills. Errors and throws as for write_owned().
   result<void> commit_slot(byte_sink& sink, const payload_slot& slot, int level);
+
+  // commit_slot() for the object nearly every write places: one that leaves
+  // the container room for at least one more byte after it and its pad.
+  // Placing it calls no sink and cannot fail or throw, so the caller needs
+  // neither a result nor a guard for it. Returns false, changing nothing,
+  // for any other object (commit_slot() then places it).
+  [[nodiscard]] BLFX_OBJECT_WRITE_INLINE bool commit_in_room(const payload_slot& slot) noexcept {
+    const std::span<const std::byte> object = slot.bytes();
+    const auto size = static_cast<std::uint32_t>(object.size());  // check_object(): the size field
+    const std::uint32_t pad = inner_pad(load_le<std::uint32_t>(object, 12).value_or(0), size);  // 0 to 3
+    if (std::size_t{size} + pad >= containers_.room()) {
+      return false;
+    }
+    const object_place place = take_place();
+    const last_object last = last_object_from_bytes(object);
+    containers_.commit(slot);
+    pending_.count += 1;
+    pending_.last = last;
+    pending_end_ = containers_.stream_placed();
+    index_.record(last, place);
+    if (pad != 0) {
+      containers_.put_zeros(pad);
+    }
+    return true;
+  }
+  // The same for a checked object that lies elsewhere: copied into the
+  // container first. Its bytes may lie anywhere: no sink is called.
+  [[nodiscard]] BLFX_OBJECT_WRITE_INLINE bool write_in_room(std::span<const std::byte> object) noexcept {
+    const payload_slot place = containers_.slot(object.size());
+    if (place.empty()) {
+      return false;
+    }
+    std::memcpy(place.data, object.data(), object.size());  // the slot is object.size() bytes
+    return commit_in_room(place);  // false: the bytes lie past held(), so nothing was placed
+  }
 
   // The objects whose last byte lies before good_end().
   [[nodiscard]] const object_tally& committed() const noexcept { return committed_; }
@@ -358,6 +396,8 @@ private:
   // The metadata documents' places, in the order written.
   std::vector<object_place> documents_;
 };
+
+#undef BLFX_OBJECT_WRITE_INLINE
 
 }  // namespace blfx::detail
 

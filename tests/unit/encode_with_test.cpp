@@ -5,15 +5,21 @@
 // refuses a span of any other size without writing; the writer calls it
 // instead of the two calls for a type that has it, and keeps the two calls
 // for a type that has none, another return type, or takes the provider by
-// value. Public API only.
+// value. Public API only, but for the checks of how the writer placed an
+// object (BLFX_TEST_INTERNAL: a static blfx).
+#if BLFX_TEST_INTERNAL
+#include "api/writer_access.hpp"
+#endif
 #include "blf_builder.hpp"
 #include "expected_images.hpp"
 #include "failing_sink.hpp"
 #include "object_read.hpp"
 #include "writer_helpers.hpp"
 
+#include <blfx/config.hpp>
 #include <blfx/object.hpp>
 #include <blfx/objects/can.hpp>
+#include <blfx/objects/ethernet.hpp>
 #include <blfx/objects/general.hpp>
 #include <blfx/options.hpp>
 #include <blfx/visit.hpp>
@@ -22,6 +28,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -668,5 +675,356 @@ TEST(EncodeWith, ProviderBuiltByElision) {
   static constexpr output_provider constant{nullptr, nullptr};
   EXPECT_FALSE(constant.request(16).has_value());
 }
+
+// ---------------------------------------------------------------------------
+// blfx's own structs take the room in the writer's container without the
+// writer zeroing it (src/api/writer_output.hpp). Builds with
+// BLFX_DEBUG_VIEWS never offer that room, so these cases are meant for
+// builds without it; each checks which way its objects went.
+
+// What a struct's encode_with() built straight in the writer's container:
+// the object's size, 0 when it went through the provider's function, and
+// `expected` itself where that cannot be seen (a shared blfx).
+std::size_t built_in_container(const output_provider& output, [[maybe_unused]] std::size_t expected) {
+#if BLFX_TEST_INTERNAL
+  return blfx::detail::writer_access::built_in_container(output);
+#else
+  (void)output;
+  return expected;
+#endif
+}
+
+// The size built_in_container() gives for an object of `size` bytes that
+// fits the room offered: BLFX_DEBUG_VIEWS builds offer none.
+constexpr std::size_t in_container(std::size_t size) { return BLFX_DEBUG_VIEWS ? 0 : size; }
+
+// A blfx struct written through the writer's provider, checking that it is
+// built in the container when `fits`, and by the provider's function if not.
+template <class T>
+struct placed_object {
+  const T* object = nullptr;
+  std::size_t size = 0;
+  bool fits = true;
+  blfx::result<std::uint64_t> encoded_size(const encode_options& o) const { return object->encoded_size(o); }
+  blfx::result<void> encode_to(std::span<std::byte> out, const encode_options& o) const {
+    return object->encode_to(out, o);
+  }
+  blfx::result<void> encode_with(const encode_options& o, const output_provider& output) const {
+    auto r = object->encode_with(o, output);
+    const std::size_t expected = fits ? in_container(size) : 0;
+    EXPECT_EQ(built_in_container(output, expected), expected);
+    return r;
+  }
+};
+
+// The bytes encode_to() gives, into a zeroed buffer; empty when it refuses.
+template <class T>
+std::vector<std::byte> encoded(const T& s, const encode_options& o) {
+  const auto size = s.encoded_size(o);
+  if (!size) {
+    return {};
+  }
+  std::vector<std::byte> v(static_cast<std::size_t>(size.value()));
+  if (!s.encode_to(v, o)) {
+    ADD_FAILURE() << "encode_to() refused a struct encoded_size() took";
+  }
+  return v;
+}
+
+// A caller's type that is the bytes it holds: its write also grows the
+// writer's own buffer to its size, without which the room is not offered.
+struct image_object {
+  std::vector<std::byte> image;
+  blfx::result<std::uint64_t> encoded_size(const encode_options&) const { return std::uint64_t{image.size()}; }
+  blfx::result<void> encode_to(std::span<std::byte> out, const encode_options&) const {
+    std::copy(image.begin(), image.end(), out.begin());
+    return {};
+  }
+};
+
+// A level-0 writer whose container is empty but whose buffer holds 0xFF from
+// offset 32 on, and which offers its room for objects of up to 130000 bytes.
+blfx::test::sink_writer writer_over_ff(const encode_options& o) {
+  blfx::writer_options wo;
+  wo.compression_level = 0;
+  wo.wide_char_width = o.wide_char_width;
+  wo.can_fd_form = o.can_fd_form;
+  auto s = blfx::test::make_sink_writer(wo);
+  auto ff = blfx::test::make_object(86, 130000, 1);
+  std::fill(ff.begin() + 32, ff.end(), std::byte{0xFF});
+  EXPECT_TRUE(s->write(image_object{ff}).has_value());
+  EXPECT_TRUE(s->flush(blfx::flush_mode::container).has_value());
+  return s;
+}
+
+template <class T>
+void check_over_ff(const std::vector<std::vector<std::byte>>& objects) {
+  SCOPED_TRACE("type " + std::to_string(static_cast<std::uint32_t>(T::type)));
+  for (const encode_options& o : option_sets()) {
+    auto s = writer_over_ff(o);
+    std::vector<std::vector<std::byte>> expected;
+    std::uint64_t placed = 0;
+    const auto add = [&](const T& one) {
+      const auto bytes = encoded(one, o);
+      if (bytes.empty()) {
+        return;
+      }
+      placed += bytes.size() + 3;
+      ASSERT_LT(placed, 130000u) << "the objects leave the 0xFF bytes";
+      const auto r = s->write(placed_object<T>{&one, bytes.size()});
+      ASSERT_TRUE(r.has_value()) << r.error().message;
+      expected.push_back(bytes);
+    };
+    for (const auto& bytes : objects) {
+      const auto view = blfx::object_view::from_bytes(bytes);
+      ASSERT_TRUE(view.has_value());
+      auto d = T::decode(view.value());
+      if (!d) {
+        continue;
+      }
+      T one = d.value();
+      add(one);
+      if constexpr (requires { one.ext_frame_data; }) {
+        one.ext_frame_data = blfx::can_fd_ext_frame_data{0x11223344u, 0x55667788u};
+        add(one);
+        static const std::vector<std::byte> gap(64, std::byte{0x77});  // outlives `one`
+        one.data_gap = std::span<const std::byte>(gap).first(one.data ? 64 - one.data->size() : 64);
+        add(one);
+        one.data.reset();
+        add(one);
+      }
+      if constexpr (requires { one.trailing; }) {
+        static constexpr std::array<std::byte, 5> tail{std::byte{1}, std::byte{2}, std::byte{3}, std::byte{4},
+                                                       std::byte{5}};
+        one.trailing = tail;
+        add(one);
+      }
+    }
+    add(T{});
+    ASSERT_TRUE(s->close().has_value());
+    const auto out = blfx::test::read_all(s.bytes());
+    ASSERT_TRUE(out.ended);
+    ASSERT_EQ(out.objects(), expected.size() + 1);
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+      EXPECT_EQ(out.events[i + 1].bytes, expected[i]) << i;
+    }
+  }
+}
+
+template <class... Ts>
+void check_all_over_ff(type_list<Ts...>, const std::vector<std::vector<std::byte>>& objects) {
+  (check_over_ff<Ts>(objects), ...);
+}
+
+// 14. Every struct written in place over an earlier container's 0xFF bytes
+// gives the bytes encode_to() gives into zeros: none of the old bytes is
+// left in a gap, an absent member or the end padding.
+TEST(EncodeWith, NoOldContainerByteReachesTheFile) {
+  check_all_over_ff(typed_structs{}, candidate_objects());
+}
+
+// Writes an Ethernet frame (type 71) through the writer's provider and
+// reports success whatever that gave; `again` asks the provider once more.
+struct swallowing {
+  const blfx::ethernet_frame* frame = nullptr;
+  errc* seen = nullptr;
+  bool again = false;
+  std::size_t size = 64;  // the object's, built in the container
+  blfx::result<std::uint64_t> encoded_size(const encode_options&) const { return std::uint64_t{0}; }
+  blfx::result<void> encode_to(std::span<std::byte>, const encode_options&) const { return {}; }
+  blfx::result<void> encode_with(const encode_options& o, const output_provider& output) const {
+    const auto r = frame->encode_with(o, output);
+    if (!r) {
+      *seen = r.error().code;
+    }
+    EXPECT_EQ(built_in_container(output, in_container(size)), in_container(size));
+    if (again) {
+      (void)output.request(48);
+    }
+    return {};
+  }
+};
+
+// Notes where its span starts, then fails: nothing is placed. The first
+// object of every later container starts there too.
+struct noting {
+  std::uintptr_t* at = nullptr;
+  blfx::result<std::uint64_t> encoded_size(const encode_options&) const { return std::uint64_t{64}; }
+  blfx::result<void> encode_to(std::span<std::byte> out, const encode_options&) const {
+    *at = reinterpret_cast<std::uintptr_t>(out.data());
+    return blfx::test::failed(blfx::error{errc::invalid_argument, 0, 0, 0, false, "noted"});
+  }
+};
+
+// 15. A blfx struct refused after it took the room leaves it zeroed: a
+// caller's type that hides the refusal writes nothing, even where the bytes
+// of an earlier object of the same size lie.
+TEST(EncodeWith, RefusedEncodeLeavesNoOldObject) {
+#if BLFX_DEBUG_VIEWS
+  GTEST_SKIP() << "the room is an allocation of its own, gone after each write";
+#else
+  blfx::writer_options wo;
+  wo.compression_level = 0;
+  auto s = blfx::test::make_sink_writer(wo);
+  blfx::ethernet_frame frame;
+  const std::vector<std::byte> payload(10, std::byte{0x44});
+  frame.payload = std::span<const std::byte>(payload);
+  std::uintptr_t at = 0;
+  ASSERT_FALSE(s->write(noting{&at}).has_value());
+  ASSERT_TRUE(s->write(image_object{encoded(frame, encode_options{})}).has_value());  // 74 bytes, at offset 0
+  ASSERT_TRUE(s->flush(blfx::flush_mode::container).has_value());
+  // A payload inside the object's own bytes: refused before a byte of it is
+  // read or the output written.
+  frame.payload = std::span<const std::byte>(reinterpret_cast<const std::byte*>(at) + 40, 10);
+  errc seen{};
+  const auto r = s->write(swallowing{&frame, &seen, false, 74});
+  EXPECT_EQ(seen, errc::invalid_argument);
+  ASSERT_FALSE(r.has_value());
+  EXPECT_EQ(r.error().code, errc::invalid_object);
+  EXPECT_EQ(s->statistics().object_count, 1u);
+  ASSERT_TRUE(s->close().has_value());
+  EXPECT_EQ(blfx::test::read_all(s.bytes()).objects(), 1u);
+#endif
+}
+
+// 16. A second request after a blfx struct took the room is refused, and
+// the write with it.
+TEST(EncodeWith, RequestAfterAStructsIsRefused) {
+  auto s = writer_over_ff(encode_options{});
+  blfx::ethernet_frame frame;
+  errc seen{};
+  const auto r = s->write(swallowing{&frame, &seen, true});
+  EXPECT_EQ(seen, errc{});
+  ASSERT_FALSE(r.has_value());
+  EXPECT_EQ(r.error().code, errc::invalid_state);
+  EXPECT_EQ(s->statistics().object_count, 1u);
+  ASSERT_TRUE(s->write(swallowing{&frame, &seen}).has_value());  // the struct alone is written
+  EXPECT_EQ(s->statistics().object_count, 2u);
+}
+
+// 17. Around a container's end: an object that leaves 1 to 5 bytes free, or
+// none, or reaches past the end, typed and as a view, with and without an
+// inner pad. The container is written by the call that fills it and by no
+// call before, and the stream is every object with its pad.
+TEST(EncodeWith, ObjectsAroundTheContainersEnd) {
+  for (const bool typed : {true, false}) {
+    for (const std::uint32_t text : {0u, 1u, 2u, 3u}) {       // type 65 is padded with size mod 4 zeros
+      for (std::int64_t left = -3; left <= 5; ++left) {
+        SCOPED_TRACE(::testing::Message() << typed << ' ' << text << ' ' << left);
+        auto s = writer_over_ff(encode_options{});
+        blfx::app_text t;
+        const std::string chars(text, 'x');
+        t.text = std::as_bytes(std::span(chars));
+        const auto object = encoded(t, encode_options{});
+        const std::uint32_t pad = static_cast<std::uint32_t>(object.size() % 4);
+        const auto filler = blfx::test::make_object(
+            86, static_cast<std::uint32_t>(131072 - static_cast<std::int64_t>(object.size()) - pad - left), 3);
+        ASSERT_TRUE(blfx::test::write_bytes(*s, filler).has_value());
+        const auto before = s.bytes().size();
+        const placed_object<blfx::app_text> in_place{&t, object.size(), static_cast<std::int64_t>(pad) + left >= 0};
+        const auto r = typed ? s->write(in_place) : blfx::test::write_bytes(*s, object);
+        ASSERT_TRUE(r.has_value());
+        EXPECT_EQ(s.bytes().size() - before, left <= 0 ? 32u + 131072u : 0u);
+        EXPECT_EQ(s->statistics().object_count, 3u);
+        ASSERT_TRUE(typed ? s->write(t).has_value() : blfx::test::write_bytes(*s, object).has_value());
+        ASSERT_TRUE(s->close().has_value());
+        const auto walked = blfx::test::walk_file(blfx::test::data_region(s.bytes()));
+        ASSERT_TRUE(walked.clean) << walked.problem;
+        std::vector<std::byte> expected = filler;
+        for (int i = 0; i < 2; ++i) {
+          expected.insert(expected.end(), object.begin(), object.end());
+          expected.insert(expected.end(), pad, std::byte{0});
+        }
+        ASSERT_GE(walked.containers.size(), 3u);
+        EXPECT_EQ(walked.containers[1].payload.size(), 131072u);
+        std::vector<std::byte> stream;
+        for (std::size_t i = 1; i < walked.containers.size(); ++i) {
+          stream.insert(stream.end(), walked.containers[i].payload.begin(), walked.containers[i].payload.end());
+        }
+        EXPECT_EQ(stream, expected);
+      }
+    }
+  }
+}
+
+// A caller's context laid out as the writer's own (src/api/writer_output.hpp),
+// where a struct's encode would read the room to take.
+struct caller_output {
+  std::byte* at = nullptr;
+  std::size_t limit = 0;
+  std::size_t used = 0;
+  bool dirty = false;
+  blfx::result<std::span<std::byte>> (*give)(caller_output& self, std::uint64_t size) = nullptr;
+  int calls = 0;
+};
+
+blfx::result<std::span<std::byte>> give_caller_output(caller_output& self, std::uint64_t size) {
+  ++self.calls;
+  return std::span<std::byte>{self.at, static_cast<std::size_t>(size)};
+}
+
+}  // namespace
+
+// Forwards as the function of the writer's provider does, in the same code.
+// Not in the unnamed namespace: MSVC's linker did not fold the function there.
+namespace encode_with_test {
+blfx::result<std::span<std::byte>> request_caller_output(void* context, std::uint64_t size);
+}
+blfx::result<std::span<std::byte>> encode_with_test::request_caller_output(void* context, std::uint64_t size) {
+  caller_output& self = *static_cast<caller_output*>(context);
+  return self.give(self, size);
+}
+
+namespace {
+
+// 18. A caller's provider is asked through its function also when that
+// function compiles to the code of the writer's own: a linker that folds
+// equal functions into one (MSVC's /OPT:ICF, on in a Release build) must not
+// make the caller's context pass for the writer's.
+TEST(EncodeWith, CallersFunctionEqualToTheWritersIsCalled) {
+  std::vector<std::byte> buffer(64);
+  caller_output context{buffer.data(), 1000000, 0, false, &give_caller_output, 0};
+  const output_provider output(&context, &encode_with_test::request_caller_output);
+  const blfx::can_message message;
+  const auto r = message.encode_with(encode_options{}, output);
+  ASSERT_TRUE(r.has_value()) << r.error().message;
+  EXPECT_EQ(context.calls, 1);
+  EXPECT_EQ(context.used, 0u);
+  EXPECT_FALSE(context.dirty);
+}
+
+#if BLFX_TEST_INTERNAL
+// 19. The call code compiled against blfx 0.3's headers makes for a typed
+// write gives what write(const T&) gives, in the options passed to it, and
+// keeps the writer's state checks.
+TEST(EncodeWith, WriteOfOlderHeaders) {
+  using blfx::detail::writer_access;
+  auto s = writer_over_ff(encode_options{});
+  blfx::can_fd_message64 m;
+  const std::vector<std::byte> data(12, std::byte{0x5A});
+  m.data = std::span<const std::byte>(data);
+  encode_options compact;
+  compact.can_fd_form = fd64_form::compact;  // not the writer's own form
+  const auto full = encoded(m, encode_options{});
+  const auto small = encoded(m, compact);
+  ASSERT_NE(full.size(), small.size());
+  const auto own = writer_access::typed_write_options(*s);
+  ASSERT_TRUE(own.has_value());
+  ASSERT_TRUE(writer_access::write_typed_with(*s, own.value(), placed_object<blfx::can_fd_message64>{&m, full.size()})
+                  .has_value());
+  ASSERT_TRUE(writer_access::write_typed_with(*s, compact, m).has_value());
+  ASSERT_TRUE(s->write(m).has_value());
+  ASSERT_TRUE(s->close().has_value());
+  const auto closed = writer_access::write_typed_with(*s, own.value(), m);
+  ASSERT_FALSE(closed.has_value());
+  EXPECT_EQ(closed.error().code, errc::invalid_state);
+  const auto out = blfx::test::read_all(s.bytes());
+  ASSERT_TRUE(out.ended);
+  ASSERT_EQ(out.objects(), 4u);
+  EXPECT_EQ(out.events[1].bytes, full);
+  EXPECT_EQ(out.events[2].bytes, small);
+  EXPECT_EQ(out.events[3].bytes, full);
+}
+#endif
 
 }  // namespace

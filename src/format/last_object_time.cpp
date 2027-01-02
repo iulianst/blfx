@@ -15,18 +15,6 @@ namespace blfx::detail {
 
 namespace {
 
-// Every offset used with this lies inside an object whose size the caller
-// has checked to be at least 32 bytes, so a failed load is a bug in this
-// file.
-template <class T>
-T load_field(std::span<const std::byte> bytes, std::uint64_t offset) noexcept {
-  const auto v = load_le<T>(bytes, offset);
-  if (!v) {
-    std::abort();
-  }
-  return *v;
-}
-
 namespace chr = std::chrono;
 
 constexpr std::uint64_t units_per_ms = 10'000;                    // 100-ns units
@@ -39,12 +27,6 @@ constexpr std::uint32_t ns_per_ms = 1'000'000;
 
 constexpr std::uint32_t flag_ten_microseconds = 1u;  // (CAN_and_General §3.1.4)
 constexpr std::uint32_t flag_nanoseconds = 2u;       // (CAN_and_General §3.1.4)
-
-// The smallest object that holds a timestamp: base header (16), flags (+16),
-// client index (+20), object version (+22), timestamp (+24, 8 bytes).
-constexpr std::uint64_t timed_object_min_size = 32;
-constexpr std::uint64_t off_flags = 16;
-constexpr std::uint64_t off_timestamp = 24;
 
 constexpr chr::sys_days epoch_1601 = chr::sys_days{chr::year{1601} / chr::January / 1};
 // 1601-01-01 is 369 years, 89 of them leap years, before 1970-01-01:
@@ -130,17 +112,6 @@ system_time to_system_time(std::uint64_t t) noexcept {
 }
 
 }  // namespace
-
-last_object last_object_from_bytes(std::span<const std::byte> object) noexcept {
-  last_object out;
-  out.object_size = object.size();
-  if (out.object_size < timed_object_min_size) {
-    return out;  // nothing past the object's own bytes is read
-  }
-  out.flags = load_field<std::uint32_t>(object, off_flags);
-  out.timestamp = load_field<std::uint64_t>(object, off_timestamp);
-  return out;
-}
 
 last_object_stamp last_object_stamp_of(const std::optional<system_time>& start, std::uint32_t start_ns,
                                        const last_object_input& last) noexcept {

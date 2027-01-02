@@ -85,27 +85,6 @@ result<void> container_writer::put(byte_sink& sink, std::span<const std::byte> b
   return {};
 }
 
-payload_slot container_writer::slot(std::size_t n) const noexcept {
-  const std::size_t room = container_payload_size - held_;  // held_ <= the payload size
-  // held_ and n are at most container_payload_size here (payload_slot).
-  const auto held = static_cast<std::uint32_t>(held_);
-  if (n == 0 || n > room) {
-    return payload_slot{nullptr, 0, held};
-  }
-  return payload_slot{payload_.get() + container_header_size + held_, static_cast<std::uint32_t>(n), held};
-}
-
-void container_writer::commit(const payload_slot& slot) noexcept {
-  const std::size_t n = slot.size;
-  // Checked first: a slot taken before held_ moved could otherwise take
-  // held_ past the payload buffer.
-  if (slot.held_at != held_ || n == 0 || n > container_payload_size - held_ ||
-      slot.data != payload_.get() + container_header_size + held_) {
-    internal_error("an object built in place was committed to a slot the container no longer has");
-  }
-  held_ += n;
-}
-
 result<void> container_writer::end_container(byte_sink& sink, int level, bool even_if_empty) {
   if (held_ == 0 && !even_if_empty) {
     return {};

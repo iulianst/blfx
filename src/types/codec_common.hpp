@@ -13,6 +13,7 @@
 #ifndef BLFX_SRC_TYPES_CODEC_COMMON_HPP
 #define BLFX_SRC_TYPES_CODEC_COMMON_HPP
 
+#include "../api/writer_output.hpp"
 #include "../internal_error.hpp"
 #include "layout.hpp"
 #include "type_table.hpp"
@@ -24,11 +25,13 @@
 #include <blfx/object_type.hpp>
 #include <blfx/options.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <utility>
 
 // On the decode and the encode of the types logs are full of: everything
 // they call is inlined into them. A typed struct's codec is a dozen small
@@ -144,6 +147,40 @@ struct part_plan {
   std::uint64_t units = 0;
 };
 
+// How the steps of an encode refuse: `refusal`, a success until then, gets
+// the error, and the step returns false. An encode makes one result and
+// returns it; a result for each step (an error holds a string) cost more on
+// a small object than writing its bytes.
+inline bool refuse(result<void>& refusal, result<void> why) {
+  refusal = std::move(why);
+  return false;
+}
+
+// encoded_object_size() without a result: empty when it passes 2^32 - 1.
+[[nodiscard]] constexpr std::optional<std::uint64_t> sum_object_size(std::uint64_t start,
+                                                                     std::span<const std::uint64_t> sizes) noexcept {
+  std::uint64_t total = start;
+  if (total > max_encoded_object) {
+    return std::nullopt;
+  }
+  for (const std::uint64_t s : sizes) {
+    if (s > max_encoded_object - total) {  // total <= max_encoded_object here
+      return std::nullopt;
+    }
+    total += s;
+  }
+  return total;
+}
+// The same for a start followed by one size (the trailing bytes).
+[[nodiscard]] constexpr std::optional<std::uint64_t> sum_object_size(std::uint64_t start, std::uint64_t one) noexcept {
+  if (start > max_encoded_object || one > max_encoded_object - start) {
+    return std::nullopt;
+  }
+  return start + one;
+}
+// The error encoded_object_size() gives then.
+[[nodiscard]] result<void> object_size_error();
+
 // The size of an object whose fixed part ends at `start`, followed by parts
 // of these byte sizes (trailing bytes included as one more size), summed in
 // 64 bits: errc::invalid_object when it passes 2^32 - 1, the largest size
@@ -155,36 +192,60 @@ struct part_plan {
 // than 2 or 4, or of unit 0, aborts (internal error).
 [[nodiscard]] result<void> check_length_widths(std::span<const variable_part_row> rows,
                                                std::span<const part_plan> parts);
-
-// errc::invalid_argument when `out` is smaller than `size`.
-[[nodiscard]] result<void> output_room_error(std::size_t held, std::uint64_t size);
-[[nodiscard]] inline result<void> check_output(std::span<const std::byte> out, std::uint64_t size) {
-  if (std::uint64_t{out.size()} < size) {
-    return output_room_error(out.size(), size);
+// Whether check_length_widths() succeeds, for rows checked at compile time
+// (variable_rows_ok: widths 2 and 4, unit 1).
+[[nodiscard]] constexpr bool length_widths_fit(std::span<const variable_part_row> rows,
+                                               std::span<const part_plan> parts) noexcept {
+  for (std::size_t i = 0; i < rows.size() && i < parts.size(); ++i) {
+    if (parts[i].units > (rows[i].length_width == 2 ? 0xFFFFu : 0xFFFFFFFFu)) {
+      return false;
+    }
   }
-  return {};
+  return true;
 }
+
+// errc::invalid_argument: `out` holds `held` bytes, fewer than `size`.
+[[nodiscard]] result<void> output_room_error(std::size_t held, std::uint64_t size);
 
 // errc::invalid_argument: a provider gave a span of `given` bytes at
 // `data` for an object of `size`.
 [[nodiscard]] result<void> output_span_error(const std::byte* data, std::size_t given, std::uint64_t size);
 
-// encode_with()'s one request: output.request(size) into `out`, its error
-// returned unchanged; errc::invalid_argument, `out` left empty, for a span
-// of any size but exactly `size` bytes or one without data. An exception
-// from the provider propagates.
-[[nodiscard]] inline result<void> request_output(const output_provider& output, std::uint64_t size,
-                                                 std::span<std::byte>& out) {
+// encode_with()'s one request and the encode: `emit(out, refusal)` run on
+// the span output.request(size) gives. `refusal` gets the request's error,
+// unchanged; errc::invalid_argument, nothing encoded, for a span of any size
+// but exactly `size` bytes or one without data. An exception from the
+// provider propagates. From blfx's own writer the room in its container is
+// taken without that request and not zeroed (writer_output.hpp), so `emit`
+// must write every one of the `size` bytes when it succeeds; when it
+// refuses, the room is zeroed, as the writer hands it to any other type. A
+// build with assertions fills the room with 0xCD first, so that a byte
+// `emit` leaves out shows in the object whatever the container held.
+template <class Emit>
+inline void encode_into_output(const output_provider& output, std::uint64_t size, result<void>& refusal,
+                               Emit&& emit) {
+  if (writer_output* const writer = ask_writer_room(output, size); writer != nullptr) {
+    const std::span<std::byte> room{writer->at, static_cast<std::size_t>(size)};  // size <= writer->room
+#ifndef NDEBUG
+    std::fill(room.begin(), room.end(), std::byte{0xCD});
+#endif
+    if (!emit(room, refusal)) {
+      std::fill(room.begin(), room.end(), std::byte{0});
+    }
+    writer->taken = room.size();
+    return;
+  }
   auto granted = output.request(size);
   if (!granted) {
-    return error_result<void>(std::move(granted).error());
+    refusal = error_result<void>(std::move(granted).error());
+    return;
   }
   const std::span<std::byte> given = std::move(granted).value_or(std::span<std::byte>{});
   if (std::uint64_t{given.size()} != size || given.data() == nullptr) {
-    return output_span_error(given.data(), given.size(), size);
+    refusal = output_span_error(given.data(), given.size(), size);
+    return;
   }
-  out = given;
-  return {};
+  (void)emit(given, refusal);
 }
 
 // The stores of write_header(), into an `out` already zeroed. Inline, so that
@@ -225,8 +286,8 @@ void write_header(std::span<std::byte> out, const type_row& row, std::uint32_t t
 // Writes each part's length member (the plan's unit count, never the
 // struct's length member) and the parts back to back from `start`: a part
 // written at its own width is copied as it is, one at another width is
-// converted (wide.hpp). `out` must hold start plus every part (check_output
-// first). The rows are checked as take_parts() checks them, and a
+// converted (wide.hpp). `out` must hold start plus every part (checked by
+// the caller). The rows are checked as take_parts() checks them, and a
 // conversion that gives another count than its plan aborts (internal
 // errors).
 void write_parts(std::span<std::byte> out, std::uint64_t start, std::span<const variable_part_row> rows,

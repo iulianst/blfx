@@ -101,6 +101,14 @@ if(MSVC)
     /bigobj)
 endif()
 
+# The encode_with tests see where the writer placed an object in a static
+# blfx only.
+if(BLFX_BUILD_SHARED)
+  set_property(SOURCE unit/encode_with_test.cpp APPEND PROPERTY COMPILE_DEFINITIONS BLFX_TEST_INTERNAL=0)
+else()
+  set_property(SOURCE unit/encode_with_test.cpp APPEND PROPERTY COMPILE_DEFINITIONS BLFX_TEST_INTERNAL=1)
+endif()
+
 if("undefined" IN_LIST BLFX_SANITIZE)
   target_sources(blfx_unit_tests PRIVATE unit/sanitizer_selftest.cpp)
 endif()
@@ -171,6 +179,45 @@ endif()
 blfx_add_test_executable(blfx_sync_on_close_tests TEST_PREFIX "sync_on_close."
   unit/writer_sync_on_close_test.cpp)
 target_link_libraries(blfx_sync_on_close_tests PRIVATE blfx_test_support)
+
+# A sanitizer build checks views (BLFX_DEBUG_VIEWS) by giving each typed
+# write a buffer of its own, so nothing there runs the way every other build
+# takes: an object built straight in the writer's container
+# (src/api/writer_output.hpp). The writer and encode tests therefore run a
+# second time in the AddressSanitizer builds, against blfx's C++ sources
+# compiled without BLFX_DEBUG_VIEWS; their CTest names start with "in_place.".
+if("address" IN_LIST BLFX_SANITIZE AND BLFX_DEBUG_VIEWS AND NOT BLFX_BUILD_SHARED AND NOT BLFX_BUILD_FUZZERS)
+  function(blfx_add_in_place_tests)
+    set(_include ${CMAKE_CURRENT_BINARY_DIR}/in_place_include)
+    set(BLFX_DEBUG_VIEWS OFF)  # in this function only
+    configure_file(${PROJECT_SOURCE_DIR}/cmake/config.hpp.in ${_include}/blfx/config.hpp @ONLY)
+    get_target_property(_sources blfx SOURCES)
+    list(FILTER _sources EXCLUDE REGEX "src/cabi/")
+    list(TRANSFORM _sources PREPEND ${PROJECT_SOURCE_DIR}/ REGEX "^src/")
+    add_library(blfx_in_place STATIC ${_sources})
+    # Its config.hpp is found before the build's own.
+    target_include_directories(blfx_in_place BEFORE PUBLIC ${_include} ${PROJECT_SOURCE_DIR}/include
+      ${BLFX_GENERATED_INCLUDE_DIR})
+    target_compile_features(blfx_in_place PUBLIC cxx_std_${BLFX_CXX_STANDARD})
+    target_compile_definitions(blfx_in_place PUBLIC BLFX_STATIC_DEFINE)
+    target_link_libraries(blfx_in_place PRIVATE ${BLFX_ZLIB_TARGET})
+    if(BLFX_ZLIB_TARGET STREQUAL "zlib-ng")
+      target_compile_definitions(blfx_in_place PRIVATE BLFX_ZLIB_NG=1)
+    endif()
+    blfx_set_warnings(blfx_in_place)
+    blfx_enable_sanitizers(blfx_in_place)
+
+    # Not blfx_add_test_executable(): that links the build's own blfx.
+    add_executable(blfx_in_place_tests unit/encode_with_test.cpp unit/typed_write_hostile_test.cpp
+      unit/writer_test.cpp)
+    target_link_libraries(blfx_in_place_tests PRIVATE blfx_in_place blfx_test_support GTest::gtest GTest::gtest_main)
+    target_include_directories(blfx_in_place_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    blfx_set_warnings(blfx_in_place_tests)
+    blfx_enable_sanitizers(blfx_in_place_tests)
+    gtest_discover_tests(blfx_in_place_tests DISCOVERY_TIMEOUT 60 TEST_PREFIX "in_place.")
+  endfunction()
+  blfx_add_in_place_tests()
+endif()
 
 # A caller's sink compiled without RTTI (no_rtti_sink.cpp, -fno-rtti or
 # /GR-), which the writer must take without looking at its type: its own

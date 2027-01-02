@@ -106,6 +106,15 @@ template <detail::le_value T>
     return false;
   }
   const auto start = static_cast<std::size_t>(offset);  // offset <= out.size() here
+#if defined(_MSC_VER) && !defined(__clang__)
+  // MSVC makes the loop below one store per byte, and a later load of the
+  // whole value then stalls on store forwarding (see load_le above): one
+  // block copy at run time, sizeof(T) bytes inside the span (checked above).
+  if (!std::is_constant_evaluated()) {
+    std::memcpy(out.data() + start, &value, sizeof(T));
+    return true;
+  }
+#endif
   const auto raw = std::bit_cast<std::array<std::byte, sizeof(T)>>(value);
   for (std::size_t i = 0; i < sizeof(T); ++i) {
     out[start + i] = raw[i];

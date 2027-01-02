@@ -62,6 +62,18 @@ struct writer_access {
   // The writer's steps of a typed write in blfx 0.1 (writer.hpp), for tests.
   static result<encode_options> typed_write_options(const writer& w);
   static result<std::span<std::byte>> typed_write_buffer(writer& w, std::uint64_t size);
+  // The call write(const T&) makes when compiled against blfx 0.3's headers,
+  // after typed_write_options(), for tests.
+  template <class T>
+  static result<void> write_typed_with(writer& w, const encode_options& options, const T& typed) {
+    return w.write_typed_with(options,
+                              writer::encoder_with_ref{std::addressof(typed), &writer::encode_with_thunk<T>});
+  }
+  // For a test's own type, inside its encode_with(): the size of the object
+  // a blfx struct built straight into the writer's container through
+  // `output` (writer_output.hpp). 0 when none did, or when `output` is not
+  // the writer's.
+  static std::size_t built_in_container(const output_provider& output) noexcept;
   // Counts `n` more objects as written whole (see
   // object_writer::count_more_for_testing); nothing on a moved-from writer.
   static void count_more_objects(writer& w, std::uint64_t n) noexcept;
