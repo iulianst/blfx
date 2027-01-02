@@ -544,20 +544,25 @@ void racing_copy(void* out, const void* in, std::size_t n) noexcept {
 // the copy found it. A change after the copy reaches nothing: the object,
 // its inner pad and the header's last object time are the copy's (the
 // object written is the file's last). A refused write leaves the writer
-// usable: a later object is written. In place and in the fallback buffer;
+// usable: a later object is written. In place, in place after a larger one,
+// and in the fallback buffer;
 // each file equals the one written without the race (docs/format-notes.md
 // §18).
 TEST(CabiWriteInternal, FixedObjectChangedAroundTheCopy) {
   blfx::test::object_options timed;
   timed.timestamp = 5'000'000'000;  // 5 s, in nanoseconds (flags 2)
   const std::vector<std::byte> original = blfx::test::make_object(86, 57, 7, timed);
+  const std::vector<std::byte> larger = blfx::test::make_object(86, 300, 4, timed);
   const auto last_object_time = [](const std::vector<std::byte>& file) {
     return blfx::test::time_text(blfx::test::read_time(file, 0x38));
   };
-  for (const bool in_place : {true, false}) {
+  // 0: the writer's first object, built in the container; 1: one after a
+  // larger one, with room left (as nearly every object is written); 2: one
+  // that goes to the fallback buffer.
+  for (const int way : {0, 1, 2}) {
     for (const bool after : {false, true}) {
       for (int change = 0; change < changes; ++change) {
-        SCOPED_TRACE(::testing::Message() << "in_place " << in_place << " after " << after << " change " << change);
+        SCOPED_TRACE(::testing::Message() << "way " << way << " after " << after << " change " << change);
         const bool refused = !after && change < changes_refused;
         std::vector<std::byte> expected_object = original;
         if (!after) {
@@ -569,7 +574,10 @@ TEST(CabiWriteInternal, FixedObjectChangedAroundTheCopy) {
           o.compression_level = 0;
           o.measurement_start = blfx::system_time{2026, 12, 1, 7, 10, 0, 0, 0};
           auto s = blfx::test::make_sink_writer(o);
-          if (!in_place) {
+          if (way == 1) {
+            ASSERT_TRUE(blfx::detail::cabi::write_given(
+                *s, reinterpret_cast<const unsigned char*>(larger.data()), 300, 86));
+          } else if (way == 2) {
             // 40 bytes of room left: the 57-byte object goes to the
             // writer's fallback buffer.
             ASSERT_TRUE(blfx::test::write_bytes(*s, blfx::test::make_object(86, 131072 - 40, 1)).has_value());

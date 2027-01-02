@@ -902,6 +902,92 @@ TEST(EncodeWith, RequestAfterAStructsIsRefused) {
   EXPECT_EQ(s->statistics().object_count, 2u);
 }
 
+// Asks for each size in turn, hides every refusal, and fills the first
+// output it is given with a writable object; then returns an error if it
+// `fails`.
+struct asking {
+  std::vector<std::uint64_t> sizes;
+  bool fails = false;
+  blfx::result<std::uint64_t> encoded_size(const encode_options&) const { return std::uint64_t{100}; }
+  blfx::result<void> encode_to(std::span<std::byte>, const encode_options&) const { return {}; }
+  blfx::result<void> encode_with(const encode_options&, const output_provider& output) const {
+    bool built = false;
+    for (const std::uint64_t size : sizes) {
+      auto out = output.request(size);
+      if (out && !built) {
+        const auto object = blfx::test::make_object(86, static_cast<std::uint32_t>(size), 3);
+        EXPECT_EQ(out.value().size(), object.size());
+        std::copy(object.begin(), object.end(), out.value().begin());
+        built = true;
+      }
+    }
+    return fails ? blfx::test::failed(blfx::error{errc::not_supported, 0, 0, 0, false, "its own"}) : blfx::result<void>{};
+  }
+};
+
+// 16a. What a caller's requests came to decides the write, whatever its
+// encode_with returns: the first size refused, else a second request, else
+// no request at all, is the write's error and nothing is placed; an error it
+// returns itself comes first, whatever it has built; one granted
+// request is written, in the room left or past the container's end, by a
+// writer whose own buffer is smaller or larger than it.
+TEST(EncodeWith, RequestsHiddenByTheTypeDecideTheWrite) {
+  const std::string again = "encode_with asked for its output more than once";
+  const std::string below = "an object needs at least 16 bytes, got 8";
+  constexpr std::uint64_t above = (std::uint64_t{64} << 20) + 1;
+  struct one {
+    std::vector<std::uint64_t> sizes;
+    errc code;  // errc{}: written
+    std::string message;
+    bool fails = false;
+  };
+  const one cases[] = {
+      {{100}, errc{}, ""},
+      {{5000}, errc{}, ""},
+      {{131072}, errc{}, ""},
+      {{131072 * 2 + 1}, errc{}, ""},
+      {{100, 100}, errc::invalid_state, again},
+      {{100, 8}, errc::invalid_state, again},
+      {{100, above}, errc::invalid_state, again},
+      {{8}, errc::invalid_object, below},
+      {{8, 100}, errc::invalid_object, below},
+      {{8, 100, 100}, errc::invalid_object, below},
+      {{above, 8}, errc::invalid_argument, ""},
+      {{}, errc::invalid_object, "encode_with returned without an output granted to it"},
+      {{100}, errc::not_supported, "its own", true},
+      {{131072}, errc::not_supported, "its own", true},
+      {{100, 100}, errc::not_supported, "its own", true},
+  };
+  for (const std::uint32_t earlier : {48u, 3000u}) {
+    for (std::size_t i = 0; i < std::size(cases); ++i) {
+      const one& c = cases[i];
+      SCOPED_TRACE(::testing::Message() << "case " << i << " after " << earlier);
+      blfx::writer_options wo;
+      wo.compression_level = 0;
+      auto s = blfx::test::make_sink_writer(wo);
+      const auto first = blfx::test::make_object(86, earlier, 1);
+      ASSERT_TRUE(s->write(image_object{first}).has_value());
+      const auto r = s->write(asking{c.sizes, c.fails});
+      const bool written = c.code == errc{};
+      ASSERT_EQ(r.has_value(), written);
+      if (!written) {
+        EXPECT_EQ(r.error().code, c.code);
+        if (!c.message.empty()) {
+          EXPECT_EQ(r.error().message, c.message);
+        }
+      }
+      ASSERT_TRUE(s->close().has_value());
+      std::vector<std::byte> stream = first;
+      if (written) {
+        blfx::test::append(stream, blfx::test::make_object(86, static_cast<std::uint32_t>(c.sizes[0]), 3));
+      }
+      const auto walked = blfx::test::walk_file(blfx::test::data_region(s.bytes()));
+      ASSERT_TRUE(walked.clean) << walked.problem;
+      EXPECT_EQ(walked.stream, stream);
+    }
+  }
+}
+
 // 17. Around a container's end: an object that leaves 1 to 5 bytes free, or
 // none, or reaches past the end, typed and as a view, with and without an
 // inner pad. The container is written by the call that fills it and by no

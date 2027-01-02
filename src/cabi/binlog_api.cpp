@@ -775,44 +775,14 @@ bool write_converted(blfx::writer& w, const blfx::detail::cabi::memory_layout& l
   return blfx::detail::writer_access::write_disk_form(w, plan->size, {&fill, &disk_fill::run}).has_value();
 }
 
-// BLWriteObject's fill of a type that is not converted: one copy of the
-// caller's first-read size bytes (write_given), refused (false) when the
-// copy's signature, size field or type is not what the first read found.
-struct given_fill {
-  const unsigned char* object;
-  std::uint32_t size;
-  std::uint32_t type;
-  blfx::detail::cabi::copy_fn copy;
-
-  static bool run(const void* context, std::span<std::byte> out) noexcept {
-    const auto* f = static_cast<const given_fill*>(context);
-    if (out.size() != f->size) {
-      return false;
-    }
-    if (f->copy == nullptr) {
-      std::memcpy(out.data(), f->object, out.size());
-    } else {
-      f->copy(out.data(), f->object, out.size());
-    }
-    std::uint32_t signature = 0;
-    std::uint32_t size = 0;
-    std::uint32_t type = 0;
-    std::memcpy(&signature, out.data(), sizeof signature);
-    std::memcpy(&size, out.data() + 8, sizeof size);
-    std::memcpy(&type, out.data() + 12, sizeof type);
-    return signature == BL_OBJ_SIGNATURE && size == f->size && type == f->type;
-  }
-};
-
 }  // namespace
 
 bool blfx::detail::cabi::write_given(blfx::writer& w, const unsigned char* object, std::uint32_t size,
                                      std::uint32_t type, copy_fn copy) {
-  // The writer's span is exactly `size` bytes (write_disk_form builds the
-  // object in a span of the size it is given), so the copy reads exactly
-  // them; the writer's checks then read only the copy.
-  const given_fill fill{object, size, type, copy};
-  return blfx::detail::writer_access::write_disk_form(w, size, {&fill, &given_fill::run}).has_value();
+  // The copy is exactly `size` bytes, and the writer's checks read only the
+  // copy: its signature, its size field against `size`, its type against
+  // `type`.
+  return blfx::detail::writer_access::write_copy(w, object, size, type, copy);
 }
 
 int BLFX_CALL BLWriteObject(BLHANDLE handle, VBLObjectHeaderBase* object) {

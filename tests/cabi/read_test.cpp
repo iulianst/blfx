@@ -1,10 +1,8 @@
 // Peeking, skipping and reading objects through the C interface
 // (docs/format-notes.md §18). A peek announces the next object and writes
-// its 16-byte base header; a read or a skip consumes it. The reference
-// library crashed on several call orders (a read without a peek, a zeroed
-// header, a buffer size of 1) and left its stream unusable on others (a
-// zeroed header to a skip, the read without a size); blfx refuses each with
-// 0 and keeps the stream usable. A skip without a peek skips exactly one
+// its 16-byte base header; a read or a skip consumes it. Calls
+// out of order (a read without a peek, a zeroed header, a buffer size of 1,
+// the read without a size) are refused with 0 and keep the stream usable. A skip without a peek skips exactly one
 // object and ignores the caller's header. The sized read's shared cases
 // (buffers of an exact size, allocations) are in secure_read_cases.inc,
 // compiled here and into the allocation tests.

@@ -104,7 +104,16 @@ struct object_verdict {
 #define BLFX_OBJECT_WRITE_INLINE inline
 #endif
 
-// The one reading of the object's rules: each header field it needs is read
+// Whether a time offset reaches 2^63 ns in either unit, with no product past
+// 64 bits: raw x 10000 reaches 2^63 exactly when raw > (2^63 - 1) / 10000 =
+// 922337203685477.
+[[nodiscard]] BLFX_OBJECT_WRITE_INLINE bool time_offset_refused(std::uint32_t flags, std::uint64_t raw) noexcept {
+  constexpr std::uint64_t two_63 = std::uint64_t{1} << 63;
+  constexpr std::uint64_t most_ten_us = (two_63 - 1) / 10000;
+  return (flags & 1u) != 0 ? raw > most_ten_us : ((flags & 2u) != 0 && raw >= two_63);
+}
+
+// The object's rules for bytes of any size: each header field it needs is read
 // once, so the error built from the verdict (object_error) describes the
 // bytes that were classified, never a second read of them. Inline, so a
 // write that succeeds makes no result for the check.
@@ -137,20 +146,41 @@ struct object_verdict {
   if (size >= 32) {  // the flags at +16, the timestamp at +24 (CAN_and_General §3.1.4)
     const std::uint32_t flags = le32(16);
     const std::uint64_t raw = load_le<std::uint64_t>(object, 24).value_or(0);
-    // 2^63 ns in either unit, with no product past 64 bits: raw x 10000
-    // reaches 2^63 exactly when raw > (2^63 - 1) / 10000 = 922337203685477.
-    constexpr std::uint64_t two_63 = std::uint64_t{1} << 63;
-    constexpr std::uint64_t most_ten_us = (two_63 - 1) / 10000;
-    if ((flags & 1u) != 0 ? raw > most_ten_us : ((flags & 2u) != 0 && raw >= two_63)) {
+    if (time_offset_refused(flags, raw)) {
       return {object_class::time_offset, size};
     }
   }
   return {object_class::ok, size};
 }
 
-[[nodiscard]] BLFX_OBJECT_WRITE_INLINE bool object_is_writable(std::span<const std::byte> object,
-                                             bool allow_container_objects) noexcept {
-  return classify_object(object, allow_container_objects).kind == object_class::ok;
+// Every header field a write uses of an object of 32 bytes or more, read in
+// one go, so that the rules, the inner pad and the last-object record of a
+// write all see the same values.
+struct object_head {
+  std::uint32_t signature;
+  std::uint32_t size;
+  std::uint32_t type;
+  std::uint32_t flags;
+  std::uint64_t timestamp;
+};
+
+// Reads the 32 bytes at `at`, which the caller has checked are there.
+[[nodiscard]] BLFX_OBJECT_WRITE_INLINE object_head read_object_head(const std::byte* at) noexcept {
+  // A span of constant size: no load can fail, and each one's check is
+  // decided at compile time.
+  const std::span<const std::byte> head{at, static_cast<std::size_t>(timed_object_min_size)};
+  return object_head{load_le<std::uint32_t>(head, 0).value_or(0), load_le<std::uint32_t>(head, 8).value_or(0),
+                     load_le<std::uint32_t>(head, 12).value_or(0), load_le<std::uint32_t>(head, 16).value_or(0),
+                     load_le<std::uint64_t>(head, 24).value_or(0)};
+}
+
+// classify_object()'s answer object_class::ok, from the head of an object
+// of `object_size` bytes, 32 to max_written_object of them: a size field
+// equal to those is at least 16 too.
+[[nodiscard]] BLFX_OBJECT_WRITE_INLINE bool head_is_writable(const object_head& head, std::uint32_t object_size,
+                                                             bool allow_container_objects) noexcept {
+  return head.signature == 0x4A424F4Cu && head.size == object_size && (head.type != 10 || allow_container_objects) &&
+         !time_offset_refused(head.flags, head.timestamp);
 }
 
 // The result for a verdict on an object of `object_size` bytes: success for
@@ -293,39 +323,52 @@ public:
   // its pad fills. Errors and throws as for write_owned().
   result<void> commit_slot(byte_sink& sink, const payload_slot& slot, int level);
 
-  // commit_slot() for the object nearly every write places: one that leaves
-  // the container room for at least one more byte after it and its pad.
-  // Placing it calls no sink and cannot fail or throw, so the caller needs
-  // neither a result nor a guard for it. Returns false, changing nothing,
-  // for any other object (commit_slot() then places it).
-  [[nodiscard]] BLFX_OBJECT_WRITE_INLINE bool commit_in_room(const payload_slot& slot) noexcept {
-    const std::span<const std::byte> object = slot.bytes();
-    const auto size = static_cast<std::uint32_t>(object.size());  // check_object(): the size field
-    const std::uint32_t pad = inner_pad(load_le<std::uint32_t>(object, 12).value_or(0), size);  // 0 to 3
-    if (std::size_t{size} + pad >= containers_.room()) {
+  // The check and commit_slot() for the object nearly every write places:
+  // built in `slot`, 32 bytes or more, writable (classify_object()), and
+  // leaving the container room for at least one more byte after it and its
+  // pad. Placing it calls no sink and cannot fail or throw, so the caller
+  // needs neither a result nor a guard for it. The header is read once, and
+  // every decision is made from that one reading. Returns false, changing
+  // nothing, for any other object (classify_object() and commit_slot() then
+  // refuse or place it).
+  [[nodiscard]] BLFX_OBJECT_WRITE_INLINE bool commit_in_room(const payload_slot& slot,
+                                                             bool allow_container_objects) noexcept {
+    static_assert(container_payload_size <= max_written_object, "an object in a container is never above the cap");
+    if (slot.size < timed_object_min_size) {
       return false;
     }
-    const object_place place = take_place();
-    const last_object last = last_object_from_bytes(object);
+    const object_head head = read_object_head(slot.data);
+    if (!head_is_writable(head, slot.size, allow_container_objects)) {
+      return false;
+    }
+    const std::uint32_t pad = inner_pad(head.type, slot.size);  // 0 to 3
+    if (std::size_t{slot.size} + pad >= containers_.room()) {
+      return false;
+    }
+    // Recorded before it is placed: a due object's place is sampled there.
+    index_.record_timed(head.flags, head.timestamp, [this]() noexcept { return next_place(); });
+    full_ended_ = false;
     containers_.commit(slot);
     pending_.count += 1;
-    pending_.last = last;
+    pending_.last = last_object{slot.size, head.flags, head.timestamp};
     pending_end_ = containers_.stream_placed();
-    index_.record(last, place);
     if (pad != 0) {
       containers_.put_zeros(pad);
     }
     return true;
   }
-  // The same for a checked object that lies elsewhere: copied into the
-  // container first. Its bytes may lie anywhere: no sink is called.
-  [[nodiscard]] BLFX_OBJECT_WRITE_INLINE bool write_in_room(std::span<const std::byte> object) noexcept {
+  // The same for an object that lies elsewhere, not checked yet: copied into
+  // the container first, and the copy checked. Its bytes may lie anywhere: no
+  // sink is called. False, with nothing placed, leaves what was copied past
+  // held(), where the next object is built over it.
+  [[nodiscard]] BLFX_OBJECT_WRITE_INLINE bool write_in_room(std::span<const std::byte> object,
+                                                            bool allow_container_objects) noexcept {
     const payload_slot place = containers_.slot(object.size());
-    if (place.empty()) {
+    if (place.size < timed_object_min_size) {  // 0 when it does not fit
       return false;
     }
     std::memcpy(place.data, object.data(), object.size());  // the slot is object.size() bytes
-    return commit_in_room(place);  // false: the bytes lie past held(), so nothing was placed
+    return commit_in_room(place, allow_container_objects);
   }
 
   // The objects whose last byte lies before good_end().
@@ -370,14 +413,15 @@ private:
   // `level`, and the full-ended mark set with its offset when the write
   // succeeds.
   result<void> end_full(byte_sink& sink, int level);
+  // The place of the next object's first byte.
+  [[nodiscard]] object_place next_place() const noexcept {
+    return full_ended_ ? object_place{full_ended_at_, static_cast<std::uint32_t>(container_payload_size)}
+                       : object_place{containers_.good_end(), static_cast<std::uint32_t>(containers_.held())};
+  }
   // Before an object is placed: its place when it is due (else a place
   // never read), and the full-ended mark cleared.
   [[nodiscard]] object_place take_place() noexcept {
-    object_place place{};
-    if (index_.due()) {
-      place = full_ended_ ? object_place{full_ended_at_, static_cast<std::uint32_t>(container_payload_size)}
-                          : object_place{containers_.good_end(), static_cast<std::uint32_t>(containers_.held())};
-    }
+    const object_place place = index_.due() ? next_place() : object_place{};
     full_ended_ = false;
     return place;
   }

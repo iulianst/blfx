@@ -60,10 +60,14 @@ named, so take them as a guide.
   takes about a third less time on Windows and Linux (76 to 49 ns and 42 to
   28 ns), skipping it less than half. Writing one takes about a third less on
   Windows and a fifth less on Linux; a later change cuts the work of a write,
-  without the time for the disk, by about a further half on Windows.
+  without the time for the disk, by about a further half on Windows. The
+  newest change takes another 12 % off uncompressed CAN messages and 8 % off
+  CAN FD on a laptop with Windows.
 - **Small messages through the C interface:** finding the handle, locking it
   and reading were each made cheaper. The last of these changes alone halves
-  the time to read a CAN message on Windows (94 to 45 ns).
+  the time to read a CAN message on Windows (94 to 45 ns). Writing one to an
+  uncompressed file takes 28 % less time on a laptop with Windows (61 to
+  44 ns), a CAN FD frame 15 % less.
 - **Ethernet and other objects with data of any length through the C
   interface:** about a third less time on Windows for an uncompressed frame
   (463 to 301 ns).

@@ -57,6 +57,17 @@ struct writer_access {
   // errc::invalid_object and writes nothing; then write(object_view)'s
   // object checks on the bytes built, and the write.
   static result<void> write_disk_form(writer& w, std::uint64_t size, fill_ref fill);
+  // Copies `n` bytes, never throwing (std::memcpy's arguments).
+  using copy_fn = void (*)(void* out, const void* in, std::size_t n) noexcept;
+  // Writes the object that is one copy of the `size` bytes at `object`, whose
+  // type was read before and found to be `type`: what write_disk_form() does
+  // with a fill that copies them and refuses a copy of another type. Every
+  // other check is made on the copy alone, so what the caller's memory becomes
+  // meanwhile reaches nothing. True when it was written; false for any
+  // refused or failed write (no error is made to say which). `copy`
+  // replaces std::memcpy when it is not null. std::bad_alloc propagates as
+  // from write_disk_form().
+  static bool write_copy(writer& w, const void* object, std::uint32_t size, std::uint32_t type, copy_fn copy);
   // The capacity of the writer's fallback buffer; 0 on a moved-from writer.
   static std::size_t fallback_capacity(const writer& w) noexcept;
   // The writer's steps of a typed write in blfx 0.1 (writer.hpp), for tests.

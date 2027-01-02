@@ -81,6 +81,16 @@ struct IBLCallback;
 
 namespace blfx::detail::cabi {
 
+// handle_entry::lock_for() is inlined into every C call (MSVC otherwise keeps
+// it out of line, a call on each).
+#if defined(__GNUC__) || defined(__clang__)
+#define BLFX_LOCK_FOR_INLINE [[gnu::always_inline]] inline
+#elif defined(_MSC_VER)
+#define BLFX_LOCK_FOR_INLINE __forceinline
+#else
+#define BLFX_LOCK_FOR_INLINE inline
+#endif
+
 // What a handle stands for: exactly one of `read` and `write` is set while
 // the handle is open, and `reading` with `read`. Everything but the atomic
 // members is used only under `mutex`, or by the open and the close while no
@@ -117,7 +127,7 @@ struct handle_entry {
   // Takes `mutex` for a call on the handle `value`. False, the lock not
   // held, when the entry does not stand for it (any more): known at once
   // when that is so already, without waiting for a call on another handle.
-  [[nodiscard]] bool lock_for(std::uintptr_t value) {
+  [[nodiscard]] BLFX_LOCK_FOR_INLINE bool lock_for(std::uintptr_t value) {
     if (!mutex.try_lock() && !wait_for(value)) {
       return false;
     }
@@ -135,6 +145,8 @@ struct handle_entry {
 private:
   bool wait_for(std::uintptr_t value);
 };
+
+#undef BLFX_LOCK_FOR_INLINE
 
 class handle_registry {
 public:
