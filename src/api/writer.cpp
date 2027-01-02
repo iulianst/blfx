@@ -1813,6 +1813,69 @@ result<void> writer_access::write_disk_form(writer& w, std::uint64_t size, fill_
   return w.impl_->built_write(size, false, build);
 }
 
+namespace {
+
+// One copy of the `n` bytes at `in`, 32 or more. Up to 64, as nearly every
+// fixed-size object has, in blocks of 16 without a call: the last 32 bytes,
+// then the first 32 over them, so that the header is whole in the last two
+// stores and is read back from them without waiting.
+BLFX_WRITE_STEP_INLINE void copy_object(std::byte* out, const std::byte* in, std::size_t n) noexcept {
+  if (n > 64) {
+    std::memcpy(out, in, n);
+    return;
+  }
+  std::memcpy(out + (n - 32), in + (n - 32), 16);
+  std::memcpy(out + (n - 16), in + (n - 16), 16);
+  std::memcpy(out, in, 16);
+  std::memcpy(out + 16, in + 16, 16);
+}
+
+// write_copy()'s fill when the object does not go straight into the
+// container.
+struct copy_fill {
+  const void* object;
+  std::uint32_t type;
+  writer_access::copy_fn copy;
+
+  static bool run(const void* context, std::span<std::byte> out) noexcept {
+    const auto& f = *static_cast<const copy_fill*>(context);
+    if (f.copy == nullptr) {
+      std::memcpy(out.data(), f.object, out.size());
+    } else {
+      f.copy(out.data(), f.object, out.size());
+    }
+    return load_le<std::uint32_t>(out, 12).value_or(0) == f.type;  // out has 16 bytes or more
+  }
+};
+
+}  // namespace
+
+bool writer_access::write_copy(writer& w, const void* object, std::uint32_t size, std::uint32_t type, copy_fn copy) {
+  if (w.impl_) {
+    BLFX_CALL_SCOPE(w.impl_->calls, "writer");
+    writer::impl& s = *w.impl_;
+    // Nearly every object: one of 32 bytes or more that leaves room in the
+    // container after the longest pad, no larger than one before it (the
+    // fallback buffer grows with the largest object, built_write()). No sink
+    // is called, and only a rule the copy breaks is left to refuse it.
+    if (s.ready() && size >= timed_object_min_size && std::uint64_t{size} + 3 < s.objects.room() &&
+        size <= s.fallback.size()) {
+      const payload_slot slot = s.objects.slot(size);
+      if (copy == nullptr) {
+        copy_object(slot.data, static_cast<const std::byte*>(object), size);
+      } else {
+        copy(slot.data, object, size);
+      }
+      // The slot is `size` bytes, 32 or more.
+      const std::span<const std::byte> base_header{slot.data, min_object_size};
+      return load_le<std::uint32_t>(base_header, 12).value_or(0) == type &&
+             s.objects.commit_in_room(slot, s.options.allow_container_objects);
+    }
+  }
+  const copy_fill fill{object, type, copy};
+  return write_disk_form(w, size, {&fill, &copy_fill::run}).has_value();
+}
+
 std::size_t writer_access::fallback_capacity(const writer& w) noexcept {
   return w.impl_ ? w.impl_->fallback.capacity() : 0;
 }

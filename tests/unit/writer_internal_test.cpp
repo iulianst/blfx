@@ -349,7 +349,7 @@ TEST(Writer, ObjectWithRoomAfterItCheckedPaddedAndRecorded) {
   };
   blfx::test::object_options good;
   good.timestamp = 5'000'000'000;
-  for (const std::uint32_t size : {16u, 17u, 31u, 32u, 33u, 34u, 56u, 57u, 58u, 59u, 1027u}) {
+  for (const std::uint32_t size : {16u, 17u, 31u, 32u, 33u, 34u, 47u, 48u, 56u, 57u, 58u, 59u, 63u, 64u, 65u, 1027u}) {
     for (const std::uint32_t type : {86u, 65u, 96u, 321u}) {
       add(type, size, false, good);
     }
@@ -383,6 +383,18 @@ TEST(Writer, ObjectWithRoomAfterItCheckedPaddedAndRecorded) {
   const write_fn ways[] = {
       [](blfx::writer& w, const std::vector<std::byte>& o) { return w.write(raw_view(o)); },
       [](blfx::writer& w, const std::vector<std::byte>& o) { return w.write(held_bytes{&o}); },
+      // The C interface's copy, which answers with no error: check_object()'s
+      // stands in for it. It reads the type and a size field of the
+      // object's bytes first, as BLWriteObject does.
+      [](blfx::writer& w, const std::vector<std::byte>& o) -> blfx::result<void> {
+        const auto type = static_cast<std::uint32_t>(read_le(o, 12, 4));
+        if (blfx::detail::writer_access::write_copy(w, o.data(), static_cast<std::uint32_t>(o.size()), type, nullptr)) {
+          return {};
+        }
+        auto r = blfx::detail::check_object(o, false);
+        return r ? blfx::test::failed({errc::invalid_state, 0, 0, 0, false, "a writable object was refused"})
+                 : std::move(r);
+      },
   };
   for (std::size_t way = 0; way < std::size(ways); ++way) {
     for (std::size_t i = 0; i < cases.size(); ++i) {
@@ -453,6 +465,97 @@ TEST(Writer, DueObjectAfterAFullContainerIndexed) {
     ASSERT_GE(parts.tail.size(), 32u + 56u + 24u);
     EXPECT_EQ(read_le(parts.tail, 32 + 56 + 8, 8), one_between ? 144u + 32u + 131072u : 144u);
     EXPECT_EQ(read_le(parts.tail, 32 + 56 + 16, 4), one_between ? 32u : 131072u);
+  }
+}
+
+// The C interface's copy is refused, and read by nobody, by a writer that is
+// closed, has failed, or is busy (a call from its sink); and the writer's own
+// buffer still grows to the largest object written, in the container or not.
+TEST(Writer, CopyNeedsAReadyWriter) {
+  using blfx::detail::writer_access;
+  static int copies;
+  copies = 0;
+  const auto counting = [](void* out, const void* in, std::size_t n) noexcept {
+    ++copies;
+    std::memcpy(out, in, n);
+  };
+  const auto object = make_object(86, 56, 1);
+  const auto larger = make_object(86, 5000, 2);
+  const auto write = [&](blfx::writer& w, const std::vector<std::byte>& o) {
+    return writer_access::write_copy(w, o.data(), static_cast<std::uint32_t>(o.size()), 86, counting);
+  };
+  auto s = make_sink_writer();
+  EXPECT_TRUE(write(*s, object));
+  EXPECT_TRUE(write(*s, object));
+  EXPECT_LT(writer_access::fallback_capacity(*s), larger.size());
+  EXPECT_TRUE(write(*s, larger));
+  EXPECT_GE(writer_access::fallback_capacity(*s), larger.size());
+  EXPECT_EQ(copies, 3);
+  EXPECT_EQ(s->statistics().object_count, 3u);
+  ASSERT_TRUE(s->close().has_value());
+  const auto closed_file = s.bytes();
+  EXPECT_FALSE(write(*s, object));
+  EXPECT_EQ(s.bytes(), closed_file);
+
+  auto failing = make_sink_writer();
+  ASSERT_TRUE(write(*failing, object));
+  failing.state->fail_write = failing.state->writes;
+  ASSERT_FALSE(failing->flush(flush_mode::container).has_value());
+  EXPECT_FALSE(write(*failing, object));
+
+  // From inside encode_with the writer is busy: the room offered there holds
+  // the object being built.
+  auto busy = make_sink_writer();
+  ASSERT_TRUE(write(*busy, object));
+  struct calls_back {
+    blfx::writer* w;
+    const std::vector<std::byte>* bytes;
+    bool* written;
+    blfx::result<std::uint64_t> encoded_size(const blfx::encode_options&) const { return std::uint64_t{bytes->size()}; }
+    blfx::result<void> encode_to(std::span<std::byte> out, const blfx::encode_options&) const {
+      std::copy(bytes->begin(), bytes->end(), out.begin());
+      *written = blfx::detail::writer_access::write_copy(*w, bytes->data(), static_cast<std::uint32_t>(bytes->size()), 86, nullptr);
+      return {};
+    }
+  };
+  bool written = true;
+  EXPECT_TRUE(busy->write(calls_back{&*busy, &object, &written}).has_value());
+  EXPECT_FALSE(written);
+  EXPECT_EQ(busy->statistics().object_count, 2u);
+
+  EXPECT_EQ(copies, 5);
+  blfx::writer moved_to = std::move(*busy);
+  EXPECT_FALSE(write(*busy, object));
+  EXPECT_EQ(copies, 5);
+}
+
+// The C interface's copy around a container's end: an object that leaves up
+// to 5 bytes free, or none, or reaches past it, with and without a pad, is
+// written like any other, and the stream is every object with its pad.
+TEST(Writer, CopyAroundTheContainersEnd) {
+  blfx::writer_options options;
+  options.compression_level = 0;
+  for (const std::uint32_t type : {86u, 96u}) {
+    for (const std::uint32_t size : {20u, 56u, 57u, 58u, 59u}) {
+      for (int left = -4; left <= 5; ++left) {
+        SCOPED_TRACE(::testing::Message() << "type " << type << " size " << size << " left " << left);
+        const auto first = make_object(86, static_cast<std::uint32_t>(131072 - static_cast<int>(size) - left), 1);
+        const auto second = make_object(type, size, 2);
+        auto s = make_sink_writer(options);
+        std::vector<std::byte> stream;
+        for (const auto* o : {&first, &second, &second}) {
+          const auto n = static_cast<std::uint32_t>(o->size());
+          const std::uint32_t t = o == &first ? 86 : type;
+          ASSERT_TRUE(blfx::detail::writer_access::write_copy(*s, o->data(), n, t, nullptr));
+          blfx::test::append(stream, *o, t == 96 ? n % 4 : 0);
+        }
+        ASSERT_TRUE(s->close().has_value());
+        const auto walked = blfx::test::walk_file(blfx::test::data_region(s.bytes()));
+        ASSERT_TRUE(walked.clean) << walked.problem;
+        EXPECT_EQ(walked.stream, stream);
+        EXPECT_EQ(walked.containers.at(0).declared_length, 131072u);
+      }
+    }
   }
 }
 
