@@ -36,7 +36,9 @@ bool memory_checker_runs() noexcept {
   for (const wchar_t* const name :
        {L"clang_rt.asan_dynamic-x86_64.dll", L"clang_rt.asan_dbg_dynamic-x86_64.dll",
         L"clang_rt.asan_dynamic-i386.dll", L"clang_rt.asan_dbg_dynamic-i386.dll",
-        L"clang_rt.asan_dynamic-aarch64.dll", L"verifier.dll"}) {
+        L"clang_rt.asan_dynamic-aarch64.dll", L"clang_rt.asan_dbg_dynamic-aarch64.dll",
+        L"libclang_rt.asan_dynamic-x86_64.dll", L"libclang_rt.asan_dynamic-i386.dll",
+        L"libclang_rt.asan_dynamic-aarch64.dll", L"verifier.dll"}) {
     if (GetModuleHandleW(name) != nullptr) {
       return true;
     }

@@ -16,7 +16,6 @@
 // stays announced with its bytes held, and the retry reads it.
 #include "../cabi/secure_read_cases.inc"
 
-
 #include "blf_builder.hpp"
 #include "counting_new.hpp"
 

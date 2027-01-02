@@ -31,7 +31,7 @@
 namespace blfx::detail::cabi {
 
 // Whether freed blocks are kept for later reads: not in a BLFX_DEBUG_VIEWS
-// build (every sanitizer build is one), nor in a process where
+// build (the default with a sanitizer), nor in a process where
 // AddressSanitizer runs (a program built with it over a plain blfx) or, on
 // Windows, Application Verifier (page heap). Looked up once in a process.
 [[nodiscard]] bool keeps_freed_blocks() noexcept;
