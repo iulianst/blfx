@@ -1490,7 +1490,8 @@ class Assemble(Temp):
                 self.assertEqual(data.count(b'<nav class="bx-tabs" aria-label="Tabs">\n' + row + b"\n</nav>"), 1)
 
     NAV_03 = tomllib.loads((REPO / "zensical.toml").read_text(encoding="utf-8"))["project"]["nav"]
-    NAV_04 = NAV_03[:-2] + [{"Usage (C++)": "usage.md"}] + NAV_03[-2:]  # before "Format notes"
+    _AT = next(i for i, entry in enumerate(NAV_03) if "Format notes" in entry)
+    NAV_04 = NAV_03[:_AT] + [{"Usage (C++)": "usage.md"}] + NAV_03[_AT:]  # before "Format notes"
 
     def test_each_minor_has_its_own_tabs(self):
         """Two minors with different navs: every API page of each version
