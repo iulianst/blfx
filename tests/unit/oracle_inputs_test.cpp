@@ -4,9 +4,9 @@
 // 1. Every object that test hands to the other library's read calls passes
 //    blfx's object check for the C interface's sized read
 //    (docs/format-notes.md §18): read from a file holding it, after a peek,
-//    with its structure's size + 64, it returns 1. An object that fails the
-//    check is one the reference library reads past, and its type-118 cases
-//    corrupt that library's heap: such an object must never reach it.
+//    with its structure's size + 64, it returns 1. The reference
+//    library does not make that check, so an object that fails it must
+//    never reach it.
 // 2. Every header time case compared with the Linux library lies where its
 //    arithmetic and the Windows library's agree (docs/format-notes.md §3):
 //    the predicate below is written here from that rule, by hand, and shares

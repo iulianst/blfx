@@ -185,18 +185,16 @@ byte-identical except for the month-13 rows) established the rest:
 
 **What blfx reads.** The signature must be "LOGG" and the file must hold
 144 bytes, else the file is not a BLF file. The header length must be at
-least 144 and must not reach past the file's end, else the header is bad
-(the observed library, given a file whose header length was changed to 160,
-read one garbage object, and changed to 128, read no object). The file length, uncompressed size and
-object count are reported but never trusted: files whose writer did not
-close them hold zeros there (below). The start and last object times are
-reported as the file holds them, invalid values included. 0x25, 0x26,
-0x58 and 0x5C are reported as the file holds them (blfx::file_info's
-time_zone_flags, utc_offset_minutes, measurement_start_ns and
-last_object_time_ns), not validated, and the time zone is derived from
-them once, for the C++ and the C interface alike: it is present when bit 0
-of 0x25 is set, with 0x26's offset and bit 1 of 0x25 as daylight saving;
-bits 2 to 7 of 0x25 are ignored. 0x60..0x8F are not read.
+least 144 and must not reach past the file's end, else the header is bad. The
+file length, uncompressed size and object count are reported but never
+trusted: files whose writer did not close them hold zeros there (below). The
+start and last object times are reported as the file holds them, invalid
+values included. 0x25, 0x26, 0x58 and 0x5C are reported as the file holds them
+(blfx::file_info's time_zone_flags, utc_offset_minutes, measurement_start_ns
+and last_object_time_ns), not validated, and the time zone is derived from
+them once, for the C++ and the C interface alike: it is present when bit 0 of
+0x25 is set, with 0x26's offset and bit 1 of 0x25 as daylight saving; bits 2
+to 7 of 0x25 are ignored. 0x60..0x8F are not read.
 
 **What blfx writes.** The start's nanoseconds and time zone come from the
 C++ writer's `measurement_start_ns` and `time_zone` options, or its
@@ -337,10 +335,8 @@ divisible by 4 from 1604 to 1968, less 1700, 1800 and 1900).
 **Short last object.** If the last object is shorter than 32 bytes, it
 carries no timestamp: there is no offset (0x38 is the start alone, 0x5C
 0, as for flags 0) and nothing past the object's own bytes is read. This
-is blfx's rule. The observed library instead took the
-flags and timestamp from the caller's memory past the object, whatever its
-size, so its result for such an object depends on bytes that are not part
-of the file.
+is blfx's rule. The observed library's result for such an object is not
+determined by the file.
 
 **Header version.** The last object's header version field is not looked
 at: versions 0, 4 and 0xFFFF gave the same result as version 1.
@@ -349,16 +345,9 @@ at: versions 0, 4 and 0xFFFF gave the same result as version 1.
 week recomputed, or zeros when the start fails the check, and 0 at 0x5C:
 the start's nanoseconds are not added. Without a start time 0x28 and 0x38
 both stay zero.
-The observed library's result here varied between runs: sometimes the
-start, sometimes the start plus the last offset of a file written earlier
-by the same process, sometimes unrelated dates. The reading that fits is
-an offset left over in memory the library never initialised for this file,
-so its result is not determined by the file; blfx writes the case where
-that offset is zero. The library writing 5090200 behaved the same with
-start nanoseconds: in a fresh process it wrote the start alone and 0 at
-0x5C; after another handle of the same process had written objects, it
-wrote the start plus that handle's last offset plus the nanoseconds, and
-the matching 0x5C, at every try.
+The observed library's result here varied between runs, so it is not
+determined by the file; blfx writes the value a fresh process of the
+library writing 5090200 wrote: the start alone, and 0 at 0x5C.
 
 **Last object with no offset.** A last object with neither unit bit gets
 the no-object answer: the start alone at 0x38 and 0 at 0x5C. Unlike the
@@ -537,14 +526,13 @@ could not read; it never crashes on, or hides, bad input.
 
 Containers:
 
-- **Header length changed** to 160: the library read one garbage object;
-  to 128: no object. blfx refuses a length below 144, and a longer one unless a
-  container starts at its end. In recovery mode a longer length is also
-  accepted when the recovery search finds a container at or after the
+- **Header length changed**: blfx refuses a length below 144, and a longer one
+  unless a container starts at its end. In recovery mode a longer length is
+  also accepted when the recovery search finds a container at or after the
   header's end inside the data region (a damaged first container): the read
   starts at the header's end, reports the damage there and goes on at the
-  container found, as after a damaged first container behind a 144-byte
-  header; where the search finds none the header is still bad.
+  container found, as after a damaged first container behind a 144-byte header;
+  where the search finds none the header is still bad.
 - **Never closed** (provisional header, no pad after the last container):
   the library read no object; with the missing pad bytes appended (header
   still provisional) it read every complete object. blfx reads every
@@ -558,15 +546,14 @@ Containers:
 - **The second container's signature changed**: the library returned the
   objects before it, including the object split into it, whose missing
   bytes it took from the damaged container anyway (a wrong value), then
-  stopped. **A container's type changed to 11**: the library returned one
-  garbage object. blfx refuses both as corrupt containers (only "LOBJ",
-  header size 16 and type 10 frame a container): strict mode ends there,
-  recovery mode searches on for the next container.
-- **A container size reaching past the end of the file**: the library
-  crashed. blfx reports the file as cut.
-- **A wrong length field or flipped bytes in a zlib stream**: the library
-  returned partial or silently corrupted data, or stopped. blfx refuses the
-  container as corrupt.
+  stopped. **A container's type changed to 11**: the library read on with a
+  wrong result. blfx refuses both as corrupt containers (only "LOBJ", header
+  size 16 and type 10 frame a container): strict mode ends there, recovery
+  mode searches on for the next container.
+- **A container size reaching past the end of the file**: blfx reports the
+  file as cut.
+- **A wrong length field or flipped bytes in a zlib stream**: blfx refuses the
+  container as corrupt; the library does not always report it.
 - **Method 1 on a stored container**: the library read the payload as
   stored (only that case was tried). Method 3 on a compressed container
   gave no object. blfx refuses every method other than 0 and 2 rather than
@@ -612,13 +599,10 @@ Objects inside the stream:
 - **An object's signature changed**: the library stopped reading at that
   object; it did not look for the next one. blfx refuses the object as
   corrupt: strict mode ends there, recovery mode searches on (below).
-- **An object size of 0 or 8**: the library crashed. **200000 or
-  0x7fffffff** in a short file: the library reported the size when asked
-  for the next object's header, then failed or crashed when asked for the
-  object, and nothing more could be read. blfx refuses a size below 16, or
-  above its object cap (64 MiB by default), as a corrupt object before
-  anything is sized from it. A size within the cap whose object runs past
-  the end of the stream means a cut file in strict mode; recovery mode
+- **An object size below 16, or larger than the file**: blfx refuses a size
+  below 16, or above its object cap (64 MiB by default), as a corrupt object
+  before anything is sized from it. A size within the cap whose object runs
+  past the end of the stream means a cut file in strict mode; recovery mode
   searches past it (below).
 - **A size of 52 or 60 on a 56-byte object**: the library returned the
   object with that size, then could not read the next one. blfx does the
@@ -1016,17 +1000,17 @@ object the writer accepted.
 
 **After a failed write.** If writing a container fails, the bytes after the
 last container written whole may hold a container header whose object size
-runs past the end of the file, and the observed library crashed on such a
-file (§5). blfx therefore cuts the file back to the end of the last
-container written whole (with its pad) inside the call that failed, before
-it returns the error. The writer then refuses further writes with that
-error, and its close() rewrites the header for the file as it was cut: 0x10
-that length, 0x18 over the containers kept, 0x20 the number of objects
-whose last byte lies in them (an object cut by the lost container is not
-counted; one whose pad alone was lost is), and 0x38 from the last of those
-objects, or as for no object when none is (§3). An exception thrown by the
-sink or by an allocation while a call is writing is treated the same way.
-A sink that cannot be cut back keeps the torn container; the error says so.
+runs past the end of the file, and the observed library does not handle
+such a file (§5). blfx therefore cuts the file back to the end of the last
+container written whole (with its pad) inside the call that failed, before it
+returns the error. The writer then refuses further writes with that error, and
+its close() rewrites the header for the file as it was cut: 0x10 that length,
+0x18 over the containers kept, 0x20 the number of objects whose last byte lies
+in them (an object cut by the lost container is not counted; one whose pad
+alone was lost is), and 0x38 from the last of those objects, or as for no
+object when none is (§3). An exception thrown by the sink or by an allocation
+while a call is writing is treated the same way. A sink that cannot be cut
+back keeps the torn container; the error says so.
 
 **A failure while the tail is written.** close() records where the data
 ends before it writes the tail. An error or a throw while it writes the
@@ -1103,29 +1087,20 @@ follows that rule, with three differences of its own:
   one. 1844674407370955 x 10000 = 18446744073709550000 is the largest that
   fits.
 - An object shorter than 32 bytes gives no value: it holds no timestamp.
-  The reference library reports a value for it anyway, built from bytes
-  left on the read handle. A reading that fits every result (a model, not
-  itself observed): each timestamp read and each object a seek examines
-  copies that object's first 32 bytes (fewer for a short object) into a
-  header copy the handle keeps, and the flags and timestamp are taken from
-  that copy. A 24-byte object thus gets its own flags and an earlier
-  object's timestamp, a 16-byte object both from earlier; before the first
-  copy the handle's copy is uninitialised, and the value observed was 0 or
-  arbitrary. blfx keeps no such state.
+  The reference library reports a value for it anyway, which the object
+  does not determine. blfx reports none.
 - Every object of 32 bytes or more holds its flags (+16) and timestamp
   (+24), and blfx decodes them for header versions 1, 2 and 3 (§6). So a
   version-2 object of 32 to 39 bytes has a timestamp, although its
-  original timestamp (+32) is missing. That the library reads it too
-  follows from the model above, which takes the first 32 bytes of any
-  object; a version-2 object of 32 to 39 bytes was not itself observed.
+  original timestamp (+32) is missing. Such an object was not itself
+  observed with the library.
 - A header version other than 1, 2 or 3 gives no value, as the library's
   timestamp function fails on such an object. Its seek by time still
   compares such an object by the flags and timestamp at +16 and +24 (header
   versions 0, 4 and 0xFFFF). So, for objects of 32 bytes or more, the
   seek's key is the timestamp at +24 by the same bit-0 unit rule, whatever
   the header version, and timestamp_ns() gives that key wherever it gives
-  a value. (Shorter objects get no key in blfx; the library's seek uses
-  the left-over bytes above for them.)
+  a value. (Shorter objects get no key in blfx.)
 
 The last-object time in the file header (§3) uses a different rule (bits
 0 and 1); it is not this one.
@@ -1884,9 +1859,9 @@ Further facts blfx relies on:
   fails (corrupt_object) and the C interface's read refuses the object
   (§18), reading nothing past it. The 2026 version of the reference library
   reads these objects by 32 + static part + data length rather than by
-  their size field, so it reads past a short object, and a data length one
-  past the object makes it take a byte of the next object and lose the
-  stream; blfx frames every object by its size field (§6).
+  their size field, so the two disagree on an object whose size field and
+  data length do not match; blfx frames every object by its size field
+  (§6).
 - The table of §3.39 leaves the frame length's width blank and §3.40 those
   of the error position and the FCP; the measured widths are above (§22).
 - Type numbers: 139 and 140 are class C, W and R (§10).
@@ -2949,15 +2924,12 @@ texts' units at that width, §18), and compares the texts unit by unit,
 never byte by byte. The newer library's read size on Linux is the
 structure plus 2 bytes per unit: for the test's object of 15 units its read
 returned 118, the older Linux library's 148 (88 + 15 x 4). With the same
-library, a read that follows a timestamp peek on an object shorter than
-its structure leaves the bytes past the object undefined (§16): observed on
-16- and 24-byte objects, not on objects of 32 to 55 bytes, though the test
-treats every object shorter than its structure alike. blfx writes zeros
-there, and the test compares only the object's own bytes. No header time
-case whose exact time offset (§3) reaches 2^63 ns is compared with either
-version: that is where the versions' Windows libraries can disagree, and
-an offset blfx's writer refuses (§8). The object types added in 2026 are compared
-only with the library that knows them.
+library, the bytes a read gives past an object shorter than its structure
+are not always defined (§16). blfx writes zeros there, and the test compares
+only the object's own bytes. No header time case whose exact time offset (§3)
+reaches 2^63 ns is compared with either version: that is where the versions'
+Windows libraries can disagree, and an offset blfx's writer refuses (§8). The
+object types added in 2026 are compared only with the library that knows them.
 
 Established by: the same type-118 object, with texts of 3, 5 and 15
 characters followed by a CAN message, was written through both versions on
@@ -2970,12 +2942,8 @@ versions wrote that object as 106 bytes, in 2-byte units. The read sizes
 were taken from the differential run against each library, with the
 expected size made one larger so that each read's size field was reported:
 148 from the older Linux library, 118 from the newer one and from both
-Windows x64 libraries. The short-object read was observed on 16- and
-24-byte objects read with a 56-byte buffer after a timestamp peek: the
-newer library returned non-zero bytes past the object that came neither
-from the object nor from the caller, the older one zeros. The header time
-cases were observed with the same calls on both versions' Windows x64
-libraries.
+Windows x64 libraries. The header time cases were observed with the same calls
+on both versions' Windows x64 libraries.
 
 ## 15. Tail container, seek index and comment attributes
 
@@ -3058,11 +3026,8 @@ at most 125 entries (2048 bytes full). An entry is the file offset of the
 data container holding the document's first byte (8 bytes, also beyond 4
 GiB), its offset in that container's uncompressed payload (4 bytes) and 4
 bytes that are not specified. The library wrote this form for any number
-of documents (124 to 5000 tried), but a file with a second version-1
-object, or one version-1 object of more than 124 entries, opened in
-neither library version (the open threw std::bad_alloc out of the
-library after unbounded memory growth, or crashed): each reads at most
-124 documents. Zeroing the version-1 body changed no read or
+of documents (124 to 5000 tried), but neither library version opens a
+file of more than 124 documents. Zeroing the version-1 body changed no read or
 seek (observed with the Linux library only).
 
 blfx decodes, from a tail found valid, the version-0 type-115 objects (the
@@ -3090,11 +3055,10 @@ entries are not exposed.
 `BLEnumMetadata`). Observed: the reference library follows the version-1
 entries in their order, reads at most 124 of them, delivers an entry
 named twice twice, and delivers the type-65 object of source 2 an entry
-names whether or not it was written as a document; it read past objects
-where blfx refuses (below). Without entries it delivered the type-65
-objects of source 2 at the start of the data, stopping at the first
-object of another type (also with a cut tail, an empty list and a
-version field of 4010599). blfx reads the same way, with these rules:
+names whether or not it was written as a document. Without entries it delivered
+the type-65 objects of source 2 at the start of the data, stopping at the first
+object of another type (also with a cut tail, an empty list and a version field
+of 4010599). blfx reads the same way, with these rules:
 
 - *Modes.* Entry mode when the tail's claim stands now (valid or
   final_container_missing, not refuted by a later read) and the version-1
@@ -3276,18 +3240,17 @@ characters (a one-character name) gave final containers of 131072 and
 every value read back whole; 0x20 did not count attributes and the tail
 objects carried the last object's flags and time stamp, not an
 attribute's. The Linux library writing 5090200, given a 4-byte unit that
-has no UTF-16 form (a surrogate value, one above 0x10FFFF), threw an
-exception out of the setter and the process ended; blfx refuses the set
-(returns 0) instead. A character above 0xFFFF was stored as its surrogate
-pair, and that library's value call then gave a size one unit larger than
-the text. On Linux x86-64 neither version read the other's attributes:
-the library writing 5050600 read the text of the newer one's files as
-4-byte units (wrong names and values, and reads past the text), the
-library writing 5090200 read the older one's 4-byte text as 2-byte units
-(each name cut to its first character, names merged where those agree).
-blfx reads either width (§14) and writes 2-byte text by default, which
-the newer Linux library and both Windows libraries read; its
-wide_char_width 4 writes the older Linux library's form.
+has no UTF-16 form (a surrogate value, one above 0x10FFFF), does not
+return normally from the setter; blfx refuses the set (returns 0). A character
+above 0xFFFF was stored as its surrogate pair, and that library's value call
+then gave a size one unit larger than the text. On Linux x86-64 neither version
+read the other's attributes: the library writing 5050600 read the text of the
+newer one's files as 4-byte units (wrong names and values), the library writing
+5090200 read the older one's 4-byte text as 2-byte units (each name cut to its
+first character, names merged where those agree). blfx reads either width (§14)
+and writes 2-byte text by default, which the newer Linux library and both
+Windows libraries read; its wide_char_width 4 writes the older Linux library's
+form.
 
 **How the reference reader uses the tail.** With a version field (0x08) of
 4010600 or more the reader uses 0x48:
@@ -3582,15 +3545,10 @@ seek worked without an index, on the Linux library too, although the
 library manual says the seek is not supported under Linux (manual §2.16);
 blfx seeks on every platform.
 
-**Objects shorter than 32 bytes.** The library's seek compares a short
-object by flags and a timestamp left over on the read handle (§9's model),
-so it can stop on one: in [1 ms][24 bytes, flags 1][5 ms] a 2-ms target
-landed on the 24-byte object, its left-over 1 ms read as 10 s under its own
-flags 1. blfx gives a short object no key: it is never the target, and a
-seek passes over it to the next object with a key at or after the target
-(the 5-ms object there). This is a deliberate deviation; in files where the
-left-over value puts the short object before the target (a 24-byte object
-between 1 ms and 3 ms objects with flags 2, say) the two land alike.
+**Objects shorter than 32 bytes.** The library's seek can stop on a
+short object, although it holds no timestamp of its own (§9). blfx gives a
+short object no key: it is never the target, and a seek passes over it to the
+next object with a key at or after the target. This is a deliberate deviation.
 
 **The timestamp peek through the C interface.** It answers for the object
 a peek announced, from that object's own header and nothing else; the
@@ -3600,8 +3558,8 @@ the reference library's peek did for versions 0, 4 and 0xFFFF on objects
 of 32 bytes or more, and for version 0 on 16- and 24-byte objects and
 0xFFFF on a 24-byte object (no other version was observed on a short
 object); an object shorter than 32 bytes fails the
-same way, where the reference library returned 1 with a value left over on
-its read handle (§9; a deliberate difference); otherwise the call reports
+same way, where the reference library returned 1 with a value that is not
+the object's (§9; a deliberate difference); otherwise the call reports
 the object's seek key above, the wrapped product included (raw
 1844674407370956 with flags 1 gives 8384), and returns 1. blfx keeps no
 timestamp per handle, so no value from another object, and no byte past
@@ -4815,11 +4773,8 @@ caller's buffer, allocates nothing else, and leaves an announced object
 announced:
 
 1. the buffer size is at least 16 bytes, checked before any byte of the
-   caller's buffer is read (the reference library crashed with a size of
-   1);
-2. an object is announced and the caller's header names it, as for a skip
-   (the reference library crashed without a peek and with a zeroed
-   header);
+   caller's buffer is read;
+2. an object is announced and the caller's header names it, as for a skip;
 3. for the types whose structure holds pointers (the variable-length types
    listed under "Writing objects" above), a check of the object against
    its own size, described with the reading of those types.
@@ -4848,22 +4803,10 @@ types listed under "Writing objects"; type 32 by its positional layout,
 its length at 56 and its part at 64, §12.7). These are read into their
 structure, each part behind its pointer member in memory blfx owns.
 
-*The object check.* The reference library reads such an object's fixed
-part and then its parts from the stream without bounding either by the
-object's size. Observed with a type-86 object, the object under test and a
-type-86 sentinel, for types 65, 118 and 120: an object shorter than its
-fixed part, or one whose length members run past its end, returned 1 with
-the following object's bytes as members or as part bytes, or returned 0;
-either way every later peek failed; with a type-118 length of 0xFFFFFFFF
-the library's heap was corrupted (the Linux build aborted, the 32-bit
-Windows build faulted). A type-118 object whose bytes after the fixed part
-fit neither character width exactly (76 bytes with lengths 2, 2 and 3; 62
-bytes with lengths 0, 0 and 0) returned 1, but the library moved on by the
-fixed part plus the lengths at its own width rather than by the object's
-size, so every later peek failed, and on Linux the third text was read from
-the next object's header. blfx refuses such an object instead (a
-deliberate difference). The check, made before any byte of the caller's
-buffer is written and before anything is allocated, fails when:
+*The object check.* blfx checks such an object against its own size before
+it reads it, and refuses one that does not fit; the reference library does
+not make this check (a deliberate difference). The check, made before any byte
+of the caller's buffer is written and before anything is allocated, fails when:
 
 1. the object is shorter than its type's fixed part, the variable parts'
    start of §11 (decided from the size in the announced header, before the
@@ -4912,13 +4855,7 @@ bytes and consumed the object (a deliberate difference: a partial pointer is
 of no use and points at memory no read record covers).
 
 An alignment gap of the structure may hold any value in the reference
-library when the buffer size cuts the structure. Observed for type 102
-(gap 52..55) read with 56 and 60 bytes, late in a process that had made
-many earlier reads: the reference library left a nonzero value there that
-changed from run to run, the same at both sizes within one run, and was
-neither the caller's bytes nor any byte of the object; read with the
-full 64 bytes, or as the first reads of a fresh process, it wrote zeros.
-Where the value comes from was not determined. blfx writes zero in every
+library when the buffer size cuts the structure. blfx writes zero in every
 gap at every buffer size. A caller reads no meaning into a gap, and the
 differential test compares every member byte but no gap byte.
 

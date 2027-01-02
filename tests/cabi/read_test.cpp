@@ -151,10 +151,10 @@ TEST(CabiPeek, TailObjectsNeverReturned) {
   EXPECT_EQ(BLSkipObject(h.get(), &base), 0);
 }
 
-// The call orders that crashed the reference library or left its stream
-// unusable: a read without a peek, a zeroed header to a read and to a skip,
-// buffer sizes 0, 1 and 15, and a second peek. Each fails with 0 and the
-// stream stays usable, the announced object still announced.
+// Call orders a caller may get wrong: a read without a peek, a zeroed header
+// to a read and to a skip, buffer sizes 0, 1 and 15, and a second peek. Each
+// fails with 0 and the stream stays usable, the announced object still
+// announced.
 TEST(CabiRead, CallOrderRegressions) {
   scratch_dir dir;
   const auto objects = abc();

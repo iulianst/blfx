@@ -7,10 +7,9 @@
 // The lists are kept here, apart from the differential test, so that the
 // default build can check them (tests/unit/oracle_inputs_test.cpp): every
 // object passes blfx's own object check for the C interface's sized read
-// (docs/format-notes.md §18), since an object that fails it is one the
-// reference library reads past (and, for type 118, corrupts its heap on);
-// and every header time case compared with the Linux library lies where the
-// two libraries' arithmetic agrees (docs/format-notes.md §3). The memory
+// (docs/format-notes.md §18), since the reference library does not make that
+// check; and every header time case compared with the Linux library lies where
+// the two libraries' arithmetic agrees (docs/format-notes.md §3). The memory
 // forms handed to the other library's write, and the alignment gaps a read
 // comparison skips, are checked there too.
 #ifndef BLFX_TESTS_SUPPORT_ORACLE_INPUTS_HPP
