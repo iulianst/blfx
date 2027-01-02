@@ -1090,6 +1090,130 @@ result<void> encode_variable_with(const S& s, const encode_options& options, con
   return refusal;
 }
 
+// ---------------------------------------------------------------------------
+// The encode of the object nearly every write makes, for the types logs are
+// full of: its size known at compile time, built in the writer's own room
+// with nothing to refuse. It writes what the encode above writes, byte for
+// byte, but each byte once: no plan is kept, the first 16 bytes are one
+// constant, and only the gaps between the members are zeroed.
+
+// An object of S of Size bytes starts with these: its base header.
+template <class S, std::uint32_t Size>
+consteval std::array<std::byte, 16> make_base_header() {
+  std::array<std::byte, 16> b{};
+  const auto put = [&b](std::size_t at, std::uint32_t v, std::size_t width) {
+    for (std::size_t i = 0; i < width; ++i) {
+      b[at + i] = static_cast<std::byte>((v >> (8 * i)) & 0xFFu);
+    }
+  };
+  put(0, 0x4A424F4Cu, 4);  // "LOBJ"
+  put(4, struct_row<S>.header_size, 2);
+  put(6, struct_row<S>.header_version, 2);
+  put(8, Size, 4);
+  put(12, static_cast<std::uint32_t>(S::type), 4);
+  return b;
+}
+template <class S, std::uint32_t Size>
+inline constexpr std::array<std::byte, 16> base_header = make_base_header<S, Size>();
+
+// Whether write_value() of a T writes every one of its bytes: no gap in a
+// nested structure, nor in one nested in it, nor at its end.
+template <class T>
+consteval bool writes_every_byte();
+template <class T, std::size_t... I>
+consteval bool nested_writes_every_byte(std::index_sequence<I...>) {
+  return (std::uint64_t{nested_binding<T>::rows[I].size} + ... + 0u) == nested_binding<T>::size &&
+         (writes_every_byte<nested_member_value<T, I>>() && ...);
+}
+template <class T>
+consteval bool writes_every_byte() {
+  if constexpr (le_value<T> || byte_array_value<T> || le_array_value<T>) {
+    return true;
+  } else {
+    return nested_writes_every_byte<T>(std::make_index_sequence<std::tuple_size_v<nested_tuple<T>>>{});
+  }
+}
+
+// Member I's bytes and the gap before it: the gap zero, the member's value,
+// or zeros when it is absent. With Present the caller has found every member
+// present, and that is not asked again.
+template <class S, bool Present, std::size_t I, class M>
+void store_member(std::span<std::byte> out, const M& m) noexcept {
+  using place = member_place<S, I>;
+  static_assert(writes_every_byte<typename M::value_type>(), "a nested structure with a gap has to be zeroed first");
+  constexpr std::size_t before = [] {
+    if constexpr (I == 0) {
+      return std::size_t{binding<S>::rows[0].size};
+    } else {
+      return std::size_t{member_place<S, I - 1>::disk_offset} + member_place<S, I - 1>::size;
+    }
+  }();
+  static_assert(before <= place::disk_offset, "the rows ascend (rows_check)");
+  if constexpr (before != place::disk_offset) {
+    std::memset(out.data() + before, 0, place::disk_offset - before);
+  }
+  if constexpr (Present) {
+    write_value(out, place::disk_offset, *m);
+  } else if (m.has_value()) {
+    write_value(out, place::disk_offset, *m);
+  } else {
+    std::memset(out.data() + place::disk_offset, 0, place::size);
+  }
+}
+
+// The object's bytes up to End, the end of S's fixed part: the header (32
+// bytes), the members, and zeros in the gaps and after the last member.
+// `out` holds at least End bytes, End being a constant no smaller than the
+// last member's end (checked here).
+template <class S, bool Present, std::uint32_t Size, std::size_t End, std::size_t... I>
+void store_fixed_part(const S& s, std::span<std::byte> out, std::index_sequence<I...>) noexcept {
+  constexpr type_row row = struct_row<S>;
+  static_assert(row.header_size == 32 && row.header_version != 2, "the 32-byte header of versions 1 and 3");
+  using last = member_place<S, sizeof...(I) - 1>;
+  constexpr std::size_t members_end = std::size_t{last::disk_offset} + last::size;
+  static_assert(members_end <= End && End <= Size);
+  const std::span<std::byte> part{out.data(), End};
+  std::memcpy(part.data(), base_header<S, Size>.data(), base_header<S, Size>.size());
+  (void)store_le<std::uint32_t>(part, 16, s.header.flags);
+  (void)store_le<std::uint16_t>(part, 20, s.header.client_index_or_static_size);
+  (void)store_le<std::uint16_t>(part, 22, s.header.object_version);
+  (void)store_le<std::uint64_t>(part, 24, s.header.timestamp);
+  const auto m = binding<S>::members(s);
+  (store_member<S, Present, I>(part, std::get<I>(m)), ...);
+  if constexpr (members_end != End) {
+    std::memset(part.data() + members_end, 0, End - members_end);
+  }
+}
+
+// Whether every member is present (short-circuit, in row order).
+template <class S>
+[[nodiscard]] bool all_members_present(const S& s) noexcept {
+  return std::apply([](const auto&... m) { return (m.has_value() && ...); }, binding<S>::members(s));
+}
+
+template <class S>
+BLFX_CODEC_FLATTEN BLFX_CODEC_RARE result<void> encode_fixed_any_with(const S& s, const output_provider& output) {
+  return encode_fixed_with(s, output);
+}
+
+// encode_fixed_with() for a type logs are full of. Every member present,
+// nothing after them and no short object is what plan_fixed() gives the
+// whole structure's size for, and emit_fixed() then refuses nothing.
+template <class S>
+result<void> encode_fixed_hot_with(const S& s, const output_provider& output) {
+  static_assert(rows_ok<S>, "the layout rows of this struct do not match its members");
+  constexpr std::uint32_t size = S::disk_fixed_size;
+  if (all_members_present(s) && s.trailing.empty() && !has(s.anomalies, object_flags::fixed_part_short)) {
+    if (writer_output* const writer = writer_room_for(output, size); writer != nullptr) {
+      store_fixed_part<S, true, size, size>(s, take_writer_room<size>(*writer),
+                                            std::make_index_sequence<std::tuple_size_v<member_tuple<S>>>{});
+      result<void> made;  // not `return {}`, which zeroes the whole result first
+      return made;
+    }
+  }
+  return encode_fixed_any_with(s, output);
+}
+
 }  // namespace blfx::detail
 
 // Define S::decode, S::encoded_size, S::encode_to and S::encode_with (in
@@ -1111,16 +1235,16 @@ result<void> encode_variable_with(const S& s, const encode_options& options, con
 #define BLFX_VARIABLE_CODEC(S) BLFX_VARIABLE_CODEC_AS(S, )
 #define BLFX_VARIABLE_CODEC_HOT(S) BLFX_VARIABLE_CODEC_AS(S, BLFX_CODEC_FLATTEN)
 
-#define BLFX_FIXED_CODEC_AS(S, HOW)                                                                                    \
+#define BLFX_FIXED_CODEC_AS(S, HOW, WITH)                                                                              \
   HOW result<S> S::decode(object_view view) { return detail::decode_fixed<S>(view); }                                  \
   result<std::uint64_t> S::encoded_size(const encode_options&) const { return detail::fixed_size(*this); }             \
   result<void> S::encode_to(std::span<std::byte> out, const encode_options&) const {                                   \
     return detail::encode_fixed(*this, out);                                                                           \
   }                                                                                                                    \
   HOW result<void> S::encode_with(const encode_options&, const output_provider& output) const {                        \
-    return detail::encode_fixed_with(*this, output);                                                                   \
+    return detail::WITH(*this, output);                                                                                \
   }
-#define BLFX_FIXED_CODEC(S) BLFX_FIXED_CODEC_AS(S, )
-#define BLFX_FIXED_CODEC_HOT(S) BLFX_FIXED_CODEC_AS(S, BLFX_CODEC_FLATTEN)
+#define BLFX_FIXED_CODEC(S) BLFX_FIXED_CODEC_AS(S, , encode_fixed_with)
+#define BLFX_FIXED_CODEC_HOT(S) BLFX_FIXED_CODEC_AS(S, BLFX_CODEC_FLATTEN, encode_fixed_hot_with)
 
 #endif

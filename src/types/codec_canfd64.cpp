@@ -409,11 +409,88 @@ result<void> encode_fd64_with(const S& s, const encode_options& options, const o
   return refusal;
 }
 
+template <class S>
+BLFX_CODEC_FLATTEN BLFX_CODEC_RARE result<void> encode_fd64_any_with(const S& s, const encode_options& options,
+                                                                     const output_provider& output) {
+  return encode_fd64_with(s, options, output);
+}
+
+// The bytes of a whole structure in the full form, of a message with `n` <= 64
+// data bytes at `data` (outside `out`) and with an extension block or none
+// (Block; the block's values are zeros when the struct holds none, as the
+// compact form writes them).
+template <class S, bool Block>
+void store_fd64_whole(const S& s, std::span<std::byte> out, const std::byte* data, std::size_t n) noexcept {
+  constexpr std::uint32_t size = fd64_structure<S>::size;
+  constexpr std::size_t fixed = S::disk_fixed_size;
+  constexpr auto data_room = static_cast<std::size_t>(max_data);
+  constexpr std::size_t block_at = fixed + data_room;
+  store_fixed_part<S, false, size, fixed>(s, out, std::make_index_sequence<std::tuple_size_v<member_tuple<S>>>{});
+  // Both from what is written here, over whatever the struct holds.
+  write_value(out, member_offset<S>("mValidDataBytes"), static_cast<std::uint8_t>(n));  // <= 64
+  write_value(out, member_offset<S>("mExtDataOffset"),
+              static_cast<std::uint8_t>(Block ? block_at : 0));  // <= 255 (rows check)
+  if (n == data_room) {  // a full frame, as most are: a copy of constant size
+    std::memcpy(out.data() + fixed, data, data_room);
+  } else {
+    std::memset(out.data() + fixed, 0, data_room);
+    if (n != 0) {
+      std::memcpy(out.data() + fixed, data, n);
+    }
+  }
+  constexpr std::size_t end = Block ? block_at + static_cast<std::size_t>(ext_size) : block_at;
+  static_assert(end <= size);
+  if constexpr (Block) {
+    write_value(out, block_at, s.ext_frame_data.value_or(can_fd_ext_frame_data{}));
+  }
+  if constexpr (end != size) {
+    std::memset(out.data() + end, 0, size - end);
+  }
+}
+
+// encode_fd64_with() for the type logs are full of. The full form of a
+// message with data and no trailing bytes is the whole structure
+// (plan_fd64()), whatever its data count and with or without an extension
+// block, and so is the compact form of a full frame, whose block follows the
+// 64 data bytes too. emit_fd64() refuses these only for data, or a data gap
+// it writes, lying in the room. Such data is left to it here, like
+// everything else: a gap that may be written, and the other compact objects,
+// whose size is not a constant.
+template <class S>
+result<void> encode_fd64_hot_with(const S& s, const encode_options& options, const output_provider& output) {
+  static_assert(fd64_rows_ok<S>, "the layout rows of this struct do not match its members");
+  constexpr std::uint32_t size = fd64_structure<S>::size;
+  constexpr auto data_room = static_cast<std::size_t>(max_data);
+  constexpr bool compact_is_whole = S::disk_fixed_size + data_room + static_cast<std::size_t>(ext_size) == size;
+  if (s.data.has_value() && s.trailing.empty() && !has(s.anomalies, object_flags::fixed_part_short)) {
+    // Each read once, as two values (fd64_plan::data_at).
+    const std::byte* const data = s.data->data();
+    const std::size_t n = s.data->size();
+    const bool full = options.can_fd_form == fd64_form::full;
+    const bool no_block = full && !s.ext_frame_data.has_value();
+    const bool whole =
+        no_block || (n == data_room ? full || (compact_is_whole && options.can_fd_form == fd64_form::compact)
+                                    : full && !s.data_gap.has_value());
+    writer_output* const writer = writer_room_for(output, size);
+    if (n <= data_room && whole && writer != nullptr && !overlaps({data, n}, {writer->at, size})) {
+      const std::span<std::byte> out = take_writer_room<size>(*writer);
+      if (no_block) {
+        store_fd64_whole<S, false>(s, out, data, n);
+      } else {
+        store_fd64_whole<S, true>(s, out, data, n);
+      }
+      result<void> made;  // not `return {}`, which zeroes the whole result first
+      return made;
+    }
+  }
+  return encode_fd64_any_with(s, options, output);
+}
+
 }  // namespace
 
 }  // namespace detail
 
-#define BLFX_FD64_CODEC_AS(S, HOW)                                                                                     \
+#define BLFX_FD64_CODEC_AS(S, HOW, WITH)                                                                               \
   HOW result<S> S::decode(object_view view) { return detail::decode_fd64<S>(view); }                                   \
   result<std::uint64_t> S::encoded_size(const encode_options& options) const {                                         \
     return detail::fd64_size(*this, options);                                                                          \
@@ -422,10 +499,10 @@ result<void> encode_fd64_with(const S& s, const encode_options& options, const o
     return detail::encode_fd64(*this, out, options);                                                                   \
   }                                                                                                                    \
   HOW result<void> S::encode_with(const encode_options& options, const output_provider& output) const {                \
-    return detail::encode_fd64_with(*this, options, output);                                                           \
+    return detail::WITH(*this, options, output);                                                                       \
   }
-#define BLFX_FD64_CODEC(S) BLFX_FD64_CODEC_AS(S, )
-#define BLFX_FD64_CODEC_HOT(S) BLFX_FD64_CODEC_AS(S, BLFX_CODEC_FLATTEN)
+#define BLFX_FD64_CODEC(S) BLFX_FD64_CODEC_AS(S, , encode_fd64_with)
+#define BLFX_FD64_CODEC_HOT(S) BLFX_FD64_CODEC_AS(S, BLFX_CODEC_FLATTEN, encode_fd64_hot_with)
 
 BLFX_FD64_CODEC_HOT(can_fd_message64)  // type 101 (CAN_and_General §3.4)
 BLFX_FD64_CODEC(can_fd_error_frame64)  // type 104 (§3.7)

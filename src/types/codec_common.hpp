@@ -47,6 +47,18 @@
 #else
 #define BLFX_CODEC_FLATTEN
 #endif
+// Kept out of such a function: the steps of an object fewer writes make,
+// whose registers and stack the others would pay for. Flattening stops at it,
+// so it needs BLFX_CODEC_FLATTEN of its own (before this one: an attribute
+// comes first, and MSVC ignores it here otherwise) for its steps not to be
+// called one by one.
+#if defined(__GNUC__) || defined(__clang__)
+#define BLFX_CODEC_RARE [[gnu::noinline]]
+#elif defined(_MSC_VER)
+#define BLFX_CODEC_RARE __declspec(noinline)
+#else
+#define BLFX_CODEC_RARE
+#endif
 
 namespace blfx::detail {
 
@@ -256,6 +268,22 @@ inline void encode_into_output(const output_provider& output, std::uint64_t size
     return;
   }
   (void)emit(given, refusal);
+}
+
+// The first Size bytes of the room `writer` offers, now asked for and taken:
+// for a codec that found them with writer_room_for(), builds an object of a
+// size known at compile time, and cannot refuse or throw from here on. It
+// must write every byte of them (see encode_into_output(), whose 0xCD fill
+// this repeats).
+template <std::size_t Size>
+[[nodiscard]] inline std::span<std::byte> take_writer_room(writer_output& writer) noexcept {
+  const std::span<std::byte> room{writer.at, Size};  // Size <= writer.room (writer_room_for())
+#ifndef NDEBUG
+  std::fill(room.begin(), room.end(), std::byte{0xCD});
+#endif
+  writer.asked = true;
+  writer.taken = Size;
+  return room;
 }
 
 // The stores of write_header(), into an `out` already zeroed. Inline, so that

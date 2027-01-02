@@ -5,10 +5,12 @@
 // caller's own type may leave bytes unwritten, and they are then zeros. A
 // blfx struct's codec writes every byte of the object it asks for, its gaps
 // included, so for it both the call and that first zeroing are work done
-// twice. This header lets the codec (encode_into_output(), codec_common.hpp)
-// recognise the writer's provider and take the room in the current container
-// itself, not zeroed. Any other provider, and any request the room offered
-// here does not hold, goes through the provider's function as before.
+// twice. This header lets the codec recognise the writer's provider and take
+// the room in the current container itself, not zeroed: encode_into_output()
+// (codec_common.hpp) for an object of any size, writer_room_for() with
+// take_writer_room() for one of a size known when compiling. Any other
+// provider, and any request the room offered here does not hold, goes through
+// the provider's function as before.
 #ifndef BLFX_SRC_API_WRITER_OUTPUT_HPP
 #define BLFX_SRC_API_WRITER_OUTPUT_HPP
 
@@ -49,6 +51,17 @@ struct output_provider_access {
     return output.function_ == &request_writer_output ? static_cast<writer_output*>(output.context_) : nullptr;
   }
 };
+
+// The writer's output when it offers `size` bytes of room and no request was
+// made yet; null for anything else. Changes nothing: a codec that finds it can
+// build its object here calls take_writer_room(), and one that cannot leaves
+// the request to be made as if this had not been called. ask_writer_room()
+// makes the same test on its own: with the two sharing it, GCC needed a dozen
+// instructions more for every Ethernet frame.
+[[nodiscard]] inline writer_output* writer_room_for(const output_provider& output, std::uint64_t size) noexcept {
+  writer_output* const w = output_provider_access::writer_output_of(output);
+  return w == nullptr || w->asked || size < min_object_size || size > w->room ? nullptr : w;
+}
 
 // The writer's output when it offers `size` bytes of room, now asked for:
 // the codec builds the object in its first `size` bytes and then sets

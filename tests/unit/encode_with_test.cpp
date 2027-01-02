@@ -20,7 +20,9 @@
 #include <blfx/object.hpp>
 #include <blfx/objects/can.hpp>
 #include <blfx/objects/ethernet.hpp>
+#include <blfx/objects/flexray.hpp>
 #include <blfx/objects/general.hpp>
+#include <blfx/objects/lin.hpp>
 #include <blfx/options.hpp>
 #include <blfx/visit.hpp>
 #include <blfx/writer.hpp>
@@ -31,10 +33,12 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -1112,5 +1116,363 @@ TEST(EncodeWith, WriteOfOlderHeaders) {
   EXPECT_EQ(out.events[3].bytes, full);
 }
 #endif
+
+// ---------------------------------------------------------------------------
+// The types logs are full of have a second encode, for a whole structure
+// built in the writer's room in one pass (encode_fixed_hot_with() in
+// src/types/codec_fixed.hpp, encode_fd64_hot_with() in codec_canfd64.cpp).
+// encode_to() never takes it, so its bytes are what these tests expect.
+
+// Writes each object over an earlier container's 0xFF bytes and compares the
+// file's objects with encode_to()'s bytes. An object encoded_size() refuses
+// must be refused by the write with the same error, and leave nothing.
+template <class T>
+void check_written_over_ff(const std::vector<T>& objects, const encode_options& o) {
+  auto s = writer_over_ff(o);
+  std::vector<std::vector<std::byte>> expected;
+  std::uint64_t placed = 0;
+  for (std::size_t i = 0; i < objects.size(); ++i) {
+    SCOPED_TRACE(::testing::Message() << "type " << static_cast<std::uint32_t>(T::type) << " object " << i);
+    const T& one = objects[i];
+    if (const auto size = one.encoded_size(o); !size) {
+      const auto refused = s->write(one);
+      ASSERT_FALSE(refused.has_value());
+      EXPECT_EQ(refused.error().code, size.error().code);
+      EXPECT_EQ(refused.error().message, size.error().message);
+      continue;
+    }
+    expected.push_back(encoded(one, o));
+    placed += expected.back().size();
+    ASSERT_LT(placed, 130000u) << "the objects leave the 0xFF bytes";
+    const auto r = s->write(placed_object<T>{&one, expected.back().size()});
+    ASSERT_TRUE(r.has_value()) << r.error().message;
+  }
+  ASSERT_TRUE(s->close().has_value());
+  const auto out = blfx::test::read_all(s.bytes());
+  ASSERT_TRUE(out.ended);
+  ASSERT_EQ(out.objects(), expected.size() + 1);
+  for (std::size_t i = 0; i < expected.size(); ++i) {
+    EXPECT_EQ(out.events[i + 1].bytes, expected[i]) << i;
+  }
+}
+
+// A struct with every member present: decoded from a whole object whose
+// header values are all set.
+template <class T>
+T whole_struct(std::uint32_t size) {
+  blfx::test::object_options h;
+  h.flags = 2;
+  h.client_index = 0x1234;
+  h.object_version = 0x5678;
+  h.timestamp = 0x0102030405060708u;
+  static std::vector<std::vector<std::byte>> kept;  // what the structs' spans point into
+  kept.push_back(blfx::test::make_object(static_cast<std::uint32_t>(T::type), size, 9, h));
+  auto view = blfx::object_view::from_bytes(kept.back());
+  EXPECT_TRUE(view.has_value());
+  auto d = T::decode(view.value());
+  EXPECT_TRUE(d.has_value());
+  T s = d.value();
+  s.trailing = {};
+  EXPECT_EQ(s.anomalies & blfx::object_flags::fixed_part_short, blfx::object_flags::none);
+  return s;
+}
+
+// `whole`, then it with each member named absent, alone and with every one
+// after it, then with trailing bytes, and as a struct of a short object.
+template <class T, class... Members>
+std::vector<T> with_members_absent(const T& whole, Members... members) {
+  std::vector<T> all{whole};
+  (
+      [&] {
+        EXPECT_TRUE((whole.*members).has_value());
+        T one = whole;
+        (one.*members).reset();
+        all.push_back(one);
+      }(),
+      ...);
+  T fewer = whole;
+  (((fewer.*members).reset(), all.push_back(fewer)), ...);
+  static constexpr std::array<std::byte, 3> tail{std::byte{1}, std::byte{2}, std::byte{3}};
+  T longer = whole;
+  longer.trailing = tail;
+  all.push_back(longer);
+  T flagged = whole;
+  flagged.anomalies = flagged.anomalies | blfx::object_flags::fixed_part_short;
+  all.push_back(flagged);
+  all.push_back(whole);
+  return all;
+}
+
+// 20. Every member, header value and gap of those types, with members
+// present and absent.
+TEST(EncodeWith, MembersAbsentOneByOne) {
+  const encode_options o;
+  using m1 = blfx::can_message;
+  check_written_over_ff(
+      with_members_absent(whole_struct<m1>(48), &m1::channel, &m1::flags, &m1::dlc, &m1::id, &m1::data), o);
+  using m86 = blfx::can_message2;
+  check_written_over_ff(with_members_absent(whole_struct<m86>(56), &m86::channel, &m86::flags, &m86::dlc, &m86::id,
+                                            &m86::data, &m86::frame_length, &m86::bit_count, &m86::reserved1,
+                                            &m86::reserved2),
+                        o);
+  using m11 = blfx::lin_message;
+  check_written_over_ff(with_members_absent(whole_struct<m11>(56), &m11::channel, &m11::id, &m11::dlc, &m11::data,
+                                            &m11::fsm_id, &m11::fsm_state, &m11::header_time, &m11::full_time,
+                                            &m11::crc, &m11::dir, &m11::reserved),
+                        o);
+  using m57 = blfx::lin_message2;
+  check_written_over_ff(
+      with_members_absent(whole_struct<m57>(m57::disk_fixed_size), &m57::lin_timestamp_event, &m57::data, &m57::crc,
+                          &m57::early_stopbit_offset_response),
+      o);
+  using m50 = blfx::flexray_vfr_receive_msg;
+  check_written_over_ff(with_members_absent(whole_struct<m50>(m50::disk_fixed_size), &m50::channel, &m50::dir,
+                                            &m50::cycle, &m50::data_bytes),
+                        o);
+  using m66 = blfx::flexray_vfr_receive_msg_ex;
+  check_written_over_ff(with_members_absent(whole_struct<m66>(m66::disk_fixed_size), &m66::channel, &m66::dir,
+                                            &m66::cycle, &m66::reserved, &m66::data_bytes),
+                        o);
+  using fd = blfx::can_fd_message64;
+  fd message = whole_struct<fd>(144);
+  message.ext_frame_data.reset();
+  static const std::vector<std::byte> data(64, std::byte{0xA7});
+  message.data = std::span<const std::byte>(data);
+  fd with_block = message;
+  with_block.ext_frame_data = blfx::can_fd_ext_frame_data{0x11223344u, 0x55667788u};
+  for (const encode_options& form : option_sets()) {
+    for (const fd& m : {message, with_block}) {
+      check_written_over_ff(
+          with_members_absent(m, &fd::channel, &fd::dlc, &fd::valid_data_bytes, &fd::tx_count, &fd::id,
+                              &fd::frame_length, &fd::flags, &fd::btr_cfg_arb, &fd::btr_cfg_data,
+                              &fd::time_offset_brs_ns, &fd::time_offset_crc_del_ns, &fd::bit_count, &fd::dir,
+                              &fd::ext_data_offset, &fd::crc, &fd::data),
+          form);
+    }
+  }
+}
+
+// 21. A CAN FD 64 message with every data count, 65 refused, whatever its
+// own count, DLC and offset members say, with and without a data gap, an
+// extension block and trailing bytes, in both forms; the gap also beside the
+// block, where the full form writes one that fills the rest of the 64 bytes.
+TEST(EncodeWith, CanFdDataCounts) {
+  std::vector<std::byte> data(65);
+  for (std::size_t i = 0; i < data.size(); ++i) {
+    data[i] = static_cast<std::byte>(i + 1);
+  }
+  const std::vector<std::byte> gap(64, std::byte{0x77});
+  const std::vector<std::byte> tail(8, std::byte{0x99});
+  for (const encode_options& o : option_sets()) {
+    for (int extra = 0; extra < 7; ++extra) {
+      SCOPED_TRACE(extra);
+      std::vector<blfx::can_fd_message64> all;
+      for (std::size_t n = 0; n <= 65; ++n) {
+        blfx::can_fd_message64 m = whole_struct<blfx::can_fd_message64>(144);
+        m.data = std::span<const std::byte>(data).first(n);
+        m.valid_data_bytes = std::uint8_t{200};
+        m.ext_data_offset = std::uint8_t{136};
+        m.dlc = std::uint8_t{3};
+        m.ext_frame_data.reset();
+        if (extra == 1 && n <= 64) {
+          m.data_gap = std::span<const std::byte>(gap).first(64 - n);
+        } else if (extra == 2) {
+          m.ext_frame_data = blfx::can_fd_ext_frame_data{0x11223344u, 0x55667788u};
+        } else if (extra == 3) {
+          m.trailing = tail;
+        } else if (extra > 3) {
+          m.ext_frame_data = blfx::can_fd_ext_frame_data{0x11223344u, 0x55667788u};
+          if (extra == 6) {
+            m.trailing = tail;
+          } else if (n <= 64) {
+            m.data_gap = std::span<const std::byte>(gap).first(extra == 4 ? 64 - n : n / 2);
+          }
+        }
+        all.push_back(m);
+      }
+      check_written_over_ff(all, o);
+    }
+  }
+}
+
+// 22. CAN FD 64 data lying in the very room the object is built in is
+// refused before a byte of it is read, one byte of it there is enough, and
+// data right before or after the room is not in it.
+TEST(EncodeWith, CanFdDataInTheRoomIsRefused) {
+#if BLFX_DEBUG_VIEWS
+  GTEST_SKIP() << "the room is an allocation of its own, gone after each write";
+#else
+  const std::optional<blfx::can_fd_ext_frame_data> blocks[] = {std::nullopt, blfx::can_fd_ext_frame_data{1, 2}};
+  for (const encode_options& o : option_sets()) {
+    for (const auto& block : blocks) {
+      for (const std::size_t n : {std::size_t{16}, std::size_t{64}}) {
+        SCOPED_TRACE(::testing::Message() << "form " << static_cast<int>(o.can_fd_form) << " block "
+                                          << block.has_value() << " data " << n);
+        auto s = writer_over_ff(o);
+        std::uintptr_t at = 0;
+        ASSERT_FALSE(s->write(noting{&at}).has_value());
+        const auto* const room = reinterpret_cast<const std::byte*>(at);
+        std::uint64_t count = s->statistics().object_count;
+        blfx::can_fd_message64 m;
+        m.ext_frame_data = block;
+        const auto size = m.disk_fixed_size + (o.can_fd_form == blfx::fd64_form::full ? 72 : n + 8);
+        for (const std::ptrdiff_t from : {-15, -1, 0, 72, static_cast<int>(size) - 16, static_cast<int>(size) - 1}) {
+          SCOPED_TRACE(from);
+          m.data = std::span<const std::byte>(room + from, n);
+          const auto r = s->write(m);
+          ASSERT_FALSE(r.has_value());
+          EXPECT_EQ(r.error().code, errc::invalid_argument);
+          EXPECT_EQ(r.error().message, "the CAN FD 64 data lies in the output buffer (only the trailing bytes may)");
+          EXPECT_EQ(s->statistics().object_count, count);
+        }
+        // Free room after it, and the container's header before it.
+        for (const std::ptrdiff_t from : {static_cast<int>(size), -16}) {
+          if (from < 0 && n > 16) {
+            continue;  // the header holds no 64 bytes
+          }
+          SCOPED_TRACE(from);
+          m.data = std::span<const std::byte>(room + from, n);
+          ASSERT_TRUE(s->write(m).has_value());
+          EXPECT_EQ(s->statistics().object_count, ++count);
+          ASSERT_TRUE(s->flush(blfx::flush_mode::container).has_value());  // the next one starts at `room` again
+        }
+        ASSERT_TRUE(s->close().has_value());
+      }
+    }
+  }
+#endif
+}
+
+// Writes a message with a form of its own instead of the writer's.
+struct with_form {
+  const blfx::can_fd_message64* object = nullptr;
+  fd64_form form = fd64_form::full;
+  blfx::result<std::uint64_t> encoded_size(const encode_options&) const { return std::uint64_t{144}; }
+  blfx::result<void> encode_to(std::span<std::byte> out, const encode_options& o) const {
+    return object->encode_to(out, o);
+  }
+  blfx::result<void> encode_with(encode_options o, const output_provider& output) const {
+    o.can_fd_form = form;
+    return object->encode_with(o, output);
+  }
+};
+
+// A form that is neither is refused, for a full frame too, whose size would
+// be the same in both.
+TEST(EncodeWith, CanFdUnknownFormIsRefused) {
+  const std::vector<std::byte> data(64, std::byte{0xA7});
+  auto s = writer_over_ff(encode_options{});
+  const std::uint64_t count = s->statistics().object_count;
+  for (const std::size_t n : {std::size_t{0}, std::size_t{16}, std::size_t{64}}) {
+    for (const bool block : {false, true}) {
+      SCOPED_TRACE(::testing::Message() << "data " << n << " block " << block);
+      blfx::can_fd_message64 m;
+      m.data = std::span<const std::byte>(data).first(n);
+      if (block) {
+        m.ext_frame_data.emplace();
+      }
+      const auto r = s->write(with_form{&m, static_cast<fd64_form>(7)});
+      ASSERT_FALSE(r.has_value());
+      EXPECT_EQ(r.error().code, errc::invalid_argument);
+      EXPECT_EQ(r.error().message, "unknown CAN FD 64 form 7");
+      EXPECT_EQ(s->statistics().object_count, count);
+    }
+  }
+}
+
+// 23. Those types around a container's end: the object built in the room
+// when it fits, its last byte the container's last included, and elsewhere
+// one byte further on.
+template <class T>
+void check_around_the_end(const T& object) {
+  const auto bytes = encoded(object, encode_options{});
+  for (std::int64_t left = -3; left <= 3; ++left) {
+    SCOPED_TRACE(::testing::Message() << "type " << static_cast<std::uint32_t>(T::type) << " left " << left);
+    auto s = writer_over_ff(encode_options{});
+    const auto filler = blfx::test::make_object(
+        86, static_cast<std::uint32_t>(131072 - static_cast<std::int64_t>(bytes.size()) - left), 3);
+    ASSERT_TRUE(blfx::test::write_bytes(*s, filler).has_value());
+    const auto before = s.bytes().size();
+    ASSERT_TRUE(s->write(placed_object<T>{&object, bytes.size(), left >= 0}).has_value());
+    EXPECT_EQ(s.bytes().size() - before, left <= 0 ? 32u + 131072u : 0u);
+    ASSERT_TRUE(s->write(object).has_value());
+    EXPECT_EQ(s->statistics().object_count, 4u);
+    ASSERT_TRUE(s->close().has_value());
+    const auto out = blfx::test::read_all(s.bytes());
+    ASSERT_TRUE(out.ended);
+    ASSERT_EQ(out.objects(), 4u);
+    EXPECT_EQ(out.events[1].bytes, filler);
+    EXPECT_EQ(out.events[2].bytes, bytes);
+    EXPECT_EQ(out.events[3].bytes, bytes);
+  }
+}
+
+TEST(EncodeWith, WholeStructuresAroundTheContainersEnd) {
+  check_around_the_end(whole_struct<blfx::can_message>(48));
+  blfx::can_fd_message64 m = whole_struct<blfx::can_fd_message64>(144);
+  m.ext_frame_data.reset();
+  const std::vector<std::byte> data(64, std::byte{0xA7});
+  m.data = std::span<const std::byte>(data);
+  check_around_the_end(m);
+  m.ext_frame_data = blfx::can_fd_ext_frame_data{0x11223344u, 0x55667788u};
+  check_around_the_end(m);
+}
+
+// A typed write on a writer moved from is refused as any other write is.
+TEST(EncodeWith, MovedFromWriterRefusesATypedWrite) {
+  blfx::test::sink_writer s = blfx::test::make_sink_writer();
+  const blfx::writer moved_to = std::move(*s);
+  const auto typed = s->write(blfx::can_message{});
+  ASSERT_FALSE(typed.has_value());
+  EXPECT_EQ(typed.error().code, errc::invalid_state);
+  EXPECT_EQ(typed.error().message, "the writer was moved from");
+}
+
+// Asks the provider itself `before` or after the struct does.
+template <class T>
+struct asking_around {
+  const T* object = nullptr;
+  bool before = false;
+  blfx::result<std::uint64_t> encoded_size(const encode_options& o) const { return object->encoded_size(o); }
+  blfx::result<void> encode_to(std::span<std::byte> out, const encode_options& o) const {
+    return object->encode_to(out, o);
+  }
+  blfx::result<void> encode_with(const encode_options& o, const output_provider& output) const {
+    if (before) {
+      EXPECT_TRUE(output.request(48).has_value());
+    }
+    auto r = object->encode_with(o, output);
+    EXPECT_EQ(r.has_value(), !before);
+    if (!before) {
+      EXPECT_FALSE(output.request(48).has_value());
+    }
+    return {};
+  }
+};
+
+// 24. Such a struct's request counts as the write's one request: a second
+// one, before or after it, refuses the write.
+template <class T>
+void check_one_request(const T& object) {
+  auto s = writer_over_ff(encode_options{});
+  for (const bool before : {false, true}) {
+    SCOPED_TRACE(before);
+    const auto r = s->write(asking_around<T>{&object, before});
+    ASSERT_FALSE(r.has_value());
+    EXPECT_EQ(r.error().code, errc::invalid_state);
+    EXPECT_EQ(r.error().message, "encode_with asked for its output more than once");
+    EXPECT_EQ(s->statistics().object_count, 1u);
+  }
+  ASSERT_TRUE(s->close().has_value());
+  EXPECT_EQ(blfx::test::read_all(s.bytes()).objects(), 1u);
+}
+
+TEST(EncodeWith, WholeStructuresTakeTheOneRequest) {
+  check_one_request(whole_struct<blfx::can_message>(48));
+  blfx::can_fd_message64 m;
+  const std::vector<std::byte> data(64, std::byte{0xA7});
+  m.data = std::span<const std::byte>(data);
+  check_one_request(m);
+}
 
 }  // namespace

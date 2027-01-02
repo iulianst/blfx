@@ -61,8 +61,8 @@ named, so take them as a guide.
   28 ns), skipping it less than half. Writing one takes about a third less on
   Windows and a fifth less on Linux; a later change cuts the work of a write,
   without the time for the disk, by about a further half on Windows. The
-  newest change takes another 12 % off uncompressed CAN messages and 8 % off
-  CAN FD on a laptop with Windows.
+  two newest changes together take another 28 % off uncompressed CAN messages
+  (59 to 42 ns) and 21 % off CAN FD (104 to 82 ns) on a laptop with Windows.
 - **Small messages through the C interface:** finding the handle, locking it
   and reading were each made cheaper. The last of these changes alone halves
   the time to read a CAN message on Windows (94 to 45 ns). Writing one to an
