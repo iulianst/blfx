@@ -61,7 +61,7 @@ TEST(CabiReadInternal, CloseReleasesTheReadState) {
   handle_entry* const entry = blfx::detail::cabi::registry().find(h);
   ASSERT_NE(entry, nullptr);
   {
-    const std::lock_guard<std::mutex> lock(entry->mutex);
+    const std::lock_guard lock(entry->mutex);
     ASSERT_TRUE(entry->reading->pending.has_value());
     ASSERT_TRUE(entry->reading->taken.has_value());
     ASSERT_EQ(entry->reading->blocks.size(), 1u);
@@ -80,7 +80,7 @@ TEST(CabiReadInternal, CloseReleasesTheReadState) {
   }
   EXPECT_EQ(BLCloseHandle(h), 1);
   {
-    const std::lock_guard<std::mutex> lock(entry->mutex);
+    const std::lock_guard lock(entry->mutex);
     EXPECT_EQ(entry->handle.load(), 0u);
     EXPECT_FALSE(entry->read.has_value());
     EXPECT_FALSE(entry->reading.has_value());  // the held view, blocks and records with it
@@ -109,7 +109,7 @@ TEST(CabiReadInternal, RefusedReadRecordsTheBuffer) {
   handle_entry* const entry = blfx::detail::cabi::registry().find(h.get());
   ASSERT_NE(entry, nullptr);
   const auto record_of = [&](const void* at) -> std::size_t {
-    const std::lock_guard<std::mutex> lock(entry->mutex);
+    const std::lock_guard lock(entry->mutex);
     return entry->reading->record_of(reinterpret_cast<std::uintptr_t>(at)).value_or(0);
   };
   EXPECT_EQ(record_of(b.data()), b.size());
@@ -143,11 +143,11 @@ TEST(CabiReadInternal, EverySizedReadRecordsOncePerAddress) {
   handle_entry* const entry = blfx::detail::cabi::registry().find(h.get());
   ASSERT_NE(entry, nullptr);
   const auto record_of = [&](const void* at) -> std::size_t {
-    const std::lock_guard<std::mutex> lock(entry->mutex);
+    const std::lock_guard lock(entry->mutex);
     return entry->reading->record_of(reinterpret_cast<std::uintptr_t>(at)).value_or(0);
   };
   const auto records = [&] {
-    const std::lock_guard<std::mutex> lock(entry->mutex);
+    const std::lock_guard lock(entry->mutex);
     return entry->reading->record_count();
   };
   blfx::test::guarded_buffer b(56);
@@ -197,11 +197,11 @@ TEST(CabiReadInternal, LatestRecordShadowsOlderOne) {
   handle_entry* const entry = blfx::detail::cabi::registry().find(h);
   ASSERT_NE(entry, nullptr);
   const auto record_of = [&](const void* at) -> std::size_t {
-    const std::lock_guard<std::mutex> lock(entry->mutex);
+    const std::lock_guard lock(entry->mutex);
     return entry->reading->record_of(reinterpret_cast<std::uintptr_t>(at)).value_or(0);
   };
   const auto records = [&] {
-    const std::lock_guard<std::mutex> lock(entry->mutex);
+    const std::lock_guard lock(entry->mutex);
     return entry->reading->record_count();
   };
   blfx::test::guarded_buffer a(56);
@@ -222,7 +222,7 @@ TEST(CabiReadInternal, LatestRecordShadowsOlderOne) {
     EXPECT_EQ(records(), i == 0 ? 1u : 2u);
   }
   EXPECT_EQ(BLCloseHandle(h), 1);
-  const std::lock_guard<std::mutex> lock(entry->mutex);
+  const std::lock_guard lock(entry->mutex);
   EXPECT_FALSE(entry->reading.has_value());  // every record with it
 }
 
@@ -245,7 +245,7 @@ TEST(CabiReadInternal, HeldBytesSurviveStatisticsAndAttributeCount) {
   const std::byte* held_at = nullptr;
   std::vector<std::byte> held;
   {
-    const std::lock_guard<std::mutex> lock(entry->mutex);
+    const std::lock_guard lock(entry->mutex);
     ASSERT_TRUE(entry->reading->taken.has_value());
     held_at = entry->reading->taken->bytes().data();
     held.assign(entry->reading->taken->bytes().begin(), entry->reading->taken->bytes().end());
@@ -263,7 +263,7 @@ TEST(CabiReadInternal, HeldBytesSurviveStatisticsAndAttributeCount) {
   EXPECT_EQ(count, 0u);
 
   {
-    const std::lock_guard<std::mutex> lock(entry->mutex);
+    const std::lock_guard lock(entry->mutex);
     ASSERT_TRUE(entry->reading->pending.has_value());
     ASSERT_TRUE(entry->reading->taken.has_value());
     EXPECT_EQ(entry->reading->taken->bytes().data(), held_at);
@@ -300,7 +300,7 @@ TEST(CabiReadInternal, FreedEntryKeptEmptyAndReused) {
     ASSERT_EQ(BLReadObjectSecure(h, b.object(), b.size()), 1);
     const unsigned char* const frame = blfx::test::slot_at(b, 64);
     {
-      const std::lock_guard<std::mutex> lock(entry->mutex);
+      const std::lock_guard lock(entry->mutex);
       // The second read took the entry the first free kept.
       EXPECT_TRUE(entry->reading->spare_block.empty());
       ASSERT_EQ(entry->reading->blocks.size(), 1u);
@@ -309,14 +309,14 @@ TEST(CabiReadInternal, FreedEntryKeptEmptyAndReused) {
     }
     ASSERT_EQ(BLFreeObject(h, b.object()), 1);
     {
-      const std::lock_guard<std::mutex> lock(entry->mutex);
+      const std::lock_guard lock(entry->mutex);
       EXPECT_TRUE(entry->reading->blocks.empty());
       ASSERT_FALSE(entry->reading->spare_block.empty());
       EXPECT_EQ(entry->reading->spare_block.mapped(), nullptr);  // its block freed by the free
     }
   }
   EXPECT_EQ(BLCloseHandle(h), 1);
-  const std::lock_guard<std::mutex> lock(entry->mutex);
+  const std::lock_guard lock(entry->mutex);
   EXPECT_FALSE(entry->reading.has_value());  // the kept record with it
 }
 

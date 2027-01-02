@@ -310,6 +310,80 @@ TEST(CabiHandles, CallsWhileHandlesAreClosedAndReopened) {
   EXPECT_GT(worked.load(), 0);
 }
 
+// As CallsWhileHandlesAreClosedAndReopened, with calls long enough that the
+// others, the close included, fall asleep waiting for them: seeks whose
+// progress callback takes 100 us. Every call ends, every close works, and no
+// call works on another handle.
+TEST(CabiHandles, SleepingCallsWhileHandlesAreClosedAndReopened) {
+  scratch_dir dir;
+  constexpr int files = 2;
+  const std::string paths[files] = {narrow(dir / "0.blf"), narrow(dir / "1.blf")};
+  for (int f = 0; f < files; ++f) {
+    BLHANDLE w = BLCreateFile(paths[f].c_str(), write_mode);
+    ASSERT_NE(w, BLINVALID_HANDLE_VALUE);
+    ASSERT_EQ(BLSetApplication(w, static_cast<std::uint8_t>(1 + f), 0, 0, 0), 1);
+    ASSERT_EQ(BLCloseHandle(w), 1);
+  }
+  constexpr int rounds = 150;
+  std::vector<std::atomic<BLHANDLE>> handles(rounds);
+  std::atomic<int> opened{0};
+  std::atomic<bool> stop{false};
+  std::atomic<int> wrong{0};
+  std::atomic<int> worked{0};
+  std::atomic<int> sought{0};
+  std::vector<std::thread> pool;
+  for (int t = 0; t < 4; ++t) {
+    pool.emplace_back([&, t] {
+      while (!stop) {
+        const int i = opened.load() - 1;
+        if (i < 0) {
+          continue;
+        }
+        BLHANDLE const h = handles[static_cast<std::size_t>(i)];
+        if (t < 2) {
+          (void)BLSeekTime(
+              h, 0, &sought,
+              [](void* count, float) -> int {
+                const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(100);
+                while (std::chrono::steady_clock::now() < until) {
+                }
+                ++*static_cast<std::atomic<int>*>(count);
+                return 0;
+              },
+              0);
+          continue;
+        }
+        VBLFileStatisticsEx x{};
+        x.mStatisticsSize = 136;
+        if (BLGetFileStatisticsEx(h, &x) == 1) {
+          ++worked;
+          wrong += x.mApplicationID != 1 + i % files ? 1 : 0;
+        }
+      }
+    });
+  }
+  int closed = 0;
+  for (int i = 0; i < rounds; ++i) {
+    BLHANDLE h = BLCreateFile(paths[i % files].c_str(), read_mode);
+    handles[static_cast<std::size_t>(i)] = h;
+    opened = i + 1;
+    const int before = worked;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
+    while (worked == before && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::yield();
+    }
+    closed += BLCloseHandle(h);
+  }
+  stop = true;
+  for (auto& t : pool) {
+    t.join();
+  }
+  EXPECT_EQ(closed, rounds);
+  EXPECT_EQ(wrong.load(), 0);
+  EXPECT_GT(worked.load(), 0);
+  EXPECT_GT(sought.load(), 0);
+}
+
 // Several threads opening and closing handles at once get distinct values.
 TEST(CabiHandles, ConcurrentCreatesDistinct) {
   scratch_dir dir;

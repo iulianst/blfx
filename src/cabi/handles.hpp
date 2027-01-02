@@ -25,7 +25,7 @@
 // reference: at worst the entry stands for nothing, or for another handle,
 // by then. Which handle it stands for is in the entry (`handle`, 0 for
 // none), and every call compares it with the value it was given before it
-// takes the entry's mutex and again once it holds it. Handle values are
+// takes the entry's lock and again once it holds it. Handle values are
 // never reused, so a closed handle's value matches no entry.
 //
 // Lookup: a small table, indexed by the handle value's low counter bits,
@@ -34,23 +34,23 @@
 // apart, or a multiple of that) goes through the map until that one is
 // closed; so does a value that names nothing.
 //
-// Locking: the registry's mutex guards the map and the list of free
-// entries, and is never held while an entry is used; each entry has its own
-// mutex, held for the whole of a call on that handle, so calls on one handle
-// from several threads run one after another. A close takes the handle out
-// of the registry and clears `handle` first, then takes the entry's mutex: a
-// call running on another thread finishes before the close goes on, a call
-// that waits for the mutex or comes later fails. A call that has to wait
-// says so first (`waiting`), and an entry with a waiting call is not used for
-// a new handle: a call never waits for a call on another handle than its own.
-// Nothing more is promised to calls that wait for one handle: in which order
-// they are served, and how often a thread that calls without a pause gets the
-// mutex before them, is as std::mutex has it.
+// Locking: the registry's mutex guards the map and the list of free entries,
+// and is never held while an entry is used; each entry has its own lock
+// (handle_lock.hpp), held for the whole of a call on that handle, so calls on
+// one handle from several threads run one after another. A close takes the
+// handle out of the registry and clears `handle` first, then takes the
+// entry's lock: a call running on another thread finishes before the close
+// goes on, a call that waits for the lock or comes later fails. A call that
+// has to wait says so first (handle_lock::waiting()), and an entry with a
+// waiting call is not used for a new handle: a call never waits for a call on
+// another handle than its own. In which order waiting calls are served is not
+// defined; a call normally gets in beside a thread that calls without a pause
+// within some microseconds (handle_lock.hpp).
 //
 // Re-entry: while a seek runs, the entry names the thread running it
 // (`seeking`), and every call on that handle from that thread (the seek's
 // progress callback calling back into it) returns 0 at once, without
-// taking the entry's mutex, which that thread already holds; a close from
+// taking the entry's lock, which that thread already holds; a close from
 // there leaves the handle open (docs/format-notes.md §16). Calls from other
 // threads wait for the seek as for any call. A metadata enumeration marks
 // its thread the same way (`enumerating`), for the calls its callback makes
@@ -59,6 +59,7 @@
 #define BLFX_SRC_CABI_HANDLES_HPP
 
 #include "../api/attribute_store.hpp"
+#include "handle_lock.hpp"
 #include "read_state.hpp"
 
 #include <blfx/reader.hpp>
@@ -75,13 +76,6 @@
 #include <unordered_map>
 #include <vector>
 
-#if defined(__has_include)
-#if __has_include(<sys/single_threaded.h>)
-#include <sys/single_threaded.h>  // glibc's __libc_single_threaded
-#define BLFX_KNOWS_SINGLE_THREADED 1
-#endif
-#endif
-
 // The Ex2 create functions' callback interface (blfx/binlog_compat.h).
 struct IBLCallback;
 
@@ -95,9 +89,7 @@ struct handle_entry {
   // The value of the handle this entry stands for; 0 while it stands for
   // none (not committed yet, being closed, closed).
   std::atomic<std::uintptr_t> handle{0};
-  // The calls on this entry that found the lock held and wait for it.
-  std::atomic<std::uint32_t> waiting{0};
-  std::mutex mutex;  // held for the whole of a call on this handle
+  handle_lock mutex;  // held for the whole of a call on this handle
   // The thread running a seek on this handle, while it runs (set and
   // cleared under `mutex`, by that thread); a default id otherwise. Read
   // without the mutex, by a call on this handle before it locks: a call
@@ -126,7 +118,7 @@ struct handle_entry {
   // held, when the entry does not stand for it (any more): known at once
   // when that is so already, without waiting for a call on another handle.
   [[nodiscard]] bool lock_for(std::uintptr_t value) {
-    if (!lock_if_free() && !wait_for(value)) {
+    if (!mutex.try_lock() && !wait_for(value)) {
       return false;
     }
     if (handle.load(std::memory_order_relaxed) != value) {
@@ -141,20 +133,6 @@ struct handle_entry {
   void clear() noexcept;
 
 private:
-  // Takes `mutex` unless another thread holds it. In a process that has only
-  // one thread nobody else can hold it, and lock() takes it at once (save in
-  // a child forked during another thread's call, which must not use blfx,
-  // docs/format-notes.md §18); glibc spares such a process the atomic
-  // operation there, not in try_lock().
-  [[nodiscard]] bool lock_if_free() {
-#if defined(BLFX_KNOWS_SINGLE_THREADED)
-    if (__libc_single_threaded != 0) {
-      mutex.lock();
-      return true;
-    }
-#endif
-    return mutex.try_lock();
-  }
   bool wait_for(std::uintptr_t value);
 };
 

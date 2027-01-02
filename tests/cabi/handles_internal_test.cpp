@@ -112,8 +112,8 @@ TEST(CabiHandles, ReservedValueNamesNothing) {
 }
 
 // A close that comes while another call already holds the handle's entry
-// (it found the entry, and waits for its mutex): the call sees the entry
-// closed and fails. Deterministic: this test holds the entry's mutex, lets
+// (it found the entry, and waits for its lock): the call sees the entry
+// closed and fails. Deterministic: this test holds the entry's lock, lets
 // the call find the entry, then closes the handle as BLCloseHandle does
 // (removed, writer closed and dropped) before letting go.
 TEST(CabiHandles, CloseWhileACallHoldsTheEntry) {
@@ -122,7 +122,7 @@ TEST(CabiHandles, CloseWhileACallHoldsTheEntry) {
   ASSERT_NE(h, BLINVALID_HANDLE_VALUE);
   handle_entry* const entry = blfx::detail::cabi::registry().find(h);
   ASSERT_NE(entry, nullptr);
-  std::unique_lock<std::mutex> lock(entry->mutex);
+  std::unique_lock lock(entry->mutex);
   std::atomic<int> result{-1};
   std::thread caller([&] {
     VBLFileStatisticsEx x{};
@@ -130,10 +130,10 @@ TEST(CabiHandles, CloseWhileACallHoldsTheEntry) {
     result = BLGetFileStatisticsEx(h, &x);
   });
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
-  while (entry->waiting.load() == 0 && std::chrono::steady_clock::now() < deadline) {
+  while (entry->mutex.waiting() == 0 && std::chrono::steady_clock::now() < deadline) {
     std::this_thread::yield();
   }
-  const bool call_waits = entry->waiting.load() != 0;
+  const bool call_waits = entry->mutex.waiting() != 0;
   handle_entry* const removed = blfx::detail::cabi::registry().remove(h);
   EXPECT_EQ(removed, entry);
   const bool writer_closed = entry->write->close().has_value();
@@ -163,11 +163,11 @@ void join_by(std::thread& t, const std::atomic<bool>& done, std::chrono::steady_
 }
 
 // The real BLCloseHandle against a call already waiting on the entry: the
-// statistics call has found the entry and waits for its mutex, the close
+// statistics call has found the entry and waits for its lock, the close
 // has removed the handle and waits for the lock too. Whichever gets it
 // first, the call sees that its handle is gone (0): never a call on a
 // dropped writer. Afterwards the entry is without a handle and holds
-// neither a reader nor a writer. Each round holds the entry's mutex itself,
+// neither a reader nor a writer. Each round holds the entry's lock itself,
 // so both threads are waiting before either runs.
 TEST(CabiHandles, RealCloseWhileACallWaitsOnTheEntry) {
   for (int round = 0; round < 8; ++round) {
@@ -181,7 +181,7 @@ TEST(CabiHandles, RealCloseWhileACallWaitsOnTheEntry) {
     std::atomic<int> closing{-1};
     std::atomic<bool> statistics_done{false};
     std::atomic<bool> close_done{false};
-    std::unique_lock<std::mutex> lock(entry->mutex);
+    std::unique_lock lock(entry->mutex);
     std::thread caller([&] {
       VBLFileStatisticsEx x{};
       x.mStatisticsSize = 136;
@@ -189,10 +189,10 @@ TEST(CabiHandles, RealCloseWhileACallWaitsOnTheEntry) {
       statistics_done = true;
     });
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
-    while (entry->waiting.load() == 0 && std::chrono::steady_clock::now() < deadline) {
+    while (entry->mutex.waiting() == 0 && std::chrono::steady_clock::now() < deadline) {
       std::this_thread::yield();
     }
-    const bool call_waits = entry->waiting.load() != 0;
+    const bool call_waits = entry->mutex.waiting() != 0;
     std::thread closer([&] {
       closing = BLCloseHandle(h);
       close_done = true;
@@ -209,7 +209,7 @@ TEST(CabiHandles, RealCloseWhileACallWaitsOnTheEntry) {
     EXPECT_EQ(closing.load(), 1);
     EXPECT_EQ(statistics.load(), 0);
     {
-      const std::lock_guard<std::mutex> g(entry->mutex);
+      const std::lock_guard g(entry->mutex);
       EXPECT_EQ(entry->handle.load(), 0u);
       EXPECT_FALSE(entry->read.has_value());
       EXPECT_FALSE(entry->write.has_value());
@@ -251,7 +251,7 @@ TEST(CabiHandles, ReusedEntryRefusesTheClosedValue) {
   EXPECT_EQ(BLCloseHandle(old), 0);
   EXPECT_FALSE(entry->lock_for(value_of(old)));  // the lock free
   {
-    const std::lock_guard<std::mutex> running(entry->mutex);  // a call on `h`
+    const std::lock_guard running(entry->mutex);  // a call on `h`
     bool taken = true;
     std::atomic<bool> done{false};
     std::thread late([&] {
@@ -275,7 +275,7 @@ TEST(CabiHandles, EntryWaitedOnIsNotReused) {
   auto& registry = blfx::detail::cabi::registry();
   handle_entry* const entry = registry.find(old);
   ASSERT_NE(entry, nullptr);
-  std::unique_lock<std::mutex> lock(entry->mutex);
+  std::unique_lock lock(entry->mutex);
   std::atomic<int> result{-1};
   std::atomic<bool> done{false};
   std::thread caller([&] {
@@ -283,10 +283,10 @@ TEST(CabiHandles, EntryWaitedOnIsNotReused) {
     done = true;
   });
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
-  while (entry->waiting.load() == 0 && std::chrono::steady_clock::now() < deadline) {
+  while (entry->mutex.waiting() == 0 && std::chrono::steady_clock::now() < deadline) {
     std::this_thread::yield();
   }
-  const bool call_waits = entry->waiting.load() != 0;
+  const bool call_waits = entry->mutex.waiting() != 0;
   // BLCloseHandle's steps, with the lock still held.
   ASSERT_EQ(registry.remove(old), entry);
   entry->clear();
@@ -396,7 +396,7 @@ TEST(CabiHandles, EntryWithNeitherReaderNorWriterIsRefused) {
   handle_entry* const entry = blfx::detail::cabi::registry().find(h);
   ASSERT_NE(entry, nullptr);
   {
-    const std::lock_guard<std::mutex> lock(entry->mutex);
+    const std::lock_guard lock(entry->mutex);
     ASSERT_TRUE(entry->write.has_value());
     ASSERT_TRUE(entry->write->close().has_value());
     entry->write.reset();
@@ -431,7 +431,7 @@ TEST(CabiFile, FlushOnAFailedWriterFails) {
   const auto state = std::make_shared<blfx::test::sink_state>();
   state->fail_flush = true;
   {
-    const std::lock_guard<std::mutex> lock(entry->mutex);
+    const std::lock_guard lock(entry->mutex);
     ASSERT_TRUE(entry->write.has_value());
     ASSERT_TRUE(entry->write->close().has_value());
     auto failing = blfx::writer::create(std::make_unique<blfx::test::failing_sink>(state));
@@ -460,7 +460,7 @@ TEST(CabiWrite, MetadataRefusedBelowVersion4010600) {
   ASSERT_NE(entry, nullptr);
   const auto state = std::make_shared<blfx::test::sink_state>();
   {
-    const std::lock_guard<std::mutex> lock(entry->mutex);
+    const std::lock_guard lock(entry->mutex);
     ASSERT_TRUE(entry->write.has_value());
     ASSERT_TRUE(entry->write->close().has_value());
     blfx::writer_options o;
@@ -474,7 +474,7 @@ TEST(CabiWrite, MetadataRefusedBelowVersion4010600) {
   const char text[] = "a document";
   EXPECT_EQ(BLWriteMetadata(h, text, 10, 1), 0);
   {
-    const std::lock_guard<std::mutex> lock(entry->mutex);
+    const std::lock_guard lock(entry->mutex);
     EXPECT_EQ(entry->write->statistics().object_count, 0u);
     ASSERT_TRUE(entry->write->close().has_value());
   }
@@ -567,7 +567,7 @@ TEST(CabiEx2, CallbackKeptWithTheHandle) {
 void replace_writer(BLHANDLE h, blfx::writer replacement) {
   const auto entry = blfx::detail::cabi::registry().find(h);
   ASSERT_NE(entry, nullptr);
-  const std::lock_guard<std::mutex> lock(entry->mutex);
+  const std::lock_guard lock(entry->mutex);
   ASSERT_TRUE(entry->write.has_value());
   ASSERT_TRUE(entry->write->close().has_value());
   entry->write.reset();

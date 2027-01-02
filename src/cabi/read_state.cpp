@@ -3,11 +3,15 @@
 #include "read_state.hpp"
 
 #include "../api/reader_access.hpp"
+#include "../api/reader_whole.hpp"
 #include "../internal_error.hpp"
 #include "../types/seek_key.hpp"
 #include "memory_form.hpp"
 
 #include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <memory>
 #include <optional>
@@ -25,15 +29,20 @@ namespace {
 // The base header (CAN_and_General §3.1.3): signature +0, header size +4,
 // header version +6, object size +8, object type +12.
 constexpr std::size_t signature_at = 0;
-constexpr std::size_t header_size_at = 4;
-constexpr std::size_t header_version_at = 6;
-constexpr std::size_t object_size_at = 8;
 constexpr std::size_t type_at = 12;
+// Flags and timestamp, in every header version that holds them (§3.1.4 to
+// §3.1.6).
+constexpr std::size_t flags_at = 16;
+constexpr std::size_t timestamp_at = 24;
+// announced_object begins as a base header is stored.
+static_assert(offsetof(announced_object, signature) == signature_at &&
+              offsetof(announced_object, header_size) == 4 && offsetof(announced_object, header_version) == 6 &&
+              offsetof(announced_object, object_size) == 8 && offsetof(announced_object, object_type_raw) == type_at);
 
 // Whether the caller's base header names the announced object: its
 // signature and type number, the fields a peek wrote (docs/format-notes.md
 // §18). Reads bytes 0..3 and 12..15 only; the caller's buffer holds 16.
-bool names(const object_header& pending, const unsigned char* base) noexcept {
+bool names(const announced_object& pending, const unsigned char* base) noexcept {
   std::uint32_t signature = 0;
   std::uint32_t type = 0;
   std::memcpy(&signature, base + signature_at, sizeof signature);
@@ -43,6 +52,10 @@ bool names(const object_header& pending, const unsigned char* base) noexcept {
 
 // The types read as stored, verbatim: everything but the pointer types.
 bool read_as_stored(reader& r, read_state& s, unsigned char* object, std::size_t size) {
+  if (reader_access::read_whole(r, object, size)) {
+    s.forget();
+    return true;
+  }
   auto next = reader_access::next_for_read(r);
   if (!next || !next.value()) {
     // The object announced could not be read (its bytes run into a damaged
@@ -147,18 +160,28 @@ bool peek_object(reader& r, read_state& s, unsigned char* base) {
   if (s.pending) {
     return false;  // an object is announced already: a second peek fails
   }
-  // The header is decoded into `pending` itself, only when an object is
-  // found (the call fails otherwise, nothing announced).
-  auto peeked = reader_access::peek_for_read(r, s.pending);
+  std::array<std::byte, seek_key_min_size> first;
+  std::uint32_t object_size = 0;
+  if (reader_access::peek_whole(r, first.data(), first.size(), object_size)) {
+    announced_object& a = s.pending.emplace();
+    std::memcpy(static_cast<void*>(&a), first.data(), base_header_size);  // the base header's layout (asserted above)
+    if (object_size >= seek_key_min_size) {
+      std::memcpy(&a.flags, first.data() + flags_at, sizeof a.flags);
+      std::memcpy(&a.timestamp, first.data() + timestamp_at, sizeof a.timestamp);
+    }
+    std::memcpy(base, first.data(), base_header_size);
+    return true;
+  }
+  // Announced only when an object is found (the call fails otherwise).
+  std::optional<object_header> header;
+  auto peeked = reader_access::peek_for_read(r, header);
   if (!peeked || !peeked.value()) {
     return false;
   }
-  const object_header& h = *s.pending;
-  std::memcpy(base + signature_at, &h.signature, sizeof h.signature);
-  std::memcpy(base + header_size_at, &h.header_size, sizeof h.header_size);
-  std::memcpy(base + header_version_at, &h.header_version, sizeof h.header_version);
-  std::memcpy(base + object_size_at, &h.object_size, sizeof h.object_size);
-  std::memcpy(base + type_at, &h.object_type_raw, sizeof h.object_type_raw);
+  const object_header& h = *header;
+  const announced_object& a = s.pending.emplace(announced_object{
+      h.signature, h.header_size, h.header_version, h.object_size, h.object_type_raw, h.flags, h.timestamp});
+  std::memcpy(base, &a, base_header_size);
   return true;
 }
 
@@ -166,7 +189,7 @@ std::optional<std::uint64_t> peek_timestamp(const read_state& s) noexcept {
   if (!s.pending) {
     return std::nullopt;
   }
-  const object_header& h = *s.pending;
+  const announced_object& h = *s.pending;
   // In this order (docs/format-notes.md §16): a header version other than
   // 1, 2 or 3 fails; an object shorter than 32 bytes holds no flags and
   // timestamp pair and fails (nothing past its size is read, and no value
@@ -197,6 +220,9 @@ bool skip_object(reader& r, read_state& s, const unsigned char* base) {
   // (an allocation failure part-way) is finished by its next call, so the
   // object must not stay announced.
   s.forget();
+  if (reader_access::skip_whole(r)) {
+    return true;
+  }
   auto skipped = reader_access::skip_for_read(r);
   return skipped && skipped.value();
 }

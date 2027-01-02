@@ -243,7 +243,7 @@ TEST(CabiExt, FailedWriterAcceptsAndCloseApplies) {
   ASSERT_NE(entry, nullptr);
   const auto state = std::make_shared<blfx::test::sink_state>();
   {
-    const std::lock_guard<std::mutex> lock(entry->mutex);
+    const std::lock_guard lock(entry->mutex);
     ASSERT_TRUE(entry->write.has_value());
     ASSERT_TRUE(entry->write->close().has_value());
     auto replaced = blfx::writer::create(std::make_unique<blfx::test::registered_test_sink>(state));

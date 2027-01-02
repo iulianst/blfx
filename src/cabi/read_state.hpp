@@ -34,12 +34,27 @@
 
 namespace blfx::detail::cabi {
 
+// The announced object, as its first 32 bytes say: what the calls after the
+// peek need of it.
+struct announced_object {
+  std::uint32_t signature = 0;       // +0
+  std::uint16_t header_size = 0;     // +4
+  std::uint16_t header_version = 0;  // +6
+  std::uint32_t object_size = 0;     // +8
+  std::uint32_t object_type_raw = 0;  // +12
+  // +16 and +24, the same place in header versions 1, 2 and 3; 0 when the
+  // object is shorter than 32 bytes. Used for those versions only
+  // (peek_timestamp()).
+  std::uint32_t flags = 0;
+  std::uint64_t timestamp = 0;
+};
+
 // A read handle's state between calls. No timestamp is kept: a timestamp
 // peek answers from the announced object's own header only.
 struct read_state {
-  // The header of the object the last successful peek announced and no
+  // The object the last successful peek announced and no
   // read or skip has consumed yet; empty when none is announced.
-  std::optional<object_header> pending;
+  std::optional<announced_object> pending;
   // The announced object's bytes once a read of a pointer type has taken it
   // from the reader (the reader is then past it and its padding) and did not
   // finish: its object check refused it, or an allocation failed after the
@@ -48,7 +63,8 @@ struct read_state {
   // with no header decoded; the object's header is `pending`). The view is
   // valid until the reader's next read, skip or peek (its own next(), skip()
   // and peek(), or the C interface's reader_access::peek_for_read(),
-  // next_for_read() and skip_for_read()), seek_time() or rewind(), and until
+  // next_for_read() and skip_for_read(), and the short ways before them,
+  // peek_whole(), read_whole() and skip_whole()), seek_time() or rewind(), and until
   // the reader is destroyed: every call that calls one of those clears it
   // first (forget()), nothing calls the reader while it is set, and the close
   // clears it before it destroys the reader.

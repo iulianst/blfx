@@ -48,7 +48,7 @@ handle_entry& handle_registry::take_entry() {
   // either the count is seen here or the call sees that its handle is gone.
   for (std::size_t i = free_.size(); i-- > 0;) {
     handle_entry* const entry = free_[i];
-    if (entry->waiting.load() == 0) {
+    if (entry->mutex.waiting() == 0) {
       free_[i] = free_.back();
       free_.pop_back();
       return *entry;
@@ -143,17 +143,11 @@ bool handle_entry::wait_for(std::uintptr_t value) {
   // handle, so the lock waited for is that of a call on this handle (or of
   // its close, or one held for the moment another late call takes to see
   // that its handle is gone).
-  struct counted {
-    std::atomic<std::uint32_t>& count;
-    explicit counted(std::atomic<std::uint32_t>& c) noexcept : count(c) { count.fetch_add(1); }
-    counted(const counted&) = delete;
-    counted& operator=(const counted&) = delete;
-    ~counted() { count.fetch_sub(1); }
-  } const here(waiting);
+  const handle_lock::waiter here(mutex);
   if (handle.load() != value) {
     return false;
   }
-  mutex.lock();
+  mutex.wait();
   return true;
 }
 

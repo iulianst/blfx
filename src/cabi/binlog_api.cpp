@@ -63,7 +63,7 @@ constexpr std::uint32_t access_write = 0x40000000u;
 constexpr std::uint32_t access_read_write = access_read | access_write;  // opens for reading
 
 // Names the calling thread as `entry`'s seeking thread for its lifetime
-// (taken under the entry's mutex): cleared on every way out of the seek, a
+// (taken under the entry's lock): cleared on every way out of the seek, a
 // throw included, so no later call from this thread is refused.
 class seeking_scope {
 public:
@@ -335,7 +335,7 @@ int fill_statistics(BLHANDLE handle, void* out, std::uint32_t own_size) {
   if (out == nullptr) {
     return 0;
   }
-  return with_entry(handle, handle_kind::any, [&](handle_entry& e) {
+  return with_entry<handle_kind::any>(handle, [&](handle_entry& e) {
     auto* const bytes = static_cast<unsigned char*>(out);
     std::uint32_t stated = 0;
     std::memcpy(&stated, bytes, sizeof stated);
@@ -651,7 +651,7 @@ int BLFX_CALL BLCloseHandle(BLHANDLE handle) {
   try {
     // A close from the seek's callback on the handle being sought fails and
     // leaves the handle open: checked before the handle is removed, since
-    // the seek holds the entry's mutex on this thread.
+    // the seek holds the entry's lock on this thread.
     if (const handle_entry* const found = registry().find(handle); found != nullptr && reentered(*found)) {
       return 0;
     }
@@ -663,14 +663,14 @@ int BLFX_CALL BLCloseHandle(BLHANDLE handle) {
     }
     int result = 1;
     {
-      const std::lock_guard<std::mutex> lock(entry->mutex);
+      const std::lock_guard lock(entry->mutex);
       if (entry->write) {
         try {
           result = entry->write->close() ? 1 : 0;
         } catch (...) {
           result = 0;
         }
-        // The writer is destroyed below, under the entry's mutex, on both
+        // The writer is destroyed below, under the entry's lock, on both
         // paths. After a throw (an allocation failure) its close() was
         // interrupted, and the writer's destructor calls it again, which
         // finishes the file as far as it can (format-notes §18): a 0 from
@@ -695,14 +695,14 @@ int BLFX_CALL BLCloseHandle(BLHANDLE handle) {
 
 int BLFX_CALL BLSetApplication(BLHANDLE handle, uint8_t applicationId, uint8_t major, uint8_t minor,
                                uint8_t build) {
-  return with_entry(handle, handle_kind::writer, [&](handle_entry& e) {
+  return with_entry<handle_kind::writer>(handle, [&](handle_entry& e) {
     return e.write->set_application(applicationId, major, minor, build).has_value();
   });
 }
 
 int BLFX_CALL BLSetWriteOptions(BLHANDLE handle, uint32_t compressionLevel, uint32_t flags) {
   (void)flags;  // accepted and ignored (docs/format-notes.md §18)
-  return with_entry(handle, handle_kind::writer, [&](handle_entry& e) {
+  return with_entry<handle_kind::writer>(handle, [&](handle_entry& e) {
     // A level above 9 acts as 9 (docs/format-notes.md §4); limited here, in
     // 32 bits, so no level becomes a negative int.
     const int level = static_cast<int>(compressionLevel < 9u ? compressionLevel : 9u);
@@ -714,7 +714,7 @@ int BLFX_CALL BLSetMeasurementStartTime(BLHANDLE handle, SYSTEMTIME* startTime) 
   if (startTime == nullptr) {
     return 0;
   }
-  return with_entry(handle, handle_kind::writer, [&](handle_entry& e) {
+  return with_entry<handle_kind::writer>(handle, [&](handle_entry& e) {
     const blfx::system_time t{startTime->wYear,   startTime->wMonth,  startTime->wDayOfWeek,
                               startTime->wDay,    startTime->wHour,   startTime->wMinute,
                               startTime->wSecond, startTime->wMilliseconds};
@@ -730,7 +730,7 @@ int BLFX_CALL BLSetMeasurementStartTime2(BLHANDLE handle, SYSTEMTIME* startTime,
   if (startTime == nullptr) {
     return 0;
   }
-  return with_entry(handle, handle_kind::writer, [&](handle_entry& e) {
+  return with_entry<handle_kind::writer>(handle, [&](handle_entry& e) {
     const blfx::system_time t{startTime->wYear,   startTime->wMonth,  startTime->wDayOfWeek,
                               startTime->wDay,    startTime->wHour,   startTime->wMinute,
                               startTime->wSecond, startTime->wMilliseconds};
@@ -819,7 +819,7 @@ int BLFX_CALL BLWriteObject(BLHANDLE handle, VBLObjectHeaderBase* object) {
   if (object == nullptr) {
     return 0;
   }
-  return with_entry(handle, handle_kind::writer, [&](handle_entry& e) {
+  return with_entry<handle_kind::writer>(handle, [&](handle_entry& e) {
     const auto* const bytes = reinterpret_cast<const unsigned char*>(object);
     // The base header's 16 bytes are the only ones read before the checks
     // every type gets: the signature, a size of at least 16, and never a
@@ -851,7 +851,7 @@ int BLFX_CALL BLWriteObject(BLHANDLE handle, VBLObjectHeaderBase* object) {
 }
 
 int BLFX_CALL BLFlushFileBuffers(BLHANDLE handle, uint32_t flags) {
-  return with_entry(handle, handle_kind::writer, [&](handle_entry& e) {
+  return with_entry<handle_kind::writer>(handle, [&](handle_entry& e) {
     // Bit 0 closes the current container, bit 1 flushes the file; other
     // bits are ignored (docs/format-notes.md §18).
     // With neither bit the writer's state still decides: a failed or
@@ -865,7 +865,7 @@ int BLFX_CALL BLSetCommentAttributeString(BLHANDLE handle, const wchar_t* name, 
   if (name == nullptr || value == nullptr) {
     return 0;
   }
-  return with_entry(handle, handle_kind::any, [&](handle_entry& e) {
+  return with_entry<handle_kind::any>(handle, [&](handle_entry& e) {
     // The text at width 2 on every platform, as the reference library 5.9
     // writes it (format-notes §15, §18).
     std::optional<std::u16string> n = utf16_of(name);
@@ -898,7 +898,7 @@ int BLFX_CALL BLWriteMetadata(BLHANDLE handle, const char* data, uint32_t length
   if (data == nullptr || length == 0 || length >= (uint32_t{1} << 24)) {
     return 0;
   }
-  return with_entry(handle, handle_kind::writer, [&](handle_entry& e) {
+  return with_entry<handle_kind::writer>(handle, [&](handle_entry& e) {
     const std::span<const std::byte> document{reinterpret_cast<const std::byte*>(data), length};
     return e.write->write_metadata(document, type).has_value();
   });
@@ -912,7 +912,7 @@ int BLFX_CALL BLPeekObject(BLHANDLE handle, VBLObjectHeaderBase* base) {
   if (base == nullptr) {
     return 0;
   }
-  return with_entry(handle, handle_kind::reader, [&](handle_entry& e) {
+  return with_entry<handle_kind::reader>(handle, [&](handle_entry& e) {
     return blfx::detail::cabi::peek_object(*e.read, *e.reading, reinterpret_cast<unsigned char*>(base));
   });
 }
@@ -923,7 +923,7 @@ int BLFX_CALL BLPeekTimestamp(BLHANDLE handle, const VBLObjectHeaderBase* base, 
   if (base == nullptr || timestampNs == nullptr) {
     return 0;
   }
-  return with_entry(handle, handle_kind::reader, [&](handle_entry& e) {
+  return with_entry<handle_kind::reader>(handle, [&](handle_entry& e) {
     const std::optional<std::uint64_t> key = blfx::detail::cabi::peek_timestamp(*e.reading);
     if (!key) {
       return false;  // *timestampNs unchanged
@@ -937,7 +937,7 @@ int BLFX_CALL BLSkipObject(BLHANDLE handle, VBLObjectHeaderBase* base) {
   if (base == nullptr) {
     return 0;
   }
-  return with_entry(handle, handle_kind::reader, [&](handle_entry& e) {
+  return with_entry<handle_kind::reader>(handle, [&](handle_entry& e) {
     return blfx::detail::cabi::skip_object(*e.read, *e.reading, reinterpret_cast<const unsigned char*>(base));
   });
 }
@@ -946,7 +946,7 @@ int BLFX_CALL BLReadObjectSecure(BLHANDLE handle, VBLObjectHeaderBase* object, s
   if (object == nullptr) {
     return 0;
   }
-  return with_entry(handle, handle_kind::reader, [&](handle_entry& e) {
+  return with_entry<handle_kind::reader>(handle, [&](handle_entry& e) {
     return blfx::detail::cabi::read_object_secure(*e.read, *e.reading, reinterpret_cast<unsigned char*>(object),
                                                   size);
   });
@@ -965,14 +965,14 @@ int BLFX_CALL BLFreeObject(BLHANDLE handle, VBLObjectHeaderBase* object) {
   if (object == nullptr) {
     return 0;
   }
-  return with_entry(handle, handle_kind::reader, [&](handle_entry& e) {
+  return with_entry<handle_kind::reader>(handle, [&](handle_entry& e) {
     return blfx::detail::cabi::free_object(*e.reading, reinterpret_cast<const unsigned char*>(object));
   });
 }
 
 int BLFX_CALL BLSeekTime(BLHANDLE handle, uint64_t timestampNs, void* argument,
                          int(BLFX_CALLBACK_CALL* callback)(void*, float), uint16_t periodMs) {
-  return with_entry(handle, handle_kind::reader, [&](handle_entry& e) {
+  return with_entry<handle_kind::reader>(handle, [&](handle_entry& e) {
     // While the seek runs, a call on this handle from this thread (the
     // callback calling back in) fails at once instead of locking again.
     const seeking_scope scope(e);
@@ -1007,7 +1007,7 @@ int BLFX_CALL BLEnumMetadata(BLHANDLE handle, BLEnumMetadataCallback callback, v
   if (callback == nullptr) {
     return 0;
   }
-  return with_entry(handle, handle_kind::reader, [&](handle_entry& e) {
+  return with_entry<handle_kind::reader>(handle, [&](handle_entry& e) {
     // While it runs, a call on this handle from the callback fails at once.
     const enumerating_scope scope(e);
     struct target {
@@ -1043,7 +1043,7 @@ int BLFX_CALL BLGetNumCommentAttributes(BLHANDLE handle, uint32_t* count) {
   if (count == nullptr) {
     return 0;
   }
-  return with_entry(handle, handle_kind::any, [&](handle_entry& e) {
+  return with_entry<handle_kind::any>(handle, [&](handle_entry& e) {
     if (!can_list(e)) {
       return false;
     }
@@ -1058,7 +1058,7 @@ int BLFX_CALL BLGetCommentAttributeName(BLHANDLE handle, uint32_t index, wchar_t
   if (sizeInBytes == nullptr) {
     return 0;
   }
-  return with_entry(handle, handle_kind::any, [&](handle_entry& e) {
+  return with_entry<handle_kind::any>(handle, [&](handle_entry& e) {
     if (!can_list(e)) {
       if (name != nullptr) {
         *sizeInBytes = 0;  // as for an index past the list (below)
@@ -1086,7 +1086,7 @@ int BLFX_CALL BLGetCommentAttributeString(BLHANDLE handle, const wchar_t* name, 
   if (name == nullptr || sizeInBytes == nullptr) {
     return 0;
   }
-  return with_entry(handle, handle_kind::any, [&](handle_entry& e) {
+  return with_entry<handle_kind::any>(handle, [&](handle_entry& e) {
     const std::wstring_view wanted(name);
     // The first attribute in the listed order with that name (each name is
     // listed once; only names that differ in invalid units can match the
