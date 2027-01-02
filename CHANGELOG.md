@@ -1,5 +1,41 @@
 # Changelog
 
+## [0.4.0](https://github.com/iulianst/blfx/compare/v0.3.0...v0.4.0) (2027-01-02)
+
+
+### ⚠ BREAKING CHANGES
+
+* build with the vendored zlib-ng by default (check out vendors/zlib-ng, or set BLFX_USE_VENDORED_ZLIB_NG=OFF for zlib)
+
+### Features
+
+* add Python bindings for the reader ([2bc0623](https://github.com/iulianst/blfx/commit/2bc0623d361e52e333808d11ef05a377a07d1130))
+* build with the vendored zlib-ng by default (check out vendors/zlib-ng, or set BLFX_USE_VENDORED_ZLIB_NG=OFF for zlib) ([62c8b3a](https://github.com/iulianst/blfx/commit/62c8b3a0ccb6c934c705f14e6b5a5dc958ee5627))
+* detect concurrent calls on one reader or writer in debug-views builds ([44798b3](https://github.com/iulianst/blfx/commit/44798b38ef074ccd8732a481e208f4a59fb4f528))
+* read BLF objects in batches and as columns in Python ([6043dd4](https://github.com/iulianst/blfx/commit/6043dd4d47c8b5515df6c688bcaaac317fdc7780))
+* write BLF files from Python ([29eff68](https://github.com/iulianst/blfx/commit/29eff68ef1f666c32c606247a8394958dad3b7be))
+
+
+### Bug Fixes
+
+* export the functions of a shared library built with clang ([aecc111](https://github.com/iulianst/blfx/commit/aecc11160a5f3af0022bd31dc0356fa63915cb60))
+* limit what BLFreeObject frees when a read record could not be kept ([0bdc49c](https://github.com/iulianst/blfx/commit/0bdc49c740d1a996ff64b258e3eb064ff5995b17))
+
+
+### Performance
+
+* build small C++ messages in one pass ([1822ed0](https://github.com/iulianst/blfx/commit/1822ed0f6fe43f6c7763c8c7878dd578d3495214))
+* cheaper C interface reads and a short wait for a second thread ([97fea74](https://github.com/iulianst/blfx/commit/97fea741e7fbeea1ca0b5804e6ea73e400f7e248))
+* copy the C write path's fixed rows in runs ([aab5d25](https://github.com/iulianst/blfx/commit/aab5d25fdad95fb86deab62193e228c9c8961976))
+* find C handles without a shared lock and frame each C read once ([0bdc49c](https://github.com/iulianst/blfx/commit/0bdc49c740d1a996ff64b258e3eb064ff5995b17))
+* keep a freed block for the next read in the C interface ([d19205b](https://github.com/iulianst/blfx/commit/d19205b343acc7ee6973c1a1a37014cd5b6b769a))
+* open large files without walking every container ([03ac632](https://github.com/iulianst/blfx/commit/03ac63288df97f5960c1afa4a7856e9c8e1dbb3a))
+* read and write small messages with less fixed cost per object ([8c85161](https://github.com/iulianst/blfx/commit/8c85161a95a70540ac024b25288553a8f40e4e9b))
+* read BLF files faster in MSVC builds ([8c4185c](https://github.com/iulianst/blfx/commit/8c4185c542a23c9c1e9318e763ef17c858b46bb0))
+* write large uncompressed files faster on Windows ([a8c76ae](https://github.com/iulianst/blfx/commit/a8c76aeb783fbb032664cd793e2943625e9ee3d5))
+* write small messages with less work per message ([d2229d1](https://github.com/iulianst/blfx/commit/d2229d1784beed02327073d5cd378720b1e5d10f))
+* write small objects with less fixed cost each ([fca9a04](https://github.com/iulianst/blfx/commit/fca9a049937a424556fb98486678dbeb09b31ef6))
+
 ## [0.3.0](https://github.com/iulianst/blfx/compare/v0.2.0...v0.3.0) (2026-12-10)
 
 
