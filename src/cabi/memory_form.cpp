@@ -286,13 +286,13 @@ constexpr bool index_table_matches_scan() {
 }
 static_assert(index_table_matches_scan(), "the layout index table disagrees with the entries");
 
-// The fill's copies of the caller's members (fill_disk_form): an entry's
-// rows that are neither pointers nor length members, joined where one ends
-// at the next one's offset, so each run is one memcpy. Built at compile
-// time from the rows. A run never spans an alignment gap, a pointer slot or
-// a length member: those bytes stay as the fill writes them (zero, or the
-// planned length), and a gap is never read (memory_form.hpp). Kept apart
-// from memory_layout, which the read side shares.
+// The copies of the members both forms hold, at the same offsets
+// (fill_disk_form, write_memory_form): an entry's rows that are neither
+// pointers nor length members, joined where one ends at the next one's
+// offset, so each run is one memcpy. Built at compile time from the rows. A
+// run never spans an alignment gap, a pointer slot or a length member:
+// those bytes stay as the function writes them (zero, a planned length, a
+// pointer), and a gap is never read (memory_form.hpp).
 struct copy_run {
   std::uint32_t offset = 0;  // the same in the structure and on disk
   std::uint32_t bytes = 0;
@@ -314,7 +314,7 @@ constexpr bool is_length_index(const memory_layout& m, std::size_t index) {
   return false;
 }
 
-// Whether row `r` (row `index` of `m`) is copied from the caller's memory.
+// Whether row `r` (row `index` of `m`) is copied as it is.
 constexpr bool copied_row(const memory_layout& m, std::size_t index) {
   return m.members[index].kind != member_kind::pointer && !is_length_index(m, index);
 }
@@ -404,14 +404,14 @@ constexpr bool runs_cover_exactly() {
   }
   return true;
 }
-static_assert(runs_cover_exactly(), "the fill's runs do not cover exactly its members that are not pointers or lengths");
+static_assert(runs_cover_exactly(), "the runs do not cover exactly the members that are not pointers or lengths");
 
 // The runs of `layout`, an entry of the table (find_memory_layout()).
 const copy_runs& runs_for(const memory_layout& layout) noexcept {
   const std::size_t i =
       layout.number < index_by_number.size() ? index_by_number[layout.number] : layouts_by_number.size();
   if (i >= layouts_by_number.size() || &layouts_by_number[i] != &layout) {
-    internal_error("a disk form filled from a layout outside the table");
+    internal_error("a form written from a layout outside the table");
   }
   return runs_by_entry[i];
 }
@@ -814,17 +814,17 @@ void write_memory_form(const memory_layout& layout, const memory_plan& plan, std
   // The structure is built whole first, then copied up to `size`.
   std::array<unsigned char, max_memory_size> image{};
   const std::uint64_t struct_size = memory_size(layout);  // <= max_memory_size (compile time)
-  for (const member_row& r : layout.members) {
-    if (r.kind == member_kind::pointer) {
-      continue;
-    }
-    // Inside the fixed part, which the object holds (checked), and inside
-    // the structure (compile time).
-    const std::span<const std::byte> from = extent_of(object, r.disk_offset, r.size);
-    if (member_offset(r) + std::uint64_t{r.size} > struct_size) {
-      internal_error("a member outside its structure");
-    }
-    std::memcpy(image.data() + member_offset(r), from.data(), from.size());
+  // The members that are neither pointers nor lengths, at the same offsets
+  // in the structure and on disk, one copy for each run of adjacent ones
+  // (runs_by_entry): inside the fixed part, which the object holds
+  // (checked), and so inside the structure (compile time).
+  if (object.size() < layout.start) {
+    internal_error("an object without its fixed part passed the object check");
+  }
+  const copy_runs& runs = runs_for(layout);
+  for (std::size_t k = 0; k < runs.count; ++k) {
+    const copy_run& run = runs.runs[k];
+    std::memcpy(image.data() + run.offset, object.data() + run.offset, run.bytes);
   }
   // The length members as counted, the size field as computed.
   for (std::size_t j = 0; j < layout.parts.size(); ++j) {

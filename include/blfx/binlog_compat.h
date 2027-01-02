@@ -2779,8 +2779,10 @@ BLFX_C_API int BLFX_CALL BLReadObject(BLHANDLE handle, VBLObjectHeaderBase* obje
  * blocks held by the handle until a copy of the earlier structure is freed
  * or the handle is closed: memory grows with each such read. After the free or
  * the close, the pointer members name released memory: using them is a use
- * after free blfx cannot guard against (each block is its own allocation,
- * never handed out again, so a memory checker reports it). */
+ * after free blfx cannot guard against, and the memory may hold a later
+ * object by then (a handle keeps one small freed block for its next read;
+ * not under AddressSanitizer or in a BLFX_DEBUG_VIEWS build, so that the
+ * checker reports such a use). */
 BLFX_C_API int BLFX_CALL BLFreeObject(BLHANDLE handle, VBLObjectHeaderBase* object);
 /** The seek's progress callback receives `argument` and a progress value from
  * 0 to 1, and returns 0 to go on or anything else to cancel. It is a C

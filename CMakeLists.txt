@@ -267,7 +267,7 @@ if(BLFX_WITH_C_ABI)
   # binlog_api.cpp: the binlog-compatible functions (blfx/binlog_compat.h);
   # ext_api.cpp: blfx's own C functions on the same handles (blfx/blfx_ext.h).
   target_sources(blfx PRIVATE src/cabi/binlog_api.cpp src/cabi/ext_api.cpp src/cabi/compat_checks.cpp
-    src/cabi/handle_lock.cpp src/cabi/handles.cpp src/cabi/memory_form.cpp src/cabi/read_state.cpp)
+    src/cabi/handle_lock.cpp src/cabi/handles.cpp src/cabi/memory_form.cpp src/cabi/read_blocks.cpp src/cabi/read_state.cpp)
   if(WIN32)
     # blfx/binlog_compat.h includes <windows.h> and leaves these two to its
     # includer; blfx's own sources set them for themselves only.

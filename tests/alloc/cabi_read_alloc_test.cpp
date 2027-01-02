@@ -11,8 +11,8 @@
 // forgotten it, and the reader's next call finishes the skip, so the next
 // peek names the object after it and the old header is never paired with
 // that object. The same for a read of a pointer-type object, whose block
-// and block record are allocated after the reader gave the object (the
-// buffer's read record before it, and it stays): the object
+// is allocated after the reader gave the object (the buffer's read record
+// before it, and it stays): the object
 // stays announced with its bytes held, and the retry reads it.
 #include "../cabi/secure_read_cases.inc"
 
@@ -26,6 +26,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -239,15 +240,14 @@ TEST(CabiReadAlloc, FailedSkipPassesOverTheObject) {
 }
 
 // Each allocation of the read of a pointer-type object made to fail in turn
-// (the handle's record of the buffer, the block of its parts, and the
-// handle's record of the block): the read returns 0, writes nothing, leaves no block
+// (the handle's record of the buffer and the block of its parts): the read returns 0, writes nothing, leaves no block
 // allocated, and the object stays announced (a second peek fails, the
 // timestamp peek answers for it); the retry returns 1 with the parts, and
 // S is next. The type-120 reference object, and a test structure whose
 // text is converted to the platform's wchar_t (docs/format-notes.md §18).
 // The object is the second of two alike after A: the first is skipped, or
 // read and freed, so that the read under test runs both with no freed
-// record of a block to reuse and with one. Each case runs twice: once
+// block to reuse and with one. Each case runs twice: once
 // counting the read alone (no block left after a failure), once counting
 // from before the handle is opened to after it is closed (every allocation
 // released: nothing a failure left behind outlives the handle).
@@ -316,7 +316,9 @@ TEST(CabiReadPtrAlloc, FailedAllocationKeepsTheObject) {
             const int returned = BLReadObjectSecure(h.get(), b.object(), size);
             cn::fail_after(-1);
             if (!whole_handle) {
-              EXPECT_EQ(cn::snapshot().array_live, cn::injected_failures() == before ? 1 : 0)
+              // A block the first object's free kept is not allocated anew.
+              const bool kept = freed_first && blfx::detail::cabi::keeps_freed_blocks();
+              EXPECT_EQ(cn::snapshot().array_live, cn::injected_failures() == before && !kept ? 1 : 0)
                   << "a failed read left a block";
             }
             if (cn::injected_failures() == before) {
@@ -367,6 +369,63 @@ TEST(CabiReadPtrAlloc, FailedAllocationKeepsTheObject) {
       }
     }
   }
+}
+
+// A read whose allocations fail in turn while earlier reads' blocks are
+// held: every earlier block stays held with its bytes, and its free still
+// finds it. The type-120 reference four times after A, each read into its
+// own buffer and none freed; the failures start with the second (its block,
+// its buffer's record, and the entry the block held before moves to).
+TEST(CabiReadPtrAlloc, FailedAllocationKeepsEarlierBlocks) {
+  exempt_guard exempt;
+  scratch_dir dir;
+  const std::vector<unsigned char> frame = {0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7, 0xA8, 0xA9};
+  const auto object = blfx::test::ethernet_frame_ex_reference();
+  const auto file =
+      blfx::test::one_container_file({blfx::test::can_at(1000000, id_a), object, object, object, object});
+  int failures = 0;
+  bool completed = false;
+  for (int k = 0; k < 200 && !completed; ++k) {
+    SCOPED_TRACE(k);
+    read_handle h(dir, "held.blf", file);
+    expect_next_is(h.get(), id_a);
+    std::vector<std::unique_ptr<guarded_buffer>> buffers;
+    completed = true;
+    for (int i = 0; i < 4; ++i) {
+      buffers.push_back(std::make_unique<guarded_buffer>(72));
+      guarded_buffer& b = *buffers.back();
+      VBLObjectHeaderBase base;
+      ASSERT_TRUE(blfx::test::peek(h.get(), base));
+      b.put_base(base);
+      const int before = cn::injected_failures();
+      cn::reset();
+      if (i != 0) {
+        cn::fail_after(k);
+      }
+      int returned = BLReadObjectSecure(h.get(), b.object(), b.size());
+      cn::fail_after(-1);
+      if (cn::injected_failures() != before) {
+        ++failures;
+        completed = false;
+        EXPECT_EQ(returned, 0);
+        EXPECT_EQ(cn::snapshot().array_live, 0) << "a failed read left a block or freed an earlier one";
+        returned = BLReadObjectSecure(h.get(), b.object(), b.size());
+      }
+      ASSERT_EQ(returned, 1);
+      for (const auto& earlier : buffers) {
+        ASSERT_EQ(blfx::test::part_bytes(blfx::test::slot_at(*earlier, 64), frame.size()), frame);
+      }
+    }
+    for (const auto& b : buffers) {
+      EXPECT_EQ(BLFreeObject(h.get(), b->object()), 1);
+      EXPECT_EQ(BLFreeObject(h.get(), b->object()), 0);
+    }
+    if (::testing::Test::HasFailure()) {
+      return;
+    }
+  }
+  EXPECT_TRUE(completed) << "the reads never ran without a failure";
+  EXPECT_GE(failures, 3) << "fewer failures than allocations the reads make";
 }
 
 // The block of a read holds its parts one after the other, each at the next

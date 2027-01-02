@@ -5,12 +5,14 @@
 //
 // A peek frames the next object and announces it: its header is kept
 // (`pending`) until a read or a skip consumes it. A read of a type whose
-// structure holds pointers takes the object's bytes from the reader before
-// it checks them (`taken`); when the check refuses it, or an allocation
-// fails after it, the object stays announced with its bytes held, and a
-// repeated read or a skip uses those bytes without calling the reader.
-// Every call that takes the caller's header compares only what a peek wrote there (the signature and
-// the type number), and only after it knows the caller's buffer holds the
+// structure holds pointers reads an object that lies whole in the payload
+// there, and passes over it once it is read. Any other object, and one the
+// check refuses, it takes from the reader before it checks it (`taken`);
+// when the check then refuses it, or an allocation fails, the object stays
+// announced with its bytes held, and a repeated read or a skip uses those
+// bytes without calling the reader.
+// Every call that takes the caller's header compares only what a peek
+// wrote there (the signature and the type number), and only after it knows the caller's buffer holds the
 // 16 bytes of a base header. A call that fails one of its checks writes
 // nothing and leaves the announced object as it was; it allocates nothing,
 // except the sized read's read record (below), which every sized read
@@ -20,6 +22,8 @@
 // (std::bad_alloc), which keeps it so that the read can be retried.
 #ifndef BLFX_SRC_CABI_READ_STATE_HPP
 #define BLFX_SRC_CABI_READ_STATE_HPP
+
+#include "read_blocks.hpp"
 
 #include <blfx/object_header.hpp>
 #include <blfx/reader.hpp>
@@ -69,18 +73,12 @@ struct read_state {
   // first (forget()), nothing calls the reader while it is set, and the close
   // clears it before it destroys the reader.
   std::optional<object_view> taken;
-  // The blocks the reads handed out, keyed by their address (each block
-  // holds the parts of one read); freed by a free whose structure names the
+  // The blocks the reads handed out (each holds the parts of one read),
+  // known by their addresses; released by a free whose structure names the
   // block's address in a slot it may read (free_object), or by the close
-  // (before the reader goes).
-  using block_map = std::unordered_map<std::uintptr_t, std::unique_ptr<std::byte[]>>;
-  block_map blocks;
-  // The entry of `blocks` the latest free took out, its block already freed
-  // (it holds none: nothing a caller freed is ever handed out again); the
-  // next read of a pointer type puts its own block in it and inserts it,
-  // instead of allocating an entry. Empty when none is kept. Dropped by the
-  // close with the blocks.
-  block_map::node_type spare_block;
+  // (before the reader goes). One released block may be kept for the next
+  // read (read_blocks.hpp).
+  read_blocks blocks;
   // The read records: for each buffer address a sized read was given (of
   // any type and any size), the buffer size of the latest such read,
   // whether it succeeded, was refused or failed. A free of that address
@@ -228,8 +226,8 @@ bool skip_object(reader& r, read_state& s, const unsigned char* base);
 // passed but the reader cannot give the object's bytes (an error; the
 // strict reader is then at its end), nothing is written and nothing stays
 // announced; when an allocation fails (std::bad_alloc, thrown to the
-// caller), nothing is written, nothing allocated stays but the read
-// record, and the object stays announced, so that a retry reads it.
+// caller), nothing is written, no block is registered, and the object
+// stays announced, so that a retry reads it.
 bool read_object_secure(reader& r, read_state& s, unsigned char* object, std::size_t size);
 
 // BLFreeObject (docs/format-notes.md §18). When a read recorded at
@@ -241,8 +239,7 @@ bool read_object_secure(reader& r, read_state& s, unsigned char* object, std::si
 // address, only the slots that lay wholly within that read's size; otherwise
 // (a buffer only a peek wrote, or the caller's own) every slot (the caller's
 // structure is the type's). Each slot value is only looked up, never
-// dereferenced: a registered block is freed and unregistered (its entry,
-// emptied, kept as read_state::spare_block, replacing any kept before), the
+// dereferenced: a registered block is released (read_blocks.hpp), the
 // empty-part sentinel counts as released, any other value is ignored. The
 // read record of `object`'s address is kept, so a repeated free reads within
 // the same size (a later read into that address replaces it; the close drops

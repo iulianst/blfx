@@ -554,8 +554,8 @@ object of any type from its bytes.
 - **Free each read once, through one structure.** `BLFreeObject` releases
   the memory a read's pointer members name. blfx knows that memory by its
   address, so a second free of the same structure, after a later read was
-  given memory at the same address, releases the newer read's memory.
-  That is a double free on the caller's side;
+  given memory at the same address (the next read usually is), releases
+  the newer read's memory. That is a double free on the caller's side;
   blfx's own memory stays sound, but the newer structure is left pointing
   at released memory ([format notes](docs/format-notes.md) §18).
 - **Rules the C interface cannot check** (format notes §16, §18):
@@ -564,8 +564,9 @@ object of any type from its bytes.
     of the earlier structure is freed): free each read before reusing its
     buffer;
   - pointer members point at released memory after the free or the close:
-    using them is a use after free (each block is its own allocation,
-    never reused, so AddressSanitizer reports it);
+    using them is a use after free, and the memory may hold a later
+    object by then (a handle keeps one small freed block for its next
+    read, but not under AddressSanitizer, which reports such a use);
   - every size the caller states (a read's buffer size, an object's size
     field given to `BLWriteObject`, the statistics size, the attribute
     getters' sizes) is taken as the size of the memory behind its

@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstring>
+#include <span>
 
 namespace blfx::detail {
 
@@ -68,6 +69,24 @@ inline bool reader_access::skip_whole(reader& r) {
     return false;
   }
   r.impl_->invalidate();
+  r.impl_->pass_whole(o);
+  return true;
+}
+
+template <class F>
+inline bool reader_access::use_whole(reader& r, F&& use) {
+  if (!r.impl_) {
+    return false;
+  }
+  BLFX_CALL_SCOPE(r.impl_->calls, "reader");
+  whole_object o;
+  if (!r.impl_->whole_ahead(o)) {
+    return false;
+  }
+  r.impl_->invalidate();
+  if (!use(std::span<const std::byte>(o.bytes))) {
+    return false;
+  }
   r.impl_->pass_whole(o);
   return true;
 }

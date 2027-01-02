@@ -35,6 +35,7 @@
 #error "BLFX_TEST_COUNTING_NEW must be defined to 0 or 1 by the target"
 #endif
 #if BLFX_TEST_COUNTING_NEW
+#include "cabi/read_blocks.hpp"
 #include "counting_new.hpp"
 #endif
 
@@ -948,8 +949,8 @@ TEST(CabiFree, CutSlotNoOrphanBlock) {
 
 // A read of the type-120 reference object into X, X copied byte for byte
 // into X2: freeing through the copy finds X's block (blocks are known by
-// their address, not by the buffer read into) and frees it, 1; freeing X
-// afterwards finds nothing, 0, and frees nothing more. Neither free writes
+// their address, not by the buffer read into) and releases it, 1; freeing X
+// afterwards finds nothing, 0, and releases nothing more. Neither free writes
 // the structure it is given.
 TEST(CabiFree, ThroughCopy) {
   scratch_dir dir;
@@ -969,9 +970,10 @@ TEST(CabiFree, ThroughCopy) {
   allocation_window first;
   EXPECT_EQ(BLFreeObject(h.get(), x2.object()), 1);
   EXPECT_EQ(first.close(), 0u);  // a free allocates nothing
-  if (counting) {
-    EXPECT_EQ(first.array_live(), -1);  // the block
-  }
+#if BLFX_TEST_COUNTING_NEW
+  // The block goes back to the allocator, or is kept for the next read.
+  EXPECT_EQ(first.array_live(), blfx::detail::cabi::keeps_freed_blocks() ? 0 : -1);
+#endif
   allocation_window second;
   EXPECT_EQ(BLFreeObject(h.get(), x.object()), 0);
   EXPECT_EQ(second.close(), 0u);
