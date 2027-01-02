@@ -652,10 +652,9 @@ object of any type from its bytes.
   finds them: the closing tail's entries in their order (all of them, not
   only the first 124 the reference library reads), else the type-65
   objects of source 2 at the start of the data, up to the first object of
-  another type. It refuses entries that name no document, where the
-  reference library read past them, bounds the work a hostile file can
-  cause, and returns 1 for any file it could open (C++:
-  `blfx::for_each_metadata` returns the error) (§12.1, §15, §18).
+  another type. It refuses entries that name no document, bounds the
+  work a hostile file can cause, and returns 1 for any file it could open
+  (C++: `blfx::for_each_metadata` returns the error) (§12.1, §15, §18).
 - **External logging providers** are not supported: a create function
   given a non-empty provider string fails, and the host string is ignored
   (§18).
@@ -712,11 +711,10 @@ section given.
 5. **Errors in the C interface's reads do not break the stream.** A sized
    read without a pending peek, with a header that does not name the
    pending object, or with a size below 16 returns 0 and leaves the stream
-   usable; binlog crashed in some of these cases. `BLReadObject` (the read
-   without a size) returns 0 and leaves the pending object pending;
-   binlog's left the stream unusable. A skip whose header does not name
-   the pending object fails and leaves it pending; binlog's failed too,
-   but its stream was unusable afterwards (§18).
+   usable. `BLReadObject` (the read without a size) returns 0 and leaves
+   the pending object pending. A skip whose header does not name the
+   pending object fails and leaves it pending. binlog does not promise a
+   usable stream after such calls (§18).
 6. **Statistics with an unexpected size field.** blfx fills the members
    that fit in the stated size; binlog returned success with counts of 0
    (§18).
@@ -730,10 +728,9 @@ section given.
    read as stored data (§5).
 9. **Objects shorter than 32 bytes have no timestamp.** For such an object
    `BLPeekTimestamp` returns 0 and leaves its output unchanged, and a seek
-   (in either API) never stops on it. binlog returned a value left over
-   from an earlier object there, and its seek could stop on such an
-   object. For objects of 32 bytes or more both give the same results
-   (§16).
+   (in either API) never stops on it. binlog returned a value there that
+   is not the object's, and its seek could stop on such an object. For
+   objects of 32 bytes or more both give the same results (§16).
 10. **`BLSkipObject` without a pending peek** skips exactly the next
     object, returns 1 if there was one, keeps the stream usable, and
     neither compares nor writes the header argument. binlog used that
@@ -750,15 +747,13 @@ section given.
 12. **A last object shorter than 32 bytes** adds nothing to the start time
     in that header field, not even the start's nanoseconds, and gives 0 as
     that time's nanoseconds, as an object with flags 0 does; blfx reads
-    nothing past the object. binlog took a timestamp from the caller's
-    memory past the object (§3).
+    nothing past the object. binlog's result there is not determined by the
+    object (§3).
 13. **`BLReadObjectSecure` on a malformed variable-length object** (shorter
     than its fixed part, a length member reaching past the object, or a
     wide-text object whose text fits neither character width exactly)
     returns 0, writes nothing and leaves the object pending, so it can be
-    skipped and reading goes on. binlog read past the object into the
-    following bytes, every later peek failed, and some such objects
-    corrupted its heap (§18).
+    skipped and reading goes on. binlog does not make this check (§18).
 14. **A pointer member cut by the size given to `BLReadObjectSecure`**
     holds zeros, and no memory is allocated for it. binlog wrote the
     leading bytes of a pointer there, which are of no use to the caller
@@ -809,10 +804,8 @@ section given.
     and its two versions) then disagreed on the header's last-object time
     (§3, §8, §14).
 20. **A read whose buffer is larger than the object** gets zeros after the
-    object's bytes, up to the size given. binlog 5.9.2, reading a 16- or
-    24-byte object after a timestamp peek, left bytes there that came
-    neither from the object nor from the caller (binlog 5.5.6 wrote zeros)
-    (§14, §18).
+    object's bytes, up to the size given. binlog 5.9.2 did not always write
+    zeros there for an object shorter than 32 bytes (§14, §18).
 21. **A compression level set right after a container is filled
     exactly.** blfx writes that container at once, at the level in force
     when it filled; binlog held it until its next write, flush or the
@@ -821,8 +814,7 @@ section given.
     containers', the tail's (0x48) and the seek index entries naming a
     later container. blfx reads either form (§8).
 22. **Metadata documents on write.** blfx refuses a document of 2^24 bytes
-    or more (binlog wrote it with its length cut to 24 bits, and its
-    enumeration then returned only the first 2048 bytes), a document on a
+    or more (its length does not fit the format's 24 bits), a document on a
     writer whose version field is below 4010600 (binlog accepted it; no
     reader looks for a closing tail in such a file), and a document that
     would make the closing tail larger than blfx's reader accepts by
@@ -832,25 +824,23 @@ section given.
 23. **Metadata entries that would be read past their object.** The
     enumeration (`BLEnumMetadata`, `blfx::for_each_metadata`) delivers no
     document for an entry whose chunk states a text running past its
-    object or is too short for its text (binlog read one byte past a text
-    one byte too long, and 4 bytes past a 44-byte chunk), or that names a
-    type-65 object of a source other than 2 (binlog, for sources 0 and 3,
-    delivered the next document instead); it reads
-    only the entries that lie inside a list object whose count claims
-    more (binlog read entries from past it); it delivers no chain of
-    chunks reaching 2^24 bytes; and it bounds the work a hostile file can
-    cause: past that bound the call ends (C++: `errc::too_large`; C:
-    returns 1) after the documents found before it (§15).
+    object or is too short for its text, or that names a type-65 object of
+    a source other than 2 (binlog, for sources 0 and 3, delivered the next
+    document instead); it reads only the entries that lie inside a list
+    object whose count claims more, where binlog differs; it delivers no
+    chain of chunks reaching 2^24 bytes; and it bounds the work a hostile
+    file can cause: past that bound the call ends (C++: `errc::too_large`;
+    C: returns 1) after the documents found before it (§15).
 24. **The closing tail's own fields.** blfx writes 0 in every field binlog
     leaves unspecified (a container's bytes +28, each index
-    entry's last 4 bytes, an attribute object's +44 to +47), where binlog
-    wrote whatever its memory held. An object of 16 to 31 bytes adds no
-    seek-index key, and the tail objects' headers then keep the flags and
-    timestamp of the last object of 32 bytes or more; binlog read both
-    from the caller's memory past the object. The header's object count
-    (0x20) counts every object the writer accepted, type-115 objects and
-    application-text objects of source 0 written with `BLWriteObject`
-    included; binlog did not count those two (§8, §15).
+    entry's last 4 bytes, an attribute object's +44 to +47), where binlog's
+    values vary. An object of 16 to 31 bytes adds no seek-index key, and
+    the tail objects' headers then keep the flags and timestamp of the last
+    object of 32 bytes or more; binlog's values there are not determined by
+    the object. The header's object count (0x20) counts every object the
+    writer accepted, type-115 objects and application-text objects of
+    source 0 written with `BLWriteObject` included; binlog did not count
+    those two (§8, §15).
 25. **No closing tail after a failure or with an old version field.** A
     writer that has failed (an I/O error or an exception while writing),
     or whose version field is below 4010600, writes no closing tail and so
@@ -862,10 +852,10 @@ section given.
 26. **Comment attributes refused on set.** On Linux a set whose 4-byte
     `wchar_t` text holds a unit with no UTF-16 form (a surrogate value or
     a value above U+10FFFF) returns 0 and stores nothing; binlog 5.9.2
-    threw an exception out of the call there and the process ended. A
-    name or value holding U+0000 is refused, and so are attributes past
-    about 8 MiB of text in all, which blfx's reader would refuse by
-    default (binlog wrote and read them) (§15, §18).
+    does not return normally from such a call. A name or value holding
+    U+0000 is refused, and so are attributes past about 8 MiB of text in
+    all, which blfx's reader would refuse by default (binlog wrote and read
+    them) (§15, §18).
 27. **Comment attributes and binlog 5.5.6 on Linux.** blfx writes
     attribute text in 2-byte units and orders the names by their UTF-16
     code units at every width, as binlog 5.9.2 does. binlog 5.5.6 on Linux
