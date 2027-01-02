@@ -45,7 +45,7 @@
 // waiting call is not used for a new handle: a call never waits for a call on
 // another handle than its own. In which order waiting calls are served is not
 // defined; a call normally gets in beside a thread that calls without a pause
-// after a few of that thread's calls (handle_lock.hpp).
+// within some microseconds (handle_lock.hpp).
 //
 // Re-entry: while a seek runs, the entry names the thread running it
 // (`seeking`), and every call on that handle from that thread (the seek's

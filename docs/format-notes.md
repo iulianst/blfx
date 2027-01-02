@@ -4395,7 +4395,9 @@ under it. A close frees everything the handle held; only its empty table
 entry (well under 1 KiB) is kept, for a handle opened later. The order
 in which waiting calls are served is not defined and no time is promised; a
 call that waits beside a thread which calls without a pause normally has its
-turn after a few of that thread's calls.
+turn within some microseconds, or after the call that runs if that one is
+longer. When more threads wait than there are CPUs free, a wait can take
+some milliseconds more.
 Nothing is done at process exit or library unload: a writer never closed
 keeps its provisional header (§2), as the reference library's does. A handle
 reads with the default reader settings (strict, with the default size caps)

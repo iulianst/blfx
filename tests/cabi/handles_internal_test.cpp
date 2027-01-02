@@ -112,8 +112,8 @@ TEST(CabiHandles, ReservedValueNamesNothing) {
 }
 
 // A close that comes while another call already holds the handle's entry
-// (it found the entry, and waits for its mutex): the call sees the entry
-// closed and fails. Deterministic: this test holds the entry's mutex, lets
+// (it found the entry, and waits for its lock): the call sees the entry
+// closed and fails. Deterministic: this test holds the entry's lock, lets
 // the call find the entry, then closes the handle as BLCloseHandle does
 // (removed, writer closed and dropped) before letting go.
 TEST(CabiHandles, CloseWhileACallHoldsTheEntry) {
@@ -163,11 +163,11 @@ void join_by(std::thread& t, const std::atomic<bool>& done, std::chrono::steady_
 }
 
 // The real BLCloseHandle against a call already waiting on the entry: the
-// statistics call has found the entry and waits for its mutex, the close
+// statistics call has found the entry and waits for its lock, the close
 // has removed the handle and waits for the lock too. Whichever gets it
 // first, the call sees that its handle is gone (0): never a call on a
 // dropped writer. Afterwards the entry is without a handle and holds
-// neither a reader nor a writer. Each round holds the entry's mutex itself,
+// neither a reader nor a writer. Each round holds the entry's lock itself,
 // so both threads are waiting before either runs.
 TEST(CabiHandles, RealCloseWhileACallWaitsOnTheEntry) {
   for (int round = 0; round < 8; ++round) {

@@ -1,21 +1,27 @@
 // The lock of one handle of the C interface, by itself (internal API: a
 // static blfx only; src/cabi/handle_lock.hpp, docs/format-notes.md §18).
 #include "cabi/handle_lock.hpp"
+#include "cabi/handle_lock_wait.hpp"
 
 #include <gtest/gtest.h>
 
-#include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 namespace {
 
+using blfx::detail::cabi::basic_handle_lock;
 using blfx::detail::cabi::handle_lock;
+using blfx::detail::cabi::handle_lock_policy;
+using blfx::detail::cabi::lock_event;
 using namespace std::chrono_literals;
 using steady = std::chrono::steady_clock;
 
@@ -61,125 +67,241 @@ TEST(CabiHandleLock, OneHolderAtATime) {
   lock.unlock();
 }
 
-// Waiters that sleep are woken by the release, each by the one before it:
-// they do not sit out the bound of their sleep, which has grown to 128 ms by
-// then. Judged by the median round, since a busy machine delays some.
-TEST(CabiHandleLock, ReleaseWakesSleepers) {
-  constexpr int waiters = 3;
-  std::vector<steady::duration> late;
-  for (int round = 0; round < 7; ++round) {
-    handle_lock lock;
-    std::atomic<int> through{0};
-    lock.lock();
-    std::vector<std::thread> pool;
-    for (int i = 0; i < waiters; ++i) {
-      pool.emplace_back([&] {
-        const std::lock_guard held(lock);
-        ++through;
-      });
-    }
-    while (lock.waiting() != waiters) {
-      std::this_thread::yield();
-    }
-    std::this_thread::sleep_for(140ms);  // asleep: 1 + 2 + ... + 64 ms and into the next
-    EXPECT_EQ(through.load(), 0);
-    const auto released = steady::now();
-    lock.unlock();
-    for (std::thread& t : pool) {
-      t.join();
-    }
-    late.push_back(steady::now() - released);
-    EXPECT_EQ(through.load(), waiters);
-  }
-  std::ranges::sort(late);
-  EXPECT_LT(late[late.size() / 2], 20ms);
-}
+// The lock of these tests: the handles' lock with times a test sets and with
+// an account of what its waiters and releases do. A test holds a thread
+// where that happened until the other one has done its part, so its outcome
+// does not depend on which thread the machine lets run. `patience` only ends
+// a test that fails.
+constexpr auto patience = 30s;
 
-// A release gives the lock to a waiter that has waited for a while: the
-// thread that released it finds it taken when it comes back at once, as a
-// thread that calls without a pause does. Most rounds, since a busy machine
-// keeps some waiters from running.
-TEST(CabiHandleLock, ReleaseStandsBackForAWaiter) {
-  if (std::thread::hardware_concurrency() < 2) {
-    GTEST_SKIP() << "needs two CPUs";
-  }
-  constexpr int rounds = 200;
-  int given = 0;
-  for (int i = 0; i < rounds; ++i) {
-    handle_lock lock;
-    std::atomic<bool> leave{false};
-    lock.lock();
-    std::thread waiter([&] {
-      const std::lock_guard held(lock);
-      while (!leave.load()) {
-        std::this_thread::yield();
-      }
-    });
-    while (lock.waiting() == 0) {
-      std::this_thread::yield();
+template <class Done>
+bool until(Done done) {
+  const auto deadline = steady::now() + patience;
+  while (!done()) {
+    if (steady::now() >= deadline) {
+      return false;
     }
-    busy_for(20us);  // it has asked by now, in a slow build too, and is still awake
-    lock.unlock();
-    if (lock.try_lock()) {
-      lock.unlock();
-    } else {
-      ++given;
-    }
-    leave = true;
-    waiter.join();
-  }
-  EXPECT_GE(given, rounds / 2);
-}
-
-// How often a thread that uses the lock without a pause, each time for
-// `use` or up to half as long again, gets it again while another waits for it: the median of `waits`
-// waits, since a busy machine keeps some waiters from running.
-std::uint64_t uses_passed(steady::duration use, int waits) {
-  handle_lock lock;
-  std::atomic<bool> stop{false};
-  std::atomic<std::uint64_t> uses{0};
-  std::thread busy([&] {
-    while (!stop.load(std::memory_order_relaxed)) {
-      const std::lock_guard held(lock);
-      const std::uint64_t n = uses.fetch_add(1, std::memory_order_relaxed);
-      if (use != steady::duration::zero()) {
-        busy_for(use + use * static_cast<int>(n * 7 % 17) / 32);  // never in step with a waiter's own times
-      }
-    }
-  });
-  while (uses.load() == 0) {
     std::this_thread::yield();
   }
-  std::vector<std::uint64_t> passed;
-  for (int i = 0; i < waits; ++i) {
-    busy_for(20us);
-    const std::uint64_t before = uses.load();
-    const std::lock_guard held(lock);
-    passed.push_back(uses.load() - before);
-  }
-  stop = true;
-  busy.join();
-  std::ranges::sort(passed);
-  return passed[passed.size() / 2];
+  return true;
 }
 
-// A waiter gets in between two uses of a thread that makes no pause: awake,
-// beside uses so short that it sees none of them end, and beside longer
-// ones; and asleep, beside uses so long that it slept meanwhile, whose
-// thread has the lock again long before a woken waiter runs. After a few
-// uses, not after as many as fit into a wake-up, or hundreds.
-TEST(CabiHandleLock, WaiterGetsInBesideABusyThread) {
-  if (std::thread::hardware_concurrency() < 2) {
-    GTEST_SKIP() << "needs two CPUs";
+struct watched_policy {
+  std::chrono::nanoseconds stay_awake = handle_lock_policy::stay_awake;
+  std::chrono::nanoseconds ask_after = handle_lock_policy::ask_after;
+  std::chrono::nanoseconds stand_back = handle_lock_policy::stand_back;
+  std::chrono::nanoseconds stand_back_woken = handle_lock_policy::stand_back_woken;
+  std::chrono::milliseconds first_sleep = handle_lock_policy::first_sleep;
+  std::chrono::milliseconds longest_sleep = handle_lock_policy::longest_sleep;
+  std::function<void(lock_event)> then;  // called after the event was counted
+
+  [[nodiscard]] int seen(lock_event event) const { return counts_[static_cast<std::size_t>(event)].load(); }
+  void saw(lock_event event) noexcept {
+    ++counts_[static_cast<std::size_t>(event)];
+    if (then) {
+      then(event);
+    }
   }
-  // The best of three: other work on the machine can only make it more.
-  const auto best = [](steady::duration use, int waits) {
-    return std::min({uses_passed(use, waits), uses_passed(use, waits), uses_passed(use, waits)});
+  // Whether anyone asks for `lock`.
+  template <class Lock>
+  [[nodiscard]] static bool asked_for(const Lock& lock) {
+    return lock.asked_.load() != Lock::no_one;
+  }
+
+private:
+  std::array<std::atomic<int>, 6> counts_{};
+};
+using watched_lock = basic_handle_lock<watched_policy>;
+
+// The handles' lock has no room for an observer.
+static_assert(std::is_empty_v<handle_lock_policy>);
+
+// Waiters that sleep are woken by the release, each by the one before it:
+// none of them sits out the bound of its sleep.
+TEST(CabiHandleLock, ReleaseWakesSleepers) {
+  constexpr int waiters = 3;
+  watched_lock lock;
+  lock.first_sleep = lock.longest_sleep = patience;
+  std::atomic<int> through{0};
+  lock.lock();
+  std::vector<std::thread> pool;
+  for (int i = 0; i < waiters; ++i) {
+    pool.emplace_back([&] {
+      const std::lock_guard held(lock);
+      ++through;
+    });
+  }
+  EXPECT_TRUE(until([&] { return lock.seen(lock_event::sleeps) == waiters; }));
+  EXPECT_EQ(through.load(), 0);
+  lock.unlock();
+  for (std::thread& t : pool) {
+    t.join();
+  }
+  EXPECT_EQ(through.load(), waiters);
+  EXPECT_EQ(lock.seen(lock_event::woken), waiters);
+  EXPECT_EQ(lock.seen(lock_event::slept_out), 0);
+}
+
+// The release after a waiter asked gives it the lock: unlock() returns when
+// the waiter has it, so a thread that calls without a pause finds it taken.
+// The waiter does not look at the lock again before the release stands back
+// (or has returned without doing so).
+TEST(CabiHandleLock, ReleaseStandsBackForAWaiterThatAsked) {
+  watched_lock lock;
+  lock.stay_awake = 2 * patience;
+  lock.stand_back = patience;
+  std::atomic<bool> leave{false};
+  lock.then = [&](lock_event event) {
+    if (event == lock_event::asked) {
+      until([&] { return lock.seen(lock_event::gives_way) != 0 || leave.load(); });
+    }
   };
-  EXPECT_LE(best(steady::duration::zero(), 501), 100u);
-  EXPECT_LE(best(15us, 101), 3u);
-  EXPECT_LE(best(60us, 101), 3u);
-  EXPECT_LE(best(1ms, 9), 3u);
+  lock.lock();
+  std::thread waiter([&] {
+    const std::lock_guard held(lock);
+    until([&] { return leave.load(); });
+  });
+  EXPECT_TRUE(until([&] { return lock.seen(lock_event::asked) != 0; }));
+  lock.unlock();
+  const bool free = lock.try_lock();
+  EXPECT_FALSE(free) << "the release did not wait for the waiter";
+  if (free) {
+    lock.unlock();
+  }
+  EXPECT_EQ(lock.seen(lock_event::gives_way), 1);
+  EXPECT_EQ(lock.seen(lock_event::gave_up_way), 0);
+  leave = true;
+  waiter.join();
+}
+
+// A waiter that asked and then does not run holds nobody up for longer than
+// the bound, and only once.
+TEST(CabiHandleLock, ReleaseStandsBackForABoundedTime) {
+  watched_lock lock;
+  lock.stay_awake = 2 * patience;
+  lock.stand_back = 1ms;
+  std::atomic<bool> leave{false};
+  lock.then = [&](lock_event event) {
+    if (event == lock_event::asked) {
+      until([&] { return leave.load(); });
+    }
+  };
+  lock.lock();
+  std::thread waiter([&] { const std::lock_guard held(lock); });
+  EXPECT_TRUE(until([&] { return lock.seen(lock_event::asked) != 0; }));
+  for (int i = 0; i < 2; ++i) {
+    lock.unlock();
+    const bool free = lock.try_lock();
+    EXPECT_TRUE(free);
+    if (!free) {
+      lock.lock();
+    }
+  }
+  EXPECT_EQ(lock.seen(lock_event::gives_way), 1);
+  EXPECT_EQ(lock.seen(lock_event::gave_up_way), 1);
+  leave = true;
+  lock.unlock();
+  waiter.join();
+}
+
+// Lets `waiter`, a thread that waits for `lock`, sleep, be woken and come
+// too late: on return this thread, which held the lock, holds it again, and
+// the waiter has seen nothing of it being free. `lock.then` must call
+// `come_late(event)`.
+class late_waiter {
+public:
+  explicit late_waiter(watched_lock& lock) : lock_(lock) {}
+  void come_late(lock_event event) {
+    if (event == lock_event::woken && lock_.seen(lock_event::woken) == 1) {
+      until([&] { return taken_again_.load(); });
+    }
+  }
+  void make_late() {
+    EXPECT_TRUE(until([&] { return lock_.seen(lock_event::sleeps) == 1; }));
+    lock_.unlock();
+    EXPECT_TRUE(until([&] { return lock_.seen(lock_event::woken) == 1; }));
+    const bool taken = lock_.try_lock();
+    EXPECT_TRUE(taken);
+    if (!taken) {
+      lock_.lock();
+    }
+    EXPECT_EQ(lock_.seen(lock_event::gives_way), 0);
+    taken_again_ = true;
+  }
+
+private:
+  watched_lock& lock_;
+  std::atomic<bool> taken_again_{false};
+};
+
+// A waiter that was woken and came too late has the lock after the next
+// release: that one stands back until the waiter it wakes runs.
+TEST(CabiHandleLock, ReleaseStandsBackForAWaiterThatCameLate) {
+  watched_lock lock;
+  lock.ask_after = 2 * patience;  // never while it is awake
+  lock.first_sleep = lock.longest_sleep = patience;
+  lock.stand_back_woken = patience;
+  late_waiter late(lock);
+  std::atomic<bool> leave{false};
+  lock.then = [&](lock_event event) {
+    late.come_late(event);
+    if (event == lock_event::woken && lock.seen(lock_event::woken) == 2) {
+      until([&] { return lock.seen(lock_event::gives_way) != 0 || leave.load(); });
+    }
+  };
+  lock.lock();
+  std::thread waiter([&] {
+    const std::lock_guard held(lock);
+    until([&] { return leave.load(); });
+  });
+  late.make_late();
+  EXPECT_TRUE(until([&] { return lock.seen(lock_event::sleeps) == 2; }));
+  lock.unlock();
+  const bool free = lock.try_lock();
+  EXPECT_FALSE(free) << "the release did not wait for the waiter it woke";
+  if (free) {
+    lock.unlock();
+  }
+  EXPECT_EQ(lock.seen(lock_event::gives_way), 1);
+  EXPECT_EQ(lock.seen(lock_event::gave_up_way), 0);
+  EXPECT_EQ(lock.seen(lock_event::slept_out), 0);
+  leave = true;
+  waiter.join();
+}
+
+// A waiter that asked before a sleep and has the lock without having been
+// woken from it asks no longer.
+TEST(CabiHandleLock, WaiterThatSleptOutAsksNoLonger) {
+  watched_lock lock;
+  lock.ask_after = 2 * patience;
+  lock.first_sleep = patience;  // the first sleep
+  lock.longest_sleep = 1ms;     // the ones after it
+  late_waiter late(lock);
+  std::atomic<bool> released{false};
+  std::atomic<bool> has_it{false};
+  std::atomic<bool> leave{false};
+  lock.then = [&](lock_event event) {
+    late.come_late(event);
+    if (event == lock_event::slept_out) {
+      until([&] { return released.load(); });
+    }
+  };
+  lock.lock();
+  std::thread waiter([&] {
+    const std::lock_guard held(lock);
+    has_it = true;
+    until([&] { return leave.load(); });
+  });
+  late.make_late();
+  EXPECT_TRUE(until([&] { return lock.seen(lock_event::slept_out) == 1; }));
+  EXPECT_TRUE(watched_lock::asked_for(lock));
+  lock.unlock();
+  released = true;
+  EXPECT_TRUE(until([&] { return has_it.load(); }));
+  EXPECT_EQ(lock.seen(lock_event::woken), 1);
+  EXPECT_FALSE(watched_lock::asked_for(lock));
+  leave = true;
+  waiter.join();
 }
 
 }  // namespace
