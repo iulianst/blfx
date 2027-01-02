@@ -178,7 +178,7 @@ struct fd64_plan {
   std::uint64_t ext_at = 0;
   bool gap = false;          // data_gap is written, right after the data (full form only)
   std::uint8_t offset = 0;   // the extension data offset written
-  std::uint64_t tail_at = 0; // where the trailing bytes go; everything before it is zeroed first
+  std::uint64_t tail_at = 0; // where the trailing bytes go; emit_fd64() writes every byte before it
   std::uint64_t osz = 0;
   // The struct's spans as planned: the encode reads these, never the
   // struct's spans again, so a span changed after planning (a provider's

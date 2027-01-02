@@ -39,7 +39,8 @@ struct writer_output {
 };
 
 // The function of every provider the writer makes; its context is the
-// writer_output. Defined in writer.cpp.
+// writer_output. Its address is the provider's identity: writer.cpp keeps the
+// linker from giving any other function the same one.
 result<std::span<std::byte>> request_writer_output(void* context, std::uint64_t size);
 
 struct output_provider_access {

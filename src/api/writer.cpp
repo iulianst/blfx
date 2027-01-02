@@ -920,7 +920,22 @@ BLFX_WRITE_STEP_INLINE result<void> writer::impl::write_through(const encode_opt
   return encoded;
 }
 
+namespace {
+// Read by request_writer_output() alone, never written.
+volatile unsigned char writer_output_mark = 0;
+}  // namespace
+
+// The function's address is what tells the writer's provider from a caller's
+// (output_provider_access), so no other function may have it. A linker that
+// folds equal functions into one (MSVC's /OPT:ICF, on by default in a Release
+// link; --icf=all) would give a caller's function of the same code this
+// address, and the caller's context would be taken for a writer_output and
+// written to. So the code names an object nothing else can name: functions
+// that refer to different objects are not equal. The object is not const,
+// since equal constants may be folded too, and volatile, so that no compiler
+// drops the read, link-time optimisation included.
 result<std::span<std::byte>> detail::request_writer_output(void* context, std::uint64_t size) {
+  (void)writer_output_mark;
   detail::writer_output& w = *static_cast<detail::writer_output*>(context);
   return w.request(w, size);
 }
@@ -1783,6 +1798,11 @@ result<encode_options> writer_access::typed_write_options(const writer& w) { ret
 
 result<std::span<std::byte>> writer_access::typed_write_buffer(writer& w, std::uint64_t size) {
   return w.typed_write_buffer(size);
+}
+
+std::size_t writer_access::built_in_container(const output_provider& output) noexcept {
+  const writer_output* const w = output_provider_access::writer_output_of(output);
+  return w != nullptr ? w->taken : 0;
 }
 
 void writer_access::count_more_objects(writer& w, std::uint64_t n) noexcept {

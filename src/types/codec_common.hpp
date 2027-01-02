@@ -206,13 +206,6 @@ inline bool refuse(result<void>& refusal, result<void> why) {
 
 // errc::invalid_argument: `out` holds `held` bytes, fewer than `size`.
 [[nodiscard]] result<void> output_room_error(std::size_t held, std::uint64_t size);
-// That error when `out` is smaller than `size`.
-[[nodiscard]] inline result<void> check_output(std::span<const std::byte> out, std::uint64_t size) {
-  if (std::uint64_t{out.size()} < size) {
-    return output_room_error(out.size(), size);
-  }
-  return {};
-}
 
 // errc::invalid_argument: a provider gave a span of `given` bytes at
 // `data` for an object of `size`.
@@ -225,12 +218,17 @@ inline bool refuse(result<void>& refusal, result<void> why) {
 // provider propagates. From blfx's own writer the room in its container is
 // taken without that request and not zeroed (writer_output.hpp), so `emit`
 // must write every one of the `size` bytes when it succeeds; when it
-// refuses, the room is zeroed, as the writer hands it to any other type.
+// refuses, the room is zeroed, as the writer hands it to any other type. A
+// build with assertions fills the room with 0xCD first, so that a byte
+// `emit` leaves out shows in the object whatever the container held.
 template <class Emit>
 inline void encode_into_output(const output_provider& output, std::uint64_t size, result<void>& refusal,
                                Emit&& emit) {
   if (writer_output* const writer = ask_writer_room(output, size); writer != nullptr) {
     const std::span<std::byte> room{writer->at, static_cast<std::size_t>(size)};  // size <= writer->room
+#ifndef NDEBUG
+    std::fill(room.begin(), room.end(), std::byte{0xCD});
+#endif
     if (!emit(room, refusal)) {
       std::fill(room.begin(), room.end(), std::byte{0});
     }
@@ -288,8 +286,8 @@ void write_header(std::span<std::byte> out, const type_row& row, std::uint32_t t
 // Writes each part's length member (the plan's unit count, never the
 // struct's length member) and the parts back to back from `start`: a part
 // written at its own width is copied as it is, one at another width is
-// converted (wide.hpp). `out` must hold start plus every part (check_output
-// first). The rows are checked as take_parts() checks them, and a
+// converted (wide.hpp). `out` must hold start plus every part (checked by
+// the caller). The rows are checked as take_parts() checks them, and a
 // conversion that gives another count than its plan aborts (internal
 // errors).
 void write_parts(std::span<std::byte> out, std::uint64_t start, std::span<const variable_part_row> rows,

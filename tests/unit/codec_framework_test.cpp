@@ -117,9 +117,8 @@ struct synthetic {
     if (!size) {
       return d::error_result<void>(std::move(size).error());
     }
-    auto room = d::check_output(out, size.value());
-    if (!room) {
-      return room;
+    if (out.size() < size.value()) {
+      return d::output_room_error(out.size(), size.value());
     }
     const auto osz = static_cast<std::uint32_t>(size.value());
     const std::span<std::byte> o = out.first(osz);

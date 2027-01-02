@@ -187,8 +187,8 @@ T read_value(std::span<const std::byte> b) noexcept {
   return v;
 }
 
-// Writes `v` at `offset` (inside `o`: check_output first; a store that did
-// not fit would write nothing). A nested structure's gaps are left as they
+// Writes `v` at `offset` (inside `o`, checked by the caller; a store that
+// did not fit would write nothing). A nested structure's gaps are left as they
 // are (the caller zeroed them).
 template <class T>
 void write_value(std::span<std::byte> o, std::uint64_t offset, const T& v) noexcept {

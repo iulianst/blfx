@@ -101,6 +101,14 @@ if(MSVC)
     /bigobj)
 endif()
 
+# The encode_with tests see where the writer placed an object in a static
+# blfx only.
+if(BLFX_BUILD_SHARED)
+  set_property(SOURCE unit/encode_with_test.cpp APPEND PROPERTY COMPILE_DEFINITIONS BLFX_TEST_INTERNAL=0)
+else()
+  set_property(SOURCE unit/encode_with_test.cpp APPEND PROPERTY COMPILE_DEFINITIONS BLFX_TEST_INTERNAL=1)
+endif()
+
 if("undefined" IN_LIST BLFX_SANITIZE)
   target_sources(blfx_unit_tests PRIVATE unit/sanitizer_selftest.cpp)
 endif()
