@@ -31,6 +31,7 @@
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <string_view>
 #include <utility>
 
 // On the decode and the encode of the types logs are full of: everything
@@ -155,6 +156,15 @@ inline bool refuse(result<void>& refusal, result<void> why) {
   refusal = std::move(why);
   return false;
 }
+// Errors for refuse(), made in codec_common.cpp: built where an encode is
+// made in one function (BLFX_CODEC_FLATTEN), each message brings its strings'
+// code and stack into it, and MSVC then gave a CAN FD object's encode a
+// frame of more than a page, touched and checked on every call. The message
+// is `why`, or `before`, the value, `after`.
+[[nodiscard]] result<void> encode_error(errc code, std::string_view why);
+[[nodiscard]] result<void> encode_error(errc code, std::string_view before, int value, std::string_view after);
+[[nodiscard]] result<void> encode_error(errc code, std::string_view before, std::uint64_t value,
+                                        std::string_view after);
 
 // encoded_object_size() without a result: empty when it passes 2^32 - 1.
 [[nodiscard]] constexpr std::optional<std::uint64_t> sum_object_size(std::uint64_t start,

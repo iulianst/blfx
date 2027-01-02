@@ -102,6 +102,14 @@ BLFX_API std::unique_ptr<byte_source> make_memory_source(std::vector<std::byte> 
 /// caller's own sink, it is that caller's sink: close() calls the wrapper's
 /// flush(), so it stays synced when the wrapper forwards flush(). Only a
 /// regular file is accepted (see blfx/io.hpp for files).
+///
+/// On Windows, a file past 1 MiB on a local NTFS volume has disk space asked
+/// for ahead of its data, at most 16 MiB and at most four times what it
+/// holds, so that Windows extends it less often. The space is never part of
+/// the file: its size and its contents are those of the data written, at any
+/// moment. Windows takes the unused space back when the last program that has
+/// the file open closes it or ends; until then other programs have that much
+/// less free space. When the space is refused, writing goes on without it.
 BLFX_API result<std::unique_ptr<byte_sink>> create_file_sink(const std::filesystem::path&);
 
 /// A sink that keeps everything written in memory. write() and write_at()

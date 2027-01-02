@@ -205,19 +205,18 @@ template <class S>
   // The form is checked first, as variable_size() checks its options: an
   // unknown one is refused whatever the struct holds.
   if (options.can_fd_form != fd64_form::full && options.can_fd_form != fd64_form::compact) {
-    return refuse(refusal,
-                  fail(errc::invalid_argument, "unknown CAN FD 64 form " +
-                                               std::to_string(static_cast<int>(options.can_fd_form))));
+    return refuse(refusal, encode_error(errc::invalid_argument, "unknown CAN FD 64 form ",
+                                        static_cast<int>(options.can_fd_form), ""));
   }
   if (has(s.anomalies, object_flags::fixed_part_short)) {
     if (s.data || s.data_gap || s.ext_frame_data) {
-      return refuse(refusal,
-                    fail(errc::invalid_object, "a CAN FD 64 struct flagged fixed_part_short holds data, a data gap "
-                                               "or an extension block (clear the flag to write them)"));
+      return refuse(refusal, encode_error(errc::invalid_object,
+                                          "a CAN FD 64 struct flagged fixed_part_short holds data, a data gap or an "
+                                          "extension block (clear the flag to write them)"));
     }
     const std::uint64_t end = extent_of(s).end;
     if (short_reaches_fixed_part(end, p.trailing.size(), S::disk_fixed_size)) {
-      return refuse(refusal, fail(errc::invalid_object, short_reaches_fixed_part_message));
+      return refuse(refusal, encode_error(errc::invalid_object, short_reaches_fixed_part_message));
     }
     const std::optional<std::uint64_t> size = sum_object_size(end, tail);
     if (!size) {
@@ -233,9 +232,8 @@ template <class S>
     p.data_size = s.data->size();
   }
   if (p.data_size > max_data) {
-    return refuse(refusal,
-                  fail(errc::invalid_object, "CAN FD 64 data of " + std::to_string(p.data_size) +
-                                             " bytes: the valid data bytes member allows at most 64"));
+    return refuse(refusal, encode_error(errc::invalid_object, "CAN FD 64 data of ", p.data_size,
+                                        " bytes: the valid data bytes member allows at most 64"));
   }
   std::uint64_t at_least = 0;
   switch (options.can_fd_form) {
@@ -264,9 +262,8 @@ template <class S>
       p.tail_at = fixed + p.data_size + ext_size;
       break;
     default:
-      return refuse(refusal,
-                    fail(errc::invalid_argument, "unknown CAN FD 64 form " +
-                                                 std::to_string(static_cast<int>(options.can_fd_form))));
+      return refuse(refusal, encode_error(errc::invalid_argument, "unknown CAN FD 64 form ",
+                                          static_cast<int>(options.can_fd_form), ""));
   }
   const std::optional<std::uint64_t> size = sum_object_size(p.tail_at, tail);
   if (!size) {
@@ -318,14 +315,13 @@ template <class S>
   }
   const std::span<std::byte> o = out.first(static_cast<std::size_t>(p.osz));
   if (overlaps(p.data(), o)) {
-    return refuse(refusal,
-                  fail(errc::invalid_argument, "the CAN FD 64 data lies in the output buffer (only the trailing "
-                                               "bytes may)"));
+    return refuse(refusal, encode_error(errc::invalid_argument,
+                                        "the CAN FD 64 data lies in the output buffer (only the trailing bytes may)"));
   }
   if (overlaps(p.data_gap, o)) {  // empty unless p.gap
-    return refuse(refusal,
-                  fail(errc::invalid_argument, "the CAN FD 64 data gap lies in the output buffer and the full form "
-                                               "writes it back (only the trailing bytes may lie there)"));
+    return refuse(refusal, encode_error(errc::invalid_argument,
+                                        "the CAN FD 64 data gap lies in the output buffer and the full form writes "
+                                        "it back (only the trailing bytes may lie there)"));
   }
   const auto tail_at = static_cast<std::size_t>(p.tail_at);  // >= 32, and tail_at + trailing <= osz
   const std::size_t tail = p.trailing.size();
@@ -357,7 +353,11 @@ template <class S>
   write_value(head, member_offset<S>("mValidDataBytes"), static_cast<std::uint8_t>(p.data_size));  // <= 64
   write_value(head, member_offset<S>("mExtDataOffset"), p.offset);
   std::size_t at = fixed;  // where the next byte goes
-  if (p.data_size != 0) {
+  if (p.data_size == max_data && o.size() - at >= max_data) {
+    // A full frame, as most are: a copy of constant size, made in place.
+    std::memcpy(o.data() + at, p.data_at, static_cast<std::size_t>(max_data));
+    at += static_cast<std::size_t>(max_data);
+  } else if (p.data_size != 0) {
     put_bytes(o, at, p.data());
     at += static_cast<std::size_t>(p.data_size);
   }
@@ -375,7 +375,13 @@ template <class S>
   if (at != tail_at) {
     internal_error("a CAN FD 64 object's parts do not end where its trailing bytes start");
   }
-  std::fill(o.begin() + static_cast<std::ptrdiff_t>(tail_at + tail), o.end(), std::byte{0});
+  const std::span<std::byte> rest = o.subspan(tail_at + tail);
+  if (rest.size() == sizeof(std::uint64_t)) {
+    // What the full form has left after a full frame: zeroed in place.
+    std::memset(rest.data(), 0, sizeof(std::uint64_t));
+  } else {
+    std::fill(rest.begin(), rest.end(), std::byte{0});
+  }
   return true;
 }
 

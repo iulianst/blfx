@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <string_view>
 
 namespace blfx::detail {
 
@@ -266,6 +267,16 @@ result<variable_parts> take_wide_parts(const typed_object& object, std::uint64_t
   return fail(errc::corrupt_object, "the wide-text lengths fit the object's " +
                                         std::to_string(object.bytes.size()) +
                                         " bytes exactly at neither 2 nor 4 bytes per character");
+}
+
+result<void> encode_error(errc code, std::string_view why) { return fail(code, std::string(why)); }
+
+result<void> encode_error(errc code, std::string_view before, int value, std::string_view after) {
+  return fail(code, std::string(before) + std::to_string(value) + std::string(after));
+}
+
+result<void> encode_error(errc code, std::string_view before, std::uint64_t value, std::string_view after) {
+  return fail(code, std::string(before) + std::to_string(value) + std::string(after));
 }
 
 result<void> object_size_error() {

@@ -47,6 +47,7 @@ blfx_add_test_executable(blfx_unit_tests
   unit/skeleton_test.cpp
   unit/bytes_test.cpp
   unit/result_test.cpp
+  unit/encode_refusal_test.cpp
   unit/io_test.cpp
   unit/object_type_test.cpp
   unit/objects_can_test.cpp
@@ -146,7 +147,7 @@ if(NOT BLFX_BUILD_SHARED)
     set_property(SOURCE unit/zlib_cross_test.cpp APPEND PROPERTY COMPILE_DEFINITIONS BLFX_EXPECT_ZLIB_NG=0)
   endif()
   if(WIN32)
-    target_sources(blfx_unit_tests PRIVATE unit/file_kind_win32_test.cpp)
+    target_sources(blfx_unit_tests PRIVATE unit/file_kind_win32_test.cpp unit/file_reserve_win32_test.cpp)
   endif()
   target_include_directories(blfx_unit_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 endif()
@@ -537,6 +538,9 @@ if(NOT BLFX_BUILD_SHARED AND "${BLFX_SANITIZE}" STREQUAL "")
     alloc/tail_alloc_test.cpp alloc/seek_alloc_test.cpp alloc/metadata_alloc_test.cpp)
   target_include_directories(blfx_alloc_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
   target_link_libraries(blfx_alloc_tests PRIVATE blfx_test_support)
+  if(WIN32)
+    target_sources(blfx_alloc_tests PRIVATE alloc/file_reserve_alloc_win32_test.cpp)
+  endif()
   if(BLFX_WITH_C_ABI)
     target_sources(blfx_alloc_tests PRIVATE alloc/cabi_alloc_test.cpp alloc/cabi_read_alloc_test.cpp
       alloc/cabi_free_alloc_test.cpp)
