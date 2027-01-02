@@ -71,7 +71,7 @@ constexpr std::uint64_t reserve_step = std::uint64_t{16} << 20;
 // True for a plain file of a local NTFS volume, the only place where a file
 // sink reserves disk space: there the space past the end of the file is no
 // part of it (its size, what a reader sees, never changes) and is given back
-// when the file is closed, a program that ends without closing it included.
+// when the last handle to the file is closed, by the end of a program too.
 // That was observed on NTFS, and not for a server's files, another file
 // system, or a compressed, sparse or encrypted file. Any doubt is a no.
 bool can_reserve(HANDLE file) noexcept {
@@ -155,12 +155,14 @@ public:
       return closed_error();
     }
     reserve_ahead(data.size());
+    // A write that fails may leave bytes past size_: see reserve_ahead(). Set
+    // before the write, since making the error's message can throw.
+    const reserving before = std::exchange(reserve_, reserving::never);
     auto r = write_range(size_, data);
     if (!r.has_value()) {
-      // The file may now hold bytes past size_: see reserve_ahead().
-      reserve_ = reserving::never;
       return r;
     }
+    reserve_ = before;
     size_ += data.size();  // write_range checked that it fits
     return {};
   }
@@ -234,8 +236,8 @@ private:
   // the next writes need, in one request. NTFS otherwise extends the file's
   // space in many small steps, each inside a write, which took up to a
   // fifth of the time of a large file's writes. Only the space is asked for: the
-  // file's size moves with the data alone, so what a reader, or a program
-  // that looks after a crash, finds is the same with and without it.
+  // file's size moves with the data alone, so what a reader finds, also
+  // after the writing program was ended, is the same with and without it.
   //
   // It is an attempt: when Windows refuses it (a nearly full disk, a quota)
   // the writes go on as if it had not been made, and it is not tried again.

@@ -107,9 +107,9 @@ BLFX_API std::unique_ptr<byte_source> make_memory_source(std::vector<std::byte> 
 /// for ahead of its data, at most 16 MiB and at most four times what it
 /// holds, so that Windows extends it less often. The space is never part of
 /// the file: its size and its contents are those of the data written, at any
-/// moment. Windows takes the unused space back when the file is closed, also
-/// by the end of a program that did not close it. When the space is refused,
-/// writing goes on without it.
+/// moment. Windows takes the unused space back when the last program that has
+/// the file open closes it or ends; until then other programs have that much
+/// less free space. When the space is refused, writing goes on without it.
 BLFX_API result<std::unique_ptr<byte_sink>> create_file_sink(const std::filesystem::path&);
 
 /// A sink that keeps everything written in memory. write() and write_at()

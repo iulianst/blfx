@@ -69,16 +69,38 @@ sizes sizes_of(const fs::path& path) {
 }
 
 // Space is asked for on a local NTFS volume only, and not for a compressed
-// or encrypted file (the temporary directory may hold such files).
+// or encrypted file (the temporary directory may hold such files). Asked by
+// handle: a path on a drive made with subst does not lead to its volume. Only
+// a local file has a path by volume GUID.
 bool reserves_here(const fs::path& path) {
-  wchar_t root[MAX_PATH] = {};
-  wchar_t name[16] = {};
   const DWORD attributes = GetFileAttributesW(path.c_str());
-  return attributes != INVALID_FILE_ATTRIBUTES &&
-         (attributes & (FILE_ATTRIBUTE_COMPRESSED | FILE_ATTRIBUTE_ENCRYPTED)) == 0 &&
-         GetVolumePathNameW(path.c_str(), root, MAX_PATH) && GetDriveTypeW(root) != DRIVE_REMOTE &&
-         GetVolumeInformationW(root, nullptr, 0, nullptr, nullptr, nullptr, name, 16) &&
-         std::wstring(name) == L"NTFS";
+  if (attributes == INVALID_FILE_ATTRIBUTES ||
+      (attributes & (FILE_ATTRIBUTE_COMPRESSED | FILE_ATTRIBUTE_ENCRYPTED)) != 0) {
+    return false;
+  }
+  const HANDLE h = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0,
+                               nullptr);
+  if (h == INVALID_HANDLE_VALUE) {
+    return false;
+  }
+  wchar_t name[16] = {};
+  const bool local = GetFinalPathNameByHandleW(h, nullptr, 0, VOLUME_NAME_GUID) != 0;
+  const bool named = GetVolumeInformationByHandleW(h, nullptr, 0, nullptr, nullptr, nullptr, name, 16) != 0;
+  CloseHandle(h);
+  return local && named && std::wstring(name) == L"NTFS";
+}
+
+// The sizes once the unused space is back, or after five seconds: another
+// program that has the file open (a virus scanner) keeps the space until it
+// closes it.
+sizes sizes_after_close(const fs::path& path, std::uint64_t below) {
+  sizes s = sizes_of(path);
+  for (int i = 0; i < 100 && s.space >= below; ++i) {
+    Sleep(50);
+    s = sizes_of(path);
+  }
+  return s;
 }
 
 std::vector<std::byte> block(std::size_t size, unsigned seed) {
@@ -126,7 +148,7 @@ TEST(FileReserveWin32, TheFileEndsWithItsData) {
   EXPECT_EQ(ahead, reserves_here(dir.file()));
   expect_contents(dir.file(), all);  // by a reader, while the sink is open
   made.value().reset();              // no close(): as a program's end leaves it
-  const sizes s = sizes_of(dir.file());
+  const sizes s = sizes_after_close(dir.file(), all.size() + 3 * mib);
   EXPECT_EQ(s.end, all.size());
   EXPECT_LT(s.space, all.size() + 3 * mib);  // within a cluster (2 MiB at most)
   expect_contents(dir.file(), all);
