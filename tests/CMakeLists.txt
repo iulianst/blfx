@@ -47,6 +47,7 @@ blfx_add_test_executable(blfx_unit_tests
   unit/skeleton_test.cpp
   unit/bytes_test.cpp
   unit/result_test.cpp
+  unit/encode_refusal_test.cpp
   unit/io_test.cpp
   unit/object_type_test.cpp
   unit/objects_can_test.cpp
