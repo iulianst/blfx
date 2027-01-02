@@ -36,6 +36,7 @@ Licence: [Apache-2.0](LICENSE).
 - [Documentation](#documentation)
 - [Building](#building)
   - [Compression library](#compression-library)
+- [Performance](#performance)
 - [Python](#python)
 - [C++ interface notes](#c-interface-notes)
 - [C interface notes](#c-interface-notes-1)
@@ -203,6 +204,64 @@ zlib-ng is configured by its own CMake inside blfx's configure, as a static
 library only (no tests, downloads, gz file functions or install rules of
 its own); the configure fails if it adds anything else. The vendored zlib
 is built with `Z_PREFIX`, so it clashes with no other zlib.
+
+---
+
+## Performance
+
+Time per message on a 2015 laptop (Intel Core i7-6920HQ) with Windows 11, one
+thread. Each cell gives the C++ / the C interface.
+
+**Uncompressed files** (level 0)
+
+| Message | Read | Skip | Write |
+|---|---|---|---|
+| CAN, 8 bytes | 80 / 72 ns | 42 / 48 ns | 40 / 43 ns |
+| CAN FD, 64 bytes | 121 / 96 ns | 66 / 72 ns | 77 / 76 ns |
+| Ethernet, 60 to 1459 bytes | 322 / 368 ns | 231 / 237 ns | 372 / 400 ns |
+
+**Compressed files** (level 6, the default) with zlib-ng, the default library
+
+| Message | Read | Skip | Write |
+|---|---|---|---|
+| CAN, 8 bytes | 125 / 112 ns | 88 / 89 ns | 0.51 / 0.51 µs |
+| CAN FD, 64 bytes | 308 / 277 ns | 253 / 268 ns | 2.3 / 2.3 µs |
+| Ethernet, 60 to 1459 bytes | 2.3 / 2.3 µs | 2.2 / 2.2 µs | 22.8 / 23.1 µs |
+
+**Compressed files** (level 6) with zlib
+
+| Message | Read | Skip | Write |
+|---|---|---|---|
+| CAN, 8 bytes | 157 / 149 ns | 119 / 125 ns | 1.0 / 1.0 µs |
+| CAN FD, 64 bytes | 424 / 398 ns | 369 / 374 ns | 4.8 / 4.8 µs |
+| Ethernet, 60 to 1459 bytes | 3.2 / 3.2 µs | 3.1 / 3.1 µs | 49.3 / 49.5 µs |
+
+**A recorded log** of about 5 GB with 67 million objects, compressed, from start
+to end
+
+| Library | Read | Skip |
+|---|---|---|
+| zlib-ng | 43 / 46 s | 32 / 35 s |
+| zlib | 81 / 85 s | 71 / 73 s |
+
+About these figures:
+
+- "Read" gives the program every message as a struct, "skip" passes over it.
+- **Closing a written file is not included.** Closing waits until the data is on
+  the disk, which took about 20 to 220 ms per file on this laptop.
+  `set_sync_on_close(false)` in C++ and `blfx_set_sync_on_close(h, 0)` in C turn
+  that off.
+- The message files were in the operating system's cache, so they show the work
+  of blfx, not the speed of the disk.
+- Compressed figures depend on the data. Half of each payload here was random:
+  the files were 24, 72 and 74 MB uncompressed (CAN, CAN FD, Ethernet) and 6, 25
+  and 44 MB compressed.
+- The message figures are medians of 15 runs over 500,000 messages (90,000 for
+  Ethernet), measured on 2 January 2027 with the `main` branch after 0.3.0,
+  built with Visual Studio 2026 (MSVC 19.52) in Release.
+- The recorded log is the median of 3 runs, measured the same day just before
+  the last changes to writing. Its read times include a checksum that the test
+  program computes over every message.
 
 ---
 
