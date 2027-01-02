@@ -1191,14 +1191,12 @@ result<std::span<std::byte>> writer::typed_write_buffer(std::uint64_t size) {
   return std::span<std::byte>{b.data(), n};
 }
 
-// The body of write(object_view) and of blfx 0.1's typed-write steps (a
-// write that builds its object, a typed write or the C interface's
-// BLWriteObject, goes through built_write() and checks the bytes built the
-// same way). check_object() makes every check
-// object_view::from_bytes() makes (at least 16 bytes, "LOBJ", a size field
-// of at least 16 equal to the span's size) and adds the object cap, the
-// type-10 rule and the time offset rule, so the bytes are checked here
-// without building a view.
+// The body of write(object_view) and of blfx 0.1's typed-write steps (typed
+// writes and the C interface's BLWriteObject have paths of their own, which
+// apply the same rules to the bytes built or copied). The rules are those of
+// object_view::from_bytes() (at least 16 bytes, "LOBJ", a size field of at
+// least 16 equal to the span's size), the object cap, the type-10 rule and
+// the time offset rule, so the bytes are checked without building a view.
 result<void> writer::write_encoded(std::span<const std::byte> bytes) {
   if (!impl_) {
     return detail::fail(invalid_state(moved_from));

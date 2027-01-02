@@ -7,8 +7,8 @@
 // Inputs: every object handed to the other library's read calls comes from
 // oracle_files() (tests/support/oracle_inputs.hpp), whose objects the
 // default build checks against blfx's object check
-// (tests/unit/oracle_inputs_test.cpp): an object that fails it is one the
-// other library reads past (docs/format-notes.md §18). Its BLFreeObject is
+// (tests/unit/oracle_inputs_test.cpp), which the other library does not
+// make (docs/format-notes.md §18). Its BLFreeObject is
 // called only after a read whose size covered every pointer member: a
 // smaller read leaves partial pointers there, so those blocks are left to
 // the process's end.
