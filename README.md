@@ -3,7 +3,22 @@
 A standalone C++20 library for reading and writing BLF (Binary Logging
 Format) files, the measurement log format used by Vector's CANoe and
 CANalyzer tools. blfx aims to be a drop-in, open alternative to Vector's
-proprietary `binlog.dll` / `libbinlog.so`:
+proprietary `binlog.dll` / `libbinlog.so`.
+
+**The goal: a safer and faster BLF library.** Safety comes first: where the two
+conflict, it wins over speed.
+
+- **Safer:** a log file is untrusted input. Every length, offset and count in it
+  is checked before it is used, damage is reported as an error and never as the
+  end of the file, and the objects that can still be read are returned. The
+  tests also run under AddressSanitizer, UndefinedBehaviorSanitizer and
+  ThreadSanitizer, and scheduled fuzzing feeds damaged input to the readers and
+  writers.
+- **Faster:** little work per object, with as few copies and allocations as the
+  interface allows, and measured against binlog. See
+  [Performance](#performance).
+
+What it does:
 
 - read **and** write every object type described in Vector's published BLF
   format documents (CAN and general objects, Ethernet, FlexRay, LIN, MOST,
@@ -209,59 +224,116 @@ is built with `Z_PREFIX`, so it clashes with no other zlib.
 
 ## Performance
 
-Time per message on a 2015 laptop (Intel Core i7-6920HQ) with Windows 11, one
-thread. Each cell gives the C++ / the C interface.
+blfx against binlog 5.9.2 (the latest in January 2027) on one laptop from 2015
+(Intel Core i7-6920HQ), one thread: the time per message, and in brackets the time
+relative to binlog's. **Below 1.00 blfx is faster**: 0.50 is half the time.
 
-**Uncompressed files** (level 0)
+In short:
 
-| Message | Read | Skip | Write |
-|---|---|---|---|
-| CAN, 8 bytes | 80 / 72 ns | 42 / 48 ns | 40 / 43 ns |
-| CAN FD, 64 bytes | 121 / 96 ns | 66 / 72 ns | 77 / 76 ns |
-| Ethernet, 60 to 1459 bytes | 322 / 368 ns | 231 / 237 ns | 372 / 400 ns |
+- **With zlib-ng, the default,** blfx takes 45 to 78 % of binlog's time on
+  compressed files, on Windows and on Linux.
+- **With zlib** it is faster on Windows in all these message tests but one, which
+  is equal; reading a recorded log from C took 3 % longer. On Linux it is between
+  22 % faster and 3 % slower on compressed files.
+- **Uncompressed files** are read in 29 to 98 % of binlog's time. Writing them is
+  6 to 19 % faster on Windows, except for CAN messages from C, which are equal; on
+  Linux it is about equal to 10 % faster.
 
-**Compressed files** (level 6, the default) with zlib-ng, the default library
+### Uncompressed files
 
-| Message | Read | Skip | Write |
-|---|---|---|---|
-| CAN, 8 bytes | 125 / 112 ns | 88 / 89 ns | 0.51 / 0.51 µs |
-| CAN FD, 64 bytes | 308 / 277 ns | 253 / 268 ns | 2.3 / 2.3 µs |
-| Ethernet, 60 to 1459 bytes | 2.3 / 2.3 µs | 2.2 / 2.2 µs | 22.8 / 23.1 µs |
+The compression library plays no part here. **Windows:**
 
-**Compressed files** (level 6) with zlib
-
-| Message | Read | Skip | Write |
-|---|---|---|---|
-| CAN, 8 bytes | 157 / 149 ns | 119 / 125 ns | 1.0 / 1.0 µs |
-| CAN FD, 64 bytes | 424 / 398 ns | 369 / 374 ns | 4.8 / 4.8 µs |
-| Ethernet, 60 to 1459 bytes | 3.2 / 3.2 µs | 3.1 / 3.1 µs | 49.3 / 49.5 µs |
-
-**A recorded log** of about 5 GB with 67 million objects, compressed, from start
-to end
-
-| Library | Read | Skip |
+| Message | binlog | blfx, C++ / C |
 |---|---|---|
-| zlib-ng | 43 / 46 s | 32 / 35 s |
-| zlib | 81 / 85 s | 71 / 73 s |
+| CAN, read | 128 ns | 82 / 73 ns (0.64 / 0.57) |
+| CAN, skip | 117 ns | 44 / 50 ns (0.37 / 0.42) |
+| CAN, write | 44 ns | 42 / 44 ns (0.94 / 1.00) |
+| CAN FD, read | 249 ns | 125 / 99 ns (0.50 / 0.40) |
+| CAN FD, skip | 234 ns | 70 / 75 ns (0.30 / 0.32) |
+| CAN FD, write | 91 ns | 79 / 77 ns (0.87 / 0.84) |
+| Ethernet, read | 1.1 µs | 333 / 377 ns (0.29 / 0.34) |
+| Ethernet, skip | 1.1 µs | 241 / 248 ns (0.23 / 0.23) |
+| Ethernet, write | 458 ns | 370 / 394 ns (0.81 / 0.86) |
 
-About these figures:
+**Linux:**
+
+| Message | binlog | blfx, C++ / C |
+|---|---|---|
+| CAN, read | 75 ns | 58 / 50 ns (0.77 / 0.67) |
+| CAN, skip | 63 ns | 31 / 33 ns (0.49 / 0.52) |
+| CAN, write | 36 ns | 33 / 32 ns (0.92 / 0.90) |
+| CAN FD, read | 91 ns | 89 / 61 ns (0.98 / 0.68) |
+| CAN FD, skip | 77 ns | 41 / 43 ns (0.53 / 0.55) |
+| CAN FD, write | 66 ns | 65 / 59 ns (0.98 / 0.90) |
+| Ethernet, read | 244 ns | 176 / 237 ns (0.72 / 0.97) |
+| Ethernet, skip | 178 ns | 113 / 116 ns (0.64 / 0.65) |
+| Ethernet, write | 357 ns | 329 / 358 ns (0.93 / 1.01) |
+
+### Compressed files
+
+Level 6, the default. **Windows:**
+
+| Message | binlog | blfx with zlib, C++ / C | blfx with zlib-ng, C++ / C |
+|---|---|---|---|
+| CAN, read | 175 ns | 158 / 149 ns (0.90 / 0.86) | 120 / 117 ns (0.69 / 0.67) |
+| CAN, skip | 153 ns | 119 / 126 ns (0.78 / 0.82) | 82 / 93 ns (0.53 / 0.61) |
+| CAN, write | 1.1 µs | 1.0 / 1.0 µs (0.94 / 0.94) | 512 / 516 ns (0.48 / 0.48) |
+| CAN FD, read | 476 ns | 426 / 401 ns (0.90 / 0.84) | 306 / 294 ns (0.64 / 0.62) |
+| CAN FD, skip | 449 ns | 371 / 377 ns (0.82 / 0.84) | 265 / 257 ns (0.59 / 0.57) |
+| CAN FD, write | 5.0 µs | 4.7 / 4.7 µs (0.95 / 0.95) | 2.3 / 2.3 µs (0.46 / 0.46) |
+| Ethernet, read | 3.6 µs | 3.2 / 3.2 µs (0.87 / 0.88) | 2.3 / 2.4 µs (0.64 / 0.66) |
+| Ethernet, skip | 3.5 µs | 3.1 / 3.1 µs (0.87 / 0.87) | 2.2 / 2.2 µs (0.63 / 0.64) |
+| Ethernet, write | 50.2 µs | 48.9 / 48.9 µs (0.97 / 0.98) | 22.8 / 22.8 µs (0.45 / 0.45) |
+
+**Linux:**
+
+| Message | binlog | blfx with zlib, C++ / C | blfx with zlib-ng, C++ / C |
+|---|---|---|---|
+| CAN, read | 158 ns | 139 / 133 ns (0.88 / 0.84) | 102 / 95 ns (0.65 / 0.60) |
+| CAN, skip | 146 ns | 113 / 115 ns (0.78 / 0.79) | 76 / 78 ns (0.52 / 0.54) |
+| CAN, write | 1.0 µs | 1.0 / 1.0 µs (0.99 / 0.99) | 528 / 526 ns (0.52 / 0.52) |
+| CAN FD, read | 410 ns | 410 / 383 ns (1.00 / 0.94) | 300 / 274 ns (0.73 / 0.67) |
+| CAN FD, skip | 396 ns | 361 / 365 ns (0.91 / 0.92) | 252 / 255 ns (0.63 / 0.64) |
+| CAN FD, write | 4.6 µs | 4.7 / 4.7 µs (1.03 / 1.03) | 2.4 / 2.4 µs (0.53 / 0.53) |
+| Ethernet, read | 3.1 µs | 3.1 / 3.2 µs (0.99 / 1.01) | 2.4 / 2.4 µs (0.76 / 0.78) |
+| Ethernet, skip | 3.0 µs | 3.0 / 3.0 µs (1.00 / 1.00) | 2.3 / 2.3 µs (0.75 / 0.76) |
+| Ethernet, write | 47.8 µs | 48.8 / 48.8 µs (1.02 / 1.02) | 23.9 / 23.9 µs (0.50 / 0.50) |
+
+### A recorded log
+
+About 5 GB with 67 million objects, compressed, from start to end:
+
+| Task | binlog | blfx with zlib, C++ / C | blfx with zlib-ng, C++ / C |
+|---|---|---|---|
+| Windows, read | 82 s | 81 / 85 s (0.99 / 1.03) | 43 / 46 s (0.53 / 0.56) |
+| Windows, skip | 75 s | 71 / 73 s (0.95 / 0.98) | 32 / 35 s (0.43 / 0.46) |
+| Linux, read | 81 s | 72 / 76 s (0.89 / 0.94) | 39 / 42 s (0.48 / 0.52) |
+| Linux, skip | 74 s | 63 / 64 s (0.85 / 0.87) | 29 / 31 s (0.40 / 0.42) |
+
+### About these figures
 
 - "Read" gives the program every message as a struct, "skip" passes over it.
-- **Closing a written file is not included.** Closing waits until the data is on
-  the disk, which took about 20 to 220 ms per file on this laptop.
+- **Closing a written file is not included, and blfx is slower there.** By
+  default it waits until the data is on the disk, which took about 20 to 220 ms
+  per file on this laptop with Windows; binlog closed such files in under 3 ms.
   `set_sync_on_close(false)` in C++ and `blfx_set_sync_on_close(h, 0)` in C turn
-  that off.
-- The message files were in the operating system's cache, so they show the work
-  of blfx, not the speed of the disk.
-- Compressed figures depend on the data. Half of each payload here was random:
-  the files were 24, 72 and 74 MB uncompressed (CAN, CAN FD, Ethernet) and 6, 25
-  and 44 MB compressed.
-- The message figures are medians of 15 runs over 500,000 messages (90,000 for
-  Ethernet), measured on 2 January 2027 with the `main` branch after 0.3.0,
-  built with Visual Studio 2026 (MSVC 19.52) in Release.
-- The recorded log is the median of 3 runs, measured the same day just before
-  the last changes to writing. Its read times include a checksum that the test
-  program computes over every message.
+  the wait off.
+- The files were in the operating system's cache, so the figures show the work of
+  the libraries, not the speed of the disk.
+- CAN messages carry 8 bytes, CAN FD messages 64, Ethernet frames 60 to 1459. Half
+  of each payload was random: the files were 24, 72 and 74 MB uncompressed and 6,
+  25 and 44 MB compressed. Other data compresses differently and takes other
+  times.
+- Each message figure is the median of 15 runs over 500,000 messages (90,000 for
+  Ethernet), in random order, and all libraries read the same files. Differences
+  of a few percent mean little; on Linux the uncompressed CAN FD and Ethernet
+  writes varied by up to 12 %.
+- Measured on 2 January 2027 with the `main` branch after 0.3.0, Release builds:
+  Windows 11 with MSVC 19.52, and Ubuntu 24.04 under WSL2 on the same laptop with
+  GCC 13.3.
+- The recorded log is the median of 3 runs. Its read times include a checksum the
+  test program computes over every object. The Windows runs used blfx as it was
+  earlier that day, before the last changes to writing.
 
 ---
 
