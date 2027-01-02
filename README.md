@@ -54,7 +54,9 @@ Licence: [Apache-2.0](LICENSE).
 - [C++ guide](docs/guide-cpp.md), [C guide](docs/guide-c.md) (with moving over
   from binlog) and [Python guide](docs/guide-python.md): how to do things, task
   by task;
-- [Examples](examples/): small complete programs in the three languages.
+- [Examples](examples/): small complete programs in the three languages;
+- [Release notes](docs/release-notes.md): what each release brings and what you
+  have to change.
 
 The documentation is published at <https://iulianst.github.io/blfx/>:
 

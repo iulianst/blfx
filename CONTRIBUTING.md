@@ -166,6 +166,10 @@ change (`feat!: ...`). `feat`, `fix`, `perf`, `refactor`, `build` and
 `revert` entries appear in the changelog. The body says why the change
 is made.
 
+A change that users notice (something new, faster, fixed or incompatible)
+also gets a line in the top section of the
+[release notes](docs/release-notes.md), in the same pull request.
+
 ### Merging
 
 Every pull request is squash-merged, so the title becomes the commit
