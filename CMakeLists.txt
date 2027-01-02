@@ -154,6 +154,10 @@ endif()
 set(CMAKE_CXX_STANDARD ${BLFX_CXX_STANDARD})
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+# blfx has no C++ modules. CMake's compiler checks can scan for them all the
+# same, and with clang but no clang-scan-deps every C++ check then fails,
+# whatever it checks: generate_export_header() below would export nothing.
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 
 if(NOT DEFINED CMAKE_RUNTIME_OUTPUT_DIRECTORY)
   # One output directory so that test executables find a shared blfx on Windows.
@@ -318,6 +322,19 @@ generate_export_header(blfx
   BASE_NAME BLFX
   EXPORT_MACRO_NAME BLFX_API
   EXPORT_FILE_NAME ${BLFX_GENERATED_INCLUDE_DIR}/blfx/export.hpp)
+if(BLFX_BUILD_SHARED AND NOT WIN32)
+  # generate_export_header() leaves BLFX_API empty, without a word, when its
+  # visibility check fails (a build directory keeps that result). The library
+  # would hide every function.
+  file(STRINGS ${BLFX_GENERATED_INCLUDE_DIR}/blfx/export.hpp _blfx_export_lines
+       REGEX "define BLFX_API __attribute__\\(\\(visibility\\(\"default\"\\)\\)\\)")
+  if(NOT _blfx_export_lines)
+    message(FATAL_ERROR "blfx: CMake found no symbol visibility support in this compiler, so a "
+      "shared blfx would export no function. Configure in a new build directory; if that "
+      "fails too, its CMakeFiles/CMakeConfigureLog.yaml says why the check "
+      "COMPILER_HAS_HIDDEN_VISIBILITY failed.")
+  endif()
+endif()
 configure_file(cmake/version.hpp.in ${BLFX_GENERATED_INCLUDE_DIR}/blfx/version.hpp @ONLY)
 configure_file(cmake/config.hpp.in ${BLFX_GENERATED_INCLUDE_DIR}/blfx/config.hpp @ONLY)
 
