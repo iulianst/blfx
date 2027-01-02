@@ -8,8 +8,9 @@
 // twice. This header lets the codec recognise the writer's provider and take
 // the room in the current container itself, not zeroed: encode_into_output()
 // (codec_common.hpp) for an object of any size, writer_room_for() with
-// take_writer_room() for one of a size known when compiling. Any other provider, and any request the room offered
-// here does not hold, goes through the provider's function as before.
+// take_writer_room() for one of a size known when compiling. Any other
+// provider, and any request the room offered here does not hold, goes through
+// the provider's function as before.
 #ifndef BLFX_SRC_API_WRITER_OUTPUT_HPP
 #define BLFX_SRC_API_WRITER_OUTPUT_HPP
 
