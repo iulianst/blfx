@@ -101,14 +101,6 @@ writer writer_over(std::unique_ptr<blfx::byte_sink> sink) {
   return std::move(made).value();
 }
 
-writer writer_at(const fs::path& path) {
-  auto made = writer::create(path);
-  if (!made) {
-    throw std::runtime_error("writer::create failed: " + made.error().message);
-  }
-  return std::move(made).value();
-}
-
 // A caller's wrapper around another sink: every call forwarded, its own
 // flush() calls counted.
 class wrapping_sink final : public blfx::byte_sink {
@@ -280,6 +272,14 @@ namespace {
 
 using blfx::detail::file_sink_registry;
 using blfx::detail::file_sink_syncs;
+
+writer writer_at(const fs::path& path) {
+  auto made = writer::create(path);
+  if (!made) {
+    throw std::runtime_error("writer::create failed: " + made.error().message);
+  }
+  return std::move(made).value();
+}
 
 // A writer over a closing_test_sink, treated as a file it opened (close()
 // syncs it through flush_for_close, then closes it).

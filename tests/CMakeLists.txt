@@ -452,18 +452,36 @@ if(BLFX_WITH_C_ABI)
       LABELS heavy PASS_REGULAR_EXPRESSION "${_regex}")
   endforeach()
 
-  # The names a shared blfx exports the C functions under on Windows: each
-  # by its plain name only (on 32-bit Windows through the module-definition
-  # file, never as _Name@N). It loads the DLL this build made.
-  if(WIN32 AND BLFX_BUILD_SHARED)
+  # The names a shared blfx exports the C functions under: each by its plain
+  # name only (on 32-bit Windows through the module-definition file, never as
+  # _Name@N), and on Linux no other C name. It loads the library this build
+  # made; on Linux it also lists its names with nm.
+  if(BLFX_BUILD_SHARED)
     blfx_add_test_executable(blfx_cabi_export_tests cabi/export_names_test.cpp)
     blfx_write_ext_function_list(${CMAKE_CURRENT_BINARY_DIR}/generated/blfx_ext_functions.inc)
     target_compile_definitions(blfx_cabi_export_tests PRIVATE
-      "BLFX_TEST_DLL_PATH=\"$<TARGET_FILE:blfx>\"" NOMINMAX WIN32_LEAN_AND_MEAN)
+      "BLFX_TEST_LIBRARY_PATH=\"$<TARGET_FILE:blfx>\"")
+    if(WIN32)
+      target_compile_definitions(blfx_cabi_export_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    else()
+      target_compile_definitions(blfx_cabi_export_tests PRIVATE "BLFX_TEST_NM=\"${CMAKE_NM}\"")
+      target_link_libraries(blfx_cabi_export_tests PRIVATE ${CMAKE_DL_LIBS})
+    endif()
     target_include_directories(blfx_cabi_export_tests PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
   else()
-    blfx_add_skipped_test(blfx_cabi_export_tests "the export names are checked on a Windows shared build only")
+    blfx_add_skipped_test(blfx_cabi_export_tests "the export names are checked on a shared build only")
   endif()
+
+  # A C program that links to blfx and calls it, in every build.
+  add_executable(blfx_cabi_link_c cabi/link_c.c)
+  target_link_libraries(blfx_cabi_link_c PRIVATE blfx::blfx)
+  if(NOT MSVC)
+    set_target_properties(blfx_cabi_link_c PROPERTIES
+      C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+  endif()
+  blfx_set_warnings(blfx_cabi_link_c)
+  blfx_enable_sanitizers(blfx_cabi_link_c)
+  add_test(NAME blfx_cabi_link_c COMMAND blfx_cabi_link_c ${CMAKE_CURRENT_BINARY_DIR}/link_c.blf)
 
   # The extension-block macros' C expansions, run: their results read the
   # object, so source_compat.c cannot check them at compile time. C99 like
@@ -500,6 +518,7 @@ if(BLFX_WITH_C_ABI)
   add_test(NAME blfx_cabi_layout_c COMMAND blfx_cabi_layout_c)
 else()
   blfx_add_skipped_test(blfx_cabi_tests "BLFX_WITH_C_ABI is OFF")
+  blfx_add_skipped_test(blfx_cabi_link_c "BLFX_WITH_C_ABI is OFF")
   blfx_add_skipped_test(blfx_cabi_c_macros "BLFX_WITH_C_ABI is OFF")
   blfx_add_skipped_test(blfx_cabi_layout_tests "BLFX_WITH_C_ABI is OFF")
   blfx_add_skipped_test(blfx_cabi_layout_c "BLFX_WITH_C_ABI is OFF")
