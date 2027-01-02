@@ -69,10 +69,11 @@ named, so take them as a guide.
   (463 to 301 ns).
 - **Compressed files** gain less, since most of the time goes into
   compression. zlib-ng, the new default, is faster there than zlib.
-- **Writing large uncompressed files on Windows** takes 5 to 17 % less time; CAN
-  FD frames written from C++ gain most. While such a file is open it may take
-  up to 16 MiB more disk space than its size. Windows takes that back when the
-  last program closes the file.
+- **Writing large uncompressed files on Windows** takes a little less time: up
+  to 9 % on a laptop, up to 15 % on a faster PC. CAN FD frames written from C++ gain
+  most, CAN frames least. While such a file is open it may take up to 16 MiB
+  more disk space than its size. Windows takes that back when the last program
+  closes the file.
 - **Several threads:** calls on different C handles no longer wait for each
   other. A thread that shares a handle with a busy one gets its turn sooner.
 
