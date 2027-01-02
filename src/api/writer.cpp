@@ -156,7 +156,15 @@ struct writer::impl {
   // throw here destroys the sink, as one from make()'s allocations does.
   impl(std::unique_ptr<byte_sink> s, const writer_options& o, detail::closing_sink* f, detail::closing_sink* t,
        detail::object_writer w)
-      : sink(std::move(s)), options(o), file(f), sync_target(t), level(o.compression_level), objects(std::move(w)) {}
+      : sink(std::move(s)), options(o), file(f), sync_target(t), level(o.compression_level), objects(std::move(w)),
+        encode_as(encode_options_of(o)) {}
+
+  static encode_options encode_options_of(const writer_options& o) noexcept {
+    encode_options e;
+    e.wide_char_width = o.wide_char_width;
+    e.can_fd_form = o.can_fd_form;
+    return e;
+  }
 
   std::unique_ptr<byte_sink> sink;  // null after close() for a file the writer opened
   writer_options options;           // application values and start follow the setters
@@ -299,6 +307,10 @@ struct writer::impl {
   // object is refused before it grows.
   std::vector<std::byte> fallback;
 
+  // What every typed write encodes with, from `options`: no setter changes
+  // the two it takes.
+  const encode_options encode_as;
+
   // Clears `busy` when the write that set it returns or throws.
   class busy_scope {
   public:
@@ -321,6 +333,10 @@ struct writer::impl {
   // of the first that does.
   [[nodiscard]] bool ready() const noexcept { return !is_busy() && !closed && !finished && !failed; }
   error state_error() const;
+  // state_error() as a write returns it. Out of line: an error holds a
+  // string, and one made in the typed write's own body gives every write
+  // that succeeds its stack space and that space's overflow check.
+  result<void> state_refusal() const;
 
   // A write whose object of `size` bytes is built by `build(out)` (`out`
   // exactly `size` bytes; its result returned unchanged when it is an error;
@@ -382,12 +398,12 @@ struct writer::impl {
 
   // write_typed_with()'s and write_with()'s shared body: encode_with run
   // through a provider_frame, then the object written.
-  BLFX_WRITE_STEP_INLINE result<void> write_through(const encode_options& encode_as, encoder_with_ref encoder);
+  BLFX_WRITE_STEP_INLINE result<void> write_through(const encode_options& how, encoder_with_ref encoder);
 
   // write_through() once the writer is known to be ready. It makes one result,
   // encode_with's own, in the caller's place: a write that succeeds makes,
   // moves and destroys no other.
-  BLFX_WRITE_STEP_INLINE result<void> write_ready(const encode_options& encode_as, encoder_with_ref encoder);
+  BLFX_WRITE_STEP_INLINE result<void> write_ready(const encode_options& how, encoder_with_ref encoder);
 
   // The provider write_through() hands to a type's encode_with, and what
   // its requests did. A blfx struct's codec takes the room offered in the
@@ -425,9 +441,11 @@ struct writer::impl {
 
     // After encode_with returned success: the first refused request's
     // error, else errc::invalid_object without a granted request, else the
-    // object granted, checked and written (commit_built()). Out of line:
-    // nearly every write ends in finish_in_room().
-    result<void> finish();
+    // object granted, checked and written (commit_built()). `made`,
+    // encode_with's success until then, gets the error. Out of line, its
+    // results too (impl::state_refusal()): nearly every write ends in
+    // finish_in_room().
+    void finish(result<void>& made);
     // finish() for the object nearly every write makes: built in the
     // container's slot, writable and placed with room left after it
     // (object_writer::commit_in_room). Returns false, changing nothing, for
@@ -435,6 +453,7 @@ struct writer::impl {
     [[nodiscard]] bool finish_in_room() noexcept;
 
   private:
+    [[nodiscard]] result<void> finished();
     static result<std::span<std::byte>> grant(detail::writer_output& self, std::uint64_t size);
 
     // What became of the requests that came to grant(): none, or the first
@@ -861,6 +880,8 @@ BLFX_WRITE_STEP_INLINE result<void> writer::impl::built_write(std::uint64_t size
   return commit_built(slot, target);
 }
 
+BLFX_WRITE_RARE_STEP result<void> writer::impl::state_refusal() const { return detail::fail(state_error()); }
+
 error writer::impl::provider_frame::refusal_error() const {
   if (outcome_ == outcome::size_refused) {
     return size_error(size_);
@@ -892,7 +913,9 @@ result<std::span<std::byte>> writer::impl::provider_frame::grant(detail::writer_
   return target;
 }
 
-BLFX_WRITE_RARE_STEP result<void> writer::impl::provider_frame::finish() {
+BLFX_WRITE_RARE_STEP void writer::impl::provider_frame::finish(result<void>& made) { made = finished(); }
+
+result<void> writer::impl::provider_frame::finished() {
   if (outcome_ == outcome::size_refused || outcome_ == outcome::asked_again) {
     return detail::fail(refusal_error());
   }
@@ -914,15 +937,15 @@ BLFX_WRITE_STEP_INLINE bool writer::impl::provider_frame::finish_in_room() noexc
   return s_.objects.commit_in_room(s_.objects.slot(static_cast<std::size_t>(n)), s_.options.allow_container_objects);
 }
 
-BLFX_WRITE_STEP_INLINE result<void> writer::impl::write_through(const encode_options& encode_as,
+BLFX_WRITE_STEP_INLINE result<void> writer::impl::write_through(const encode_options& how,
                                                                 encoder_with_ref encoder) {
   if (!ready()) {
-    return detail::fail(state_error());
+    return state_refusal();
   }
-  return write_ready(encode_as, encoder);
+  return write_ready(how, encoder);
 }
 
-BLFX_WRITE_STEP_INLINE result<void> writer::impl::write_ready(const encode_options& encode_as,
+BLFX_WRITE_STEP_INLINE result<void> writer::impl::write_ready(const encode_options& how,
                                                               encoder_with_ref encoder) {
   const busy_scope scope(*this);
   // With BLFX_DEBUG_VIEWS the provider lives in an allocation of its own,
@@ -936,9 +959,9 @@ BLFX_WRITE_STEP_INLINE result<void> writer::impl::write_ready(const encode_optio
 #endif
   // The type's code runs outside guarded(): its error or exception, or a
   // bad_alloc taking the target, leaves the writer as it was.
-  auto encoded = encoder.encode(encoder.object, encode_as, frame.provider);
+  auto encoded = encoder.encode(encoder.object, how, frame.provider);
   if (encoded && !frame.finish_in_room()) {
-    encoded = frame.finish();
+    frame.finish(encoded);
   }
   return encoded;  // the one result there is (named return value)
 }
@@ -1128,10 +1151,7 @@ result<encode_options> writer::typed_write_options() const {
   if (!s.ready()) {
     return detail::fail(s.state_error());
   }
-  encode_options o;
-  o.wide_char_width = s.options.wide_char_width;
-  o.can_fd_form = s.options.can_fd_form;
-  return o;
+  return s.encode_as;
 }
 
 result<void> writer::write_typed(std::uint64_t size, const encode_options& options, encoder_ref encoder) {
@@ -1156,15 +1176,17 @@ result<void> writer::write_typed_with(const encode_options& options, encoder_wit
   return impl_->write_through(options, encoder);
 }
 
+namespace {
+// Out of line for the reason writer::impl::state_refusal() is.
+BLFX_WRITE_RARE_STEP result<void> moved_from_refusal() { return detail::fail(invalid_state(moved_from)); }
+}  // namespace
+
 result<void> writer::write_with(encoder_with_ref encoder) {
   if (!impl_) {
-    return detail::fail(invalid_state(moved_from));
+    return moved_from_refusal();
   }
   BLFX_CALL_SCOPE(impl_->calls, "writer");
-  encode_options o;
-  o.wide_char_width = impl_->options.wide_char_width;
-  o.can_fd_form = impl_->options.can_fd_form;
-  return impl_->write_through(o, encoder);
+  return impl_->write_through(impl_->encode_as, encoder);
 }
 
 result<std::span<std::byte>> writer::typed_write_buffer(std::uint64_t size) {
